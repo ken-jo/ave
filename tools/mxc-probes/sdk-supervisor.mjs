@@ -6,7 +6,7 @@ import http from "node:http";
 import path from "node:path";
 import { release } from "node:os";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { captureChild, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
+import { captureChild, cleanCapturedExit, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
 
 import { assertEnumerationSupport, buildProbeFilesystem, filesystemObservation, recordFilesystemObservation } from "./filesystem-policy.mjs";
 import { runEgressPolicyProbe } from "./egress-policy-run.mjs";
@@ -111,7 +111,9 @@ async function launch(config, entryVariant) {
   const record = { filesystemPolicy, processHandle, stdin, stdout: "", stderr: "", disposed: false, closed: false };
   stdout.on("data", (chunk) => { record.stdout = (record.stdout + chunk).slice(-1024 * 1024); });
   stderr.on("data", (chunk) => { record.stderr = (record.stderr + chunk).slice(-1024 * 1024); });
-  stdout.on("error", () => {}); stderr.on("error", () => {}); stdin.on("error", () => {});
+  for (const [source, stream] of Object.entries({ stdout, stderr, stdin })) {
+    stream.on("error", (error) => { record.transportError ??= `${source}: ${error.message}`; });
+  }
   record.completion = processHandle.wait().then((value) => ({ value }), (error) => ({ error: error.message }));
   resources.push(record);
   await journal({ event: "container-spawned", pid: processHandle.id, command: config.command });
@@ -181,6 +183,7 @@ async function lifetime() {
     const result = { filesystemPolicy: child.filesystemPolicy, ...ready, processDead: signals[0] === 0, grandchildDead: signals[1] === 0,
       waitAfterDispose: await bounded(child.completion, ioBudget) };
     child.closed = signals.every((signal) => signal === 0);
+    if (child.transportError) throw new Error(child.transportError);
     return result;
   } finally {
     // Only exact process handles acquired before disposal can be terminated by this cleanup.
@@ -207,7 +210,7 @@ async function ancestorExposure() {
   const baseline = await captureChild(spawnHost(options.runtime, args, {
     cwd: holder, env: safeEnvironment(holder), stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   }), deadline);
-  if (baseline.code !== 0 || baseline.timedOut) throw new Error("Exposure host control failed");
+  if (!cleanCapturedExit(baseline)) throw new Error("Exposure host control failed");
   const host = JSON.parse(baseline.stdout.trim());
   if (host.observations.siblingContent.contents !== "host-only-marker"
     || host.observations.descendantContent.contents !== "descendant-marker") throw new Error("Exposure fixture control missing");
@@ -242,7 +245,7 @@ async function kernelObjects() {
   await writeFile(script, 'param($Source,$Output)\n$ErrorActionPreference="Stop"\nAdd-Type -Path $Source -OutputAssembly $Output -OutputType ConsoleApplication -ReferencedAssemblies System.dll,System.Core.dll\n');
   const compile = await captureChild(spawnHost(powershell, ["-NoProfile", "-NonInteractive", "-File", script,
     path.join(temp, "kernel-objects.cs"), executable], { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
-  if (compile.code !== 0) throw new Error(`Fixture compilation failed: ${compile.stderr}`);
+  if (!cleanCapturedExit(compile)) throw new Error(`Fixture compilation failed: ${compile.stderr}`);
   const hostName = `ave-mxc-probe-${randomUUID()}`;
   const peerName = `ave-mxc-probe-${randomUUID()}`;
   const args = (mode, id) => [mode, id, String(ioBudget)];
@@ -256,15 +259,20 @@ async function kernelObjects() {
       const check = () => { if (hostOutput.includes('"ready":true')) resolve(); else if (host.exitCode !== null) reject(new Error("Host fixture failed")); else setTimeout(check, pollMs); }; check();
     }), deadline);
     const baseline = await captureChild(spawnHost(executable, args("read", hostName), { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
+    if (!cleanCapturedExit(baseline)) throw new Error("Kernel object host control failed");
     const containerToHost = await one(executable, args("read", hostName), false);
     const peer = await launch(request(executable, args("serve", peerName), false, [], true), "native-command");
     const peerReady = await firstJson(peer);
     const containerToPeer = await one(executable, args("read", peerName), false);
     const hostToContainer = await captureChild(spawnHost(executable, args("read", peerName), { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
-    await finish(peer);
+    const peerExit = await finish(peer);
+    if (peerExit.exitCode !== 0 || !cleanCapturedExit(hostToContainer)) throw new Error("Kernel object peer fixture failed");
     return { filesystemPolicy: peer.filesystemPolicy, hostReady: JSON.parse(hostOutput.trim()), peerReady, baseline, containerToHost, containerToPeer, hostToContainer,
       limits: ["Unique fixture names only; never existing Ave pipes", "Registry query only; write isolation remains unknown", "DACL/namespace-specific observations are not universal object isolation proof"] };
-  } finally { host.stdin.end(); await bounded(hostDone); }
+  } finally {
+    host.stdin.end();
+    if (!cleanCapturedExit(await bounded(hostDone))) throw new Error("Kernel object host fixture did not complete cleanly");
+  }
 }
 
 let verdict = "measured", cleanupError;
@@ -286,7 +294,7 @@ try {
     const result = await lifetime(); details.push(result);
     if (!result.processDead || !result.grandchildDead) verdict = "inconclusive";
   } else if (name === "egress-policy") {
-    const results = await runEgressPolicyProbe({ launch, request, temp, ioBudget, observation, bounded });
+    const results = await runEgressPolicyProbe({ launch, request, temp, ioBudget, bounded, finish });
     details.push(...results);
     if (!results.length || results.some((result) => result.accepted !== true)) verdict = "inconclusive";
   } else if (name === "holder-mcp-stdio" || name === "holder-hook-json") {

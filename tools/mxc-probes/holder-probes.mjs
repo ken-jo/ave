@@ -168,6 +168,7 @@ async function measureHolderMcp(ctx) {
     const processDead = handles.every((handle) => ctx.native.wait(handle, 0) === 0);
     cancel = { pendingUnanswered: unanswered, processDead, waitAfterDispose: await ctx.bounded(first.completion, ctx.ioBudget) };
     first.closed = processDead;
+    if (first.transportError) throw new Error(first.transportError);
   } finally {
     for (const handle of handles) { if (ctx.native.wait(handle, 0) === STILL_ACTIVE) ctx.native.terminate(handle, 2); }
     first.closed = handles.every((handle) => ctx.native.wait(handle, ctx.ioBudget) === 0);

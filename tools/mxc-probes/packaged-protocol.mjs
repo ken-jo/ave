@@ -1,7 +1,7 @@
 import path from "node:path";
 import { lstat, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { assertOrdinaryTree, withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
-import { PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
+import { cleanDiagnosticExit, PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
 export function packagedProbeOptions(argv) {
   if (argv.length !== 2 || argv[0] !== "--app" || !path.isAbsolute(argv[1]) || !/\.exe$/i.test(argv[1])) throw new Error("Expected --app <absolute packaged executable>");
@@ -27,7 +27,7 @@ export function cancellationObservation(frame, accounting) {
   const containerObservationComplete = !!container;
   return { ...observation, ...accounting, errorName, containerObservationComplete,
     passed: frame.pending === true && frame.name === "MxcProcessContractError"
-      && accounting.exit.transportClean === true && accounting.exit.code === 0 && accounting.exit.signal === null && accounting.processDeathVerified === true
+      && cleanDiagnosticExit(accounting.exit) && accounting.processDeathVerified === true
       && containerObservationComplete && container.signaled === true,
     ...(!containerObservationComplete ? { inconclusive: "Native container process object was not independently duplicated" }
       : frame.pending === true ? {} : { inconclusive: "Cancellation did not overlap the native spawn await" }) };

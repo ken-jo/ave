@@ -34,6 +34,7 @@ const IMAGE_BOUNDARY = { event: "image-boundary-attempt", entries: IMAGE_CHAIN.m
 function created(imagePath: string, boundary = true) {
   const pid = 20, createdAt = "102";
   return {
+    exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
     created: true, imagePath, replied: true, supervisorDied: true, containerDied: true, unverified: [],
     boundaryEvents: [
       { type: "creating", imageChain: IMAGE_CHAIN }, { event: "image-held", imageChain: IMAGE_CHAIN },
@@ -287,6 +288,13 @@ describe("packaged release-gate rows", () => {
     ["reparseSubstitutionRefused", "a control move was not undone", (r: Receipts) => { renameCase(r, "move-sibling-file").undo = { ok: false, error: "EPERM" }; }],
     ["reparseSubstitutionRefused", "a row-13 case is missing", (r: Receipts) => { renames(r).denied.pop(); }],
     ["reparseSubstitutionRefused", "the holder's moves were never attempted", (r: Receipts) => { delete r.reparse.controls.ancestorRename; }],
+    ["reparseSubstitutionRefused", "the executable control failed cleanup after producing its result", (r: Receipts) => { controlImage(r).exit = { code: 2, signal: null, transportClean: true }; }],
+    ["reparseSubstitutionRefused", "the executable boundary failed cleanup after producing its result", (r: Receipts) => { swappedImage(r).exit = { code: 2, signal: null, transportClean: true }; }],
+    ["reparseSubstitutionRefused", "the executable control had a late transport error", (r: Receipts) => { controlImage(r).exit = { code: 0, signal: null, transportClean: false }; }],
+    ["reparseSubstitutionRefused", "the executable boundary had a late transport error", (r: Receipts) => { swappedImage(r).exit = { code: 0, signal: null, transportClean: false }; }],
+    ["reparseSubstitutionRefused", "the executable boundary ended by signal", (r: Receipts) => { swappedImage(r).exit = { code: 0, signal: "SIGTERM", transportClean: true }; }],
+    ["reparseSubstitutionRefused", "the executable control has no completion receipt", (r: Receipts) => { delete controlImage(r).exit; }],
+    ["reparseSubstitutionRefused", "the executable main death was unverified", (r: Receipts) => { swappedImage(r).processDeathVerified = false; }],
     ["reparseSubstitutionRefused", "the container ran the decoy image", (r: Receipts) => { r.reparse.attempts.executable = { ...created("C:\\temp\\decoy\\Ave.exe"), replied: false }; }],
     ["reparseSubstitutionRefused", "the substituted image left no identity", (r: Receipts) => { delete swappedImage(r).imagePath; }],
     ["reparseSubstitutionRefused", "the substituted container's death was not verified", (r: Receipts) => { swappedImage(r).containerDied = false; }],

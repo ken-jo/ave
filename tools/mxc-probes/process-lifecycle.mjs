@@ -8,6 +8,7 @@ export async function finishProcess(record, wait) {
   record.processHandle.dispose();
   record.disposed = true;
   if (result.value.timedOut) throw new Error("SDK process deadline exceeded");
+  if (record.transportError) throw new Error(record.transportError);
   return { ...result.value, stdout: record.stdout, stderr: record.stderr };
 }
 

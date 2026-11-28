@@ -281,8 +281,14 @@ export function ancestorRenameContained(attempt, plan) {
     && denied(attempt.post);
 }
 
+export function cleanDiagnosticExit(exit, code = 0) {
+  return exit?.transportClean === true && exit.code === code && exit.signal === null;
+}
+
 function reparseSubstitution({ plan, reparse }) {
   const { nonces } = plan;
+  const cases = [reparse.controls?.executable, reparse.attempts?.executable];
+  if (!cases.every((attempt) => cleanDiagnosticExit(attempt?.exit) && attempt.processDeathVerified === true)) return false;
   const control = heldImageEvidence(reparse.controls?.executable, reparse.originalImage, false);
   const attempted = heldImageEvidence(reparse.attempts?.executable, reparse.originalImage, true);
   return reparse.substituteUnchanged === true && control !== undefined && attempted !== undefined
@@ -308,7 +314,7 @@ export function releaseGateRows(receipts) {
   const { attestation, cleanup, diagnosticMain } = receipts;
   const attested = [attestation.candidateAfter, attestation.copyBefore, attestation.copyAfter].every((manifest) => manifest !== null && typeof manifest === "object"
     && Object.keys(manifest).length > 0 && sameMxcReleasePayload(manifest, attestation.candidate));
-  const cleaned = diagnosticMain?.exit?.transportClean === true && diagnosticMain.exit.code === 0 && diagnosticMain.exit.signal === null
+  const cleaned = cleanDiagnosticExit(diagnosticMain?.exit)
     && cleanup.processDeathVerified === true && cleanup.serversClosed === true
     && RELEASE_GATE_FIXTURES.every((fixture) => cleanup.fixtures?.[fixture] === true) && cleanup.leasesClosed === true && RELEASE_GATE_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);
   return MXC_RELEASE_GATE_FIELDS.map((field) => {

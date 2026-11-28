@@ -75,12 +75,12 @@ export async function runProbe(name) {
         const lines = result.stdout.trimEnd().split(/\r?\n/);
         const parsed = JSON.parse(lines.pop());
         if (lines.length) parsed.nativeDiagnostics = lines.join("\n");
-        if (result.code !== 0 || result.signal || result.timedOut) throw new Error("Supervisor failed");
+        if (!cleanCapturedExit(result)) throw new Error("Supervisor failed");
         if (parsed.probe !== name || !["measured", "inconclusive", "error", "unavailable"].includes(parsed.verdict)) throw new Error("Invalid verdict");
         verdict = parsed;
       } catch {
         verdict = { probe: name, verdict: "error", reason: "Supervisor exited without a complete verdict",
-          exitCode: result.code, signal: result.signal, timedOut: result.timedOut, stderr: result.stderr, temp, cleanupVerified: false };
+          exitCode: result.code, signal: result.signal, timedOut: result.timedOut, transportError: result.transportError, stderr: result.stderr, temp, cleanupVerified: false };
       }
     }
   } catch (error) {
@@ -90,15 +90,25 @@ export async function runProbe(name) {
   process.exitCode = verdict.verdict === "measured" ? 0 : 2;
 }
 
+export function cleanCapturedExit(result) {
+  return result.code === 0 && result.signal === null && result.timedOut === false && result.transportClean === true;
+}
+
 export function captureChild(child, timeoutMs) {
   return new Promise((resolve, reject) => {
-    let stdout = "", stderr = "", timedOut = false;
+    let stdout = "", stderr = "", timedOut = false, transportError;
     const cap = 1024 * 1024;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
     child.stdout?.on("data", (chunk) => { stdout = (stdout + chunk).slice(-cap); });
     child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-cap); });
-    child.once("error", (error) => { clearTimeout(timer); reject(error); });
-    child.once("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, timedOut }); });
+    for (const source of ["stdin", "stdout", "stderr"]) {
+      child[source]?.on("error", (error) => { transportError ??= `${source}: ${error.message}`; });
+    }
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr, timedOut, transportClean: transportError === undefined, transportError });
+    });
   });
 }
 

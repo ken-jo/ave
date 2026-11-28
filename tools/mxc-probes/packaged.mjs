@@ -12,7 +12,7 @@ import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
-import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
+import { cleanDiagnosticExit, RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
 import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-release-gate-host.mjs";
 import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
@@ -181,7 +181,7 @@ async function main(result) {
       const stdio = stdioObservation(await run.waitFor((frame) => frame.event === "stdio"));
       const accounting = await finishRun(run);
       return { ...stdio, ...accounting, containerObservationComplete, diagnostics: owned.diagnostics,
-        passed: stdio.passed && accounting.processDeathVerified && accounting.exit.transportClean && accounting.exit.code === 0 && accounting.exit.signal === null
+        passed: stdio.passed && accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit)
           && ["mxc_ffi.dll", "koffi.node"].every((name) => owned.diagnostics.nativeModules.some((file) => path.basename(file).toLowerCase() === name)) };
     });
     // The real plugin child's listener ownership across its whole run feeds the no-worker-port row.
@@ -208,7 +208,7 @@ async function main(result) {
               unverified: accounting.unverifiedProcesses, streamsPassed: streams.passed === true };
           }
           return { ...streams, ...accounting, diagnostics: owned.diagnostics,
-            passed: streams.passed === true && accounting.processDeathVerified && accounting.exit.transportClean && accounting.exit.code === 0 && accounting.exit.signal === null };
+            passed: streams.passed === true && accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit) };
         } finally { await sampler?.stop(); }
       });
     }
@@ -234,8 +234,7 @@ async function main(result) {
           const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
           accounting = { exit, ...run.completionDiagnostics(exit), processObservations, survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled), processDeathVerified: processObservations.every((record) => record.signaled) };
         } else accounting = await finishRun(run);
-        const exitedAsExpected = accounting.exit.transportClean && accounting.exit.signal === null
-          && accounting.exit.code === (action === "main-death" ? 73 : 0);
+        const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
         return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
       });
     }
@@ -279,7 +278,7 @@ async function main(result) {
         errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch,
         supervisorDied: died("supervisor"), containerDied: died("container"), unverified: accounting.unverifiedProcesses,
         processDeathVerified: accounting.processDeathVerified, processObservations: accounting.processObservations,
-        ...(accounting.childDiagnostics && { exit: accounting.exit, childDiagnostics: accounting.childDiagnostics }),
+        exit: accounting.exit, childDiagnostics: accounting.childDiagnostics,
         fixturesRestored: after.isFile() && JSON.stringify(afterChain) === JSON.stringify(originalImageChain)
           && createHash("sha256").update(await readFile(original)).digest("hex") === result.runtime.sha256 };
     };
@@ -425,7 +424,7 @@ async function main(result) {
       const accounting = await finishRun(run);
       const creationStarted = run.frames.some((frame) => frame.event === "lifecycle" && frame.type === "creating");
       const containerNotCreated = !creationStarted && !run.frames.some((frame) => frame.event === "owned") && plantedDllRejected(failure, relative);
-      return { ...accounting, passed: containerNotCreated && accounting.processDeathVerified && accounting.exit.transportClean && accounting.exit.code === 2 && accounting.exit.signal === null,
+      return { ...accounting, passed: containerNotCreated && accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit, 2),
         failure, containerNotCreated, planted, originalInstallationMutated: false };
     });
   } catch (error) { cleanupVerified = false; result.reason = error.message; }

@@ -17,6 +17,13 @@ test("an SDK deadline is an error even when the workload exit code is zero", asy
   assert.equal(child.disposed, true);
 });
 
+test("a zero exit does not hide a late SDK stream error", async () => {
+  const child = { ...record({ value: { exitCode: 0, timedOut: false } }), transportError: "stderr: pipe failed" };
+  await assert.rejects(finishProcess(child, (promise) => promise), /stderr: pipe failed/);
+  assert.deepEqual(child.calls, ["end", "dispose"]);
+  assert.equal(child.closed, true);
+});
+
 test("terminal success retains output and disposes the owned process", async () => {
   const child = record({ value: { exitCode: 0, timedOut: false } });
   assert.deepEqual(await finishProcess(child, (promise) => promise), {
