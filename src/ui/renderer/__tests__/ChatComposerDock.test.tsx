@@ -30,7 +30,7 @@ it("places only the compact five-file summary above the composer and its status 
   const summary = await settledSummary(api);
   const queue = container.querySelector('[data-testid="composer-queue-dock"]')!;
   const frame = container.querySelector('[data-testid="composer-frame"]')!;
-  const status = container.querySelector('[data-testid="iab-status-row"]')!;
+  const status = screen.getByTestId("iab-status-row");
   expect(queue.contains(summary)).toBe(true);
   expect(frame).toContainElement(status);
   expect(frame.nextElementSibling).toBe(screen.getByTestId("iab-sandbox-row"));
@@ -64,6 +64,28 @@ it("summarizes running commands inside composer help and keeps management reacha
   fireEvent.click(commands);
   await act(async () => fireEvent.click(within(help).getByRole("button", { name: t("shellTasks.stop") })));
   expect(api.chatControlShellTask).toHaveBeenCalledWith("settled-review-session", "stop", "command");
+});
+
+it("places the interrupted-turn banner in the composer's notices column", async () => {
+  await renderApp({
+    hasApiKey: true,
+    history: {
+      sessionId: "interrupted-turn-session",
+      messages: [
+        { index: 0, role: "user", content: "Summarize the findings." },
+        { index: 1, role: "assistant", content: "Partial summary", interrupted: true, interruptedBy: "host-exit" },
+      ],
+    },
+  });
+  const banner = await screen.findByTestId("interrupted-turn-banner", undefined, SUMMARY_SETTLE);
+  const noticesColumn = screen.getByTestId("composer-queue-dock");
+  expect(banner).toHaveAttribute("data-offer", "resume");
+  expect(noticesColumn).toHaveClass("chat-composer-column", "max-w-(--reading-column-max)");
+  expect(noticesColumn).toContainElement(banner);
+  const frame = screen.getByTestId("composer-frame");
+  expect(noticesColumn.closest('[data-composer-surface="main"]')).toContainElement(frame);
+  expect(banner.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
 });
 
 it("Show more reveals the first latest file in the existing Files tab with the Changed filter", async () => {

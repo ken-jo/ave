@@ -1,6 +1,6 @@
 import { sendRendererEvent } from "./renderer-events.js";
 // Inject a session-owned task update and verify the panel belongs inside chat rather than an overlay.
-import { test, expect } from './fixtures';
+import { test, expect } from './fixtures.js';
 import type { Page } from '@playwright/test';
 
 async function currentSessionId(mainWindow: Page): Promise<string> {
@@ -81,14 +81,14 @@ test('session-tasks-panel appears inside ChatView after session-tasks:changed ev
     };
   });
 
-  expect(geometry, 'session tasks chip geometry must be measurable').not.toBeNull();
-  expect(geometry!.inRow).toBe(true);
-  expect(geometry!.afterRing).toBe(true);
-  expect(geometry!.chipLeft).toBeGreaterThanOrEqual(geometry!.ringRight);
-  expect(geometry!.inFrame).toBe(true);
-  expect(geometry!.chipRight).toBeLessThanOrEqual(geometry!.helpLeft);
-  expect(geometry!.chipTop).toBeGreaterThanOrEqual(geometry!.frameTop);
-  expect(geometry!.chipTop).toBeLessThan(geometry!.frameBottom);
+  if (!geometry) throw new Error('Session tasks chip geometry must be measurable');
+  expect(geometry.inRow).toBe(true);
+  expect(geometry.afterRing).toBe(true);
+  expect(geometry.chipLeft).toBeGreaterThanOrEqual(geometry.ringRight);
+  expect(geometry.inFrame).toBe(true);
+  expect(geometry.chipRight).toBeLessThanOrEqual(geometry.helpLeft);
+  expect(geometry.chipTop).toBeGreaterThanOrEqual(geometry.frameTop);
+  expect(geometry.chipTop).toBeLessThan(geometry.frameBottom);
 });
 
 test('session-tasks-panel drops transient header badges and dismisses at completion', async ({ app, mainWindow }) => {
