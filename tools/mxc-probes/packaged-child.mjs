@@ -36,7 +36,7 @@ export function observePackagedChild(child, budgets) {
     child.once("close", (code, signal) => {
       ended = true;
       if (!stdoutRejected && (pending || decoder.end())) recordError("stdout", new Error("Incomplete packaged probe frame"));
-      resolve(childError ? { error: childError.message } : { code, signal });
+      resolve({ code, signal, transportClean: failure === undefined, ...(childError && { error: childError.message }) });
     });
   });
   for (const source of ["stdin", "stdout", "stderr"]) child[source].on("error", (error) => recordError(source, error));
@@ -86,7 +86,7 @@ export function observePackagedChild(child, budgets) {
       } finally { clearTimeout(timer); }
     },
     completionDiagnostics(exit) {
-      if (exit.code === 0 && !exit.signal) return {};
+      if (exit.transportClean && exit.code === 0 && exit.signal === null) return {};
       const finalFailureFrames = frames.filter(({ event }) => event === "failure" || event === "cleanup-failure")
         .slice(-DIAGNOSTIC_COUNT).map(boundedFailureFrame);
       return { childDiagnostics: { stderr: stderr.toString("utf8"), transportErrors: [...transportErrors], finalFailureFrames } };

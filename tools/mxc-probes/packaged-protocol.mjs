@@ -27,7 +27,7 @@ export function cancellationObservation(frame, accounting) {
   const containerObservationComplete = !!container;
   return { ...observation, ...accounting, errorName, containerObservationComplete,
     passed: frame.pending === true && frame.name === "MxcProcessContractError"
-      && accounting.exit.code === 0 && !accounting.exit.signal && accounting.processDeathVerified === true
+      && accounting.exit.transportClean === true && accounting.exit.code === 0 && accounting.exit.signal === null && accounting.processDeathVerified === true
       && containerObservationComplete && container.signaled === true,
     ...(!containerObservationComplete ? { inconclusive: "Native container process object was not independently duplicated" }
       : frame.pending === true ? {} : { inconclusive: "Cancellation did not overlap the native spawn await" }) };

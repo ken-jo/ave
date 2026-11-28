@@ -12,7 +12,7 @@ import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOu
 import { ancestorRenameAttempts } from "./packaged-release-gate-holder.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
-const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
+const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
 
 for (const code of [0, 1]) {
@@ -46,7 +46,7 @@ for (const code of [0, 1]) {
     const row = packagedObservation("cancel-during-native-spawn", cancellationObservation(caseResult, {
       ...accounting, exit, ...run.completionDiagnostics(exit),
     }));
-    assert.deepEqual(row.exit, { code, signal: null });
+    assert.deepEqual(row.exit, { code, signal: null, transportClean: code === 0 });
     assert.equal(row.passed, code === 0);
     if (code === 0) assert.equal(Object.hasOwn(row, "childDiagnostics"), false);
     else {
@@ -62,6 +62,26 @@ for (const code of [0, 1]) {
       assert.equal(diagnostics.finalFailureFrames.at(-2).truncated, true);
       assert.deepEqual(diagnostics.finalFailureFrames.at(-1), cleanup);
     }
+  });
+}
+
+for (const [source, message] of [["stdout", "Incomplete packaged probe frame"], ["stderr", "Late stream failure"]]) {
+  test(`zero exit after a late ${source} failure cannot complete the observation`, async () => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const run = observePackagedChild(child, { windowsAclHostStartupMs: 500, processGroupPollMs: 1 });
+    child.stdout.write('{"event":"cancel","name":"MxcProcessContractError","pending":true}\n{"event":"case-complete"}\n');
+    const result = await run.waitFor((frame) => frame.event === "cancel");
+    await run.waitFor((frame) => frame.event === "case-complete");
+    child.emit("exit", 0, null);
+    if (source === "stdout") child.stdout.write('{"event":');
+    else child.stderr.emit("error", new Error(message));
+    child.emit("close", 0, null);
+
+    const exit = await run.finish();
+    const row = cancellationObservation(result, { ...accounting, exit, ...run.completionDiagnostics(exit) });
+    assert.equal(row.passed, false);
+    assert.deepEqual(exit, { code: 0, signal: null, transportClean: false });
+    assert.deepEqual(row.childDiagnostics.transportErrors, [{ source, message }]);
   });
 }
 

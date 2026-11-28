@@ -181,7 +181,7 @@ async function main(result) {
       const stdio = stdioObservation(await run.waitFor((frame) => frame.event === "stdio"));
       const accounting = await finishRun(run);
       return { ...stdio, ...accounting, containerObservationComplete, diagnostics: owned.diagnostics,
-        passed: stdio.passed && accounting.processDeathVerified && accounting.exit.code === 0 && !accounting.exit.signal
+        passed: stdio.passed && accounting.processDeathVerified && accounting.exit.transportClean && accounting.exit.code === 0 && accounting.exit.signal === null
           && ["mxc_ffi.dll", "koffi.node"].every((name) => owned.diagnostics.nativeModules.some((file) => path.basename(file).toLowerCase() === name)) };
     });
     // The real plugin child's listener ownership across its whole run feeds the no-worker-port row.
@@ -208,7 +208,7 @@ async function main(result) {
               unverified: accounting.unverifiedProcesses, streamsPassed: streams.passed === true };
           }
           return { ...streams, ...accounting, diagnostics: owned.diagnostics,
-            passed: streams.passed === true && accounting.processDeathVerified && accounting.exit.code === 0 && !accounting.exit.signal };
+            passed: streams.passed === true && accounting.processDeathVerified && accounting.exit.transportClean && accounting.exit.code === 0 && accounting.exit.signal === null };
         } finally { await sampler?.stop(); }
       });
     }
@@ -234,7 +234,9 @@ async function main(result) {
           const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
           accounting = { exit, ...run.completionDiagnostics(exit), processObservations, survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled), processDeathVerified: processObservations.every((record) => record.signaled) };
         } else accounting = await finishRun(run);
-        return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
+        const exitedAsExpected = accounting.exit.transportClean && accounting.exit.signal === null
+          && accounting.exit.code === (action === "main-death" ? 73 : 0);
+        return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
       });
     }
     await observe("cancel-during-native-spawn", async () => {
@@ -423,7 +425,7 @@ async function main(result) {
       const accounting = await finishRun(run);
       const creationStarted = run.frames.some((frame) => frame.event === "lifecycle" && frame.type === "creating");
       const containerNotCreated = !creationStarted && !run.frames.some((frame) => frame.event === "owned") && plantedDllRejected(failure, relative);
-      return { ...accounting, passed: containerNotCreated && accounting.processDeathVerified && accounting.exit.code === 2,
+      return { ...accounting, passed: containerNotCreated && accounting.processDeathVerified && accounting.exit.transportClean && accounting.exit.code === 2 && accounting.exit.signal === null,
         failure, containerNotCreated, planted, originalInstallationMutated: false };
     });
   } catch (error) { cleanupVerified = false; result.reason = error.message; }
