@@ -205,8 +205,9 @@ the same process object as both the transferred pin and a separately sourced
 creator handle. Its PID must match `native-created`, and its PID and creation
 time must match the signaled container at teardown. The retained supervisor
 must also be signaled, every process must be accounted for, and the installed
-image chain and executable hash must be unchanged. The current SDK supplies
-only a PID-derived pin, so its mapping evidence is inconclusive and Step 4
+image chain and executable hash must be unchanged. For this observation, the
+SDK exposes a PID. Ave's supervisor opens the process using that PID to derive
+the transferred pin. The mapping evidence remains inconclusive, and Step 4
 remains pending.
 
 **Known launch-binding limit (owner accepted 2026-11-29).** Ave retains the
