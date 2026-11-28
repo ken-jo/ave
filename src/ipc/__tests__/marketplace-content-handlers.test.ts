@@ -1,5 +1,6 @@
 /** The installed-content IPC (blueprint P3): the `ave-content:` handler is registered with the IPC handlers, before any window loads (a frame binds its scheme loaders when it
  * commits); nothing is loaded until the renderer or an asset request first asks, the load runs once, and a failed load answers "unavailable" (IPC) or 404 (assets) instead of throwing. */
+import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,7 +26,12 @@ vi.mock("../gated.js", () => ({
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
+import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
+import { SettingsService } from "../../data/settings-store.js";
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import * as featureNamespace from "../../main/storage/feature-namespace.js";
+import { McpGovernance } from "../../mcp/mcp-governance.js";
+import { McpManager } from "../../mcp/mcp-manager.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
 import { ContentLedger } from "../../marketplace/content/ledger.js";
@@ -33,6 +39,9 @@ import { ContentStore, type StagedContent } from "../../marketplace/content/stor
 import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
+import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
+import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
+import { ToolRegistry } from "../../tools/registry.js";
 import { loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
@@ -148,7 +157,7 @@ describe("loadInstalledContent", () => {
         approveComponents: async () => {},
       },
     }));
-    await store.install(staged);
+    return store.install(staged);
   }
 
   it("does not override the active locale while loading content", async () => {
@@ -256,6 +265,81 @@ describe("loadInstalledContent", () => {
     expect(store.list()).toEqual(committed);
     expect(store.installed("skill", "review")?.version ?? null).toBe(committed[0]?.version ?? null);
     expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual(journal);
+  });
+
+  it.each(process.platform === "win32" ? ["ordinary install", "pending replacement"] : ["ordinary install"])("keeps a revoked agent plugin inactive after reload and approval (%s)", async (scenario) => {
+    const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
+    vi.spyOn(settingsService, "getSecret").mockResolvedValue(null);
+    const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
+    const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settingsService);
+    const scriptHookManager = new ScriptHookManager();
+    const deps = { settingsService, mcpManager, scriptHookManager, getAppWindows: () => [] } as unknown as IpcDeps;
+    const name = "review-plugin";
+    const ledgerPath = join(root, "ledger.json");
+    const installPlugin = (store: ContentStore, version: string) => {
+      const files = {
+        "plugin.json": { $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name, version, description: "Review tools" },
+        "mcp.json": { $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", mcpServers: { notes: { type: "streamable-http", url: "https://notes.example.test/mcp" } } },
+        "ai.agent-connector.ave/hooks.json": { version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "http", url: "https://hooks.example.test/check" }] }] } },
+      };
+      const bytes = Object.entries(files).map(([path, value]) => ({ path, data: Buffer.from(JSON.stringify(value)) }));
+      const components = deriveAgentPluginComponents(bytes);
+      return install("agent-plugin", name, files, { kind: "agent-plugin", components, files: bytes }, store, version);
+    };
+
+    revocationRegistry.replace([]);
+    try {
+      const { store, service, reload, componentApprovals } = await loadInstalledContent(deps, TOKEN, root);
+      const { entry } = await installPlugin(store, "1.0.0");
+      const active = await componentApprovals(name);
+      expect(active.hooks).toHaveLength(1);
+      expect(active.mcpServers).toHaveLength(1);
+      if (scenario === "pending replacement") {
+        const write = featureNamespace.writeAuthorityFileAtomicAtPath;
+        const obstruction = new Error("ledger write obstructed");
+        const obstructWrites = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (path, bytes) => {
+          if (path === ledgerPath && !JSON.parse(String(bytes)).pendingInstall) throw obstruction;
+          await write(path, bytes);
+        });
+        try {
+          await expect(installPlugin(store, "2.0.0")).rejects.toBe(obstruction);
+        } finally {
+          obstructWrites.mockRestore();
+        }
+      }
+      const ledger = await readFile(ledgerPath, "utf8");
+      if (scenario === "pending replacement") {
+        expect(JSON.parse(ledger)).toMatchObject({ pendingInstall: { previous: entry }, packages: [{ version: "2.0.0" }] });
+      }
+
+      const [loaded] = (await store.load()).loaded;
+      expect(loaded?.entry).toEqual(entry);
+      if (loaded?.content.kind !== "agent-plugin") throw new Error("Expected the installed agent plugin");
+      const { components, files } = loaded.content;
+      const digests = agentPluginComponentDigests(components, files);
+      const [hook] = components.hooks;
+      const [hookApproval] = digests.hooks;
+      const server = components.mcpServers.notes;
+      const serverApproval = digests.mcpServers.notes;
+      const installId = entry.origin.installId;
+      assert(hook && hookApproval && server && serverApproval && installId, "Expected a reviewable installed generation");
+      revocationRegistry.replace([{ kind: "agent-plugin", name, sourceId: "acme", versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" }]);
+      await reload();
+      expect(service.installed().broken).toEqual([{ kind: "agent-plugin", name, problem: "revoked by acme: Withdrawn" }]);
+      expect(await componentApprovals(name)).toEqual({ hooks: [], mcpServers: [] });
+      expect(scriptHookManager.size()).toBe(0);
+
+      await expect(store.approveComponents(name, installId, [
+        { kind: "hook", index: 0, digest: hook.digest, approvalDigest: hookApproval },
+        { name: "notes", digest: server.digest, approvalDigest: serverApproval },
+      ])).rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+      expect(await componentApprovals(name)).toEqual({ hooks: [], mcpServers: [] });
+      expect(scriptHookManager.size()).toBe(0);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await readFile(ledgerPath, "utf8")).toBe(ledger);
+    } finally {
+      revocationRegistry.resetForTesting();
+    }
   });
 
   it("publishes verified agent plugin instructions on reload and removes them on uninstall", async () => {

@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 
 const mockedElectron = vi.hoisted(() => ({
   safeStorage: {
@@ -122,6 +123,26 @@ describe("createContentActivation", () => {
     expect(settingsService.get("marketplace").installedMessagingConnections.map((item) => item.label)).toEqual(["Harbor Chat 2"]);
     await activation.deactivate(entry("messaging-connection", "harbor-chat"), null);
     expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
+  });
+
+  it("checks the selected generation's source and version before activating settings", async () => {
+    const activation = createContentActivation(deps);
+    const selected = entry("messaging-connection", "harbor-chat");
+    const beforePublish = vi.fn(async () => {});
+    revocationRegistry.replace([{ kind: selected.kind, name: selected.name, sourceId: "acme", versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" }]);
+    try {
+      await expect(activation.activate({ kind: "messaging-connection", connection }, selected, null, false, undefined, [], beforePublish))
+        .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+      expect(beforePublish).not.toHaveBeenCalled();
+      expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
+
+      const otherSource = { ...selected, origin: { ...selected.origin, sourceId: "elsewhere" } };
+      await activation.activate({ kind: "messaging-connection", connection }, otherSource, null, false, undefined, [], beforePublish);
+      expect(beforePublish).toHaveBeenCalledOnce();
+      expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([connection]);
+    } finally {
+      revocationRegistry.resetForTesting();
+    }
   });
 
   it.runIf(process.platform === "win32")("keeps the previous messaging connection when clearing the install marker fails", async () => {

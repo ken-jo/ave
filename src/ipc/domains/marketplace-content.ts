@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
-import { InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
+import { installedContentRevocation, InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
 import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
 import { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
 import { ContentStore, type ContentActivation } from "../../marketplace/content/store.js";
@@ -13,7 +13,6 @@ import type { LedgerEntry } from "../../marketplace/content/ledger.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
 import { type LegacyActivations } from "../../marketplace/migration/legacy-content.js";
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
-import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
@@ -96,11 +95,13 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     return { retired: Promise.all([hooks.retired, servers.retired]).then(() => undefined) };
   };
 
-  return {
+  const activation: ContentActivation = {
     async approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]) {
-      await activateAgentPlugin(content, entry, dir, consents);
+      await activation.activate(content, entry, null, false, dir, consents);
     },
     async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], beforePublish?: () => Promise<void>) {
+      const revocation = installedContentRevocation(entry);
+      if (revocation !== null) throw new MarketplaceError("PACKAGE_REVOKED", revocation);
       if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, beforePublish);
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
@@ -154,6 +155,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       await afterPersist(what, null, true);
     },
   };
+  return activation;
 }
 
 type InstalledContentPort = Pick<InstalledContentService, "installed" | "servedFile">;
@@ -272,10 +274,7 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
   });
   const swept = await store.sweep();
   if (swept.length > 0) log.info({ count: swept.length }, "removed install directories no installed package names");
-  const service = new InstalledContentService(store, assetToken, (kind, name, version) => {
-    const decision = revocationRegistry.evaluate(kind, name, version);
-    return decision.kind === "block" ? `revoked by ${decision.sourceId}: ${decision.reason}` : null;
-  });
+  const service = new InstalledContentService(store, assetToken);
   const reload = async () => {
     if (process.platform === "win32") await reloadWindowsContent(deps, root, service, mcpRuntime, hookRuntime);
     else await applyInMain(deps, service, await service.reload(), mcpRuntime, hookRuntime);

@@ -10,11 +10,23 @@ import {
 } from "../../shared/installed-content.js";
 import type { ContentKind } from "./rules.js";
 import type { ParsedContent } from "./kinds.js";
+import type { LedgerEntry } from "./ledger.js";
 import type { ContentStore, LoadedContent } from "./store.js";
+import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
+
+function revocationReason(kind: ContentKind, name: string, version: string, sourceId: string): string | null {
+  const decision = revocationRegistry.evaluate(kind, name, version, sourceId);
+  return decision.kind === "block" ? `revoked by ${decision.sourceId}: ${decision.reason}` : null;
+}
+
+export function installedContentRevocation(entry: LedgerEntry, revoked = revocationReason): string | null {
+  const { sourceId } = entry.origin;
+  return sourceId === null ? null : revoked(entry.kind, entry.name, entry.version, sourceId);
+}
 
 export interface ServedContentFile {
   path: string;
@@ -49,7 +61,7 @@ export class InstalledContentService {
   constructor(
     private readonly store: ContentStore,
     private readonly assetToken: string,
-    private readonly revoked: (kind: ContentKind, name: string, version: string) => string | null,
+    private readonly revoked = revocationReason,
   ) {}
 
   async reload(): Promise<InstalledContentView> {
@@ -79,7 +91,7 @@ export class InstalledContentService {
 
     for (const item of loaded) {
       const { content, entry, dir } = item;
-      const revocation = entry.origin.sourceId === null ? null : this.revoked(entry.kind, entry.name, entry.version);
+      const revocation = installedContentRevocation(entry, this.revoked);
       if (revocation !== null) {
         refuse(item, revocation);
         continue;
