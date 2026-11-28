@@ -14,7 +14,7 @@ import {
   getDefaultSensitiveReadDenyPaths,
   getDefaultSensitiveWriteDenyEntries,
   isOfflineProcessConfinementActive,
-  isPluginWorkerConfinementActive,
+  isPluginWorkerConfinementActive, isWindowsUserHookAccountRouteActive,
   assertExtensionStartAllowed,
   admitMxcExtensionFilesystem,
   appOwnedSandboxHomeRoot,
@@ -32,9 +32,6 @@ import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShe
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
 import {
-  getHostShellExecutionPlan,
-  getIssuedHostShellExecutionPlanGeneration,
-  getSandboxGeneration,
   getExtensionBackendPlan,
   getMacHolderCapability,
   isIssuedHostShellExecutionPlan,
@@ -57,7 +54,7 @@ import {
   MxcProcessContractError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
-import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
+import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
 import { onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess, type MxcHolderProcess } from "./holder-admission-darwin.js";
 import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbeltHolder, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput } from "./seatbelt-holder-launch.js";
@@ -164,10 +161,7 @@ export interface ConfinedChildSpec {
   readonly windowsStdio?: "relay";
   // The child's working directory; on the relay, the program's too. srt-win refuses one the sandbox account cannot read, and a Windows sandboxed spawn without one is refused.
   readonly cwd?: string;
-  // A user hook follows the host-shell plan it was admitted under, not the extension backend. The script-hook runner
-  // passes the host-issued plan object its command authorization returned; only that issued, current, srt-win (`asrt`
-  // substrate) plan of a plugin-less hook owner exempts the spawn from the extension-backend guard. A plugin holder can never
-  // qualify: its egress owner names its plugin. See `isAdmittedUserHookShellRoute`.
+  /** Host-issued container shell admission carried only by the transitional account hook route. */
   readonly userHookShellPlan?: HostShellExecutionPlan;
   /** The per-start consent of an extension start nothing confines; this spawn spends it. */
   readonly extensionStart?: Omit<ExtensionStartPresentation, "spend">;
@@ -834,28 +828,18 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   }
 }
 
-// Only active confinement wraps and marks a child; inactive spawn leaves no confinement marker. If failure follows onWrapped, caller cleanup owns the already-incremented runtime state.
-/** A user hook admitted under an issued, current srt-win host-shell plan is not an extension holder, so the extension
- * backend guard does not apply to it. Classification comes from host state only: the plan object must be one the host
- * issued (`isIssuedHostShellExecutionPlan`), of the live generation and identity, and the egress owner must be a hook of
- * no plugin. A plugin hook, MCP server or child never carries such a plan and names its plugin or role otherwise. */
-function isAdmittedUserHookShellRoute(spec: ConfinedChildSpec): boolean {
+function assertWindowsUserHookAccountRoute(spec: ConfinedChildSpec): void {
   const plan = spec.userHookShellPlan;
-  if (plan === undefined) return false;
-  if (spec.egressOwner.role !== "hook" || spec.egressOwner.pluginId !== undefined) {
-    throw new MxcProcessContractError("Only a plugin-less user hook may follow its admitted shell plan");
+  if (plan === undefined || plan.platform !== "win32" || plan.mode !== "asrt" || plan.substrate !== "mxc"
+    || !isIssuedHostShellExecutionPlan(plan) || spec.egressOwner.role !== "hook" || spec.egressOwner.pluginId !== undefined
+    || spec.assertStillValid === undefined || getMxcReleaseGateState() !== undefined || !isWindowsUserHookAccountRouteActive()) {
+    throw new MxcProcessContractError("Windows user hook account route is unavailable");
   }
-  // The srt-win route exists only on Windows: a macOS plan reaching it is a contract violation, named as such.
-  if (plan.platform === "darwin") throw new MxcProcessContractError("A macOS user hook plan never follows the Windows srt-win route");
-  if (!isIssuedHostShellExecutionPlan(plan) || getIssuedHostShellExecutionPlanGeneration(plan) !== getSandboxGeneration()
-    || plan.identity !== getHostShellExecutionPlan().identity || plan.mode !== "asrt" || plan.substrate !== "asrt") {
-    throw new MxcProcessContractError("User hook shell plan is not the current issued srt-win plan");
-  }
-  return true;
 }
 
+// Only active confinement wraps and marks a child; inactive spawn leaves no confinement marker. If failure follows onWrapped, caller cleanup owns the already-incremented runtime state.
 export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<ConfinedChildSpawn> {
-  const extensionPlan = process.platform === "win32" && !isAdmittedUserHookShellRoute(spec) ? getExtensionBackendPlan() : undefined;
+  const extensionPlan = process.platform === "win32" ? getExtensionBackendPlan() : undefined;
   if (extensionPlan?.readiness === "checking" || extensionPlan?.readiness === "rejected") {
     throw new MxcExtensionReadinessRefusedError();
   }
@@ -872,6 +856,7 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
   const assertStillValid = (): void => {
     spec.assertStillValid?.();
     assertManagedChildProcessAdmissionOpen(spec.label);
+    if (spec.userHookShellPlan !== undefined) assertWindowsUserHookAccountRoute(spec);
     if (spec.requireWrap && !isPluginWorkerConfinementActive()) {
       throw new Error(`[confined-child] ${spec.label}: child requires active confinement`);
     }
@@ -1021,11 +1006,13 @@ async function resolveSpawnLine(
   targetLaunch?: SandboxTargetLaunch;
 }> {
   // Host-owned offline inference uses its own runtime gate. This adapter only handles its confined route.
-  assertExtensionStartAllowed(isOfflineOwner(spec) ? { hostOwned: true }
+  const userHook = spec.userHookShellPlan !== undefined;
+  if (userHook) assertWindowsUserHookAccountRoute(spec);
+  else assertExtensionStartAllowed(isOfflineOwner(spec) ? { hostOwned: true }
     : { ...(spec.extensionStart ? { start: { ...spec.extensionStart, spend: true } } : {}) });
   // An offline owner's refusal is enforced by the wrap, so it never runs without one; it follows the offline-service gate, not the extension setting.
   const offline = isOfflineOwner(spec);
-  if (offline ? !isOfflineProcessConfinementActive() : !isPluginWorkerConfinementActive()) {
+  if (!userHook && (offline ? !isOfflineProcessConfinementActive() : !isPluginWorkerConfinementActive())) {
     if (offline) throw new Error(`[confined-child] ${spec.label}: an offline process needs the OS sandbox, which is not active`);
     if (spec.requireWrap) throw new Error(`[confined-child] ${spec.label}: child requires active confinement`);
     return { executable: spec.command, args: [...spec.args], env: { ...spec.baseEnv, ...spec.extraEnv }, confinement: "unconfined" };
@@ -1188,5 +1175,3 @@ function assertCmdSafe(label: string, token: string): void {
     );
   }
 }
-
-export { isAdmittedUserHookShellRoute as _isAdmittedUserHookShellRouteForTest };

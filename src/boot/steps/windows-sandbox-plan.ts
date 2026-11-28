@@ -8,6 +8,7 @@ import {
   type SandboxWindowsSubstrateInfo,
 } from "../../shared/sandbox-capability-info.js";
 
+import { getMxcReleaseGateState, getWindowsNoRecordPolicy } from "../../permissions/windows-extension-release-gate.js";
 import SRT_WIN_PINS from "../../permissions/srt-win-pins.json" with { type: "json" };
 import {
   planWindowsExtensionHolder,
@@ -41,6 +42,8 @@ export interface WindowsSandboxPlan {
   readonly substrate: SandboxWindowsSubstrateInfo;
 }
 
+/** Slice 3 Stage 1 keeps the guarded account route. In Slice 3 Stage 2, a
+ * confinement request starts the relay even on hosts without containers. */
 export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSandboxPlan {
   const fallbackReady = input.srtWinReady && (input.fallbackVersion ?? SRT_WIN_PINS.version) === "0.0.80";
   const start: WindowsAsrtStart = fallbackReady ? "srt-win" : mxcCandidate(input) ? "proxy-only" : "none";
@@ -49,7 +52,18 @@ export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSand
 
 function mxcCandidate(input: WindowsSandboxPlanInputs): boolean {
   return (input.mxc.state !== "unavailable" && input.shellRequested)
-    || (input.workerRequested && input.extensionMxc !== undefined && input.extensionMxc.state !== "unavailable");
+    || (input.workerRequested && extensionMxcFor(input).state === "available");
+}
+
+/** Production boot registers evidence in Slice 3 Stage 2, after Slice 2
+ * merges and the packaged holder gate certifies a build-bound record. */
+function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSandboxPlanInputs["extensionMxc"]> {
+  if (input.extensionMxc !== undefined) return input.extensionMxc;
+  const releaseGate = getMxcReleaseGateState();
+  if (releaseGate === undefined) return { state: "unavailable", reason: "native-validation-required" };
+  return releaseGate.state === "available" && input.mxc.state === "unavailable"
+    ? { state: "unavailable", reason: input.mxc.reason }
+    : releaseGate;
 }
 
 /** Retry failed session setup as proxy-only only while container shells remain a candidate and none has run. */
@@ -64,8 +78,8 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
       : input.mxc.state === "available" ? "mxc" : "approved-host";
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
-    mxc: input.extensionMxc ?? { state: "unavailable", reason: "native-validation-required" },
-    fallback: { version: input.fallbackVersion ?? SRT_WIN_PINS.version, ready: started === "srt-win" && input.srtWinReady },
+    mxc: extensionMxcFor(input),
+    fallback: { version: input.fallbackVersion ?? SRT_WIN_PINS.version, ready: started === "srt-win" && input.srtWinReady && getWindowsNoRecordPolicy() === undefined },
     ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;
@@ -146,8 +160,8 @@ export function windowsExtensionBootWarning(substrate: SandboxWindowsSubstrateIn
     : substrate.shells === "mxc"
       ? "; agent shells run in Microsoft Execution Containers"
       : "; agent shells run in Microsoft Execution Containers once the container start check passes";
-  const late = plan?.reason === "readiness-deadline" ? "the extension backend did not become ready in time (readiness-deadline) and " : "";
-  return `boot: extension confinement is ON but ${late}the Windows sandbox (srt-win) is NOT ready — ` +
-    "plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation " +
-    `until the one-time administrator install completes${shells}.`;
+  const reason = plan?.reason ?? "runtime-unavailable";
+  return `boot: extension confinement is ON but no extension backend is available (${reason}) — by default, ` +
+    "plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation" +
+    `${shells}.`;
 }

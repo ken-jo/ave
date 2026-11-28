@@ -6,6 +6,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
+import { configureWindowsNoRecordPolicy, getWindowsNoRecordPolicy } from "../../permissions/mxc-extension-admission.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
@@ -48,6 +49,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   // before anything can ask for a HOME; a root that cannot be proved private leaves every HOME refused.
   // The sweep is not awaited: the in-use set and live owner markers keep this process's HOMEs, and a slow probe must not hold boot.
   if (process.platform === "win32") {
+    configureWindowsNoRecordPolicy(ctx.host.isPackaged);
+    if (getWindowsNoRecordPolicy() === "developer-unconfined") {
+      log.warn("boot: Windows developer override active; extensions and local inference may run without OS isolation");
+    }
     const { establishMxcSandboxHomesParent } = await import("../../permissions/mxc-runtime-root.js");
     try {
       establishMxcSandboxHomesParent();
@@ -849,9 +854,6 @@ async function detectWindowsBootInputs(
       : mxc.state === "available" ? (isLauncherCurrent() ? { state: "checking" } : { state: "unavailable", reason: "launcher-mismatch" }) : { state: "unavailable", reason: mxc.reason,
         ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
           ? { containerBackendAbsent: true } : {}) },
-    // Pinned until this installation carries a release-gate record (contract fields 8-13, gathered on the packaged build).
-    // Neither shell startup nor a holder's own start evidence (fields 1-5, known only after a start) certifies that gate.
-    extensionMxc: { state: "unavailable", reason: "native-validation-required" },
     windowsBuild: mxc.windowsBuild,
     srtWinReady: accountProbeSucceeded && dependencies.accountBackendAbsent !== true,
     ...(accountBackendAbsent ? { accountBackendAbsent: true } : {}),

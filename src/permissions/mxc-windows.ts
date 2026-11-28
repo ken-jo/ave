@@ -1550,7 +1550,6 @@ export interface MxcContainerRequest {
     readonly readonlyPaths: readonly string[];
     readonly deniedPaths: readonly string[];
   };
-  readonly fallback: { readonly allowDaclMutation: false };
   readonly network: {
     readonly egress: { readonly default: "deny" };
     readonly ingress: { readonly default: "allow"; readonly hostLoopback: "allow" };
@@ -1609,7 +1608,6 @@ export function buildMxcShellRequest(input: MxcShellRequestInput): MxcContainerR
       readonlyPaths: [...input.grants.readonly],
       deniedPaths: [...input.grants.denied],
     },
-    fallback: { allowDaclMutation: false },
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } },
     runtimeConfig: { networkProxy: input.proxyUrl },
     ui: { disable: false, clipboard: "none", injection: false },
