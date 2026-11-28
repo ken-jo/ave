@@ -114,10 +114,16 @@ function runWithIsolatedInstallerProfile(
   run();
 }
 
-function isolatedWindowsInstallerTest(name: string, run: (context: TestContext) => void) {
-  it.runIf(process.platform === "win32")(name, (context) => {
-    runWithIsolatedInstallerProfile(() => run(context), process.env, context.skip);
-  });
+function isolatedWindowsInstallerTest(
+  name: string,
+  run: (context: TestContext) => void,
+  timeout?: number,
+) {
+  it.runIf(process.platform === "win32")(
+    name,
+    (context) => runWithIsolatedInstallerProfile(() => run(context), process.env, context.skip),
+    timeout,
+  );
 }
 
 it("installer profile guard refuses a developer environment before launch", () => {
