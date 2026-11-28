@@ -213,6 +213,17 @@ test("peer transfer before journal challenge retains one live identity per role"
   assert.equal(pinnedRolesLive(native, records, ["supervisor-b", "container-b"]), false);
 });
 
+test("SDK disposal cannot account for a pipe destroyed before it was requested", async () => {
+  const child = pipedRecord();
+  child.completion = Promise.resolve({ error: "sandbox process was disposed before completion" });
+  child.processHandle.dispose = () => child.streams.stderr.destroy();
+  child.streams.stdout.destroy();
+  assert.equal(child.streams.stdout.closed, true);
+  await assert.rejects(finishProcess(child, 500, { ...verified, dispose: true }), /stdout: closed before EOF/);
+  assert.equal(child.completionEvidence.streams.stdout.state, "premature-close");
+  assert.equal(child.completionEvidence.streams.stderr.state, "disposed");
+});
+
 test("intentional disposal waits for pipe terminal events and rejects late errors", async () => {
   for (const failure of [undefined, new Error("late disposal failure")]) {
     const child = pipedRecord();

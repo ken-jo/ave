@@ -4,11 +4,10 @@ import { setTimeout as pause } from "node:timers/promises";
 // Attach before releasing the workload. Keep listening past EOF through close,
 // which can still deliver a stream error.
 export function observeRunStreams(streams, onError = () => {}) {
-  let disposing = false;
   const entries = Object.entries(streams).filter(([, stream]) => stream != null).map(([source, stream]) => {
     const reading = source !== "stdin";
     let eof = reading ? stream.readableEnded === true : stream.writableFinished === true;
-    let errored = false, error, closedDuringDisposal;
+    let errored = false, error, closeObserved = false, openAtDisposal;
     stream.once(reading ? "end" : "finish", () => { eof = true; });
     stream.on("error", (failure) => {
       if (!errored) error = failure?.message;
@@ -16,20 +15,27 @@ export function observeRunStreams(streams, onError = () => {}) {
       onError(source, failure);
     });
     const closed = new Promise((resolve) => {
-      const terminal = () => { closedDuringDisposal = disposing; resolve(); };
+      const terminal = () => { closeObserved = true; resolve(); };
       if (stream.closed) terminal();
       else stream.once("close", terminal);
     });
-    return { source, closed, outcome() {
-      if (errored) return { state: "error", error: error || "stream error" };
-      if (eof) return { state: reading ? "eof" : "finished" };
-      if (closedDuringDisposal) return { state: "disposed" };
-      if (!reading) return { state: "closed" };
-      return { state: "premature-close", error: "closed before EOF" };
-    } };
+    return {
+      source, closed,
+      startDisposal() {
+        // Destruction can precede delivery of the close event.
+        openAtDisposal ??= !eof && !closeObserved && !stream.destroyed && !stream.closed;
+      },
+      outcome() {
+        if (errored) return { state: "error", error: error || "stream error" };
+        if (eof) return { state: reading ? "eof" : "finished" };
+        if (openAtDisposal) return { state: "disposed" };
+        if (!reading) return { state: "closed" };
+        return { state: "premature-close", error: "closed before EOF" };
+      },
+    };
   });
   return {
-    startDisposal() { disposing = true; },
+    startDisposal() { for (const entry of entries) entry.startDisposal(); },
     drain() { return Promise.all(entries.map(({ closed }) => closed)); },
     snapshot() { return Object.fromEntries(entries.map(({ source, outcome }) => [source, outcome()])); },
   };
