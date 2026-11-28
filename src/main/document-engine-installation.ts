@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, lstatSync, promises as fs, readlinkSync, statSync, type BigIntStats } from "node:fs";
+import { constants, lstatSync, promises as fs, readlinkSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { DocumentEngineInstallationError, DocumentEngineInstallationState } from "../shared/document-engine.js";
 import { fetchPublicHttpResponse } from "../core/network-guard.js";
+import type { AtomicFileIdentity } from "../lib/atomic-file.js";
 import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
@@ -563,7 +564,7 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
   installing = true;
   const slotName = `slot-${randomUUID()}`;
   let ownedSlot: string | undefined;
-  let published = false;
+  let committedReceipt: AtomicFileIdentity | undefined;
   const state = stateFor("downloading");
   const publish = (next = state): void => { transientState = { root: namespace.dir, state: { ...next } }; onProgress({ ...next }); };
   const controller = new AbortController();
@@ -599,14 +600,33 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
       installation.assertCurrent();
     };
     assertCanCommit();
-    await writeFileAtomicAtPathIf(join(namespace.dir, "installation.json"), `${JSON.stringify(receipt, null, 2)}\n`, () => {
+    const receiptPath = join(namespace.dir, "installation.json");
+    await writeFileAtomicAtPathIf(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, () => {
       assertCanCommit();
       return true;
-    }, () => { published = true; });
-    publishDocumentEngineState(installation, ready => {
-      transientState = undefined;
-      onProgress(ready);
-    });
+    }, identity => { committedReceipt = identity; });
+    let readyPublished = false;
+    try {
+      publishDocumentEngineState(installation, ready => {
+        readyPublished = true;
+        transientState = undefined;
+        onProgress(ready);
+      });
+    } catch (error) {
+      if (!readyPublished && committedReceipt) {
+        try {
+          const current = lstatSync(receiptPath, { bigint: true, throwIfNoEntry: false });
+          if (current?.isFile() && current.dev === committedReceipt.dev && current.ino === committedReceipt.ino
+            && current.birthtimeNs === committedReceipt.birthtimeNs) unlinkSync(receiptPath);
+          committedReceipt = undefined;
+        } catch (rollbackError) {
+          throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt rollback failed", {
+            cause: new AggregateError([error, rollbackError]),
+          });
+        }
+      }
+      throw error;
+    }
   } catch (error) {
     const failure = signal.aborted ? new DocumentEngineInstallError("cancelled", "Document engine installation cancelled", { cause: error })
       : error instanceof DocumentEngineInstallError ? error
@@ -616,7 +636,7 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", handleAbort);
-    if (!published) {
+    if (!committedReceipt) {
       installations.clear();
       if (ownedSlot) await fs.rm(ownedSlot, { recursive: true, force: true });
     }

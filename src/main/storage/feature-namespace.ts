@@ -14,7 +14,7 @@ import {
   transientFsLockDelayMs,
 } from "../../lib/transient-fs-lock-retry.js";
 import { sleep } from "../../shared/abortable-deadline.js";
-import { committedDirectorySyncError, guardAtomicWrite, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { committedDirectorySyncError, guardAtomicWrite, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 
 const log = createLogger("feature-namespace");
 
@@ -216,12 +216,12 @@ export function preparePrivateFileDirectory(filePath: string, assertStillValid?:
 
 const ATOMIC_COMMIT_REFUSED = Symbol("atomic commit refused");
 
-/** Finish directory preparation, then check authority, commit and deliver the commit receipt without yielding. */
+/** Finish directory preparation, then check authority, commit and report the staged file's identity without yielding. */
 export async function writeFileAtomicAtPathIf(
   filePath: string,
   body: string,
   canCommit: () => boolean,
-  didCommit?: () => void,
+  didCommit?: (identity: AtomicFileIdentity) => void,
   requireDirectoryAdmission = false,
 ): Promise<boolean> {
   const assertCanCommit = requireDirectoryAdmission ? () => {
@@ -235,13 +235,20 @@ export async function writeFileAtomicAtPathIf(
     throw error;
   }
   let committed: boolean;
+  let identity: AtomicFileIdentity | undefined;
+  const notifyCommit = (): void => {
+    if (!didCommit) return;
+    if (!identity) throw new Error("Committed file identity is unavailable");
+    didCommit(identity);
+  };
   try {
-    committed = replaceUtf8FileAtomicSyncIf(filePath, body, canCommit);
+    committed = replaceUtf8FileAtomicSyncIf(filePath, body, canCommit, PRIVATE_FILE_MODE,
+      didCommit && (staged => { identity = staged; }));
   } catch (error) {
-    if (isCommittedAtomicWriteError(error)) didCommit?.();
+    if (isCommittedAtomicWriteError(error)) notifyCommit();
     throw error;
   }
-  if (committed) didCommit?.();
+  if (committed) notifyCommit();
   return committed;
 }
 

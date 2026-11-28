@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
   renameSync,
   unlinkSync,
   writeFileSync,
+  type BigIntStats,
 } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -48,6 +50,8 @@ export interface AtomicWriteTicket {
   committed(): void;
   failed(): void;
 }
+
+export type AtomicFileIdentity = Readonly<Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">>;
 
 /** Sees every whole-file write before it starts. It may refuse the write by throwing, or return a ticket to settle afterwards. */
 export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) => AtomicWriteTicket | undefined;
@@ -210,6 +214,7 @@ export function replaceUtf8FileAtomicSyncIf(
   content: string,
   precondition: () => boolean,
   mode = PRIVATE_FILE_MODE,
+  onStaged?: (identity: AtomicFileIdentity) => void,
 ): boolean {
   return guardAtomicWrite(filePath, content, () => writeUtf8FileAtomicSyncInternal(
     filePath,
@@ -217,6 +222,7 @@ export function replaceUtf8FileAtomicSyncIf(
     mode,
     DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
     precondition,
+    onStaged,
   ));
 }
 
@@ -226,6 +232,7 @@ function writeUtf8FileAtomicSyncInternal(
   mode: number,
   directorySyncRuntime: ParentDirectorySyncRuntime,
   precondition?: () => boolean,
+  onStaged?: (identity: AtomicFileIdentity) => void,
 ): boolean {
   const parentDir = dirname(filePath);
   mkdirSync(parentDir, { recursive: true, mode: 0o700 });
@@ -241,6 +248,10 @@ function writeUtf8FileAtomicSyncInternal(
     fd = observeDirectoryMutation(parentDir, () => openSync(tempPath, "wx", mode));
     writeFileSync(fd, content, { encoding: "utf8" });
     fsyncSync(fd);
+    if (onStaged) {
+      const { dev, ino, birthtimeNs } = fstatSync(fd, { bigint: true });
+      onStaged({ dev, ino, birthtimeNs });
+    }
     closeSync(fd);
     fd = undefined;
     // The adjacent precondition and rename are not compare-and-swap: another same-user writer may win the whole-file race.

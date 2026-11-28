@@ -450,7 +450,7 @@ describe("Linux document engine admission", () => {
     }
   });
 
-  it("invalidates an admitted app when an intermediate directory loses protection", async () => {
+  it.runIf(HOST_PLATFORM !== "win32")("invalidates an admitted app when an intermediate directory loses protection", async () => {
     const app = await linuxApp();
     const signal = new AbortController().signal;
     await installer.installDocumentEngine(() => {}, signal);
@@ -486,6 +486,45 @@ describe("Linux document engine admission", () => {
       expect(await readdir(join(home, "document-engine"))).toEqual([]);
     } finally {
       setAtomicWriteGuard(undefined);
+    }
+  });
+
+  it.each([false, true])("rolls back only its own receipt after a post-rename identity change (replacement: %s)", async (replaced) => {
+    const app = await linuxApp();
+    const namespace = join(home, "document-engine");
+    const receipt = join(namespace, "installation.json");
+    const updatedApp = join(app.root, "program", "updated");
+    const replacementReceipt = join(home, "replacement.json");
+    const replacement = JSON.stringify({ schema: 3, slot: "slot-12345678-1234-1234-1234-123456789abc" });
+    await writeFile(updatedApp, "updated app", { mode: 0o755 });
+    if (replaced) await writeFile(replacementReceipt, replacement);
+
+    const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
+    const phases: string[] = [];
+    const signal = new AbortController().signal;
+    const publish = (state: { phase: string }): void => { phases.push(state.phase); };
+    setAtomicWriteGuard(path => path === receipt ? {
+      committed() {
+        renameSync(updatedApp, app.executable);
+        if (replaced) renameSync(replacementReceipt, receipt);
+      },
+      failed() {},
+    } : undefined);
+    try {
+      await expect(installer.installDocumentEngine(publish, signal)).rejects.toMatchObject({ code: "integrity-failed" });
+      expect(phases).not.toContain("ready");
+    } finally {
+      setAtomicWriteGuard(undefined);
+    }
+
+    if (replaced) {
+      expect(await readFile(receipt, "utf8")).toBe(replacement);
+      expect(await readdir(namespace)).toEqual(["installation.json"]);
+    } else {
+      expect.soft(await readdir(namespace)).toEqual([]);
+      fixtures.system.mockResolvedValue("LibreOffice 24.2.7.3 420(Build:3)\n");
+      await expect(installer.installDocumentEngine(publish, signal)).resolves.toBeUndefined();
+      expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready", version: "24.2.7.3" });
     }
   });
 
