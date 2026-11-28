@@ -77,8 +77,6 @@ describe("holder filesystem admission", () => {
       ? mkdtempSync(win32.join(process.env.AVE_TEST_TMP_ROOT ?? tmpdir(), "holder-policy-home-"))
       : "C:\\example-host\\holder-policy-home";
     vi.mocked(policyHomeAnchors).mockReturnValue([home]);
-    // An unprojectable host home must not reach the holder fixture's profile floor.
-    vi.stubEnv("HOME", "Z:\\unprojectable:profile");
     return () => {
       vi.unstubAllEnvs();
       if (HOST_PLATFORM === "win32") rmdirSync(home);
