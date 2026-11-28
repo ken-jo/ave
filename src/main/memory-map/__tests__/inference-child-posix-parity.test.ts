@@ -62,6 +62,7 @@ it('finishes an already confined inference without rereading readiness', async (
     setImmediate(() => {
       const destination = process.platform === 'win32' ? peer : stdout;
       destination.write('{"kind":"result","value":"fixture-result"}\n');
+      if (process.platform === 'win32') child.emit('close');
     });
     return { child };
   });
