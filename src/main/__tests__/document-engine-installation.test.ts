@@ -241,6 +241,37 @@ describe.each([
   });
 });
 
+it.each([false, true])("rolls back its receipt on cancellation during the committed read (replacement: %s)", async (replaced) => {
+  await installApp();
+  const controller = new AbortController();
+  const namespace = join(home, "document-engine");
+  const receipt = join(namespace, "installation.json");
+  const replacement = join(home, "replacement.json");
+  const { promises: fs } = await import("node:fs");
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === receipt) {
+      const close = handle.close.bind(handle);
+      vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+        await close();
+        controller.abort();
+        if (replaced) {
+          await writeFile(replacement, await readFile(receipt));
+          await rename(replacement, receipt);
+        }
+      });
+    }
+    return handle;
+  });
+
+  const phases: string[] = [];
+  await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), controller.signal))
+    .rejects.toMatchObject({ code: "cancelled" });
+  expect.soft(phases).not.toContain("ready");
+  expect(await readdir(namespace)).toEqual(replaced ? ["installation.json"] : []);
+});
+
 // Windows and Linux are not offered. Windows behaves exactly as main did. Linux (lead decision 2026-11-28, pending the
 // owner) loses the engine main offered until the slice 8 flip: it is refused like Windows before any discovery,
 // download or signature check, except that the confined payload main installed can still be removed.

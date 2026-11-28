@@ -636,6 +636,7 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
         return true;
       }, identity => { committedReceipt = identity; });
       const selected = await readReceipt();
+      controller.signal.throwIfAborted();
       if (!committedReceipt || selected?.schema !== receipt.schema || selected.slot !== receipt.slot
         || !matchesCommittedReceipt(selected.identity.stat, committedReceipt)) {
         throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt changed after commit");
