@@ -27,7 +27,8 @@ const IDENTITY_A = { asarHeaderSha256: "d".repeat(64), sizes: { "app.asar": 10, 
 const IDENTITY_B = { ...IDENTITY_A, asarHeaderSha256: "e".repeat(64) };
 const ROWS = [
   { name: "packaged-stdio-bytes-eof", passed: true },
-  ...MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true })),
+  ...MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
+    ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}) })),
 ];
 const probeOutput = (payload: Record<string, string>, arch = "x64", overrides: Record<string, unknown> = {}) => ({
   probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true,
@@ -58,6 +59,7 @@ describe("release-gate record producer", () => {
   it.each(["x64", "arm64"] as const)("writes a %s record the boot loader accepts for the measured package only", arch => {
     const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch, probeOutput: probeOutput(PAYLOAD_A, arch), payload: PAYLOAD_A, identity: IDENTITY_A });
     expect(record.observationsSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(record.observed).toEqual({ inbound: { listening: true, hostConnected: false, accepted: 0 } });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch, PAYLOAD_A))).toEqual({ ok: true, evidence: OBSERVED });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch, PAYLOAD_B))).toEqual({ ok: false, reason: "build-mismatch" });
     expect(parseMxcReleaseGateRecord(JSON.stringify(record), { ...build(arch, PAYLOAD_A), payload: undefined })).toEqual({ ok: true, evidence: OBSERVED });
@@ -76,6 +78,8 @@ describe("release-gate record producer", () => {
     ["a run on another architecture", probeOutput(PAYLOAD_A, "arm64"), "another architecture"],
     ["a failed row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.noWorkerPort ? { ...row, passed: false } : row) }), "did not observe noWorkerPort"],
     ["a missing row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.filter(row => row.name !== MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused) }), "did not observe reparseSubstitutionRefused"],
+    ["a direct-egress row without its inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { name: row.name, passed: true } : row) }), "no inbound observation"],
+    ["a malformed inbound observation", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused ? { ...row, observed: { inbound: { listening: "yes" } } } : row) }), "no inbound observation"],
     ["a repeated row", probeOutput(PAYLOAD_A, "x64", { observations: [...ROWS, ROWS[1]] }), "did not observe ownProxySucceeded"],
     ["only the packaged process rows", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.slice(0, 1) }), "did not observe ownProxySucceeded"],
     ["a run that named no payload", probeOutput(PAYLOAD_A, "x64", { payload: undefined }), "another payload"],

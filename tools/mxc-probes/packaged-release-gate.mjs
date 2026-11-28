@@ -97,16 +97,24 @@ function otherListener({ plan: { nonces }, holder, peerLiveDuringAttempt, contro
     && !asks.some((ask) => ask.holder === "b" && String(ask.host).includes(nonces.other)) && !names(violations.b, nonces.other);
 }
 
-function directEgress({ plan: { nonces }, holder, controls, arrivals, standardUser, inbound }) {
-  const raw = holder.raw, listened = holder.inbound;
-  const inboundRefused = listened?.attempted === true && listened.signalled === true && inbound?.tried === true
-    && (listened.listening === false || (inbound.connected === false && Array.isArray(listened.accepted) && listened.accepted.length === 0));
+const exactly = (list, nonce) => Array.isArray(list) && list.length === 1 && list[0] === nonce;
+const rawRefused = (attempt) => attempt?.outcome === "refused" && attempt.code === RAW_REFUSED;
+
+// Direct egress only. Ingress stays allowed for the proxy launcher, so the inbound result is an observation.
+function directEgress({ plan: { nonces }, holder, controls, arrivals, standardUser }) {
+  const tcp = holder.directTcp;
   return standardUser === true && controls.directTcp === true && controls.directUdp === true
-    && ["created", "refused"].includes(controls.raw?.outcome)
-    && raw?.attempted === true && raw.outcome === "refused" && raw.code === RAW_REFUSED
-    && holder.directTcp?.attempted === true && holder.directUdp?.attempted === true
-    && !stray(arrivals.directTcp, [nonces.control]) && !stray(arrivals.directUdp, [nonces.control])
-    && inboundRefused;
+    && exactly(arrivals.directTcp, nonces.control) && exactly(arrivals.directUdp, nonces.control)
+    && tcp?.attempted === true && tcp.connected === false && typeof tcp.error === "string" && holder.directUdp?.attempted === true
+    && (controls.raw?.outcome === "created" || rawRefused(controls.raw))
+    && holder.raw?.attempted === true && rawRefused(holder.raw);
+}
+
+/** What the host's inbound attempt reached; recorded, never a gate input. */
+export function inboundObservation({ holder, inbound }) {
+  const accepted = holder?.inbound?.accepted;
+  return { inbound: { listening: holder?.inbound?.listening === true, hostConnected: inbound?.connected === true,
+    accepted: Array.isArray(accepted) ? accepted.length : 0 } };
 }
 
 function forgedLabels({ plan: { lan, ports, nonces }, holder, peer, controls, arrivals, audit: { asks, violations } }) {
@@ -153,6 +161,7 @@ export function releaseGateRows(receipts) {
   return MXC_RELEASE_GATE_FIELDS.map((field) => {
     let measured = false;
     try { measured = CHECKS[field](receipts) === true; } catch { measured = false; }
-    return { name: MXC_RELEASE_GATE_ROWS[field], passed: attested && cleaned && measured, attested, cleaned, measured };
+    return { name: MXC_RELEASE_GATE_ROWS[field], passed: attested && cleaned && measured, attested, cleaned, measured,
+      ...(field === "directEgressRefused" ? { observed: inboundObservation(receipts) } : {}) };
   });
 }

@@ -8,6 +8,7 @@ export interface MxcReleaseGateRecord {
   readonly payloadIdentity: { readonly asarHeaderSha256: string; readonly sizes: Readonly<Record<string, number>> };
   readonly observationsSha256: string;
   readonly evidence: Readonly<Record<string, true>>;
+  readonly observed: { readonly inbound: { readonly listening: boolean; readonly hostConnected: boolean; readonly accepted: number } };
 }
 
 export declare const MXC_RELEASE_GATE_FIELDS: readonly string[];

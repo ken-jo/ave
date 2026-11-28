@@ -14,7 +14,8 @@ import { checkMxcReleaseGatePackage, checkSuppliedMxcReleaseGateRecord, parseArg
 // The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
 const VERSION = "1.2.3";
-const ROWS = MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true }));
+const ROWS = MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true,
+  ...(field === "directEgressRefused" ? { observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } } : {}) }));
 
 describe("post-package release-gate check", () => {
   const dirs: string[] = [];

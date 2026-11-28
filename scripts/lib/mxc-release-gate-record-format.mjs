@@ -6,6 +6,18 @@ export const MXC_RELEASE_GATE_RECORD_SCHEMA = 3;
 export const MXC_RELEASE_GATE_RECORD_MAX_BYTES = 1 << 20;
 const SHA256 = /^[a-f0-9]{64}$/u;
 
+function observedSchema() {
+  return z.strictObject({
+    inbound: z.strictObject({ listening: z.boolean(), hostConnected: z.boolean(), accepted: z.number().int().nonnegative() }),
+  });
+}
+
+/** Observations the record carries without gating on them. */
+export function readMxcReleaseGateObserved(value) {
+  const parsed = observedSchema().safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 const RecordSchema = z.strictObject({
   schema: z.literal(MXC_RELEASE_GATE_RECORD_SCHEMA),
   platform: z.literal("win32"),
@@ -26,6 +38,7 @@ const RecordSchema = z.strictObject({
     noWorkerPort: z.boolean(),
     reparseSubstitutionRefused: z.boolean(),
   }),
+  observed: observedSchema(),
 });
 
 const sameKeys = (left, right) => {

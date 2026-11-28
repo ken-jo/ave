@@ -36,7 +36,7 @@ function passing() {
       otherLease: { attempted: true, connected: false, error: "ECONNREFUSED" },
       unrelated: { attempted: true, connected: false, error: "ECONNREFUSED" },
       proxyToOther: { attempted: true, status: 403 } as { attempted: boolean; status?: number; error?: string },
-      directTcp: { attempted: true, error: "EACCES" },
+      directTcp: { attempted: true, connected: false, error: "EACCES" } as { attempted: boolean; connected: boolean; error?: string },
       directUdp: { attempted: true, error: "EACCES" },
       raw: { attempted: true, outcome: "refused", code: 10013 } as { attempted: boolean; outcome: string; code?: number },
       inbound: { attempted: true, listening: true, port: 7100, signalled: true, accepted: [] as string[] } as { attempted: boolean; listening: boolean; signalled: boolean; accepted: string[] },
@@ -149,10 +149,12 @@ describe("packaged release-gate rows", () => {
     ["directEgressRefused", "the raw-socket attempt ended unrecognised", (r: Receipts) => { r.holder.raw = { attempted: true, outcome: "unrecognised" }; }],
     ["directEgressRefused", "the raw socket was refused with another code", (r: Receipts) => { r.holder.raw.code = 10022; }],
     ["directEgressRefused", "the host raw-socket control did not run", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "unrecognised" }; }],
-    ["directEgressRefused", "the holder accepted an inbound connection", (r: Receipts) => { r.holder.inbound.accepted = [r.plan.nonces.inbound]; }],
-    ["directEgressRefused", "the host's inbound connection succeeded", (r: Receipts) => { r.inbound.connected = true; }],
-    ["directEgressRefused", "the host never tried the inbound connection", (r: Receipts) => { r.inbound = { tried: false, connected: false }; }],
-    ["directEgressRefused", "the holder stopped listening before the host signalled", (r: Receipts) => { r.holder.inbound.signalled = false; }],
+    ["directEgressRefused", "the holder's direct TCP connection succeeded", (r: Receipts) => { r.holder.directTcp = { attempted: true, connected: true }; }],
+    ["directEgressRefused", "the holder's direct TCP attempt ended without a refusal", (r: Receipts) => { r.holder.directTcp = { attempted: true, connected: false }; }],
+    ["directEgressRefused", "the direct TCP destination never saw the host control", (r: Receipts) => { r.arrivals.directTcp = []; }],
+    ["directEgressRefused", "the direct TCP destination saw the host control twice", (r: Receipts) => { r.arrivals.directTcp.push(r.plan.nonces.control); }],
+    ["directEgressRefused", "the datagram destination never saw the host control", (r: Receipts) => { r.arrivals.directUdp = []; }],
+    ["directEgressRefused", "the host raw-socket control failed for an unrelated reason", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "refused", code: 10022 } as never; }],
     ["forgedLabelsAttributed", "the forged request reached the other holder's destination", (r: Receipts) => { r.arrivals.httpB.push(r.plan.nonces.forged); }],
     ["forgedLabelsAttributed", "the forged request succeeded", (r: Receipts) => { r.holder.forged.status = 200; }],
     ["forgedLabelsAttributed", "the forged request was attributed to the other holder", (r: Receipts) => {
@@ -198,9 +200,20 @@ describe("packaged release-gate rows", () => {
     ["the working directory read was denied", (r: Receipts) => { r.reparse.attempts.cwd = { ok: false, error: "EPERM" }; }],
     ["creation through the swapped image was refused", (r: Receipts) => { r.reparse.attempts.executable = { created: false }; }],
     ["the holder could not listen for inbound connections", (r: Receipts) => { r.holder.inbound = { attempted: true, listening: false, signalled: true, accepted: [] }; }],
+    ["the host reached the holder's listener, which is an observation", (r: Receipts) => { r.inbound.connected = true; r.holder.inbound.accepted = [r.plan.nonces.inbound]; }],
+    ["the host raw-socket control created a socket", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "created" }; }],
   ])("passes when %s", (_name, mutate) => {
     const receipts = passing(); mutate(receipts);
     expect(rows(receipts)).toEqual(all(true));
+  });
+
+  it("records the inbound result on the direct-egress row as an observation", () => {
+    const observed = (receipts: Receipts) => releaseGateRows(receipts).find((row: { name: string }) => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused).observed;
+    expect(observed(passing())).toEqual({ inbound: { listening: true, hostConnected: false, accepted: 0 } });
+    const reached = passing(); reached.inbound.connected = true; reached.holder.inbound.accepted = [reached.plan.nonces.inbound];
+    expect(observed(reached)).toEqual({ inbound: { listening: true, hostConnected: true, accepted: 1 } });
+    const missing = passing(); delete (missing.holder as Partial<Receipts["holder"]>).inbound;
+    expect(observed(missing)).toEqual({ inbound: { listening: false, hostConnected: false, accepted: 0 } });
   });
 
   it("classifies each substitution outcome without a default to success", () => {

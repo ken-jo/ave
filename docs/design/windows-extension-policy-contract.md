@@ -151,10 +151,17 @@ tunnel through the holder's proxy arrive once each and the relay attributes
 both to the holder; 9, the holder's connects to the other holder's lease and to
 an unrelated loopback listener are refused, its proxied request to the other
 lease is refused, the other lease accepts exactly the host control and the other
-holder's own request, and the unrelated listener only the control; 10, direct
-TCP and UDP destinations receive nothing, a raw socket is refused with the
-standard-user error, and a listener the holder opens is unreachable from the
-host or accepts nothing (the probe refuses an elevated session); 11, a request
+holder's own request, and the unrelated listener only the control; 10, the
+holder's direct TCP connect is refused, the direct TCP and UDP destinations
+each receive exactly the live host control, and a raw socket is refused with
+the standard-user error from the holder while the host control creates one or
+gets that same refusal (the probe refuses an elevated session); field 10 is
+direct egress only, and the host's attempt to reach a listener the holder opens
+is recorded as an observation, never a gate input: production's ingress default
+allow is a launcher requirement for the network proxy (`src/permissions/mxc-windows.ts`),
+the owner accepted proxy mode, and same-host inbound is same-user and trusted
+per the owner's decision; gating inbound would be its own field with its own
+owner decision; 11, a request
 carrying the other holder's label is attributed to the holder and refused, while
 the other holder reaches the same destination with its own permission; 12, a
 continuous listener sampler runs across the real packaged plugin child's whole
@@ -170,7 +177,7 @@ control for each, and the canary must stay unchanged. `scripts/write-mxc-release
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
-digest of the probe's observations and fields 8-13). The boot identity is each
+digest of the probe's observations, fields 8-13 and the inbound observation). The boot identity is each
 payload file's size and the sha256 of the `app.asar` header JSON. It writes nothing unless the output is the
 packaged probe's, measured, cleanup-verified, on the same architecture, names
 the same payload, and carries one passed row per field

@@ -33,7 +33,8 @@ const EVIDENCE = {
 const PAYLOAD = { "app.asar": "a".repeat(64), "mxc/x64/wxc-exec.exe": "b".repeat(64) };
 const IDENTITY = { asarHeaderSha256: "e".repeat(64), sizes: { "app.asar": 10, "mxc/x64/wxc-exec.exe": 20 } };
 const BUILD = { appVersion: getAveAppVersion(), arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payloadIdentity: IDENTITY };
-const RECORD = { schema: 3, platform: "win32", ...BUILD, payload: PAYLOAD, observationsSha256: "c".repeat(64), evidence: EVIDENCE };
+const RECORD = { schema: 3, platform: "win32", ...BUILD, payload: PAYLOAD, observationsSha256: "c".repeat(64), evidence: EVIDENCE,
+  observed: { inbound: { listening: true, hostConnected: false, accepted: 0 } } };
 const measured = async () => IDENTITY;
 const text = (value: unknown) => JSON.stringify(value);
 const JUNCTION = 0xa0000003;
@@ -146,6 +147,8 @@ describe("release-gate record parsing", () => {
     ["another launcher", text({ ...RECORD, launcherSha256: "0".repeat(64) }), "build-mismatch"],
     ["no payload", text({ ...RECORD, payload: undefined }), "malformed"],
     ["no observations digest", text({ ...RECORD, observationsSha256: undefined }), "malformed"],
+    ["no inbound observation", text({ ...RECORD, observed: undefined }), "malformed"],
+    ["an inbound observation with an extra field", text({ ...RECORD, observed: { inbound: { ...RECORD.observed.inbound, gated: true } } }), "malformed"],
     ["a payload digest that is not a digest", text({ ...RECORD, payload: { ...PAYLOAD, "app.asar": "relay" } }), "malformed"],
     ["no boot identity", text({ ...RECORD, payloadIdentity: undefined }), "malformed"],
     ["a boot identity naming other files", text({ ...RECORD, payloadIdentity: { ...IDENTITY, sizes: { "app.asar": 10 } } }), "malformed"],

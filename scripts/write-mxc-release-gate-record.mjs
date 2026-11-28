@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
+import { readMxcReleaseGateObserved } from "./lib/mxc-release-gate-record-format.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -41,6 +42,8 @@ function assertProbeOutput(probeOutput, arch, payload) {
     const rows = observations.filter((row) => row?.name === MXC_RELEASE_GATE_ROWS[field]);
     if (rows.length !== 1 || rows[0].passed !== true) throw new Error(`Release gate did not observe ${field}`);
   }
+  const egress = observations.find((row) => row?.name === MXC_RELEASE_GATE_ROWS.directEgressRefused);
+  if (readMxcReleaseGateObserved(egress?.observed) === undefined) throw new Error("Release gate recorded no inbound observation");
   const named = probeOutput.payload;
   if (named === null || typeof named !== "object" || Array.isArray(named) || !sameMxcReleasePayload(named, payload)) {
     throw new Error("Packaged probe measured another payload than this package");
@@ -65,6 +68,7 @@ export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, paylo
     payloadIdentity: { asarHeaderSha256: identity.asarHeaderSha256, sizes: Object.fromEntries(Object.keys(sizes).sort().map((key) => [key, sizes[key]])) },
     observationsSha256: createHash("sha256").update(JSON.stringify(probeOutput.observations)).digest("hex"),
     evidence: Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((field) => [field, true])),
+    observed: readMxcReleaseGateObserved(probeOutput.observations.find((row) => row.name === MXC_RELEASE_GATE_ROWS.directEgressRefused).observed),
   };
 }
 

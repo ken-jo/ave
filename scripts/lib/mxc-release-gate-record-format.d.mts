@@ -29,6 +29,7 @@ export interface MxcReleaseGateRecord {
   readonly payload: MxcReleasePayload;
   readonly payloadIdentity: MxcReleasePayloadIdentity;
   readonly observationsSha256: string;
+  readonly observed: MxcReleaseGateObserved;
   readonly evidence: MxcReleaseGateRecordEvidence;
 }
 export type MxcReleaseGateRecordShape =
@@ -39,3 +40,7 @@ export declare const MXC_RELEASE_GATE_RECORD_SCHEMA: 3;
 export declare function readMxcReleaseGateRecordShape(text: string): MxcReleaseGateRecordShape;
 export declare const MXC_RELEASE_GATE_RECORD_MAX_BYTES: number;
 export declare function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateRecordBuild): MxcReleaseGateRecordParse;
+export interface MxcReleaseGateObserved {
+  readonly inbound: { readonly listening: boolean; readonly hostConnected: boolean; readonly accepted: number };
+}
+export declare function readMxcReleaseGateObserved(value: unknown): MxcReleaseGateObserved | undefined;
