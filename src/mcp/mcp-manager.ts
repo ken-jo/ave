@@ -640,7 +640,11 @@ export class McpManager {
         deferExtensionStart({ key: mcpStdioStartKey(config.id), identity: mcpStdioStartIdentity(config), kind: "mcp-stdio", label: config.id, cause: err.unconfinedCause,
           recheck: () => probeExtensionStart(),
           // Only the config that was refused is retried: a removed server is not reconnected from here.
-          retry: async () => { if (this.unconfinedStarts.get(config.id) === config) await this.connectServer(config, { force }); } });
+          retry: async () => {
+            if (this.unconfinedStarts.get(config.id) !== config) return;
+            if (stageWindows) await this.connectServer(config, { force });
+            else await this.connectServer(config);
+          } });
       }
       logPermissionEvent("mcp_server_connect_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id) }, "warn");
       throw err;
