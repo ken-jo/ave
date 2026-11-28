@@ -8,7 +8,9 @@ import { collectStream as collect } from "../../__tests__/support/collect-stream
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import seccompPins from "../mxc-linux-seccomp-pins.json" with { type: "json" };
 import { buildBubblewrapHolderRequest, linuxHolderBwrap, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
-import { posixPolicyLookups } from "../mxc-posix.js";
+import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
+import { captureLinuxHolderRows } from "../holder-admission-linux.js";
+import { holdMxcLinuxPlaceholders, installMxcLinuxWatchedPlaceholderOccupant } from "../mxc-linux-placeholders.js";
 import {
   establishLinuxCaptureFolder, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
   translateLinuxHolderRequest,
@@ -19,7 +21,9 @@ import { existsSync, readdirSync } from "node:fs";
 import { spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { egressInvocationOwner } from "../egress-invocations.js";
-import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
+import { isHostGitWorkspaceAvailable, spawnHostGitIfWorkspaceFree } from "../../shared/host-git.js";
+import { setWatchedPlaceholderOccupant, sweepWatchedRows } from "../windows-watched-rows.js";
+import { provenLinuxHolderRoute, setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../sandbox-capability.js";
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
 import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../sandbox-home-registry.js";
@@ -532,6 +536,61 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       expect(existsSync(join(data, ".git", "hooks", "pre-commit"))).toBe(false);
     });
 
+    // Review #764 P3-2, the N16/N20 halves only a real holder shows: host Git reads of a holder's write root are held
+    // from its start until its stop is verified and the sweep ran, and the quarantine's receipt reaches the next
+    // command's result. Control: the same root is free again after the release.
+    it("N16/N20: host Git on a holder's write root is held while it runs, free after; its quarantine receipt reaches the next result", async () => {
+      mkdirSync(join(data, ".git"));
+      const git = (): ReturnType<typeof spawnHostGitIfWorkspaceFree> => spawnHostGitIfWorkspaceFree(data, "/usr/bin/git", ["--version"], { cwd: data, stdio: "ignore" });
+      expect(isHostGitWorkspaceAvailable(data)).toBe(true);
+      const server = await bundledHolder("", { args: ["-c", `mkdir -p "$1/.vscode" && echo x > "$1/.vscode/tasks.json" && echo up; exec /bin/cat`, "sh", data] });
+      expect(await line(server.process.stdout)).toBe("up");
+      expect(isHostGitWorkspaceAvailable(data)).toBe(false);
+      expect(git()).toBe("held");
+      await server.release();
+      expect(isHostGitWorkspaceAvailable(data)).toBe(true);
+      const control = git();
+      if (typeof control === "string") throw new Error(`host Git did not start after the release: ${control}`);
+      await new Promise(done => control.once("close", done));
+      const receipt = await sweepWatchedRows({ commandId: "n20-next" });
+      expect(receipt).toEqual(expect.stringContaining("[sandbox-watched-path-created]"));
+      expect(receipt).toEqual(expect.stringContaining(".vscode"));
+      // Delivered once: the result after it carries nothing.
+      expect(await sweepWatchedRows({ commandId: "n20-after" })).toBeUndefined();
+      // A one-run holder holds the root for its run the same way.
+      const hook = await spawnHolder("echo up; read go", { cwd: data, egressOwner: { kind: "worker", role: "hook", pluginId: "p16" } as never });
+      expect(await line(hook.process.stdout)).toBe("up");
+      expect(git()).toBe("held");
+      hook.process.stdin?.end("go\n");
+      await hook.release();
+      expect(isHostGitWorkspaceAvailable(data)).toBe(true);
+    });
+
+    // Review #764 P3-2, N3's other ends: a holder that ends by itself, on stdin EOF, its own exit or a SIGKILL, takes
+    // what it started with it (the namespace's init is gone), with no release.
+    it("N3: a holder's stdin EOF, its own exit and its death by SIGKILL each end the escapes it started, before any release", async () => {
+      const shapes = (base: number, end: string) => [
+        `/usr/bin/setsid /bin/sleep ${base} &`,
+        `set -m; /bin/sleep ${base + 1} & set +m`,
+        `nohup /bin/sh -c 'while :; do /bin/sleep ${base + 2}; done' >/dev/null 2>&1 &`,
+        `/bin/sh -c '/bin/sleep ${base + 3} & exit 0' &`,
+        "sleep 0.3; echo up",
+        end,
+      ].join("\n");
+      const survivors = (base: number): string[] => execFileSync("/bin/ps", ["-Ao", "args="]).toString().split("\n")
+        .filter(row => [0, 1, 2, 3].some(offset => row.includes(`sleep ${base + offset}`)));
+      for (const [base, end, finish] of [
+        [3360, "exec /bin/cat", "eof"], [3370, "read go; exit 0", "exit"], [3380, "read go; kill -KILL $$", "kill"],
+      ] as const) {
+        const holder = await bundledHolder(shapes(base, end));
+        expect(await line(holder.process.stdout)).toBe("up");
+        expect(survivors(base).length, finish).toBeGreaterThanOrEqual(4);
+        holder.process.stdin.end(finish === "eof" ? undefined : "go\n");
+        await holder.process.completion;
+        await vi.waitFor(() => expect(survivors(base), finish).toEqual([]), { timeout: 5_000, interval: 50 });
+      }
+    });
+
     it("N2b: two holders cannot read each other's staging HOME or temp", async () => {
       const first = await bundledHolder("echo \"$HOME|$TMPDIR\"; echo first > \"$HOME/h\"; echo first > \"$TMPDIR/t\"; exec /bin/cat");
       const [home, temp] = (await line(first.process.stdout)).split("|") as [string, string];
@@ -575,6 +634,33 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       await expect(bundledHolder("true")).rejects.toThrow("Container path lies inside another live holder's writable root");
       expect(existsSync(join(data, ".vscode"))).toBe(true);
       await first.release();
+      expect(existsSync(join(data, ".vscode"))).toBe(false);
+    });
+
+    // Review #764 P3-2, N10 with a shell on the same root. Shells are not co-holders: a holder starts beside a live
+    // shell's placeholders. This is the shell's own placeholder hold (the rows a one-run start ranks, as
+    // mxc-posix-shell-launch holds them); no shell process runs, since the placeholders are all a shell shares with a
+    // holder on its root. The holder masks the shell's placeholder, never removes it, and the shell's release does.
+    it("N10: a holder starts beside a live shell's placeholder on its root, masks it and leaves it to the shell's release", async () => {
+      const route = provenLinuxHolderRoute();
+      if (route === undefined) throw new Error("the holder route was not proven");
+      // As boot does (sandbox-init): a watched name held by a live Ave placeholder is vacant for the holder's watch.
+      installMxcLinuxWatchedPlaceholderOccupant();
+      const rows = await captureLinuxHolderRows({ readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route });
+      const shell = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
+      try {
+        expect(existsSync(join(data, ".vscode"))).toBe(true);
+        const holder = await bundledHolder("", { args: ["-c",
+          `if echo x > "$1/.vscode/tasks.json" 2>/dev/null; then echo wrote; else echo refused; fi; exec /bin/cat`, "sh", data] });
+        expect(await line(holder.process.stdout)).toBe("refused");
+        expect(existsSync(join(data, ".vscode", "tasks.json"))).toBe(false);
+        await holder.release();
+        // The holder's release leaves the shell's placeholder.
+        expect(existsSync(join(data, ".vscode"))).toBe(true);
+      } finally {
+        await shell.release();
+        setWatchedPlaceholderOccupant(() => false);
+      }
       expect(existsSync(join(data, ".vscode"))).toBe(false);
     });
 
