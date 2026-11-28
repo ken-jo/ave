@@ -61,6 +61,7 @@ vi.mock("../mxc-extension-process.js", () => ({
 }));
 
 const { planWindowsExtensionHolder } = await import("../mxc-extension-readiness.js");
+const { MxcWritableDenyAncestorError } = await import("../mxc-extension-errors.js");
 const { drainMxcHolderLifetimes, liveMxcPluginChildHolder } = await import("../mxc-holder-lifetime.js");
 const { registerMxcReleaseGateEvidence } = await import("../mxc-extension-admission.js");
 const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-supervisor.js");
@@ -151,24 +152,27 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
   });
 
 
-  it("refuses a delegated worker widened to its parent's data root once a floor deny lies under it, before its state dir exists", async () => {
-    // Production floor denies under a writable root reach the parent's footprint through row 2's denied grants.
-    state.denyWrite = [join(dataDir(), ".git")];
-    const child = await startPluginChild();
+  it("refuses the plugin child before it can delegate a data root containing a floor deny", async () => {
+    const denied = join(dataDir(), ".git");
+    state.denyWrite = [denied];
+    const start = startPluginChild();
+    await expect(start).rejects.toBeInstanceOf(MxcWritableDenyAncestorError);
+    await expect(start).rejects.toMatchObject({ code: "writable-deny-ancestor", denied, grant: dataDir() });
+    expect(liveMxcPluginChildHolder(PLUGIN)).toBeUndefined();
+    expect(state.natives).toHaveLength(0);
+
     const stateDir = join(pluginRoot(), "workers", "indexer");
     await expect(startWorker({ read: [dataDir()], write: [dataDir()], stateDirectory: true }))
-      .rejects.toThrow("refusing a container grant that nests with its plugin's container process");
+      .rejects.toThrow("refusing a container worker whose plugin has no live container process");
     expect(existsSync(stateDir)).toBe(false);
-    expect(state.natives).toHaveLength(1);
-    child.link.terminate("stop");
-    await child.waitForExit();
+    expect(state.natives).toHaveLength(0);
 
     // Control: the same equal-root grant is admitted when no deny lies under the parent's root.
     state.denyWrite = [];
     const replacement = await startPluginChild();
     const worker = await startWorker({ read: [dataDir()], write: [dataDir()], stateDirectory: true });
     const exited = new Promise<unknown>((resolve) => { worker.onExit(resolve); });
-    expect(state.natives).toHaveLength(3);
+    expect(state.natives).toHaveLength(2);
     replacement.link.terminate("stop");
     await replacement.waitForExit();
     await exited;
