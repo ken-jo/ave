@@ -33,7 +33,7 @@ function members(type: { prototype: object }, instance: object): string[] {
 }
 
 const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "assertNoPendingInstall"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getSettingsFilePath"];
@@ -126,11 +126,37 @@ describe("installed content mutation admission", () => {
     }
   });
 
+  it.runIf(process.platform === "win32").each([false, true])("keeps a named payload recoverable through persistent drift (predecessor: %s)", async (replacement) => {
+    await bootFixture();
+    const candidate = staged();
+    const prior = replacement ? (await store.install(candidate)).entry : undefined;
+    let failedEntry: ledgerModule.LedgerEntry | undefined;
+    activation.activate.mockImplementationOnce(async (_content, entry) => {
+      failedEntry = entry;
+      restamp();
+      aveHome.assertAveHomeAcceptsInstalls();
+      return { retired: Promise.resolve() };
+    });
+    await expect(store.install(candidate, { adopt: true })).rejects.toMatchObject({ reason: "permissions" });
+    expect(failedEntry).toBeDefined();
+    expect(existsSync(store.packageDir(failedEntry!))).toBe(true);
+    if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
+    const path = join(root, "packages", "ledger.json");
+    expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(failedEntry);
+    aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
+    const reopened = await ContentStore.open({ root: join(root, "packages"), activation });
+    expect(reopened.list()).toEqual(prior ? [prior] : []);
+    expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(prior);
+    await reopened.sweep();
+    expect(existsSync(store.packageDir(failedEntry!))).toBe(false);
+    if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
+  });
+
   it("classifies every exported store and ledger member", async () => {
     const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list"];
-    const ledgerWrites = ["put", "remove"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall"];
+    const ledgerWrites = ["put", "remove", "finishPendingInstall", "recoverPendingInstall"];
     const ledger = await ContentLedger.open(join(root, "packages", "ledger.json"));
     expect(members(ContentStore, store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
@@ -260,7 +286,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "finishPendingInstall", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);
@@ -317,8 +343,8 @@ describe("installed content mutation admission", () => {
   it("refuses activation when home permissions drift after the ledger is written", async () => {
     const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
     const put = ContentLedger.prototype.put;
-    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry) {
-      await put.call(this, entry);
+    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry, previous) {
+      await put.call(this, entry, previous);
       check.mockImplementation(() => { throw new Error("home permissions drifted"); });
     });
     try {

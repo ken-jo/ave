@@ -1,6 +1,6 @@
 /** Installs use unique directories and roll back failed activation without moving live files.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
-import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { guardAtomicWritePhase } from "../../lib/atomic-file.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
@@ -194,7 +194,9 @@ export class ContentStore {
 
   /** Reads the ledger only; nothing is created until the first install. */
   static async open(options: ContentStoreOptions): Promise<ContentStore> {
-    return new ContentStore(options, await ContentLedger.open(join(options.root, "ledger.json")));
+    const ledger = await ContentLedger.open(join(options.root, "ledger.json"));
+    if (process.platform === "win32") await ledger.recoverPendingInstall();
+    return new ContentStore(options, ledger);
   }
 
   /** One install or uninstall at a time; reads see the last finished write. */
@@ -266,19 +268,31 @@ export class ContentStore {
           await guardAtomicWritePhase(target, () => mkdir(dirname(target), { recursive: true }));
           await guardAtomicWritePhase(target, () => writeFile(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 }));
         }
-        await this.ledger.put(entry);
+        await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
         try {
           assertAveHomeAcceptsInstalls();
           activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents);
         } catch (error) {
-          await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
+          if (this.ledger.hasPendingInstall) {
+            try { await this.ledger.recoverPendingInstall(); }
+            catch (rollbackError) {
+              log.warn({ err: errorMessage(rollbackError) }, "content install will recover its predecessor on restart");
+              if (rollbackError instanceof AveHomeConfigurationRefusedWriteError) throw rollbackError;
+            }
+          } else {
+            await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
+          }
           throw error;
         }
+        await this.ledger.finishPendingInstall();
         if (previous) this.removeWhenRetired(previous, activated.retired);
         return { action, entry };
       } catch (error) {
-        await undo([["remove the new files", () => rm(dir, { recursive: true, force: true })]]);
+        const selected = this.ledger.get(entry.kind, entry.name);
+        if (process.platform !== "win32" || selected?.origin.installId !== installId) {
+          await undo([["remove the new files", () => rm(dir, { recursive: true, force: true })]]);
+        }
         throw error;
       }
     });
@@ -302,8 +316,8 @@ export class ContentStore {
     return this.mutate(async () => {
       // A ledger pending review names nothing it can vouch for; sweeping by it would delete every installed package before the
       // user has reviewed anything. Nothing is swept until the ledger is approved.
-      if (this.ledger.pendingReview) {
-        log.warn("installed content sweep skipped: the installed content ledger is waiting for review");
+      if (this.ledger.pendingReview || this.ledger.hasPendingInstall) {
+        log.warn("installed content sweep skipped: the installed content ledger is awaiting review or recovery");
         return [];
       }
       const removed: string[] = [];
