@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
+import { configureHostResources } from "../../main/host-resources.js";
+import type { WindowsPathFacts } from "../../shared/windows-path-facts.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { pinnedLauncherSha256 } from "../mxc-launcher.js";
@@ -26,6 +28,21 @@ const EVIDENCE = {
 const BUILD = { appVersion: getAveAppVersion(), arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64") };
 const RECORD = { schema: 1, platform: "win32", ...BUILD, evidence: EVIDENCE };
 const text = (value: unknown) => JSON.stringify(value);
+const JUNCTION = 0xa0000003;
+
+/** Facts the native pin would report: the record's identity, with an optional reparse tag on one named component. */
+function fakePin(options: { reparseAt?: string; identityOf?: string } = {}) {
+  return (path: string): WindowsPathFacts => {
+    const component = (at: string, directory: boolean) => {
+      const stats = lstatSync(directory ? at : options.identityOf ?? at, { bigint: true });
+      const reparseTag = options.reparseAt === at ? JUNCTION : 0;
+      return { exists: true, canonical: at, volumeSerial: String(stats.dev), fileId: String(stats.ino), volumeSerialNumber: String(stats.dev),
+        fileIndex: String(stats.ino), changeTime: null, attributes: reparseTag === 0 ? 0 : 0x400, reparseTag, directory, reparseTarget: null };
+    };
+    const ancestors = [dirname(dirname(dirname(path))), dirname(dirname(path)), dirname(path)].map(at => component(at, true));
+    return { ...component(path, false), ancestors };
+  };
+}
 
 describe("release-gate record parsing", () => {
   it("accepts a record bound to this build and returns its evidence", () => {
@@ -96,6 +113,37 @@ describe("release-gate record file", () => {
     expect(readMxcReleaseGateRecord(link, BUILD)).toEqual({ ok: false, reason: "unreadable" });
   });
 
+  it("reads a record only when no component of its path is a reparse point and the opened file is the pinned one", () => {
+    const root = join(dir, "resources");
+    const path = writeRecord(root, text(RECORD));
+    expect(readMxcReleaseGateRecord(path, BUILD, fakePin())).toEqual({ ok: true, evidence: EVIDENCE });
+    expect(readMxcReleaseGateRecord(path, BUILD, fakePin({ reparseAt: root }))).toEqual({ ok: false, reason: "unreadable" });
+    expect(readMxcReleaseGateRecord(path, BUILD, fakePin({ reparseAt: dirname(path) }))).toEqual({ ok: false, reason: "unreadable" });
+    expect(readMxcReleaseGateRecord(path, BUILD, fakePin({ reparseAt: path }))).toEqual({ ok: false, reason: "unreadable" });
+    const other = writeRecord(join(dir, "other"), text(RECORD));
+    expect(readMxcReleaseGateRecord(path, BUILD, fakePin({ identityOf: other }))).toEqual({ ok: false, reason: "unreadable" });
+    expect(readMxcReleaseGateRecord(path, BUILD, () => { throw new Error("helper unavailable"); })).toEqual({ ok: false, reason: "unreadable" });
+    expect(readMxcReleaseGateRecord(path, BUILD, () => undefined)).toEqual({ ok: false, reason: "unreadable" });
+  });
+
+  it.runIf(process.platform === "win32")("refuses a linked resources root and a junction at the record folder, natively", () => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const packaged = (resourcesPath: string) => {
+      host.resources = { resourcePath: resourcesPath, isPackaged: true };
+      return loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath });
+    };
+    const real = join(dir, "real");
+    writeRecord(real, text(RECORD));
+    expect(packaged(real)).toEqual({ ok: true, evidence: EVIDENCE });
+    const linkedRoot = join(dir, "linked");
+    symlinkSync(real, linkedRoot, "junction");
+    expect(packaged(linkedRoot)).toEqual({ ok: false, reason: "unreadable" });
+    const root = join(dir, "root");
+    mkdirSync(root);
+    symlinkSync(join(real, "mxc-release-gate"), join(root, "mxc-release-gate"), "junction");
+    expect(packaged(root)).toEqual({ ok: false, reason: "unreadable" });
+  });
+
   it("gives this test process no evidence", () => {
     expect(loadPackagedMxcReleaseGateRecord()).toEqual({ ok: false, reason: "not-packaged" });
   });
@@ -104,25 +152,25 @@ describe("release-gate record file", () => {
     writeRecord(dir, text(RECORD));
     const packaged = { platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
     host.resources = { resourcePath: dir, isPackaged: true };
-    expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: true, evidence: EVIDENCE });
+    expect(loadPackagedMxcReleaseGateRecord(packaged, fakePin())).toEqual({ ok: true, evidence: EVIDENCE });
 
-    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, platform: "linux" })).toEqual({ ok: false, reason: "not-packaged" });
-    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, defaultApp: true })).toEqual({ ok: false, reason: "not-packaged" });
-    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, versions: {} }))
+    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, platform: "linux" }, fakePin())).toEqual({ ok: false, reason: "not-packaged" });
+    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, defaultApp: true }, fakePin())).toEqual({ ok: false, reason: "not-packaged" });
+    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, versions: {} }, fakePin()))
       .toEqual({ ok: false, reason: "not-packaged" });
-    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, arch: "ia32" })).toEqual({ ok: false, reason: "not-packaged" });
+    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, arch: "ia32" }, fakePin())).toEqual({ ok: false, reason: "not-packaged" });
     host.resources = { resourcePath: dir, isPackaged: false };
-    expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: false, reason: "not-packaged" });
+    expect(loadPackagedMxcReleaseGateRecord(packaged, fakePin())).toEqual({ ok: false, reason: "not-packaged" });
     host.resources = { resourcePath: join(dir, "elsewhere"), isPackaged: true };
-    expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: false, reason: "not-packaged" });
+    expect(loadPackagedMxcReleaseGateRecord(packaged, fakePin())).toEqual({ ok: false, reason: "not-packaged" });
     host.resources = undefined;
-    expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: false, reason: "not-packaged" });
+    expect(loadPackagedMxcReleaseGateRecord(packaged, fakePin())).toEqual({ ok: false, reason: "not-packaged" });
   });
 
   it("refuses a record for the other architecture", () => {
     writeRecord(dir, text(RECORD), "arm64");
     host.resources = { resourcePath: dir, isPackaged: true };
     const packaged = { platform: "win32", arch: "arm64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
-    expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: false, reason: "wrong-arch" });
+    expect(loadPackagedMxcReleaseGateRecord(packaged, fakePin())).toEqual({ ok: false, reason: "wrong-arch" });
   });
 });

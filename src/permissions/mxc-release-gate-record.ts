@@ -1,8 +1,9 @@
 /** The release-gate record (contract fields 8-13) shipped inside a packaged Windows build and read once at boot. */
-import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
+import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { containerTarget } from "../shared/container-platform.js";
 import { getAveAppVersion } from "../shared/app-version.js";
@@ -68,18 +69,37 @@ export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBui
   return { ok: true, evidence: Object.freeze({ ...record.evidence }) };
 }
 
-/** Reads a regular file only, never through a link, and no more than the size cap. */
-export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuild): MxcReleaseGateRecordResult {
-  let entry: ReturnType<typeof lstatSync>;
-  try { entry = lstatSync(path, { throwIfNoEntry: false }); } catch { return { ok: false, reason: "unreadable" }; }
+/** Native facts for one path, every component from the volume root down, read without following any link. */
+export type MxcReleaseGatePathPin = (path: string) => WindowsPathFacts | undefined;
+
+/** The object a pinned path names, when no component of it, the resources root and its ancestors included, is a link,
+ * junction or other reparse point; otherwise undefined. */
+function pinnedRecordIdentity(pin: MxcReleaseGatePathPin, path: string): { dev: bigint; ino: bigint } | undefined {
+  const facts = pin(path);
+  if (facts?.exists !== true || facts.directory || admitWindowsReparse(facts, "evidence") !== true
+      || facts.volumeSerialNumber === null || facts.fileIndex === null) return undefined;
+  return { dev: BigInt(facts.volumeSerialNumber), ino: BigInt(facts.fileIndex) };
+}
+
+/** Reads a regular file only, never through a link, and no more than the size cap. With `pin`, every component of the
+ * path must be free of reparse points and the opened file must be the object the pin named. */
+export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuild, pin?: MxcReleaseGatePathPin): MxcReleaseGateRecordResult {
+  let entry: BigIntStats | undefined;
+  try { entry = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return { ok: false, reason: "unreadable" }; }
   if (entry === undefined) return { ok: false, reason: "missing" };
   if (!entry.isFile() || entry.size > MAX_RECORD_BYTES) return { ok: false, reason: "unreadable" };
+  let pinned: { dev: bigint; ino: bigint } | undefined;
+  if (pin !== undefined) {
+    try { pinned = pinnedRecordIdentity(pin, path); } catch { return { ok: false, reason: "unreadable" }; }
+    if (pinned === undefined) return { ok: false, reason: "unreadable" };
+  }
   let text: string;
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.ino !== entry.ino || opened.dev !== entry.dev || opened.size > MAX_RECORD_BYTES) {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.ino !== entry.ino || opened.dev !== entry.dev || opened.size > MAX_RECORD_BYTES
+        || (pinned !== undefined && (opened.ino !== pinned.ino || opened.dev !== pinned.dev))) {
       return { ok: false, reason: "unreadable" };
     }
     const buffer = Buffer.alloc(MAX_RECORD_BYTES + 1);
@@ -96,7 +116,10 @@ export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuil
 
 /** Only a packaged Windows process reads its own install's resources folder; dev, tests and headless resource overrides get
  * no evidence. Every check can only withhold evidence. */
-export function loadPackagedMxcReleaseGateRecord(proc: MxcReleaseGateProcess = process): MxcReleaseGateRecordResult {
+export function loadPackagedMxcReleaseGateRecord(
+  proc: MxcReleaseGateProcess = process,
+  pin: MxcReleaseGatePathPin = (path) => pinWindowsPaths([path])[0],
+): MxcReleaseGateRecordResult {
   const resources = getConfiguredHostResources();
   const target = containerTarget("win32", proc.arch);
   if (proc.platform !== "win32" || !isPackagedElectronProcess(proc) || typeof proc.resourcesPath !== "string" || proc.resourcesPath.length === 0
@@ -106,5 +129,5 @@ export function loadPackagedMxcReleaseGateRecord(proc: MxcReleaseGateProcess = p
   const appVersion = getAveAppVersion();
   if (appVersion === "unknown") return { ok: false, reason: "build-mismatch" };
   return readMxcReleaseGateRecord(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch),
-    { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target) });
+    { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target) }, pin);
 }
