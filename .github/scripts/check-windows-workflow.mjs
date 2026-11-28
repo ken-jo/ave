@@ -266,6 +266,13 @@ function inspectPowerShell(shell, steps, groupSizes) {
   if (result.error?.code === "ENOBUFS") {
     throw new Error(`${shell} parser output exceeded the ${maxBuffer}-byte buffer limit`, { cause: result.error });
   }
+  if (result.error?.code === "ETIMEDOUT") {
+    const cause = Object.assign(new Error(`Parser deadline elapsed for ${steps.length} steps across ${groupSizes.length} groups`), {
+      code: result.error.code, errno: result.error.errno, stdoutBytes: Buffer.byteLength(result.stdout ?? ""),
+      stderrBytes: Buffer.byteLength(result.stderr ?? ""),
+    });
+    throw new Error(`Cannot launch required ${shell} parser`, { cause });
+  }
   if (result.error) throw new Error(`Cannot launch required ${shell} parser`, { cause: result.error });
   if (result.status !== 0) throw new Error(`${shell} parser failed: ${result.stderr}`);
   return JSON.parse(result.stdout);
