@@ -15,10 +15,22 @@ vi.mock("../permissions/srt-win-copy-owner.js", () => ({
 
 async function disposeSrtWinCopies(): Promise<void> {
   if (srtWinCopyDisposers.size === 0) return;
-  const { lstatSync } = getBuiltinModule("node:fs");
+  const { lstatSync, readdirSync } = getBuiltinModule("node:fs");
   try {
     await cleanupAfterClosing([], [...srtWinCopyDisposers].map(([directory, dispose]) => () => {
-      dispose();
+      try {
+        dispose();
+      } catch (error) {
+        const failure = error as NodeJS.ErrnoException;
+        const bin = join(directory, "bin");
+        if (failure.code !== "ENOTEMPTY" || failure.path !== bin) throw error;
+        // A delete-pending executable and an unexpected directory entry need different investigations.
+        let entries: string[] | undefined;
+        try {
+          if (lstatSync(bin, { throwIfNoEntry: false })?.isDirectory()) entries = readdirSync(bin);
+        } catch { /* The directory may have disappeared. */ }
+        throw new Error(`[sandbox-copy-cleanup] code=${failure.code} syscall=${failure.syscall} imageListed=${entries?.includes("srt-win.exe")} entryCount=${entries?.length}`, { cause: error });
+      }
       expect(lstatSync(directory, { throwIfNoEntry: false }), directory).toBeUndefined();
     }));
   } finally {
