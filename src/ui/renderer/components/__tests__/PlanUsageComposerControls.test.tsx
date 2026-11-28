@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import * as subscriptionRuntime from "../../../../shared/subscription-runtime.js";
@@ -89,14 +89,25 @@ describe("PlanUsageComposerControls", () => {
     expect(getSettings).not.toHaveBeenCalled();
   });
 
-  it("renders nothing on an API key or the Codex CLI", async () => {
-    getSettings.mockResolvedValue(fakeAppSettings({ llm: { activeChatRuntime: { kind: "api" } } }));
-    const { container, rerender } = render(<PlanUsageComposerControls />);
-    await waitFor(() => expect(getSettings).toHaveBeenCalled());
-    expect(container).toBeEmptyDOMElement();
-    getSettings.mockResolvedValue(fakeAppSettings({ llm: { activeChatRuntime: { kind: "subscription", provider: "codex" } } }));
-    rerender(<PlanUsageComposerControls key="codex" />);
-    await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
+  it.each([
+    ["en", "claude-code", "Claude plan"],
+    ["ko", "claude-code", "Claude 플랜"],
+    ["en", "kimi-code", "Kimi plan"],
+    ["ko", "kimi-code", "Kimi 플랜"],
+  ] as const)("shows a static %s plan label for %s", async (locale, provider, label) => {
+    setLocale(locale);
+    getSettings.mockResolvedValue(fakeAppSettings({ llm: { activeChatRuntime: { kind: "subscription", provider } } }));
+    render(<PlanUsageComposerControls />);
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByTestId("iab-status-plan-speed")).not.toBeInTheDocument();
+  });
+
+  it.each(["en", "ko"])("renders nothing on an API route in %s", async (locale) => {
+    setLocale(locale);
+    const settings = Promise.resolve(fakeAppSettings({ llm: { activeChatRuntime: { kind: "api" } } }));
+    getSettings.mockReturnValue(settings);
+    const { container } = render(<PlanUsageComposerControls />);
+    await act(async () => { await settings; });
     expect(container).toBeEmptyDOMElement();
   });
 

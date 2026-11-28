@@ -1,5 +1,5 @@
 /**
- * The composer shows the active plan name and speed beside the model when requests use the user's plan directly.
+ * The composer shows the active subscription plan beside the model, with a speed menu when the runtime supports it.
  * The speed menu includes the same plan name and a Manage usage link.
  *
  * The speed is a plain LLM preference (`llm.subscriptionReasoningSpeed`); the turn asks the model for that speed's
@@ -33,11 +33,10 @@ interface PlanComposerState {
   readonly speed: SubscriptionReasoningSpeed;
 }
 
-/** The selected plan runtime and speed, or null when chat is not on a runtime that offers a speed menu. */
+/** The selected subscription runtime and speed preference, or null on an API route. */
 function planComposerState(settings: AppSettings): PlanComposerState | null {
   const runtime = settings.llm.activeChatRuntime;
   if (runtime?.kind !== "subscription") return null;
-  if (subscriptionRuntimeDescriptor(runtime.provider).offersReasoningSpeed !== true) return null;
   return { runtime, speed: settings.llm.subscriptionReasoningSpeed ?? DEFAULT_SUBSCRIPTION_REASONING_SPEED };
 }
 
@@ -72,7 +71,10 @@ export function PlanUsageComposerControls() {
   useEffect(() => {
     let cancelled = false;
     const take = (settings: AppSettings) => {
-      if (!cancelled) setState(planComposerState(settings));
+      if (cancelled) return;
+      const next = planComposerState(settings);
+      setState(next);
+      if (!next || !subscriptionRuntimeDescriptor(next.runtime.provider).offersReasoningSpeed) setOpen(false);
     };
     let unsubscribe = () => {};
     try {
@@ -87,9 +89,12 @@ export function PlanUsageComposerControls() {
 
   if (!state) return null;
   const descriptor = subscriptionRuntimeDescriptor(state.runtime.provider);
+  const planLabel = t("subscriptionProvidersSection.planLabel", { planName: descriptor.planName });
+  if (!descriptor.offersReasoningSpeed) {
+    return <span className="min-w-0 truncate" data-testid="iab-status-plan-in-use">{planLabel}</span>;
+  }
   const model = state.runtime.model;
   const applies = planSpeedOutcome(model, state.speed) !== null;
-  const planLabel = t("subscriptionProvidersSection.planLabel", { planName: descriptor.planName });
   const title = t("bottomActionRow.planSpeed");
 
   const pick = async (speed: SubscriptionReasoningSpeed) => {
