@@ -111,19 +111,15 @@ const WINDOWS_UNINSTALL_REGISTRY_PATH =
 function runWithIsolatedInstallerProfile(
   run: () => void,
   env: NodeJS.ProcessEnv,
-  skip?: TestContext["skip"],
+  skip: TestContext["skip"],
 ) {
-  try {
-    assertIsolatedWindowsJobProfile(env);
-    // The opt-in prevents accidental local runs. Deliberate spoofing is outside this guard.
-    if (env.AVE_LIVE_REGISTRY_TESTS !== "1") {
-      throw new Error("Live installer tests require AVE_LIVE_REGISTRY_TESTS=1 from the Windows CI shard");
-    }
-  } catch (error) {
-    if (skip && env.GITHUB_ACTIONS !== "true" && error instanceof Error) {
-      return skip(error.message);
-    }
-    throw error;
+  if (env.CI === undefined && env.GITHUB_ACTIONS === undefined && env.AVE_LIVE_REGISTRY_TESTS === undefined) {
+    return skip("Live installer tests only run in the Windows CI shard");
+  }
+  assertIsolatedWindowsJobProfile(env);
+  // The opt-in prevents accidental local runs. Deliberate spoofing is outside this guard.
+  if (env.AVE_LIVE_REGISTRY_TESTS !== "1") {
+    throw new Error("Live installer tests require AVE_LIVE_REGISTRY_TESTS=1 from the Windows CI shard");
   }
   run();
 }
@@ -139,14 +135,6 @@ function isolatedWindowsInstallerTest(
     timeout,
   );
 }
-
-it("installer profile guard refuses a developer environment before launch", () => {
-  let launches = 0;
-  expect(() => runWithIsolatedInstallerProfile(() => { launches++; }, {})).toThrow(
-    /require a hosted Windows CI runner/,
-  );
-  expect(launches).toBe(0);
-});
 
 const ISOLATED_PROFILE_ENV = {
   GITHUB_ACTIONS: "true",
@@ -174,6 +162,7 @@ it.each([
   expect(() => runWithIsolatedInstallerProfile(
     () => { launches++; },
     { ...ISOLATED_PROFILE_ENV, [field]: value },
+    vi.fn(),
   )).toThrow(message);
   expect(launches).toBe(0);
 });
@@ -202,6 +191,32 @@ it.each([
   });
   expect(run).toHaveBeenCalledTimes(admitted ? 1 : 0);
   expect(skip).not.toHaveBeenCalled();
+});
+
+it("installer profile guard explicitly skips ordinary local runs", () => {
+  const run = vi.fn();
+  const skip = vi.fn();
+  runWithIsolatedInstallerProfile(run, {}, skip);
+  expect(skip).toHaveBeenCalledExactlyOnceWith("Live installer tests only run in the Windows CI shard");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ CI: "1" }, /require a hosted Windows CI runner/],
+  [{ GITHUB_ACTIONS: "false" }, /require a hosted Windows CI runner/],
+  [{ GITHUB_ACTIONS: "" }, /require a hosted Windows CI runner/],
+  [{ AVE_LIVE_REGISTRY_TESTS: "1" }, /require a hosted Windows CI runner/],
+  [{ AVE_LIVE_REGISTRY_TESTS: "0" }, /require a hosted Windows CI runner/],
+  [
+    { ...ISOLATED_PROFILE_ENV, AVE_LIVE_REGISTRY_TESTS: "1", AVE_CI_JOB_ROOT: "C:\\outside" },
+    /requires an isolated job root/,
+  ],
+] as const)("installer profile guard fails CI intent with invalid metadata %j", (env, message) => {
+  const run = vi.fn();
+  const skip = vi.fn();
+  expect(() => runWithIsolatedInstallerProfile(run, env, skip)).toThrow(message);
+  expect(skip).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
 });
 
 function buildShortcutCleanupFixture(cleanup: string) {
