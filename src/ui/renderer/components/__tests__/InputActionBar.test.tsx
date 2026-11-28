@@ -380,7 +380,9 @@ describe("InputActionBar (unified bar)", () => {
   it("renders the status sub-row in reversed order: ring (left) before permission · model · dot", () => {
     const { getByTestId } = renderBar();
     const row = getByTestId("iab-status-row");
-    expect(row).toBeTruthy();
+    expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    expect(row).not.toHaveClass("flex-wrap");
+    expect(getByTestId("sandbox-status")).toHaveTextContent(/^샌드박스 상태 미확인$/);
     expect(getByTestId("iab-status-model").textContent).toContain("gpt-5.4");
     expect(getByTestId("iab-status-model").querySelector("svg")).toBeTruthy();
     // The TokenProgressRing widget now lives in the status row.
@@ -419,7 +421,8 @@ describe("InputActionBar (unified bar)", () => {
       },
     });
     expect(getByTestId("iab-status-row")).toContainElement(getByTestId("sandbox-off-status"));
-    expect(getByTestId("sandbox-off-status")).toHaveTextContent("샌드박스 꺼짐");
+    expect(getByTestId("sandbox-off-status")).toHaveTextContent(/^샌드박스 꺼짐$/);
+    expect(getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("설정에서 비활성화됨"));
   });
 
   it("colors the permission text per mode (no pill/outline)", () => {

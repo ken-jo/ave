@@ -325,7 +325,7 @@ export function ComposerStatusRow({
   return (
     <div
       data-testid="iab-status-row"
-      className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 pt-1 text-caption text-muted-foreground"
+      className="flex min-w-0 flex-nowrap items-center gap-1.5 whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground"
     >
       {/* Status sub-row order (user): ring on the LEFT; then a right-aligned
           cluster — [대기 승인 N] · permission(mode only) · model 추론 slider. */}
@@ -336,7 +336,7 @@ export function ComposerStatusRow({
       </span>
       {tasksSlot}
       {goalSlot}
-      <SandboxStatusBadge capability={statusRow.sandboxCapability} statusQueryFailed={statusRow.sandboxStatusQueryFailed} onRetry={statusRow.refreshSandboxStatus} />
+      <SandboxStatusBadge showAllStates capability={statusRow.sandboxCapability} statusQueryFailed={statusRow.sandboxStatusQueryFailed} onRetry={statusRow.refreshSandboxStatus} />
 
       <div className="ml-auto flex min-w-0 flex-nowrap items-center gap-1.5">
         {/* Pending approvals — its OWN button, BEFORE the permission cell. */}
@@ -347,7 +347,7 @@ export function ComposerStatusRow({
                 type="button"
                 onClick={onOpenApprovalQueue}
                 data-testid="iab-status-pending"
-                className="shrink-0 rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+                className="min-w-0 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
                 title={t("permissionModeBadge.queueButtonLabel", {
                   pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
                 })}
@@ -359,7 +359,8 @@ export function ComposerStatusRow({
             ) : (
               <span
                 data-testid="iab-status-pending"
-                className="shrink-0 rounded-full border border-warning px-1.5 tabular-nums text-warning"
+                className="min-w-0 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning"
+                title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
               >
                 <span data-testid="permission-pending-badge">
                   {t("permissionModeBadge.queueLabelCount", { count: pendingApprovals })}
@@ -462,7 +463,7 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`shrink-0 truncate transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`min-w-0 truncate transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
           {permissionLabel}

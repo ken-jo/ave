@@ -1,91 +1,87 @@
-import { Button } from "../../../components/ui/button.js";
 import { Badge } from "../../../components/ui/badge.js";
+import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
-import type { SandboxCapabilityInfo, SandboxWindowsExtensionPlan } from "../../../shared/sandbox-capability-info.js";
+import type { SandboxCapabilityInfo } from "../../../shared/sandbox-capability-info.js";
 
-const EXTENSION_BADGE_KEY: Record<Exclude<SandboxWindowsExtensionPlan["readiness"], "off" | "ready">, string> = {
-  checking: "sandboxStatus.extensionsChecking",
-  rejected: "sandboxStatus.extensionsRejected",
-  fallback: "sandboxStatus.extensionsFallback",
-  unavailable: "sandboxStatus.extensionsUnavailable",
-};
+const EXTENSION_STATUS = {
+  off: { label: "sandboxStatus.extensionsOffLabel", detail: "sandboxStatus.extensionsOff" },
+  ready: { label: null, detail: "sandboxStatus.extensionsOn" },
+  checking: { label: "sandboxStatus.extensionsCheckingLabel", detail: "sandboxStatus.extensionsChecking" },
+  rejected: { label: "sandboxStatus.extensionsRejectedLabel", detail: "sandboxStatus.extensionsRejected" },
+  fallback: { label: "sandboxStatus.extensionsFallbackLabel", detail: "sandboxStatus.extensionsFallback" },
+  unavailable: { label: "sandboxStatus.extensionsOffLabel", detail: "sandboxStatus.extensionsUnavailable" },
+  unknown: { label: null, detail: "sandboxStatus.extensionsUnknown" },
+} as const;
 
-/** Requested extension confinement that is not on a ready container is shown even while shells are healthy; a ready
- * selection or an unrequested one shows nothing. */
-function extensionBadgeKey(capability: SandboxCapabilityInfo | null | undefined): string | null {
-  const plan = capability?.windowsSubstrate?.extensionPlan;
-  if (!plan || plan.requestedBackend !== "mxc" || plan.readiness === "ready" || plan.readiness === "off") return null;
-  return EXTENSION_BADGE_KEY[plan.readiness];
-}
-
-/** The host shell plan, rather than the toggle or platform potential, owns status. */
 export function SandboxStatusBadge({
   capability,
   statusQueryFailed = false,
+  showAllStates = false,
   onRetry,
 }: {
   capability: SandboxCapabilityInfo | null | undefined;
   statusQueryFailed?: boolean;
+  showAllStates?: boolean;
   onRetry?: () => void;
 }) {
   const { t } = useTranslation();
   const plan = capability?.shellExecutionPlan;
-  const extensionKey = statusQueryFailed ? null : extensionBadgeKey(capability);
-  // No host snapshot means status is still unknown; platform potential and desired settings cannot stand in for the actual execution route.
+  const extensionPlan = capability?.windowsSubstrate?.extensionPlan;
+  const workerRuntime = capability?.workerRuntime;
+  const extensionReadiness = extensionPlan?.readiness
+    ?? (workerRuntime ? (workerRuntime.available ? "ready" : "off") : "unknown");
+  const extension = EXTENSION_STATUS[statusQueryFailed ? "unknown" : extensionReadiness];
+  const extensionWarning = extensionPlan?.requestedBackend === "mxc" && extensionReadiness !== "off"
+    && extension.label !== null;
+
   const containerUnavailable = capability?.containerShell?.state === "unavailable";
-  const shellBadge = statusQueryFailed || containerUnavailable || (plan !== undefined && !plan.sandboxed);
-  if (!shellBadge && extensionKey === null) return null;
-  // While the Windows MXC start probe runs, shells take the interim route and the plan reads as unsandboxed. That is a phase, not the
-  // outcome: say so, and let the settle hint from main replace it with the real plan.
-  const checking = !statusQueryFailed && plan !== undefined && !plan.sandboxed && plan.requestedSandbox
+  const shellOff = containerUnavailable || (plan !== undefined && !plan.sandboxed);
+  const checking = plan !== undefined && !plan.sandboxed && plan.requestedSandbox
     && capability?.windowsSubstrate?.mxc.state === "checking";
-  const reasonText =
-    containerUnavailable
+  if (!showAllStates && !statusQueryFailed && !shellOff && !extensionWarning) return null;
+
+  const shellLabel = statusQueryFailed ? "sandboxStatus.unknownLabel"
+    : checking ? "sandboxStatus.checking"
+    : shellOff ? "sandboxStatus.off"
+    : null;
+  const label = t(shellLabel ?? extension.label ?? (plan?.sandboxed ? "sandboxStatus.on" : "sandboxStatus.unknownLabel"));
+  const reasonText = containerUnavailable ? t("sandboxStatus.shellUnavailable")
+    : plan?.fallbackReason === "platform-unsupported" ? t("sandboxStatus.unsupported")
+    : plan?.fallbackReason === "disabled-by-setting" ? t("sandboxStatus.disabled")
+    : plan?.fallbackReason === "windows-partial-shell-acl-unsafe" || plan?.fallbackReason === "active-sandbox-not-shell-contained"
       ? t("sandboxStatus.shellUnavailable")
-      : plan?.fallbackReason === "platform-unsupported"
-      ? t("sandboxStatus.unsupported")
-      : plan?.fallbackReason === "disabled-by-setting"
-        ? t("sandboxStatus.disabled")
-        : plan?.fallbackReason === "windows-partial-shell-acl-unsafe" ||
-            plan?.fallbackReason === "active-sandbox-not-shell-contained" ||
-            plan?.fallbackReason === "home-privacy-helper-unavailable"
-          ? t("sandboxStatus.shellUnavailable")
-          : t("sandboxStatus.unavailable");
-  const label = statusQueryFailed
-    ? t("sandboxStatus.queryFailed")
-    : checking
-      ? t("sandboxStatus.checking")
-      : t("sandboxStatus.off", { reason: reasonText });
+      : t("sandboxStatus.unavailable");
+  const shellDetail = statusQueryFailed ? t("sandboxStatus.queryFailed")
+    : plan?.mode === "blocked" ? t("sandboxStatus.shellBlocked")
+    : checking ? t("sandboxStatus.shellChecking")
+    : containerUnavailable && plan?.sandboxed ? t("sandboxStatus.containerUnavailable")
+    : shellOff ? t("sandboxStatus.shellOff", { reason: reasonText })
+    : plan?.sandboxed ? t("sandboxStatus.shellOn")
+    : t("sandboxStatus.shellUnknown");
+  const extensionDetail = !statusQueryFailed && capability?.workerRestartPending
+    ? `${t(extension.detail)} ${t("sandboxStatus.extensionsRestart")}`
+    : t(extension.detail);
+  const details = `${shellDetail}\n${extensionDetail}`;
+  const warning = statusQueryFailed || shellOff || extension.label !== null;
+  const retryLabel = t("sandboxStatus.retry");
+
   return (
-    <span className="inline-flex shrink-0 items-center gap-1">
-    {shellBadge ? (
+    <div className="inline-flex min-w-0 items-center gap-1">
       <Badge
         variant="outline"
         role="status"
-        data-testid={statusQueryFailed ? "sandbox-status-query-failed" : checking ? "sandbox-checking-status" : "sandbox-off-status"}
-        className="shrink-0 whitespace-normal border-warning text-warning"
-        title={label}
+        data-testid={statusQueryFailed ? "sandbox-status-query-failed" : checking ? "sandbox-checking-status" : shellOff ? "sandbox-off-status" : "sandbox-status"}
+        className={warning ? "min-w-0 border-warning text-warning" : "min-w-0 text-muted-foreground"}
+        title={details}
+        aria-description={details}
       >
-        {label}
+        <span className="min-w-0 truncate">{label}</span>
       </Badge>
-    ) : null}
-    {extensionKey !== null ? (
-      <Badge
-        variant="outline"
-        role="status"
-        data-testid="sandbox-extension-status"
-        data-readiness={capability?.windowsSubstrate?.extensionPlan?.readiness}
-        className="shrink-0 whitespace-normal border-warning text-warning"
-        title={t(extensionKey)}
-      >
-        {t(extensionKey)}
-      </Badge>
-    ) : null}
-    {statusQueryFailed && onRetry ? (
-      <Button type="button" size="sm" variant="ghost" onClick={onRetry} className="h-6 px-1 text-caption">
-        {t("sandboxStatus.retry")}
-      </Button>
-    ) : null}
-    </span>
+      {statusQueryFailed && onRetry ? (
+        <Button type="button" size="sm" variant="ghost" onClick={onRetry} className="h-6 min-w-0 px-1 text-caption" title={retryLabel}>
+          <span className="truncate">{retryLabel}</span>
+        </Button>
+      ) : null}
+    </div>
   );
 }
