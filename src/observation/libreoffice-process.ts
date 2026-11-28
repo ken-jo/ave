@@ -104,9 +104,9 @@ function runtimeTempRoot(): string {
  * macOS): `/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_<hash>`, the hash being the MD5 of the profile URL in UTF-16LE, printed
  * byte by byte without zero padding. The fresh private profile makes the name this session's own.
  */
-function instancePipePath(runtime: Pick<SessionRuntime, "profile">): string | undefined {
+export function libreOfficeInstancePipePath(profile: string): string | undefined {
   if (process.platform === "win32") return undefined;
-  const digest = createHash("md5").update(Buffer.from(pathToFileURL(runtime.profile).href, "utf16le")).digest();
+  const digest = createHash("md5").update(Buffer.from(pathToFileURL(profile).href, "utf16le")).digest();
   const hash = [...digest].map(byte => byte.toString(16)).join("");
   return join(runtimeTempRoot(), `OSL_PIPE_${ownUid()}_SingleOfficeIPC_${hash}`);
 }
@@ -197,7 +197,7 @@ export async function sweepStaleDocumentEngineRuntimes(root = runtimeTempRoot())
     recordManagedPaths(resources, { path: directory, recursive: true });
     // The killed resident's pipe stays in the shared temp; only the one named for this directory's profile, if it is
     // this user's socket, goes with it.
-    const pipe = instancePipePath({ profile: join(directory, "output", "profile") });
+    const pipe = libreOfficeInstancePipePath(join(directory, "output", "profile"));
     const pipeInfo = pipe === undefined ? undefined : await lstat(pipe).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return undefined;
       throw error;
@@ -476,7 +476,7 @@ export class LibreOfficeSessionPool {
     const residentResources = createManagedResources(runtime.resources);
     recordManagedPaths(residentResources, { path: holderDirectory, recursive: true });
     const holder = join(holderDirectory, `${randomUUID()}.fodt`);
-    const pipe = instancePipePath(runtime);
+    const pipe = libreOfficeInstancePipePath(runtime.profile);
     try {
       // The name is derived from this session's fresh profile; an entry already there is not this resident's, so it is
       // refused by name and never recorded, and the abandon below leaves it alone.
@@ -525,7 +525,7 @@ export class LibreOfficeSessionPool {
   }
 
   private async hasInstancePipe(runtime: SessionRuntime): Promise<boolean> {
-    const shared = instancePipePath(runtime);
+    const shared = libreOfficeInstancePipePath(runtime.profile);
     if (shared !== undefined) {
       return lstat(shared).then(entry => entry.isSocket() && entry.uid === ownUid(), (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return false;

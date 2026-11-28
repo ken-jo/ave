@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
+import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -8,16 +9,23 @@ import { connect, createServer, type Server } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathToFileURL } from "node:url";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
+import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { findHostProgram } from "../../shared/host-program-path.js";
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { hostShellGrantAuthorizer } from "../../tools/host-shell-control-channel.js";
 import { prepareMxcPosixShellLaunch } from "../../tools/mxc-posix-shell-launch.js";
+import { initializeAsrtSandbox, isLinuxSocketFilterActive, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { spawnConfinedChild } from "../confined-child.js";
+import { setProvenLinuxHolderRoute } from "../linux-holder-route.js";
 import { openEgressInvocation } from "../egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "../mxc-launcher.js";
-import { _runLinuxCanaryForTest as runCanary, buildBubblewrapShellRequest, detectHostMxcLinuxShellSupport, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
+import { _runLinuxCanaryForTest as runCanary, buildBubblewrapShellRequest, detectHostMxcLinuxHolderSupport, detectHostMxcLinuxShellSupport, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
 import { LINUX_RAW_IP_PROBER, primaryIpv4 } from "../mxc-linux-raw-ip.js";
 import { startMxcLinuxShell } from "../../sandbox/linux-container-shell.js";
 import { openInvocationProxyListener } from "../egress-invocation-listener.js";
@@ -25,10 +33,25 @@ import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { buildPolicyModel, policyGrantRow } from "../policy-model.js";
 import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot } from "../mxc-runtime-root.js";
 import { __resetActiveSandboxCapabilityForTest, __resetContainerShellSubstrateForTest, __resetSandboxRequestedAtBootForTest,
-  setActiveSandboxCapability, setContainerShellSubstrate, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
+  setActiveSandboxCapability, setContainerShellSubstrate, setPluginWorkerConfinementRequestedAtBoot, setShellSandboxRequestedAtBoot } from "../sandbox-capability.js";
 import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js";
 
 const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
+
+const OFFICE_PIPE_CLIENT = String.raw`import errno, socket, sys
+try:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+except OSError as error:
+    print("socket:" + errno.errorcode[error.errno])
+    sys.exit(0)
+with client:
+    client.settimeout(5)
+    client.connect(sys.argv[1])
+    greeting = b"InternalIPC::SendArguments\x00"
+    if client.makefile("rb").read(len(greeting)) != greeting:
+        raise RuntimeError("No office greeting")
+    print("connected:office")
+`;
 
 /** `python3 -c` program: enter pid's user and network namespaces and exec argv[2:] with CAP_NET_ADMIN ambient. */
 const AMBIENT_NET_ADMIN_EXEC = `import ctypes, os, sys
@@ -118,6 +141,91 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     child.stderr.setEncoding("utf8").on("data", (value: string) => { stderr += value; });
     return completion.then(exit => ({ ...exit, stdout, stderr }));
   }
+
+  it("blocks a live office pipe from the holder, offline wrap and shell while the host connects", async (context) => {
+    const office = findHostProgram("soffice", { PATH: "/usr/local/bin:/usr/bin:/bin" });
+    if (office === null) {
+      const reason = "The live office pipe case requires a system installation of LibreOffice (soffice)";
+      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error(reason);
+      context.skip(reason);
+      return;
+    }
+
+    const profile = join(root, "office-profile");
+    const pipe = libreOfficeInstancePipePath(profile);
+    if (pipe === undefined) throw new Error("A POSIX office pipe is required");
+    const child = spawn(office, [
+      "--headless", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
+    ], { detached: true, stdio: "ignore" });
+    const closed = once(child, "close");
+    void closed.catch(() => undefined);
+    const stopOffice = async (): Promise<void> => {
+      if (child.pid !== undefined) {
+        try { process.kill(-child.pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      }
+      await closed;
+    };
+    const args = ["-c", OFFICE_PIPE_CLIENT, pipe];
+    const python = "/usr/bin/python3";
+    const checkHost = (): void => {
+      expect(execFileSync(python, args, { encoding: "utf8", timeout: 6_000 }).trim()).toBe("connected:office");
+    };
+
+    try {
+      await vi.waitFor(() => expect(lstatSync(pipe).isSocket()).toBe(true), { timeout: 10_000, interval: 50 });
+      checkHost();
+
+      await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
+      expect(isLinuxSocketFilterActive()).toBe(true);
+      setPluginWorkerConfinementRequestedAtBoot(true);
+      const { route, support } = await detectHostMxcLinuxHolderSupport(resources);
+      if (route === undefined) throw new Error(`Linux holder canary did not publish a route: ${JSON.stringify(support)}`);
+      setProvenLinuxHolderRoute(route);
+
+      const holder = await spawnMxcBundledHolder({
+        command: python, args, label: "test:office-pipe-holder", baseEnv: { PATH: "/usr/bin:/bin" }, holderEnv: {},
+        allowRead: [], allowWrite: [work], ownedReadRoots: [],
+        egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "office-pipe" },
+      });
+      try {
+        expect(holder.confinement).toBe("linux-container");
+        const [out, err, exit] = await Promise.all([
+          holder.process.stdout.toArray(), holder.process.stderr.toArray(), holder.process.completion,
+        ]);
+        expect(exit.exitCode, Buffer.concat(err).toString()).toBe(0);
+        expect(Buffer.concat(out).toString().trim()).toBe("socket:EPERM");
+      } finally {
+        await holder.release();
+      }
+
+      const offline = await spawnConfinedChild({
+        command: python, args, label: "test:office-pipe-offline", grantMode: "deny-only", baseEnv: { PATH: "/usr/bin:/bin" },
+        egressOwner: { kind: "worker", role: "worker", pluginId: undefined, instanceId: "office-pipe", network: "offline" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      expect(offline.confinement).toBe("linux-bubblewrap");
+      const { stdout, stderr } = offline.child;
+      if (stdout === null || stderr === null) throw new Error("Offline child did not have output pipes");
+      const [out, err, [code]] = await Promise.all([
+        stdout.toArray(), stderr.toArray(), once(offline.child, "close"),
+      ]);
+      expect(code, Buffer.concat(err).toString()).toBe(0);
+      expect(Buffer.concat(out).toString().trim()).toBe("socket:EPERM");
+
+      const { launch } = await prepare([python, ...args].map(quote).join(" "));
+      expect(await run(launch)).toMatchObject({ code: 0, rejected: false, stdout: "socket:EPERM\n" });
+      checkHost();
+    } finally {
+      try {
+        await stopOffice();
+      } finally {
+        rmSync(pipe, { force: true });
+        setProvenLinuxHolderRoute(undefined);
+        await resetAsrtSandbox();
+      }
+    }
+  }, 60_000);
 
   async function listen(server: Server, path?: string): Promise<number> {
     servers.push(server);
