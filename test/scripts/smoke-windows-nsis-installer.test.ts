@@ -3,6 +3,8 @@ import { windowsPowerShellEnv } from "../../src/shared/windows-powershell-env.js
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
+  realpathSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, type TestContext } from "vitest";
+import { describe, expect, it, type TestContext, vi } from "vitest";
 import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-job-home.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
@@ -41,6 +43,15 @@ import {
   validateRegistryQueryResult,
   waitForExactUninstallRegistrationRemoved,
 } from "../../scripts/smoke-windows-nsis-installer.mjs";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    lstatSync: vi.fn(fs.lstatSync),
+    realpathSync: Object.assign(fs.realpathSync.bind(fs), { native: vi.fn(fs.realpathSync.native) }),
+  };
+});
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -104,6 +115,10 @@ function runWithIsolatedInstallerProfile(
 ) {
   try {
     assertIsolatedWindowsJobProfile(env);
+    // The opt-in prevents accidental local runs. Deliberate spoofing is outside this guard.
+    if (env.AVE_LIVE_REGISTRY_TESTS !== "1") {
+      throw new Error("Live installer tests require AVE_LIVE_REGISTRY_TESTS=1 from the Windows CI shard");
+    }
   } catch (error) {
     if (skip && env.GITHUB_ACTIONS !== "true" && error instanceof Error) {
       return skip(error.message);
@@ -161,6 +176,32 @@ it.each([
     { ...ISOLATED_PROFILE_ENV, [field]: value },
   )).toThrow(message);
   expect(launches).toBe(0);
+});
+
+it.each([
+  ["without opt-in", {}, false],
+  ["with opt-in", { AVE_LIVE_REGISTRY_TESTS: "1" }, true],
+] as const)("installer profile guard checks a matching identity %s", (_name, optIn, admitted) => {
+  const entry = lstatSync(tmpdir(), { bigint: true });
+  const env = {
+    ...ISOLATED_PROFILE_ENV,
+    ...optIn,
+    AVE_CI_JOB_ROOT_IDENTITY: `${entry.dev}:${entry.ino}:${entry.birthtimeNs}`,
+  };
+  const run = vi.fn();
+  const skip = vi.fn();
+  vi.mocked(lstatSync).withImplementation((() => entry) as typeof lstatSync, () => {
+    vi.mocked(realpathSync.native).withImplementation((path) => String(path), () => {
+      expect(() => assertIsolatedWindowsJobProfile(env)).not.toThrow();
+      if (admitted) {
+        runWithIsolatedInstallerProfile(run, env, skip);
+      } else {
+        expect(() => runWithIsolatedInstallerProfile(run, env, skip)).toThrow(/AVE_LIVE_REGISTRY_TESTS=1/);
+      }
+    });
+  });
+  expect(run).toHaveBeenCalledTimes(admitted ? 1 : 0);
+  expect(skip).not.toHaveBeenCalled();
 });
 
 function buildShortcutCleanupFixture(cleanup: string) {
