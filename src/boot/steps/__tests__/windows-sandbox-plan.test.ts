@@ -213,6 +213,17 @@ describe("boot warning for requested extension confinement", () => {
     expect(warning).not.toContain("REFUSED");
   });
 
+  it.each([
+    [undefined, "native-validation-required"],
+    [{ state: "unavailable", reason: "container-unavailable" }, "container-unavailable"],
+    [{ state: "unavailable", reason: "endpoint-isolation-unverified" }, "endpoint-isolation-unverified"],
+  ] as const)("names why extension containers are unavailable (%s) and promises no install that would not help", (extensionMxc, reason) => {
+    const warning = windowsExtensionBootWarning(windowsSubstrateFor({ ...input, ...(extensionMxc ? { extensionMxc } : {}) }, "none"));
+    expect(warning).toContain(`extension containers are unavailable (${reason})`);
+    expect(warning).toContain("srt-win");
+    expect(warning).not.toContain("one-time administrator install");
+  });
+
   it("says NO OS isolation only for a settled no-backend plan", () => {
     const warning = windowsExtensionBootWarning(windowsSubstrateFor(input, "none"));
     expect(warning).toContain("NO OS isolation");
