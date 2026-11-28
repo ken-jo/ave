@@ -156,8 +156,8 @@ export function windowsExtensionBootWarning(substrate: SandboxWindowsSubstrateIn
     : substrate.shells === "mxc"
       ? "; agent shells run in Microsoft Execution Containers"
       : "; agent shells run in Microsoft Execution Containers once the container start check passes";
-  const late = plan?.reason === "readiness-deadline" ? "the extension backend did not become ready in time (readiness-deadline) and " : "";
-  return `boot: extension confinement is ON but ${late}the Windows sandbox (srt-win) is NOT ready — ` +
-    "plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation " +
-    `until the one-time administrator install completes${shells}.`;
+  const reason = plan?.reason ?? "runtime-unavailable";
+  return `boot: extension confinement is ON but no extension backend is available (${reason}) — by default, ` +
+    "plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation" +
+    `${shells}.`;
 }

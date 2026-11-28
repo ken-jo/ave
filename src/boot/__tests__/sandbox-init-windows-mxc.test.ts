@@ -1082,7 +1082,10 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 
     await vi.waitFor(() => {
       expect(detectSandboxCapability().confines).toEqual({ filesystem: true, process: false, network: true });
-      expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" });
+      expect(getWindowsSandboxSubstrate()).toMatchObject({
+        shells: "mxc", extensions: "none",
+        extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "native-validation-required" },
+      });
     });
     expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
     expect(pendingPlan).toMatchObject({ substrate: "mxc", sandboxed: true });

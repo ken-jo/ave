@@ -131,10 +131,17 @@ of an admitted holder does not call selection again. Internal contract errors
 propagate; externally reported capability unavailability can select the
 already-ready fallback. Cancellation rejects without fallback.
 
-The native release gate produces the install record and binds it to the
-packaged build. Boot can publish a ready holder plan only after the record
-has been registered and the host prerequisites hold. The holder still needs
-its own native-start and transport evidence before it receives a process
+Current delivery includes the holder admission checks and hook routing.
+Production boot has no packaged record loader, so it publishes no ready
+extension holder plan. A successful shell container probe leaves extension
+holder readiness unchanged. Windows keeps its existing backend selection,
+including the guarded provisioned account route. The relay-only cutover
+requires the packaged record loader to land and the native release gate to
+certify a record bound to the packaged build.
+
+With the loader and certified record in place, boot can publish a ready
+holder plan once the host prerequisites hold. The holder still needs its
+own native-start and transport evidence before it receives a process
 marker. Proxy-only startup confers no process-wide confinement.
 
 Without a release record, Windows extension starts require per-start consent.
@@ -495,10 +502,12 @@ nesting and the lifetime registry stay row 2's.
   plan is `mxc`/`ready` on Windows (`isMxcExtensionBackendSelected`). Plugin
   hooks and MCP servers follow that plan. A user hook follows its admitted
   host-shell plan (D4): it uses the container route only when that plan's shell
-  substrate is a container and the extension plan is selected. If an admitted
-  Windows hook requires confinement and that route is unavailable, the start
-  is refused. A user hook admitted through the no-confinement floor runs on
-  the host.
+  substrate is a container and the extension plan is selected. Without an
+  install record, a user hook admitted under a container shell plan may use
+  the guarded account route while the provisioned account runtime is active.
+  A Windows user hook that requires confinement and has neither admitted
+  route is refused before launch. A user hook admitted through the
+  no-confinement floor runs on the host under that admission.
 - **Layout.**
   - Each start is a new holder incarnation with its own
     `<staging parent>\<opaque-id>\{home,temp}`. That staging root is added
@@ -624,9 +633,12 @@ acceptance remain required too; no source-only test establishes them.
 
 ## Proposed container-only Windows behavior
 
-Apply this wording when Windows backend selection changes and the packaged
-extension release gate has been verified. Use the localized readiness reason
-from the capability snapshot for each unavailable surface.
+Apply this addendum after the packaged release-record loader lands and the
+native release gate certifies a build-bound holder record. At that point,
+switch Windows backend selection to relay-only startup and remove account
+selection. Until then, use the current admission and startup rules above.
+Use the localized readiness reason from the capability snapshot for each
+unavailable surface.
 
 > On a Windows PC without containers, Ave starts its network relay and reports
 > that OS containment is unavailable. The relay itself provides no OS

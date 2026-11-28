@@ -301,6 +301,9 @@ describe("user hook follows its admitted host-shell plan", () => {
         capability.setWindowsSandboxSubstrate(substrate, mxcShellCapability());
         const plan = capability.getHostShellExecutionPlan();
         expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc" });
+        if (record === "absent") {
+          expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "none", reason: "native-validation-required" });
+        }
         state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"holder ran"}' }).holder);
         const result = await runOneHookScript(userHook(["powershell.exe", "-File", "C:\\hooks\\check.ps1"]), PAYLOAD, admitUnder(plan));
         if (record === "ready") {
