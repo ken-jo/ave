@@ -1476,9 +1476,9 @@ describe("LlmTab provider cards", () => {
 
   it.each([
     ["en", "ChatGPT", "ChatGPT", "ChatGPT subscription", "ChatGPT plan (Sign in with ChatGPT)", "Continue with ChatGPT"],
-    ["ko", "ChatGPT", "ChatGPT", "ChatGPT 구독", "ChatGPT 플랜 (ChatGPT로 로그인)", "ChatGPT로 계속하기"],
+    ["ko", "ChatGPT", "ChatGPT", "ChatGPT 구독", "ChatGPT 플랜 (ChatGPT 계정으로 로그인)", "ChatGPT 계정으로 계속하기"],
     ["en", "Primary Example", "Paired Example", "Primary Example subscription", "Paired Example plan (Sign in with Paired Example)", "Continue with Paired Example"],
-    ["ko", "Primary Example", "Paired Example", "Primary Example 구독", "Paired Example 플랜 (Paired Example로 로그인)", "Paired Example로 계속하기"],
+    ["ko", "Primary Example", "새봄", "Primary Example 구독", "새봄 플랜 (새봄 계정으로 로그인)", "새봄 계정으로 계속하기"],
   ])("offers %s sign-ins for %s and %s on the subscription row", async (locale, subscriptionPlanName, pairedPlanName, subscriptionLabel, planLabel, continueLabel) => {
     const previousLocale = getLocale();
     onTestFinished(() => { setLocale(previousLocale); });
@@ -1526,6 +1526,15 @@ describe("LlmTab provider cards", () => {
     // The key is the OpenAI API row's.
     expect(within(screen.getByTestId("llm-tab:connection:codex")).queryByTestId("llm-api-key-input")).not.toBeInTheDocument();
     expect(screen.getByTestId("llm-tab:connection:openai")).toBeInTheDocument();
+  });
+
+  it("localizes reconnect copy for a Korean plan name ending in a consonant", () => {
+    const previousLocale = getLocale();
+    onTestFinished(() => { setLocale(previousLocale); });
+    setLocale("ko");
+
+    expect(t("subscriptionProvidersSection.chatgptPlanErrorReconnectRequired", { planName: "새봄" }))
+      .toBe("새봄 플랜을 계속 사용하려면 설정에서 새봄 계정으로 다시 로그인하세요.");
   });
 
   it.each([
