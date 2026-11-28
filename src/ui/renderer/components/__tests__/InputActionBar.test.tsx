@@ -987,12 +987,11 @@ describe("model card (status-row model cell)", () => {
       if (!el) throw new Error("not yet");
       return el;
     });
-    const spans = option.querySelectorAll("span");
+    const [vendorColumn, primaryColumn] = option.children;
     // The muted vendor column would otherwise be the only place the label appears, leaving the primary
     // column visually empty; the label moves there instead when the runtime has no model of its own.
-    expect(spans[0]?.textContent).toBe("");
-    expect(spans[1]?.firstElementChild?.textContent).toBe("Kimi");
-    expect(spans[1]?.lastElementChild?.textContent).toBe("API 키가 아닌 본인의 Kimi 구독으로 청구됩니다.");
+    expect(vendorColumn?.textContent).toBe("");
+    expect(primaryColumn?.textContent).toBe("Kimi");
   });
 
   it("labels an unchosen subscription model as the CLI default", async () => {
@@ -1009,10 +1008,9 @@ describe("model card (status-row model cell)", () => {
       if (!el) throw new Error("not yet");
       return el;
     });
-    const spans = option.querySelectorAll("span");
-    expect(spans[0]?.textContent).toBe("Claude");
-    expect(spans[1]?.firstElementChild?.textContent).toBe(t("llmTab.cliDefaultModel"));
-    expect(spans[1]?.lastElementChild?.textContent).toBe("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
+    const [vendorColumn, primaryColumn] = option.children;
+    expect(vendorColumn?.textContent).toBe("Claude");
+    expect(primaryColumn?.textContent).toBe(t("llmTab.cliDefaultModel"));
   });
 
   it("carries the reasoning control and the way to the full catalogue", async () => {
