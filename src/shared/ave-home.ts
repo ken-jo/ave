@@ -10,7 +10,7 @@ import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { win32SystemBinary, windowsSystemRoot } from "./windows-system-path.js";
 export { win32SystemBinary } from "./windows-system-path.js";
-import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsHomeRootRepairable, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe, WINDOWS_HOME_BOUNDARY_SOURCE, WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS } from "./windows-home-boundary.js";
+import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe, WINDOWS_HOME_BOUNDARY_SOURCE, WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS } from "./windows-home-boundary.js";
 import { fileIdentityKey } from "../lib/file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandleEntry } from "./windows-configuration-handles.js";
 
@@ -101,6 +101,29 @@ function refusalReasonFor(path: string): AveHomeRefusalReason {
 export function assertAveHomeAcceptsInstalls(action = "install or update extensions"): void {
   const home = aveHome();
   if (isAveHomeConfigurationRefused(home)) throw new AveHomeConfigurationRefusedWriteError(home, action);
+  assertAveHomeRootWritable(home, home, action);
+}
+
+/** A fresh root-only check at a trusted write boundary, using the identity sealed by boot. */
+export function assertAveHomeRootWritable(home: string, path = home, action?: string): void {
+  if (process.platform !== "win32" || bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home)) return;
+  if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
+    try {
+      const [root] = readWindowsDacls([resolve(home)], { access: true });
+      if (root && windowsObjectKey(root) === bootHomePrivacy.rootIdentity && isStrictWindowsHomeRoot(root)) return;
+    } catch { /* Missing evidence refuses the write. */ }
+  }
+  throw new AveHomeConfigurationRefusedWriteError(path, action, aveHomeRefusalReason(home) ?? "permissions");
+}
+
+function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
+  if (!root.exists || !root.directory || [root, ...root.ancestors].some(entry => entry.reparseTag !== 0 || (entry.attributes & 0x400) !== 0)) return false;
+  const dacl = root.dacl;
+  if (!dacl?.protected || dacl.nullDacl || dacl.owner !== root.currentUserSid) return false;
+  const allows = dacl.aces.filter(ace => ace.type === 0);
+  const grant = allows[0];
+  return allows.length === 1 && grant?.sid === root.currentUserSid && grant.flags === 3 && grant.mask === 0x1f01ff
+    && dacl.aces.every(ace => (ace.type === 0 || ace.type === 1) && ace.sid !== null && (ace.flags & ~0x1f) === 0);
 }
 
 /**
@@ -454,7 +477,7 @@ export const AGENTS_MERGED_DOC_NAME = "AGENTS.md.merged";
 /** Report actual protection: POSIX modes do not establish Windows ACL isolation. */
 export type AveHomePrivacy =
   | { enforcement: "posix-mode"; home: string }
-  | { enforcement: "win32-dacl"; home: string; sid: string; repairs?: string[]; diagnostics?: string[] }
+  | { enforcement: "win32-dacl"; home: string; sid: string; rootIdentity?: string; removedRootAces?: number; repairs?: string[]; diagnostics?: string[] }
   | {
     enforcement: "none";
     home: string;
@@ -515,6 +538,9 @@ export interface WindowsDirectoryDacl {
   ownerSid?: string;
   protected?: boolean;
   repaired?: boolean;
+  rootIdentity?: string;
+  removedRootAces?: number;
+  rootRefused?: boolean;
   /** Home entry only: the per-boot workspace inheritance check ("rewritten" to what the protected root passes down, "clean",
    * "absent", "left" for a link, protected DACL or foreign owner, "unavailable" when it could not be opened or read). */
   workspaceState?: string;
@@ -544,7 +570,7 @@ export interface AveHomePrivacyRuntime {
 
 const DEFAULT_PRIVACY_RUNTIME: AveHomePrivacyRuntime = {
   platform: process.platform,
-  readDacls: readWindowsDirectoryDacls,
+  readDacls: (paths, protect) => readWindowsDirectoryDacls(paths, protect, undefined, true),
 };
 
 // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE (including SYNCHRONIZE), with no mutating rights.
@@ -552,28 +578,29 @@ const WINDOWS_ROOT_READ_ONLY_RIGHTS = WINDOWS_HOME_ROOT_READ_ONLY_RIGHTS;
 
 /** ACL input stays in environment JSON; the bootstrap reads the script from stdin. */
 /** Standalone inspection uses the shared native facts; protection retains same-handle checks. */
-export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string): WindowsDirectoryDacl[] {
+export function readWindowsDirectoryDacls(paths: readonly string[], protect = false, claimableRuntimeRoot?: string, bootRepair = false): WindowsDirectoryDacl[] {
   try { windowsSystemRoot(); } catch {
     return paths.map(path => ({ path, category: "system-root-missing", error: "Windows system root is missing" }));
   }
-  let repairRoot = false;
-  if (protect && paths[0]) {
+  if (protect && paths[0] && !bootRepair) {
     const root = readWindowsDacls([resolve(paths[0])])[0]!;
-    repairRoot = isWindowsHomeRootRepairable(root);
     if (!admitWindowsReparse(root, "evidence") || (root.exists && root.dacl?.owner !== root.currentUserSid
       && !(root.elevated && root.dacl?.owner === "S-1-5-32-544"))) {
       const category = !admitWindowsReparse(root, "evidence") ? "reparse-point" : "invalid-owner-grant";
       return paths.map(path => ({ path, category, error: "Home protection was refused before writing" }));
     }
   }
-  const writes: WindowsDirectoryDacl[] = protect ? protectWindowsDirectories(paths, claimableRuntimeRoot, repairRoot) : paths.map(path => ({ path }));
+  const writes: WindowsDirectoryDacl[] = protect ? protectWindowsDirectories(paths, claimableRuntimeRoot, bootRepair) : paths.map(path => ({ path }));
   const protectedRows = new Map<number, WindowsDaclFacts>();
   let protectedReadError: unknown;
   if (protect) {
     const pending = paths.map((path, index) => ({ path, index, write: writes[index] })).filter(({ write }) => write && !("error" in write));
     if (pending.length) {
       try {
-        const rows = readWindowsDacls(pending.map(({ path }) => resolve(path)));
+        const [first, ...remaining] = pending;
+        const rows = bootRepair && first?.index === 0
+          ? [...readWindowsDacls([resolve(first.path)], { access: true }), ...readWindowsDacls(remaining.map(({ path }) => resolve(path)))]
+          : readWindowsDacls(pending.map(({ path }) => resolve(path)));
         pending.forEach(({ index }, position) => {
           const row = rows[position];
           if (!row) throw new Error("Directory DACL read-back is missing");
@@ -593,8 +620,11 @@ export function readWindowsDirectoryDacls(paths: readonly string[], protect = fa
       const row = protect ? protectedRows.get(index) : readWindowsDacls([resolve(path)])[0];
       if (!row) throw new Error("Directory DACL read-back is missing");
       if (!row.exists || !row.directory) return { path, category: "directory-failed", error: "Path is not a directory" };
+      if (bootRepair && index === 0 && (write.rootIdentity !== windowsObjectKey(row) || (!write.rootRefused && !isStrictWindowsHomeRoot(row)))) {
+        return { path, category: "read-back-failed", error: "Home root protection changed during verification" };
+      }
       const descriptor = { ...write, ...directoryDescriptor(path, row) };
-      return protect && index === 0 && !("error" in descriptor) ? { ...descriptor, ...workspaceFacts(path) } : descriptor;
+      return protect && index === 0 && !write.rootRefused && !("error" in descriptor) ? { ...descriptor, ...workspaceFacts(path) } : descriptor;
     } catch (error) {
       return { path, category: readFailureCategory(error), error: (error as Error).message };
     }
@@ -624,10 +654,17 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
         try {
           $repaired = -1;
           if ($null -eq $homeHandle) {
-            $homeHandle = [HomeDirectoryDacl]::OpenHome($path, $identity.User, $true);
+            if ($request.repairRoot) {
+              $removed = -2;
+              $homeHandle = [HomeDirectoryDacl]::OpenBootHome([System.IO.Path]::GetFullPath($path), $identity, [ref]$removed);
+              $refused = $removed -eq -1;
+              if ($removed -ge 0) { $repaired = 0 }
+            } else {
+              $homeHandle = [HomeDirectoryDacl]::OpenHome($path, $identity.User, $true);
+              $handle = $homeHandle;
+              $refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle), $identity.User, $elevated, $request.readOnlyRights);
+            }
             $handle = $homeHandle;
-            if ($request.repairRoot -and [HomeDirectoryDacl]::RepairInheritedRoot($handle, $identity.User, $elevated, $request.readOnlyRights)) { $repaired = 0 }
-            $refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle), $identity.User, $elevated, $request.readOnlyRights);
             if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }
           } else {
             if (-not [HomeDirectoryDacl]::ParentMatches($homeHandle, $path, $identity.User)) { throw 'Directory is outside the pinned home' }
@@ -642,6 +679,11 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
           if ($null -eq $handle) { throw 'Directory does not exist' }
           $result = @{ path = $path };
           if ($repaired -ge 0) { $result.repaired = $true; $result.skippedLinks = $repaired }
+          if ($handle -eq $homeHandle -and $request.repairRoot) {
+            $result.rootIdentity = [HomeDirectoryDacl]::Identity($handle);
+            if ($refused) { $result.rootRefused = $true }
+            if ($removed -ge 0) { $result.removedRootAces = $removed }
+          }
           if ($handle -eq $homeHandle) { $result.workspaceState = $workspaceState }
           if ($null -ne $homeHandle -and $handle -ne $homeHandle) { $result.cleanupWarnings = @([HomeDirectoryDacl]::CleanupWarnings.ToArray()) }
           $result
@@ -652,6 +694,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
           if ($errorText -match 'link or junction') { $category = 'reparse-point' }
           elseif ($errorText -match 'Runtime ownership claim failed') { $category = 'owner-claim-failed' }
           elseif ($errorText -match 'owned by another account') { $category = 'invalid-owner-grant' }
+          elseif ($errorText -match 'protection is unverified|identity changed') { $category = 'read-back-failed' }
           @{ path = $path; category = $category; error = ('Directory "' + $path + '": ' + $_.Exception.Message) }
         } finally {
           if ($null -ne $handle -and $handle -ne $homeHandle) { $handle.Dispose() }
@@ -962,8 +1005,8 @@ export function ensureAveHomePrivate(
   const repairs: string[] = [];
   const diagnostics: string[] = [];
   try {
-    // The protection helper creates private directories with current-user ownership.
-    mkdirSync(dirname(home), { recursive: true });
+    // The boot helper opens ancestors without following links before it creates or repairs the home.
+    if (runtime !== DEFAULT_PRIVACY_RUNTIME) mkdirSync(dirname(home), { recursive: true });
     category = "read-back-failed";
     path = home;
     const paths = [home, ...AVE_HOME_PROTECTED_DIRECTORIES.map((name) => join(home, name))];
@@ -1013,6 +1056,7 @@ export function ensureAveHomePrivate(
       if (!isOwnerOnlyDacl(ownerDescriptor, sid)) {
         return { enforcement: "none", home, failedPath: path, category: "invalid-owner-grant", reason: "Directory DACL is not owner-only FullControl with object and container inheritance" };
       }
+      if (descriptor.rootRefused) return { enforcement: "none", home, failedPath: path, category: "invalid-owner-grant", reason: "Home root DACL shape is unverified" };
       if (readOnlyPrincipals.length > 0) diagnostics.push(`Directory "${path}" has foreign read-only access: ${readOnlyPrincipals.map((rule) => rule.sid).join(", ")}`);
       if (descriptor.repaired) repairs.push(path);
       if (descriptor.skippedLinks) diagnostics.push(`Directory "${path}" repair skipped ${descriptor.skippedLinks} link entries`);
@@ -1033,7 +1077,9 @@ export function ensureAveHomePrivate(
     }
     const workspaceReaders = windowsGrantingRules(workspaceRules).filter((rule) => rule.sid !== sid && !WINDOWS_WORKSPACE_TRUSTED_WRITERS.has(rule.sid));
     if (workspaceReaders.length > 0) diagnostics.push(`Directory "workspace" has foreign read-only access: ${[...new Set(workspaceReaders.map((rule) => rule.sid))].join(", ")}`);
-    return { enforcement: "win32-dacl", home, sid, ...(repairs.length ? { repairs } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
+    return { enforcement: "win32-dacl", home, sid, ...(homeEntry?.rootIdentity ? { rootIdentity: homeEntry.rootIdentity } : {}),
+      ...(homeEntry?.removedRootAces === undefined ? {} : { removedRootAces: homeEntry.removedRootAces }),
+      ...(repairs.length ? { repairs } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
   } catch (err) {
     return { enforcement: "none", home, failedPath: path, category: category === "read-back-failed" ? readFailureCategory(err) : category, reason: (err as Error).message,
       ...(repairs.length ? { repairs } : {}), ...(diagnostics.length ? { diagnostics } : {}) };

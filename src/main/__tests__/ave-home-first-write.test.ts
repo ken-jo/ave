@@ -123,7 +123,7 @@ describe("the pre-lock AVE_HOME write of a process start", () => {
     const request = source.slice(source.indexOf("function windowsHomeCreateRequest("), source.indexOf("/** Windows needs an explicit owner-only inheritable DACL"));
     const body = request.slice(request.indexOf("'@;"));
     expect(body).toContain("[HomeDirectoryDacl]::OpenHome($request.home, $identity.User, $true)");
-    for (const mutation of ["[HomeDirectoryDacl]::Repair(", "[HomeDirectoryDacl]::RepairInheritedRoot(", "[HomeDirectoryDacl]::ClaimRuntimeRoot("]) {
+    for (const mutation of ["[HomeDirectoryDacl]::Repair(", "[HomeDirectoryDacl]::OpenBootHome(", "[HomeDirectoryDacl]::ClaimRuntimeRoot("]) {
       expect(body).not.toContain(mutation);
     }
   });

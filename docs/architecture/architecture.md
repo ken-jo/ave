@@ -4547,35 +4547,34 @@ with its own owner rule:
   with them: at init it stamps an inheritable FILE_DELETE_CHILD deny on the
   home root (the parent of each denied home path) and a deny on each denied
   path, `config` among them, and removes them at quit. Ave never names such an
-  entry in its `/remove` guidance. It does not rewrite one away from a root, an
-  owner-only boundary or the workspace: the narrow root repair below refuses a
-  root with an explicit deny, Repair leaves an owner-only boundary as it is, and
-  the workspace rewrite keeps an inherited deny. A boundary Repair recreates, or
-  a runtime root it claims from Administrators, starts as `D:P` owner-only.
-  Under the lock, a root is repaired only in one narrow shape: the shape a plain
-  mkdir under a profile left before homes were created this way. The repair sets
-  `D:P(A;OICI;FA;;;<user>)` on the pinned home handle and verifies it through the
-  unchanged RootSafe and OwnerOnly checks. Every one of these must hold:
-  - the root is owned by the token user (an Administrators-owned root never
-    qualifies, even elevated)
-  - it is not a link
-  - its DACL is unprotected
-  - every non-owner entry is inherited, and is for SYSTEM or Administrators
-    (an inherited Users, Authenticated Users, Everyone, CREATOR OWNER, domain
-    group or other-user entry is refused)
-  - the user has an entry
+  entry in its `/remove` guidance. Protected-root repair keeps the original deny
+  ACEs in order. Repair leaves an owner-only boundary as it is, and the
+  workspace rewrite keeps an inherited deny. A boundary Repair recreates, or a
+  runtime root it claims from Administrators, starts as `D:P` owner-only.
+  Under the host-instance lock, Ave walks the local volume through retained
+  non-following handles. It refuses drive roots, the account profile itself,
+  redirected drives, unknown volumes, reparse points and ownership other than
+  the token user. A protected root qualifies when it has the canonical explicit
+  inheritable owner FullControl grant and each foreign Allow is plain and
+  explicit. Ave removes all those Allows, including root-only read grants.
+  The legacy unprotected mkdir shape qualifies when the only foreign entries
+  are inherited Allows for SYSTEM or Administrators and the user has an Allow.
+  That repair installs `D:P(A;OICI;FA;;;<user>)`.
   The root repair writes only the root's own DACL, with
   NtSetSecurityObject, which reaches no child. SetSecurityInfo, used before,
   also propagated into existing children. In native run 4 that propagation
   turned the workspace's stale inherited SYSTEM and Administrators entries
   into explicit ones, before any other writer ran. Existing children keep
-  their stale inherited SYSTEM, Administrators and user entries. Ave leaves
-  them: only those two principals can remain, and they hold backup and
-  take-ownership rights over the volume anyway. A tree walk would cost boot
+  any stale grants from either repaired shape. A tree walk would cost boot
   time in proportion to the home's size. The boundary subdirectories are
   protected and checked on every boot by Repair and OwnerOnly. The one
   exception is `workspace`: the cwd, the default workspace root and the
   in-project auto-write scope.
+  Ave checks the root identity and descriptor again after a repair. A clean
+  root takes the inspection-only path. Trusted writes recheck the boot object's
+  strict root grant shape and refuse if the evidence changed or is unavailable.
+  The existing configuration and manifest checks still decide which files are
+  trusted.
   Each boundary's parent is opened without creating it or accepting a reparse
   point, then its volume and file identity are compared with the pinned home.
   Short and long names for that same directory are equivalent; repairs and
@@ -5164,15 +5163,9 @@ with its own owner rule:
   rewritten, and its children are never inspected. Traverse bypass does
   not grant access through a child's own protected DACL, so a foreign
   read grant on the root cannot open a boundary.
-  The root retains its protected user FullControl rule. A foreign root
-  allow contained in `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`
-  (`0x1200a9`, including SYNCHRONIZE) that applies to the root alone (no
-  object or container inheritance) emits a diagnostic without disabling
-  confinement; that is the traversal case. An inheritable foreign entry of
-  any rights would flow into every unprotected child (workspace, logs,
-  extension data), so it is an extra principal. The refusal names it and the
-  `icacls` command removes it. Any write, delete, WRITE_DAC, WRITE_OWNER or
-  other wider right refuses confinement before boundary repair.
+  The root retains its protected user FullControl rule. The host's root
+  repair and the trust-dependent write checks are described under
+  [Ave home boundary and protected name mechanics](#ave-home-boundary-and-protected-name-mechanics).
   A nonconforming boundary is renamed to `<name>.unprotected-recovery`,
   replaced with a freshly protected directory, and copied without carrying
   its ACLs or read-only attributes. Links and junctions are skipped and logged.

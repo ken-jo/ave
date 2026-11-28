@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { resolve as pathResolve } from "node:path";
 import { isCommittedAtomicWriteError, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
-import { aveHome, aveHomeConfigurationDirectory, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent } from "../shared/ave-home.js";
+import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent } from "../shared/ave-home.js";
 import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite } from "../shared/ave-home-configuration-access.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
@@ -28,6 +28,12 @@ const log = createLogger("permission-settings");
 
 async function withPermissionSettingsWrite<T>(path: string, callback: (filePath: string) => Promise<T>): Promise<T> {
   return withAveHomeConfigurationWrite(path, callback);
+}
+
+function assertWorkspaceAuthorityWritable(path: string): void {
+  if (process.platform !== "win32") return;
+  const home = configurationHomeForFile(path);
+  if (home !== undefined) assertAveHomeRootWritable(home, path);
 }
 
 // Disabled bypasses automatic review; model review composes with deterministic safety evidence.
@@ -754,6 +760,7 @@ async function mutateAllowedDirectoriesPersist(
       additionalDirectories: next,
     });
     const body = JSON.stringify(merged, null, 2);
+    assertWorkspaceAuthorityWritable(filePath);
     if (authority) {
       if (!replaceUtf8FileAtomicSyncIf(filePath, body, authority.isCurrent, 0o600)) {
         throw new ApprovalPersistenceError();
@@ -870,6 +877,7 @@ export async function beginWorkspaceRootRemovalPersist(
         journal.malformed,
       ),
     });
+    assertWorkspaceAuthorityWritable(filePath);
     try {
       writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
     } catch (error: unknown) {
@@ -927,6 +935,7 @@ export async function completeWorkspaceRootRemovalPersist(
         reviewer: isReviewerModeInvalid(existingPerm.reviewer) ? existingPerm.reviewer : normalizeReviewerBlock(existingPerm.reviewer),
       },
     };
+    assertWorkspaceAuthorityWritable(filePath);
     try {
       writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
     } catch (error: unknown) {

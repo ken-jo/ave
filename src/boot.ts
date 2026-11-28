@@ -220,6 +220,9 @@ export async function bootstrap(
   // sealed result. The pre-lock phase (createAveHomeIfAbsent, in ensureWorkspaceCwd) only ever creates a missing home.
   const homePrivacy = ensureAveHomePrivate();
   setAveHomePrivacyAtBoot(homePrivacy);
+  if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
+    log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");
+  }
   recordBootPhase("home-protection");
   if (homePrivacy.enforcement !== "posix-mode") {
     for (const diagnostic of homePrivacy.diagnostics ?? []) log.warn(`boot: ${diagnostic}`);

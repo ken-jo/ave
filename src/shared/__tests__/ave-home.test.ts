@@ -577,47 +577,42 @@ describe("ensureAveHomePrivate", () => {
     ]);
     expect(vi.mocked(execFileSync).mock.calls).toHaveLength(before);
   });
-  describe("narrow root repair request", () => {
-    // The pre-write facts decide whether the helper is asked to repair; the helper re-checks on its pinned handle.
-    function inheritedRoot(path: string, extra: Array<{ type: number; flags: number; mask: number; sid: string }> = []): windowsPathFacts.WindowsDaclFacts {
+  describe("root repair request", () => {
+    function inheritedRoot(path: string): windowsPathFacts.WindowsDaclFacts {
       const base = nativeDescriptor(path);
       return { ...base, dacl: { ...base.dacl!, protected: false, aces: [
         { type: 0, flags: 0x13, mask: 0x1f01ff, sid: OWNER_SID }, { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-18" },
-        { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-32-544" }, ...extra] } };
+        { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-32-544" }] } };
     }
-    function requestFor(facts: (path: string) => windowsPathFacts.WindowsDaclFacts): { repairRoot: boolean } {
+    function requestFor(facts: (path: string) => windowsPathFacts.WindowsDaclFacts, bootRepair = false): { repairRoot: boolean } {
       const dir = home();
       vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths) => paths.map(facts));
       // The helper itself is native; only its request is under test here.
       vi.spyOn(windowsNativeHost, "runWindowsNative").mockImplementation((operation) => operation());
       vi.mocked(execFileSync).mockImplementationOnce(() => JSON.stringify([{ path: dir }]));
-      readWindowsDirectoryDacls([dir], true);
+      readWindowsDirectoryDacls([dir], true, undefined, bootRepair);
       const call = vi.mocked(execFileSync).mock.calls.at(-1)!;
       return JSON.parse((call[2] as { env: Record<string, string> }).env.AVE_DACL_REQUEST!) as { repairRoot: boolean };
     }
-    it("asks for the repair on the inherited-only root", () => {
-      expect(requestFor((path) => inheritedRoot(path)).repairRoot).toBe(true);
+    it("asks the boot helper to inspect and repair the root", () => {
+      expect(requestFor(inheritedRoot, true).repairRoot).toBe(true);
     });
-    it("does not ask with an explicit foreign entry", () => {
-      expect(requestFor((path) => inheritedRoot(path, [{ type: 0, flags: 0, mask: 0x1200a9, sid: "S-1-1-0" }])).repairRoot).toBe(false);
+    it("leaves repairs at boot even for a legacy inherited root", () => {
+      expect(requestFor(inheritedRoot).repairRoot).toBe(false);
     });
     it("does not ask for an already protected root", () => {
       expect(requestFor((path) => nativeDescriptor(path)).repairRoot).toBe(false);
     });
   });
-  it("repairs the root only on request, on the pinned home handle, before RootSafe reads it back", () => {
+  it("repairs the root only on request and verifies it on the same handle", () => {
     const script = (windowsDirectoryProtectionRequest([home()], undefined, true).options as { input: string }).input;
-    const repair = script.indexOf("$request.repairRoot -and [HomeDirectoryDacl]::RepairInheritedRoot($handle,");
-    expect(repair).toBeGreaterThan(script.indexOf("$handle = $homeHandle;"));
-    expect(repair).toBeLessThan(script.indexOf("$refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle)"));
-    // The native repair re-checks the shape, writes only the DACL, and verifies through the unchanged predicates.
-    expect(script).toContain("if (!RootRepairable(Read(home), user)) return false;");
-    // Native run 4: SetSecurityInfo's propagation turned the workspace's stale inherited entries into explicit ones. The root is
-    // written alone, as a protected owner-only descriptor, with no propagation into children.
+    expect(script).toContain("if ($request.repairRoot) {");
+    expect(script).toContain("[HomeDirectoryDacl]::OpenBootHome(");
     expect(script).toContain('Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");');
     expect(script).toContain("ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |");
     expect(script).not.toMatch(/SetSecurityInfo\(home,/);
-    expect(script).toContain("if (!RootSafe(repaired, user, elevated, readMask) || !OwnerOnly(repaired, user, elevated))");
+    expect(script).toContain("var current = ReadHomeDescriptor(home);");
+    expect(script).toContain("!SameAces(dacl, current.DiscretionaryAcl)");
   });
   it("opens the workspace for its DACL only, with full sharing, since it is the process's own cwd", () => {
     // CI run 41469456420: a request that could include DELETE was a sharing violation against the cwd handle, so the check skipped.
@@ -631,7 +626,6 @@ describe("ensureAveHomePrivate", () => {
       const rootSafe = script.indexOf("$refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle)");
       const workspace = script.indexOf("if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }");
       expect(workspace).toBeGreaterThan(rootSafe);
-      expect(script).not.toMatch(/RepairInheritedRoot\([^)]*\)\s*\{[^}]*ReinheritWorkspace/);
     }
   });
   it("keeps the pre-lock create a no-op off Windows, so a POSIX start cannot fail before bootstrap", () => {
@@ -879,6 +873,7 @@ describe("ensureAveHomePrivate", () => {
   });
   function checkRelocatedDirectory(name: string): void {
     const dir = join(home(), name);
+    mkdirSync(dirname(dir), { recursive: true });
     const before = vi.mocked(execFileSync).mock.calls.length;
     const result = ensureAveHomePrivate(dir);
     expect(result, refusal(result)).toMatchObject({ enforcement: "win32-dacl" });
