@@ -27,7 +27,7 @@ export class BrowserWorkspaceStore {
   private loading: Promise<void> | null = null;
   private writes: Promise<void> = Promise.resolve();
   private status: "ready" | "corrupt" = "ready";
-  constructor(private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("browser-workspace"), private readonly now: () => number = Date.now) {}
+  constructor(private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("browser-workspace", undefined, { role: "ordinary" }), private readonly now: () => number = Date.now) {}
 
   private load(): Promise<void> {
     return this.loading ??= (async () => {

@@ -141,7 +141,7 @@ function plainDirectory(info: BigIntStats): boolean {
  * downloads are then refused.
  */
 export function prepareBrowserDownloadStaging(resourcePath: string): BrowserDownloadStagingRoot {
-  const namespace = openFeatureNamespace(BROWSER_DOWNLOAD_STAGING_DIRECTORY).dir;
+  const namespace = openFeatureNamespace(BROWSER_DOWNLOAD_STAGING_DIRECTORY, undefined, { role: "ordinary" }).dir;
   const expected = join(verifying("the app's home cannot be resolved", () => realpathSync(aveHome())), BROWSER_DOWNLOAD_STAGING_DIRECTORY);
   verifying("the download staging folder cannot be created", () => {
     try {

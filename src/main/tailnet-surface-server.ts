@@ -307,7 +307,7 @@ export function resolveTailnetObserverConfig(
 
 // Read the host-owned file, distinguishing "absent" from "unreadable".
 export async function readTailnetObserverConfigFile(
-  namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE),
+  namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),
 ): Promise<TailnetObserverConfigFile | null> {
   let text: string;
   try {
@@ -330,7 +330,7 @@ export async function readTailnetObserverConfigFile(
 // Validate a proposed file without environment overrides before persisting it so the next boot cannot inherit a hidden dependency.
 export async function writeTailnetObserverConfigFile(
   file: TailnetObserverConfigFile,
-  namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE),
+  namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),
 ): Promise<void> {
   const parsed = parseTailnetObserverConfigFile(file);
   if (parsed.port !== undefined) parseFixedPort(String(parsed.port));
@@ -439,7 +439,7 @@ function dependencies(
     startServer: startTailnetSurfaceServer,
     readConfigFile: () => readTailnetObserverConfigFile(),
     probeEnvironment: () => probeTailscaleEnvironment(),
-    openTailnetNamespace: () => openFeatureNamespace(TAILNET_FEATURE_NAMESPACE),
+    openTailnetNamespace: () => openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),
     ...overrides,
   };
 }
@@ -569,7 +569,7 @@ export async function setTailnetOwnDeviceAdmission(
 ): Promise<void> {
   const runtime = overrides.runtime === undefined ? activePairedSharingRuntime : overrides.runtime;
   if (runtime === null) throw new Error("tailnet-own-device-admission-unavailable");
-  const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE);
+  const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" });
   const previousActorId = await readOwnDeviceAdmission(namespace);
   let nextActorId: TailnetShareActorId | null = null;
   const proof = enabled ? await probeTailnetOwnerIdentityGuard(runtime.authorizer) : undefined;
@@ -590,7 +590,7 @@ export async function setTailnetOwnDeviceAdmission(
 
 // Whether this desktop currently admits its own devices without approval.
 export async function isTailnetOwnDeviceAdmissionEnabled(
-  namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE),
+  namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),
 ): Promise<boolean> {
   return await readOwnDeviceAdmission(namespace) !== null;
 }

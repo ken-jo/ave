@@ -361,7 +361,7 @@ describe("restoring owner access before a staged plugin tree is removed", () => 
       await symlink(outside, join(tree, "link"));
       await chmod(outside, 0o500);
       await chmod(join(tree, "locked"), 0o000);
-      await restoreOwnerAccess(tree);
+      await restoreOwnerAccess(tree, "ordinary");
       expect(statSync(join(tree, "locked")).mode & 0o700).toBe(0o700);
       expect(statSync(outside).mode & 0o777).toBe(0o500);
     },
@@ -379,7 +379,7 @@ describe("restoring owner access before a staged plugin tree is removed", () => 
         await rm(swapped, { recursive: true });
         await symlink(outside, swapped);
         await chmod(outside, mode);
-        await expect(restoreOwnerAccess(swapped)).rejects.toMatchObject({ code: expect.stringMatching(/^(ELOOP|ENOTDIR)$/) });
+        await expect(restoreOwnerAccess(swapped, "ordinary")).rejects.toMatchObject({ code: expect.stringMatching(/^(ELOOP|ENOTDIR)$/) });
         expect(lstatSync(outside).mode & 0o777).toBe(mode);
       }
     },

@@ -8,7 +8,7 @@ import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { errorMessage } from "../shared/error-message.js";
 
 const log = createLogger("sandbox-quarantine");
-const namespace = openFeatureNamespace("sandbox-quarantine");
+const namespace = openFeatureNamespace("sandbox-quarantine", undefined, { role: "ordinary" });
 
 interface SandboxQuarantineMove {
   readonly original: string;

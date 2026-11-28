@@ -231,7 +231,7 @@ export function createChatGptPlanRuntime(
   openAuthorizationUrl: OpenOAuthLogin,
 ): ChatGptPlanRuntime {
   const planFetch = createChatGptPlanFetch(deps.networkFetch);
-  const namespace = deps.namespace ?? openFeatureNamespace("chatgpt-plan");
+  const namespace = deps.namespace ?? openFeatureNamespace("chatgpt-plan", undefined, { role: "ordinary" });
   let hostId: Promise<string> | null = null;
   const session = new ChatGptPlanSession({
     fetch: planFetch,

@@ -66,7 +66,7 @@ const sha256 = (bytes: string | Buffer): string => createHash("sha256").update(b
 /** At boot: true when the copy was made, or was started and is not done (no sample rows are seeded then); errors leave boot running.
  * `kept` hears of legacy boards left as they are, since none or more than one reads as a board. */
 export async function migrateLegacyPluginBoardToWorkBoard(kept?: (paths: readonly string[]) => void): Promise<boolean> {
-  const ns = openFeatureNamespace("work-board");
+  const ns = openFeatureNamespace("work-board", undefined, { role: "ordinary" });
   const runs = new WorkflowRunStore(join(ns.dir, "workflow-runs.json"));
   const copied = await copyLegacyPluginBoard(join(ns.dir, BOARD_FILE), runs, kept).catch((err: Error) => {
     log.warn("boot: work-board migration failed (non-fatal): %s", err.message);

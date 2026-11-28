@@ -105,7 +105,7 @@ const MAX_PROJECT_ROOT_LENGTH = 2048;
 const MAX_PROJECT_NAME_LENGTH = 120;
 
 // Resolved through the feature-namespace helper so `~/.ave/work-board/` stays the single source of truth for the board file location.
-const defaultPath = (): string => join(openFeatureNamespace("work-board").dir, "board.json");
+const defaultPath = (): string => join(openFeatureNamespace("work-board", undefined, { role: "ordinary" }).dir, "board.json");
 
 const VALID_STATUSES: readonly WorkItemStatusStored[] = [
   "planned",

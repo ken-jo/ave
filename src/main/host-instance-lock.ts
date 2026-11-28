@@ -18,7 +18,7 @@ export function isHostInstanceLockHeld(): boolean {
 export async function acquireHostInstanceLock(): Promise<void> {
   if (processLock) throw new Error("host-already-running");
   if (process.platform === "win32") requireAveHomeEffectSeal();
-  const namespace = openFeatureNamespace("host-runtime");
+  const namespace = openFeatureNamespace("host-runtime", undefined, { role: "ordinary" });
   const directory = await namespace.childDir(".");
   if (process.platform !== "win32" && (statSync(directory).mode & 0o777) !== PRIVATE_DIR_MODE) {
     throw new Error("host-ownership-directory-not-private");

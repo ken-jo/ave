@@ -161,7 +161,7 @@ async function privateDirectory(namespace: FeatureNamespaceHandle, create: boole
 /** The store of `profile`'s files, under the Ave home's private namespace for them. Operations run one at a time, in the order they were asked for. */
 export function terminalScrollbackStore(
   profile: TerminalScrollbackProfile,
-  namespace: FeatureNamespaceHandle = openFeatureNamespace(TERMINAL_SCROLLBACK_DIRECTORY),
+  namespace: FeatureNamespaceHandle = openFeatureNamespace(TERMINAL_SCROLLBACK_DIRECTORY, undefined, { role: "ordinary" }),
   readKept: KeptFileReader = process.platform === "win32" ? windowsKeptFileReader() : readWithoutFollowing,
 ): TerminalScrollbackStore {
   let tail: Promise<unknown> = Promise.resolve();

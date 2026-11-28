@@ -77,13 +77,13 @@ describe("durable task protocol", () => {
     const created = (await request(server, "tools/call", { name: "compute" })).result as Record<string, unknown>;
     conforms("CreateTaskResult", created);
     expect(created).toMatchObject({ resultType: "task", status: "working" });
-    const files = await import("node:fs/promises").then((fs) => fs.readdir(openFeatureNamespace("mcp-tasks").dir));
-    const recordPath = join(openFeatureNamespace("mcp-tasks").dir, files[0], `${created.taskId}.json`);
+    const files = await import("node:fs/promises").then((fs) => fs.readdir(openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" }).dir));
+    const recordPath = join(openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" }).dir, files[0], `${created.taskId}.json`);
     const saved = JSON.parse(await readFile(recordPath, "utf8"));
     expect(saved.taskId).toBe(created.taskId);
     if (process.platform !== "win32") {
-      expect((await stat(openFeatureNamespace("mcp-tasks").dir)).mode & 0o777).toBe(0o700);
-      expect((await stat(join(openFeatureNamespace("mcp-tasks").dir, files[0]))).mode & 0o777).toBe(0o700);
+      expect((await stat(openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" }).dir)).mode & 0o777).toBe(0o700);
+      expect((await stat(join(openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" }).dir, files[0]))).mode & 0o777).toBe(0o700);
       expect((await stat(recordPath)).mode & 0o777).toBe(0o600);
     }
     conforms("GetTaskResult", (await request(server, "tasks/get", { taskId: created.taskId })).result);
@@ -156,7 +156,7 @@ describe("durable task protocol", () => {
 
   it("refuses malformed persisted state without overwriting it", async () => {
     await isolate();
-    const namespace = openFeatureNamespace("mcp-tasks");
+    const namespace = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" });
     const task = await new McpTaskStore(MANIFEST.id, namespace).create();
     const filename = `${createHash("sha256").update(MANIFEST.id).digest("hex")}/${task.taskId}.json`;
     await namespace.writeJson(filename, { taskId: "broken" });

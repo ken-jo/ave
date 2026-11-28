@@ -24,7 +24,7 @@ import { createLogger } from "../lib/logger.js";
 import { countTurnReviewLines, planTurnReviewHunks, type TurnReviewHunkPlan } from "./turn-review-diff.js";
 
 const log = createLogger("code-checkpoints");
-const namespace = openFeatureNamespace("code-checkpoints");
+const namespace = openFeatureNamespace("code-checkpoints", undefined, { role: "ordinary" });
 const FILE_NAME = "turns.json";
 const IMAGE_NAME_PATTERN = /^image-[a-f0-9-]{36}\.json$/;
 const QuarantineManifestSchema = z.array(z.string().regex(IMAGE_NAME_PATTERN));

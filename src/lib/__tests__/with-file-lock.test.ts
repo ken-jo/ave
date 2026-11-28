@@ -10,10 +10,10 @@ import { FileLockReleaseError, createSerialQueue, withFileLock, withInProcessFil
 import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { withAveHomeAuthorityLock } from "../../shared/ave-home-authority.js";
 
-useConfigurationOwner();
+registerConfigurationOwner();
 
 let tmpDir: string;
 let testFile: string;

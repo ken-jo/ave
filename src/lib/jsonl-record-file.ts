@@ -20,6 +20,25 @@ export interface JsonlRecordFileOptions<T> {
   onReadFailure: (err: unknown) => void;
 }
 
+export function parseJsonlRecords<T>(raw: string, options: Pick<JsonlRecordFileOptions<T>, "accept" | "onMalformedLine">): T[] {
+  const records: T[] = [];
+  for (const line of parseJsonlLines(raw)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      options.onMalformedLine(line);
+      continue;
+    }
+    if (options.accept(parsed)) records.push(parsed);
+  }
+  return records;
+}
+
+export function serializeJsonlRecords(records: readonly unknown[]): string {
+  return records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
+}
+
 /** Lock append and rewrite across processes; atomic rewrites prevent truncated private record stores. */
 export class JsonlRecordFile<T> {
   constructor(
@@ -41,18 +60,7 @@ export class JsonlRecordFile<T> {
 
   /** The accepted records of `raw`, text a caller already read (and, for a trusted store, verified). */
   parse(raw: string): T[] {
-    const records: T[] = [];
-    for (const line of parseJsonlLines(raw)) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        this.options.onMalformedLine(line);
-        continue;
-      }
-      if (this.options.accept(parsed)) records.push(parsed);
-    }
-    return records;
+    return parseJsonlRecords(raw, this.options);
   }
 
   async append(record: T): Promise<void> {
@@ -71,8 +79,7 @@ export class JsonlRecordFile<T> {
   async rewrite(records: readonly T[]): Promise<void> {
     await withFileLock(this.filePath, async () => {
       mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-      const body = records.map((record) => JSON.stringify(record)).join("\n") + (records.length > 0 ? "\n" : "");
-      writeUtf8FileAtomicSync(this.filePath, body, 0o600);
+      writeUtf8FileAtomicSync(this.filePath, serializeJsonlRecords(records), 0o600);
     });
   }
 }

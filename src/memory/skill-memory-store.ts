@@ -6,7 +6,7 @@ import { z } from "zod";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { createLogger } from "../lib/logger.js";
 import { SHA256_HEX, sha256Hex, timingSafeEqualHexDigest } from "../lib/hex-digest-equal.js";
-import { openFeatureNamespace, writeFileAtomicAtPathIf } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, writeAuthorityFileAtomicAtPathIf } from "../main/storage/feature-namespace.js";
 import { assertAveHomeInputWritable, AVE_HOME_INPUT_MAX_BYTES, readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { projectRootKey } from "../shared/project-identity.js";
 import type { SkillMemoryChange, SkillMemoryDecision, SkillMemoryGroup, SkillMemoryLesson, SkillMemoryScope } from "../shared/skill-memory-types.js";
@@ -261,7 +261,7 @@ function plainDirectory(path: string): boolean {
 }
 
 export class SkillMemoryStore {
-  private readonly namespace = openFeatureNamespace("skill-memory");
+  private readonly namespace = openFeatureNamespace("skill-memory", undefined, { role: "authority" });
   private cached: { digest: string; document: Document } | undefined;
 
   async listCurrent(isCurrent: (scope: StoredGroup["scope"], fingerprint: string) => Promise<boolean>): Promise<SkillMemoryGroup[]> {
@@ -438,7 +438,7 @@ export class SkillMemoryStore {
         contents = JSON.stringify(document);
         if (Buffer.byteLength(contents) > AVE_HOME_INPUT_MAX_BYTES) throw new SkillMemoryCapacityError();
       }
-      const written = await writeFileAtomicAtPathIf(file, contents,
+      const written = await writeAuthorityFileAtomicAtPathIf(file, contents,
         () => plainDirectory(this.namespace.dir) && canCommit());
       if (written) this.cached = undefined;
       return written;

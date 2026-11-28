@@ -4,9 +4,8 @@ import { join } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { logPermissionEvent } from "../../lib/permission-log.js";
 import { SafeStorageSecretStore } from "../../lib/protected-secret-store.js";
-import { withFileLock } from "../../lib/with-file-lock.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeAuthority, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { getSandboxGeneration } from "../../permissions/sandbox-capability.js";
 import { FOREGROUND_RATIONALE_PRODUCTION_ENABLED } from "../../tools/pipeline/rationale-control.js";
 import {
@@ -58,7 +57,7 @@ async function openExecutionState(
   await checkDirectory(keyDir);
   const filePath = join(namespace.dir, "invocations.json");
   const admit = process.platform === "win32" ? bindAveHomeAuthority(filePath) : undefined;
-  return withFileLock(filePath, async () => {
+  return withAveHomeAuthorityLock(filePath, async () => {
     const checkpointStore = await SafeStorageSecretStore.open(encryption, keyDir, "reject", undefined, undefined, admit);
     let executionKey = checkpointStore.read(EXECUTION_KEY_NAME, 128);
     if (executionKey === null) {
@@ -72,7 +71,7 @@ async function openExecutionState(
     }
     if (!/^[0-9a-f]{64}$/.test(executionKey)) throw new Error("Invalid invocation execution key");
     return { filePath, executionKey, checkpointStore, ...(admit ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}) };
-  }, { createTarget: false, beforeCoordination: admit });
+  }, { createTarget: false });
 }
 
 /** Publish execution authority after recovery and resolve the reviewer at invocation. */

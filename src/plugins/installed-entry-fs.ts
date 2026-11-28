@@ -2,15 +2,14 @@
 
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, rename, rm, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, open, readdir, rm, type FileHandle } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { guardAtomicWritePhase } from "../lib/atomic-file.js";
 import { confinedProcessesMayBeRunning } from "../lib/confined-process-phase.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
-import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, bindAveHomeFiles } from "../shared/ave-home-authority.js";
 
 /** The +tombstones+ namespace cannot collide with plugin IDs; only entries inside it may be swept. */
 export const TOMBSTONE_SUBDIR = "+tombstones+";
@@ -32,7 +31,7 @@ export function deferTombstoneRemoval(
   onError?: (tombstonePath: string, err: Error) => void,
 ): void {
   if (confinedProcessesMayBeRunning()) return;
-  void (async () => guardAtomicWritePhase(tombstonePath, () => rm(tombstonePath, RECURSIVE_REMOVE_OPTIONS)))().catch((rmErr) => {
+  void (async () => bindAveHomeFiles(tombstonePath).remove(tombstonePath, RECURSIVE_REMOVE_OPTIONS))().catch((rmErr) => {
     onError?.(tombstonePath, rmErr as Error);
   });
 }
@@ -69,7 +68,8 @@ export async function removePluginTreeNowOrAtBoot(
   removeNow: (path: string) => Promise<void>,
 ): Promise<"removed" | "deferred" | "absent"> {
   if (!confinedProcessesMayBeRunning()) {
-    await guardAtomicWritePhase(path, () => removeNow(path));
+    bindAveHomeAuthority(path)();
+    await removeNow(path);
     return "removed";
   }
   const tombstone = await renameAsideUnder(path, pluginsRoot, TOMBSTONE_SUBDIR, {});
@@ -101,12 +101,12 @@ async function renameAsideUnder(
 
   const parent = join(pluginsRoot, subdir);
   // Propagate permission and disk errors; recursive mkdir is safe across concurrent removals.
-  await guardAtomicWritePhase(parent, () => mkdir(parent, { recursive: true }));
+  await bindAveHomeFiles(parent).mkdir(parent, { recursive: true });
 
   const basename = dir.split(/[\\/]/).pop() ?? "plugin";
   const moved = join(parent, `${basename}-${now()}-${randomSuffix()}`);
   try {
-    await guardAtomicWritePhase(moved, () => rename(dir, moved));
+    await bindAveHomeFiles(moved).rename(dir, moved);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
@@ -117,30 +117,34 @@ async function renameAsideUnder(
 const execFileAsync = promisify(execFile);
 
 /** If removal fails, restore owner access and clear macOS immutable flags without following links, then retry once. */
-export async function removeOwnedPluginTree(path: string): Promise<void> {
+type OwnedTreeRole = "ordinary" | "authority";
+
+export async function removeOwnedPluginTree(path: string, role: OwnedTreeRole): Promise<void> {
+  const remove = role === "authority" ? bindAveHomeFiles(path).remove : rm;
   try {
-    await retryOnTransientFsLock(() => guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true })));
+    await retryOnTransientFsLock(() => remove(path, { recursive: true, force: true }));
     return;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EACCES" && code !== "EPERM" && code !== "ENOTEMPTY") throw error;
   }
-  await restoreOwnerAccess(path);
+  await restoreOwnerAccess(path, role);
   if (process.platform === "darwin") {
     await execFileAsync("/usr/bin/chflags", ["-R", "-P", "nouchg", path]);
   }
-  await retryOnTransientFsLock(() => guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true })));
+  await retryOnTransientFsLock(() => remove(path, { recursive: true, force: true }));
 }
 
 // Open directories with O_NOFOLLOW, verify inode identity, and chmod through the descriptor.
 // Path-based listing requires host-only staging or boot before confined children start.
-export async function restoreOwnerAccess(path: string): Promise<void> {
+export async function restoreOwnerAccess(path: string, role: OwnedTreeRole): Promise<void> {
   const entry = await lstat(path, { bigint: true });
   if (!entry.isDirectory()) return;
   const mode = Number((entry.mode & 0o7777n) | 0o700n);
   if (process.platform === "win32") {
     // Windows cannot open directory descriptors; mode changes only toggle read-only in a non-child-writable root.
-    await bindAveHomeFiles(path).chmod(path, mode);
+    const restoreMode = role === "authority" ? bindAveHomeFiles(path).chmod : chmod;
+    await restoreMode(path, mode);
   } else {
     const handle = await openDirectoryNoFollow(path).catch(async (error: unknown) => {
       if ((error as NodeJS.ErrnoException).code !== "EACCES") throw error;
@@ -162,7 +166,7 @@ export async function restoreOwnerAccess(path: string): Promise<void> {
       await handle.close();
     }
   }
-  for (const name of await readdir(path)) await restoreOwnerAccess(join(path, name));
+  for (const name of await readdir(path)) await restoreOwnerAccess(join(path, name), role);
 }
 
 function openDirectoryNoFollow(path: string): Promise<FileHandle> {

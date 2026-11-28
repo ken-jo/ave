@@ -1,8 +1,9 @@
 // Persist observed auth partitions so uninstall can clear names created in prior sessions; serialize writes and deletes together. Corrupt data throws;
 // empty files count as absent because Windows confinement may create deny-target placeholders.
-import { readdir, readFile, unlink } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import { writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 
@@ -149,13 +150,14 @@ export async function cleanupStaleTmpFiles(): Promise<void> {
   const path = filePath();
   const dir = dirname(path);
   const prefix = `${basename(path)}.`;
+  const files = bindAveHomeFiles(path);
   try {
     const entries = await readdir(dir);
     await Promise.all(
       entries
         .filter((entry) => entry.startsWith(prefix) && entry.endsWith(".tmp"))
         .map((entry) =>
-          unlink(resolve(dir, entry)).catch(() => {
+          files.unlink(resolve(dir, entry)).catch(() => {
             // best-effort
           }),
         ),

@@ -168,12 +168,12 @@ export function createLoopRationaleBindings(input: {
 
 export function createIsolatedConversationMemoryManagers(createSessionRepository?: MemoryManagerOptions["createSessionRepository"]): IsolatedConversationMemoryManagers {
   const sideChatMemoryManager = new MemoryManager({
-    aveDir: openFeatureNamespace("side-chat").dir,
+    aveDir: openFeatureNamespace("side-chat", undefined, { role: "ordinary" }).dir,
     ...(createSessionRepository === undefined ? {} : { createSessionRepository }),
   });
   sideChatMemoryManager.load();
   const subAgentMemoryManager = new MemoryManager({
-    aveDir: openFeatureNamespace("subagent").dir,
+    aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     ...(createSessionRepository === undefined ? {} : { createSessionRepository }),
   });
   subAgentMemoryManager.load();
@@ -537,7 +537,7 @@ export async function wireConversation(
   memoryMaintenanceCoordinator.start();
 
   // Use a dedicated feature namespace so sub-agent transcripts stay out of the main session list.
-  const subAgentMessagingNamespace = openFeatureNamespace("subagent-messaging");
+  const subAgentMessagingNamespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });
   const subAgentMessageMailbox = new SubAgentMessageMailbox(
     subAgentMessagingNamespace,
   );

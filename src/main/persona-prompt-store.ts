@@ -1,5 +1,6 @@
 // Persona bodies are per-turn prompts; agent profiles and approval-gated skills have separate stores.
-import { readFile, readdir, realpath, rm } from "node:fs/promises";
+import { readFile, readdir, realpath } from "node:fs/promises";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import type { Dirent } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
@@ -302,7 +303,7 @@ export class PersonaPromptStore {
     }
     const prompt = (await this.list()).find((item) => item.id === trimmed);
     if (!prompt) return false;
-    await rm(prompt.filePath);
+    await bindAveHomeFiles(prompt.filePath).remove(prompt.filePath, undefined);
     return true;
   }
 

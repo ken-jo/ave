@@ -1,9 +1,9 @@
-import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { chmodSync, constants, mkdirSync, openSync, rmSync, unlinkSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, open, rename, rm, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
-import { renameDirectory, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
-import { withFileLock } from "../lib/with-file-lock.js";
+import { replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { renameDirectory, renameFileOnceSync, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { withFileLock, type FileLockOptions } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
 
 /** A host-issued effect bound to its logical authority destination. */
@@ -33,6 +33,25 @@ export function publishAveHomeAuthority<T>(admit: AveHomeAuthorityEffect, publis
 
 export function writeAveHomeAuthorityFile(path: string, content: string, mode?: number): void {
   withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => writeUtf8FileAtomicSync(path, content, mode));
+}
+
+export function replaceAveHomeAuthorityFileIf(...args: Parameters<typeof replaceUtf8FileAtomicSyncIf>): boolean {
+  const [path] = args;
+  return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => replaceUtf8FileAtomicSyncIf(...args));
+}
+
+export function openNoFollowReadOnlyFileSync(path: string): number | undefined {
+  const noFollow = constants.O_NOFOLLOW;
+  if (typeof noFollow === "number") return openSync(path, constants.O_RDONLY | noFollow);
+}
+
+export function openNonblockingReadOnlyFileSync(path: string): number {
+  return openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+}
+
+export function openReadOnlyFile(path: string) {
+  const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW ?? 0;
+  return open(path, constants.O_RDONLY | noFollow);
 }
 
 export interface AveHomeMoveRoots {
@@ -68,6 +87,14 @@ export function bindAveHomeFiles(destination: string) {
     chmod: (path: string, mode: number) => {
       admit();
       return chmod(path, mode);
+    },
+    copyFile: (...args: Parameters<typeof copyFile>) => {
+      admit();
+      return copyFile(...args);
+    },
+    utimes: (...args: Parameters<typeof utimes>) => {
+      admit();
+      return utimes(...args);
     },
     rmdir: (path: string) => {
       admit();
@@ -107,9 +134,13 @@ export function bindAveHomeFilesSync(destination: string) {
       admit();
       return mkdirSync(path, options);
     },
+    chmod: (path: string, mode: number) => {
+      admit();
+      chmodSync(path, mode);
+    },
     rename: (from: string, to: string, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();
-      renameSync(from, to);
+      renameFileOnceSync(from, to);
     },
     remove: (path: string, options: Parameters<typeof rmSync>[1]) => {
       admit();
@@ -122,10 +153,10 @@ export function bindAveHomeFilesSync(destination: string) {
   };
 }
 
-export function withAveHomeAuthorityLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+export function withAveHomeAuthorityLock<T>(path: string, work: () => Promise<T>, options?: Omit<FileLockOptions, "beforeCoordination">): Promise<T> {
   return withFileLock(path, work, process.platform === "win32"
-    ? { createTarget: false, beforeCoordination: bindAveHomeAuthority(path) }
-    : undefined);
+    ? { ...options, createTarget: false, beforeCoordination: bindAveHomeAuthority(path) }
+    : options);
 }
 
 /** Preserve eager directory creation on POSIX. Windows prepares it at the admitted write. */

@@ -14,7 +14,7 @@ const MAX_LOCK_BYTES = 64 * 1024;
 const CHECK_FILE = ".refresh-check.json";
 const POINTER_FILE = "current.json";
 const ENTRY_COMPACT_DEPTH = 4;
-const cacheNamespace = openFeatureNamespace("cache");
+const cacheNamespace = openFeatureNamespace("cache", undefined, { role: "ordinary" });
 
 /** Create private cache directories only through the namespace helper. */
 async function prepareModelCatalogCache(dir: string): Promise<void> {

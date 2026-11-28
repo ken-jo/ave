@@ -163,7 +163,7 @@ export async function createA2ARemoteRuntime(options: CreateA2ARemoteRuntimeOpti
   if (gates.outboundRouting && (!config.routeControlBaseUrl || config.targets.length === 0 || !await options.settings.getEncryptedSecret(A2A_REMOTE_ROUTE_CONTROL_SECRET_KEY))) throw new Error("a2a-remote-outbound-config-incomplete");
   const receiverValue = gates.receiverProfile ? await options.settings.getEncryptedSecret(A2A_REMOTE_RECEIVER_SECRET_KEY) : null;
   if (gates.receiverProfile && !receiverValue) throw new Error("a2a-remote-receiver-secret-missing");
-  const namespace = options.namespace ?? openFeatureNamespace("a2a-remote");
+  const namespace = options.namespace ?? openFeatureNamespace("a2a-remote", undefined, { role: "ordinary" });
   const transport = createA2AStrictTransport();
   const store = gates.outboundRouting ? new A2ARemoteDurableStore({
     namespace,

@@ -67,7 +67,7 @@ function dependencies(
   return {
     createRuntime: createA2ALoopbackRuntime,
     startHttpServer: startLocalApiHttpServer,
-    openNamespace: openFeatureNamespace,
+    openNamespace: (featureId) => openFeatureNamespace(featureId, undefined, { role: "authority" }),
     ...overrides,
   };
 }

@@ -292,7 +292,7 @@ describe("the file a tab's output is kept in", () => {
   });
 
   it("holds at most one waiting save of a tab, the latest, however many its view sends", async () => {
-    const namespace = openFeatureNamespace(TERMINAL_SCROLLBACK_DIRECTORY);
+    const namespace = openFeatureNamespace(TERMINAL_SCROLLBACK_DIRECTORY, undefined, { role: "ordinary" });
     let written = 0;
     const counting = new Proxy(namespace, {
       get: (target, key) => key === "createFile"

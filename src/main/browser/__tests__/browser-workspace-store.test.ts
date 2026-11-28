@@ -11,7 +11,7 @@ const directories: string[] = [];
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
 async function namespace() {
   const dir = await mkdtemp(join(tmpdir(), "ave-browser-store-")); directories.push(dir); vi.stubEnv("AVE_HOME", dir);
-  return openFeatureNamespace("browser-workspace");
+  return openFeatureNamespace("browser-workspace", undefined, { role: "ordinary" });
 }
 
 describe("browser workspace storage", () => {

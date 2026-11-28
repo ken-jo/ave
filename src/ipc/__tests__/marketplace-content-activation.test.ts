@@ -86,7 +86,7 @@ describe("createContentActivation", () => {
     const savedHome = process.env.AVE_HOME;
     process.env.AVE_HOME = join(userDataPath, "isolated-home");
     try {
-      const dataDir = await openFeatureNamespace("agent-plugin-data").childDir("meeting-kit");
+      const dataDir = await openFeatureNamespace("agent-plugin-data", undefined, { role: "authority" }).childDir("meeting-kit");
       writeFileSync(join(dataDir, "marker"), "retained");
       const key = bundledCredentialKey({ kind: "agent-plugin", name: "meeting-kit" }, "notes");
       await settingsService.setSecret(key, "private-value");

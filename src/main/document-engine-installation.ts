@@ -48,7 +48,7 @@ interface Admission { readonly promise: Promise<VerifiedDocumentEngineInstallati
 interface DownloadPin { url: string; bytes: number; sha256?: string }
 interface PathIdentity { readonly path: string; readonly stat: BigIntStats; readonly target?: string }
 
-const namespace = openFeatureNamespace("document-engine");
+const namespace = openFeatureNamespace("document-engine", undefined, { role: "ordinary" });
 /** Per app identity and slot; a failed admission stays failed until the app, the slot or the lifecycle changes. */
 const installations = new Map<string, Admission>();
 let networkFetch: typeof fetch | undefined;

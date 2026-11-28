@@ -6,7 +6,7 @@ const AGENT_PLUGIN_PACKAGE_NAME = /^[a-z][a-z0-9-]*$/u;
 const AGENT_PLUGIN_DATA_NAMESPACE = "agent-plugin-data";
 
 export function agentPluginDataRoot(): string {
-  return openFeatureNamespace(AGENT_PLUGIN_DATA_NAMESPACE).dir;
+  return openFeatureNamespace(AGENT_PLUGIN_DATA_NAMESPACE, undefined, { role: "authority" }).dir;
 }
 
 /** Refuse a package name that could escape or alias the data directory. */
@@ -19,5 +19,5 @@ export function agentPluginDataDir(
   override?: (name: string) => Promise<string>,
 ): Promise<string> {
   assertAgentPluginPackageName(name);
-  return override?.(name) ?? openFeatureNamespace(AGENT_PLUGIN_DATA_NAMESPACE).childDir(name);
+  return override?.(name) ?? openFeatureNamespace(AGENT_PLUGIN_DATA_NAMESPACE, undefined, { role: "authority" }).childDir(name);
 }

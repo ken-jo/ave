@@ -4,16 +4,7 @@
     "error-message": {},
     "fs-rename": {
       "src/boot/steps/watcher-telemetry-collector.ts": 1,
-      "src/hooks/hook-discovery.ts": 1,
-      "src/hooks/hook-trust-commands.ts": 1,
       "src/memory/memory-manager.ts": 2,
-      "src/plugins/installed-entry-fs.ts": 1,
-      "src/plugins/marketplace-update-recovery.ts": 2,
-      "src/plugins/marketplace.ts": 2,
-      "src/plugins/plugin-artifact-store.ts": 4,
-      "src/plugins/plugin-contributions.ts": 1,
-      "src/plugins/plugin-removal-transaction.ts": 1,
-      "src/plugins/plugin-storage-layout.ts": 1,
       "src/tools/file-tools.ts": 2
     },
     "home-tilde": {}

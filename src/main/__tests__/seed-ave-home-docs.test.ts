@@ -15,7 +15,7 @@ import {
   constants as fsConstants,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { configureHostResources } from "../host-resources.js";
 
@@ -30,6 +30,11 @@ import {
 } from "../seed-ave-home-docs.js";
 import * as atomicFile from "../../lib/atomic-file.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { useConfigurationOwner as registerConfigurationOwnerFixture } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import * as trustManifest from "../../shared/ave-home-configuration-access.js";
+
+registerConfigurationOwnerFixture();
 
 let fixtures: string;
 let home: string;
@@ -72,6 +77,25 @@ afterEach(async () => {
 });
 
 describe("seedAveHomeDocs — first boot", () => {
+  it.runIf(process.platform === "win32")("refuses seed file and directory effects after drift during the trust intent", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const fixture = bootWindowsHomeDriftFixture(fixtures);
+    const before = readdirSync(fixture.home);
+    const write = trustManifest.writeAveHomeTrustManifestSync;
+    const intent = vi.spyOn(trustManifest, "writeAveHomeTrustManifestSync").mockImplementationOnce((...args) => {
+      write(...args);
+      fixture.restamp();
+    });
+    try {
+      expect(seedAveHomeDocs().seeded).toEqual([]);
+      expect(intent).toHaveBeenCalled();
+      expect(readdirSync(fixture.home)).toEqual(before);
+    } finally {
+      intent.mockRestore();
+      fixture.close();
+    }
+  });
+
   it("copies AGENTS.md + agents/*.md + skills/*.md + prompts/*.md into ~/.ave", () => {
     const r = seedAveHomeDocs();
 

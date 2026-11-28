@@ -220,7 +220,7 @@ async function reset(): Promise<void> {
     if (!window.isDestroyed()) window.destroy();
   }
   await previousWorkspace.store.snapshot();
-  await openFeatureNamespace("browser-workspace").writeJson("workspace.json", { version: 2, ...WORKSPACE_BASELINE });
+  await openFeatureNamespace("browser-workspace", undefined, { role: "ordinary" }).writeJson("workspace.json", { version: 2, ...WORKSPACE_BASELINE });
   await clearNativeBrowserStorage(AVE_SIDE_BROWSER_PARTITION);
   nativeEvents.length = 0;
   requestId = "";

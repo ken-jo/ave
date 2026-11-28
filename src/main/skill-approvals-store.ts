@@ -3,11 +3,10 @@
 import { resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
-import { preparePrivateFileDirectory, readJsonFileOrEmpty, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { prepareAuthorityFileDirectory, readJsonFileOrEmpty, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { commitApprovalFile, type ApprovalPersistenceGuard } from "../permissions/approval-persistence-guard.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
-import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 
 interface SkillApprovalRecord {
   // Record key from the caller — a skill name, or `<name>#bundled`.
@@ -111,7 +110,7 @@ export class SkillApprovalsStore {
         });
       }
       if (authority) {
-        await preparePrivateFileDirectory(this.filePath, bindAveHomeAuthority(this.filePath));
+        await prepareAuthorityFileDirectory(this.filePath);
         await commitApprovalFile(this.filePath, `${JSON.stringify(file, null, 2)}\n`, authority);
       } else {
         await writeAtomic(this.filePath, file);

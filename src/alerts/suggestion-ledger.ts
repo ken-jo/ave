@@ -45,7 +45,7 @@ export class SuggestionLedger {
   private writes: Promise<void> = Promise.resolve();
 
   constructor(
-    private readonly dir: () => string = () => openFeatureNamespace("alerts").dir,
+    private readonly dir: () => string = () => openFeatureNamespace("alerts", undefined, { role: "ordinary" }).dir,
     private readonly windowMs: number = SUGGESTION_ACCEPTANCE_WINDOW_MS,
   ) {}
 

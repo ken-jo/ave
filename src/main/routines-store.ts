@@ -271,7 +271,7 @@ interface RoutinesFile {
 
 // Consolidated under ~/.ave/routine/ namespace (single directory for all routine data). Resolved through the feature-namespace helper so the
 // `~/.ave/<feature>/` location stays the single source of truth.
-const defaultPath = (): string => join(openFeatureNamespace("routine").dir, "routines.json");
+const defaultPath = (): string => join(openFeatureNamespace("routine", undefined, { role: "authority" }).dir, "routines.json");
 
 export function hasCurrentSkillMemoryRoutineEvidence(
   routine: RoutineRecord, digest: string | undefined, projectRoot: string,

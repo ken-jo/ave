@@ -72,8 +72,8 @@ describe("hidden compaction instance persistence", () => {
       },
     }));
     const memoryManager = new MemoryManager({ aveDir: home });
-    const subagentHome = openFeatureNamespace("subagent").dir;
-    const sideChatHome = openFeatureNamespace("side-chat").dir;
+    const subagentHome = openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir;
+    const sideChatHome = openFeatureNamespace("side-chat", undefined, { role: "ordinary" }).dir;
     const subagentSessions = new SessionRepository({ aveDir: subagentHome });
     const sideChatSessions = new SessionRepository({ aveDir: sideChatHome });
     const loop = new ConversationLoop(makeConversationLoopDeps({

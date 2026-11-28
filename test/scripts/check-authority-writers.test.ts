@@ -6,25 +6,64 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 const EXISTING_WRITERS = [
+  "src/api/tailnet-controller-receipt-store.ts",
+  "src/boot/steps/rationale-host-wiring.ts",
   "src/data/settings-store.ts",
+  "src/hooks/hook-discovery.ts",
   "src/hooks/hook-source-controller.ts",
   "src/hooks/hook-trust-commands.ts",
+  "src/ipc/domains/marketplace-content.ts",
   "src/ipc/domains/workspace.ts",
+  "src/main/plugin-auth-partition-store.ts",
+  "src/main/routines-store.ts",
+  "src/main/skill-approvals-store.ts",
+  "src/main/tailnet-pairing-share-store.ts",
+  "src/main/tailnet-surface-server.ts",
+  "src/main/workflow-run-store.ts",
+  "src/main/workflow-template-store.ts",
+  "src/marketplace/boot-installs/applied.ts",
+  "src/marketplace/content/agent-plugin-data.ts",
+  "src/marketplace/content/agent-plugin-hook-runtime.ts",
+  "src/marketplace/content/agent-plugin-mcp-runtime.ts",
+  "src/marketplace/git/global-config.ts",
+  "src/marketplace/migration/run.ts",
+  "src/marketplace/resolve/artifact-cache.ts",
+  "src/marketplace/service/client.ts",
   "src/marketplace/sources/registry.ts",
   "src/marketplace/sources/sync.ts",
+  "src/marketplace/updates/history.ts",
+  "src/memory/skill-memory-pending.ts",
+  "src/memory/skill-memory-store.ts",
+  "src/permissions/egress-grants.ts",
   "src/permissions/permission-settings-store.ts",
   "src/permissions/policy-store.ts",
+  "src/permissions/reviewer/verdict-cache.ts",
+  "src/permissions/rules/project-rule-files.ts",
+  "src/permissions/user-approval-store.ts",
+  "src/plugins/marketplace-update-recovery.ts",
+  "src/plugins/marketplace.ts",
   "src/plugins/plugin-artifact-store.ts",
+  "src/plugins/plugin-contribution-trust.ts",
+  "src/plugins/plugin-contributions.ts",
+  "src/plugins/plugin-install-receipt.ts",
+  "src/plugins/plugin-removal-transaction.ts",
 ];
 
 const AUTHORITY_WRITER_PROBES = [
+  ["src/main/seed-ave-home-docs.ts", 'import { mkdirSync } from "node:fs";', "node:fs: mkdirSync"],
+  ["src/main/persona-prompt-store.ts", 'const fs = await import("node:fs/promises");', "node:fs/promises"],
+  ["src/permissions/permissions-store.ts", 'const atomic = require("../lib/atomic-file.js");', "atomic-file.js"],
+  ["src/plugins/registry.ts", 'export { openWindowsConfigurationDirectory } from "../shared/windows-configuration-handles.js";', "windows-configuration-handles.js"],
+  ["src/hooks/hook-discovery.ts", 'const fs = process.getBuiltinModule("node:fs");', "node:fs"],
+  ["src/main/plugin-auth-partition-store.ts", 'import { unlink } from "original-fs";', "original-fs: unlink"],
+  ["src/permissions/reviewer/verdict-cache.ts", 'import { JsonlRecordFile } from "../../lib/jsonl-record-file.js";', "jsonl-record-file.js: JsonlRecordFile"],
   ["src/marketplace/content/store.ts", 'import { writeFile as install } from "node:fs/promises";', "node:fs/promises: writeFile"],
   ["src/marketplace/content/ledger.ts", 'import { writeFileAtomicAtPath as save } from "../../main/storage/feature-namespace.js";', "feature-namespace.js: writeFileAtomicAtPath"],
   ["src/marketplace/app/mcp-installer.ts", 'import { mkdir as prepare } from "node:fs/promises";', "node:fs/promises: mkdir"],
   ["src/mcp/mcp-manager.ts", 'import { guardAtomicWritePhase as commit } from "../lib/atomic-file.js";', "atomic-file.js: guardAtomicWritePhase"],
 ] as const;
 
-it("rejects raw writers at each marketplace content and MCP authority boundary", async () => {
+it("rejects direct, deferred, and re-exported writers at covered authority boundaries", async () => {
   const root = await mkdtemp(join(tmpdir(), "ave-authority-writer-gate-"));
   const script = fileURLToPath(new URL("../../scripts/check-authority-writers.mjs", import.meta.url));
   try {

@@ -79,7 +79,7 @@ export class LocalModelManager {
   private generation = 0;
   private state: MemoryModelStatus = this.empty();
   constructor(private readonly options: ModelManagerOptions) {
-    this.namespace = options.namespace ?? openFeatureNamespace('models');
+    this.namespace = options.namespace ?? openFeatureNamespace('models', undefined, { role: "ordinary" });
     this.files = options.files ?? MODEL_FILES;
   }
   private empty(): MemoryModelStatus {

@@ -393,7 +393,7 @@ describe("mid-stream durability", () => {
   it("journals a sub-agent child's rounds into the sub-agent store and stops it on quit", async () => {
     const prevHome = process.env.AVE_HOME;
     process.env.AVE_HOME = dir;
-    const subStore = new MemoryManager({ aveDir: openFeatureNamespace("subagent").dir });
+    const subStore = new MemoryManager({ aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir });
     subStore.load();
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(okTool("noop", "ok"));
@@ -433,10 +433,10 @@ describe("mid-stream durability", () => {
       });
       await waitFor(() => blocked);
 
-      const childFiles = readdirSync(join(openFeatureNamespace("subagent").dir, "sessions")).filter((f) => f.endsWith(".jsonl"));
+      const childFiles = readdirSync(join(openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir, "sessions")).filter((f) => f.endsWith(".jsonl"));
       expect(childFiles).toHaveLength(1);
       const childId = childFiles[0].slice(0, -".jsonl".length);
-      const midRun = (new MemoryManager({ aveDir: openFeatureNamespace("subagent").dir }).sessions.loadSession(childId) ?? []) as GenericMessage[];
+      const midRun = (new MemoryManager({ aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir }).sessions.loadSession(childId) ?? []) as GenericMessage[];
       expect(midRun.map((m) => m.role)).toEqual(["user", "assistant", "tool_result"]);
       expect(midRun[1].content).toBe("child round 0");
 

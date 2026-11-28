@@ -95,7 +95,7 @@ export class WorkflowTemplateStore {
   readonly changed = new ChangeSignal(error => log.warn("Template change listener failed: %s", String(error)));
   private readonly proposals = new Map<string, { sessionId: string; proposal: WorkflowTemplateProposal }>();
   private readonly proposalIdsBySession = new Map<string, Set<string>>();
-  constructor(private readonly filePath = join(openFeatureNamespace("work-board").dir, "templates.json"), private readonly now: () => number = Date.now) {}
+  constructor(private readonly filePath = join(openFeatureNamespace("work-board", undefined, { role: "authority" }).dir, "templates.json"), private readonly now: () => number = Date.now) {}
   private async readFile(): Promise<TemplatesFile> {
     const input = await readAveHomeInput(this.filePath);
     if (input.status === "absent") return emptyFile();

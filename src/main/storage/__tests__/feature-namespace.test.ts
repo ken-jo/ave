@@ -24,6 +24,11 @@ registerConfigurationOwner();
 const POSIX = process.platform !== "win32";
 
 describe("feature-namespace", () => {
+  it("requires a storage role when opening a namespace", () => {
+    const missingRole = openFeatureNamespace as unknown as (name: string) => unknown;
+    expect(() => missingRole("widgets")).toThrow("storage role");
+  });
+
   let prevAveHome: string | undefined;
   let tempDir: string;
 
@@ -46,7 +51,7 @@ describe("feature-namespace", () => {
   });
 
   it("resolves dir to ~/.ave/<feature>/", () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     expect(ns.dir).toBe(join(tempDir, "widgets"));
   });
 
@@ -54,7 +59,7 @@ describe("feature-namespace", () => {
     const boundary = bootWindowsHomeDriftFixture(tempDir);
     try {
       const authority = openFeatureNamespace("widget-config", undefined, { role: "authority" });
-      const ordinary = openFeatureNamespace("widget-cache");
+      const ordinary = openFeatureNamespace("widget-cache", undefined, { role: "ordinary" });
       await authority.writeJson("authority.json", { setting: "previous" });
       const before = readdirSync(authority.dir);
       boundary.restamp();
@@ -72,12 +77,12 @@ describe("feature-namespace", () => {
 
   it.runIf(process.platform === "win32")("asserts all boot-owned boundaries instead of creating them on write", async () => {
     for (const name of ["secrets", "subscription-runtimes", "keys", "certs", "config"]) {
-      await expect(openFeatureNamespace(name).writeJson("state.json", {})).rejects.toThrow(`Protected boundary directory "${join(tempDir, name)}"`);
+      await expect(openFeatureNamespace(name, undefined, { role: "ordinary" }).writeJson("state.json", {})).rejects.toThrow(`Protected boundary directory "${join(tempDir, name)}"`);
       expect(existsSync(join(tempDir, name))).toBe(false);
     }
   });
   it.runIf(process.platform === "win32")("asserts the boundary before either child creation path", async () => {
-    const ns = openFeatureNamespace("subscription-runtimes");
+    const ns = openFeatureNamespace("subscription-runtimes", undefined, { role: "ordinary" });
     await expect(ns.childDir("nested/deep")).rejects.toThrow("boot must create it");
     await expect(ns.childDir("exclusive", { exclusive: true })).rejects.toThrow("boot must create it");
     expect(existsSync(ns.dir)).toBe(false);
@@ -92,20 +97,20 @@ describe("feature-namespace", () => {
       await fs.rmdir(boundary);
       return mkdir(path, options);
     }) as typeof fs.mkdir);
-    await expect(openFeatureNamespace("secrets").childDir("nested/deep")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(openFeatureNamespace("secrets", undefined, { role: "ordinary" }).childDir("nested/deep")).rejects.toMatchObject({ code: "ENOENT" });
     expect(existsSync(boundary)).toBe(false);
   });
   it.runIf(process.platform === "win32")("never asks mkdir to create the boundary as an exclusive child", async () => {
     const home = join(tempDir, "home"); process.env.AVE_HOME = home;
     expect(ensureAveHomePrivate(home)).toMatchObject({ enforcement: "win32-dacl" });
     const mkdir = vi.spyOn(fs, "mkdir");
-    await expect(openFeatureNamespace("keys").childDir(".", { exclusive: true })).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(openFeatureNamespace("keys", undefined, { role: "ordinary" }).childDir(".", { exclusive: true })).rejects.toMatchObject({ code: "EEXIST" });
     expect(mkdir).not.toHaveBeenCalled();
   });
   it.runIf(process.platform === "win32")("allows writes and children after boot creates a boundary", async () => {
     const home = join(tempDir, "home"); process.env.AVE_HOME = home;
     expect(ensureAveHomePrivate(home)).toMatchObject({ enforcement: "win32-dacl" });
-    const ns = openFeatureNamespace("secrets");
+    const ns = openFeatureNamespace("secrets", undefined, { role: "ordinary" });
     await ns.writeJson("state.json", { ok: true });
     expect(await ns.readJson("state.json", {})).toEqual({ ok: true });
     expect(await ns.childDir("nested/deep")).toBe(join(ns.dir, "nested/deep"));
@@ -113,18 +118,18 @@ describe("feature-namespace", () => {
   });
 
   it("does not create the directory until first write", () => {
-    openFeatureNamespace("lazy");
+    openFeatureNamespace("lazy", undefined, { role: "ordinary" });
     expect(existsSync(join(tempDir, "lazy"))).toBe(false);
   });
 
   it("readJson returns the fallback when no file exists", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     const value = await ns.readJson("config.json", { count: 0 });
     expect(value).toEqual({ count: 0 });
   });
 
   it("streams an exclusive private file through existing namespace directories", async () => {
-    const ns = openFeatureNamespace("streams");
+    const ns = openFeatureNamespace("streams", undefined, { role: "ordinary" });
     await ns.childDir("payload");
     const handle = await ns.createFile("payload/artifact.bin");
     try { await handle.writeFile(Buffer.from("first")); await handle.writeFile(Buffer.from("second")); await handle.sync(); }
@@ -136,14 +141,14 @@ describe("feature-namespace", () => {
 
   it.each(["../outside", "/outside", "payload/../outside", "payload//file", "payload/./file", "C:/outside", "payload\\file", "payload/\0file"])(
     "refuses an unsafe streamed filename %j", async (name) => {
-      const ns = openFeatureNamespace("streams");
+      const ns = openFeatureNamespace("streams", undefined, { role: "ordinary" });
       await ns.childDir("payload");
       await expect(ns.createFile(name)).rejects.toThrow("Invalid namespace file name");
     });
 
   it("refuses linked streamed-file parents and existing linked leaves", async () => {
     if (!canCreateSymlinks()) return;
-    const ns = openFeatureNamespace("streams");
+    const ns = openFeatureNamespace("streams", undefined, { role: "ordinary" });
     await ns.childDir("payload");
     const outside = join(tempDir, "outside");
     mkdirSync(outside);
@@ -156,7 +161,7 @@ describe("feature-namespace", () => {
   });
 
   it("replaces a namespace file through a private staging file it creates itself, and leaves no staging file behind", async () => {
-    const ns = openFeatureNamespace("replaced");
+    const ns = openFeatureNamespace("replaced", undefined, { role: "ordinary" });
     await ns.childDir(".");
     const created: string[] = [];
     const counting = { ...ns, get dir() { return ns.dir; }, createFile: (name: string) => { created.push(name); return ns.createFile(name); } };
@@ -174,7 +179,7 @@ describe("feature-namespace", () => {
   });
 
   it("removes its staging file when the move fails, and leaves what is at the name", async () => {
-    const ns = openFeatureNamespace("replaced");
+    const ns = openFeatureNamespace("replaced", undefined, { role: "ordinary" });
     await ns.childDir("occupied");
     writeFileSync(join(ns.dir, "occupied", "inside"), "theirs");
     // A file cannot be moved over a directory that holds something.
@@ -184,14 +189,14 @@ describe("feature-namespace", () => {
   });
 
   it("writeJson → readJson round-trips", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     await ns.writeJson("config.json", { count: 7, label: "x" });
     const value = await ns.readJson("config.json", { count: 0, label: "" });
     expect(value).toEqual({ count: 7, label: "x" });
   });
 
   it("readJson falls back on corrupt JSON (parse-with-fallback)", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     await ns.writeJson("config.json", { ok: true });
     writeFileSync(join(tempDir, "widgets", "config.json"), "{ not json", "utf-8");
     const value = await ns.readJson("config.json", { ok: false });
@@ -200,7 +205,7 @@ describe("feature-namespace", () => {
 
   it("enforces 0o700 dir + 0o600 file modes (POSIX only)", async () => {
     if (!POSIX) return;
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     await ns.writeJson("config.json", { a: 1 });
     const dirMode = statSync(join(tempDir, "widgets")).mode & 0o777;
     const fileMode = statSync(join(tempDir, "widgets", "config.json")).mode & 0o777;
@@ -214,13 +219,13 @@ describe("feature-namespace", () => {
     const dir = join(tempDir, "widgets");
     mkdirSync(dir, { recursive: true, mode: 0o755 });
     chmodSync(dir, 0o755);
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     await ns.writeJson("config.json", { a: 1 });
     expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 
   it("leaves no .tmp sibling after a completed write (atomic)", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     await ns.writeJson("config.json", { a: 1 });
     const entries = readdirSync(join(tempDir, "widgets"));
     expect(entries).toEqual(["config.json"]);
@@ -273,7 +278,7 @@ describe("feature-namespace", () => {
   });
 
   it("childDir materializes a 0o700 subdirectory", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     const child = await ns.childDir("sessions");
     expect(child).toBe(join(tempDir, "widgets", "sessions"));
     expect(statSync(child).isDirectory()).toBe(true);
@@ -283,7 +288,7 @@ describe("feature-namespace", () => {
   });
 
   it("exclusive childDir refuses an existing slot while ordinary childDir reuses it", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     const child = await ns.childDir("invocation", { exclusive: true });
     expect(statSync(child).isDirectory()).toBe(true);
     if (POSIX) expect(statSync(child).mode & 0o777).toBe(0o700);
@@ -294,7 +299,7 @@ describe("feature-namespace", () => {
   });
 
   it.skipIf(!POSIX)("exclusive childDir never chmods a symbolic replacement after mkdir", async () => {
-    const ns = openFeatureNamespace("widgets");
+    const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     const outside = join(tempDir, "outside");
     mkdirSync(outside, { mode: 0o755 });
     const originalMode = statSync(outside).mode & 0o777;
@@ -317,9 +322,9 @@ describe("feature-namespace", () => {
   });
 
   it("rejects path-traversal feature ids", () => {
-    expect(() => openFeatureNamespace("../escape")).toThrow(/invalid featureId/);
-    expect(() => openFeatureNamespace("a/b")).toThrow(/invalid featureId/);
-    expect(() => openFeatureNamespace("")).toThrow(/invalid featureId/);
+    expect(() => openFeatureNamespace("../escape", undefined, { role: "ordinary" })).toThrow(/invalid featureId/);
+    expect(() => openFeatureNamespace("a/b", undefined, { role: "ordinary" })).toThrow(/invalid featureId/);
+    expect(() => openFeatureNamespace("", undefined, { role: "ordinary" })).toThrow(/invalid featureId/);
   });
 
   it("writeFileAtomicAtPath writes raw (non-JSON) bytes with 0o600 + 0o700 parent", async () => {

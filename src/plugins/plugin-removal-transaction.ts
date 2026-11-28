@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { constants, existsSync } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { sameFileIdentity } from "../lib/file-identity.js";
-import { bindAveHomeFiles, retryAveHomeRename, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFile, retryAveHomeRename, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import type { PluginPaths } from "./plugin-paths.js";
 import { readPluginRegistry, validatePluginRegistryEntries } from "./registry.js";
@@ -271,10 +271,7 @@ export async function readRemovalTransactionJournal(
   }
   await assertOwnedTransactionDirectory(paths, transactionId);
   const path = journalPath(paths, transactionId);
-  const noFollow = process.platform !== "win32" && typeof constants.O_NOFOLLOW === "number"
-    ? constants.O_NOFOLLOW
-    : 0;
-  const handle = await open(path, constants.O_RDONLY | noFollow);
+  const handle = await openReadOnlyFile(path);
   try {
     const opened = await handle.stat({ bigint: true });
     const linked = await lstat(path, { bigint: true });
@@ -350,7 +347,7 @@ async function removeTransactionStaged(paths: PluginPaths, journal: RemovalTrans
   await assertOwnedTransactionDirectory(paths, journal.transactionId);
   for (const mapping of journal.mappings) {
     await assertOwnedTransactionDirectory(paths, journal.transactionId);
-    await removePluginTreeNowOrAtBoot(mapping.stagedPath, paths.pluginsRoot, removeOwnedPluginTree);
+    await removePluginTreeNowOrAtBoot(mapping.stagedPath, paths.pluginsRoot, (path) => removeOwnedPluginTree(path, "authority"));
   }
   const directory = transactionDir(paths, journal.transactionId);
   await bindAveHomeFiles(directory).remove(directory, { recursive: true, force: true });

@@ -218,6 +218,10 @@ export async function writeJsonAtomic<T>(dir: string, name: string, value: T): P
 }
 
 /** Prepare a private parent directory before the caller's guarded commit. */
+export function prepareAuthorityFileDirectory(filePath: string, assertStillValid?: () => void): Promise<void> {
+  return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => preparePrivateFileDirectory(filePath, assertStillValid));
+}
+
 export function preparePrivateFileDirectory(filePath: string, assertStillValid?: () => void): Promise<void> {
   return ensureDir(dirname(filePath), assertStillValid, filePath);
 }
@@ -346,14 +350,15 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
 
 /** Open a handle to the `~/.ave/<featureId>/` namespace. Ordinary directories materialize on first write; Windows boundaries must already exist. `featureId` is a single path segment
  * (the domain name or plugin id). The directory path is resolved through {@link aveHome} on every operation (never cached) so a module-level handle still respects a later `AVE_HOME` override; matching the lazy-resolution contract documented on `aveHome`. */
-export function openFeatureNamespace(featureId: string, root?: string, options?: { role: "ordinary" | "authority" }): FeatureNamespaceHandle & {
+export function openFeatureNamespace(featureId: string, root: string | undefined, options: { role: "ordinary" | "authority" }): FeatureNamespaceHandle & {
   writeExistingJsonSync(name: string, value: unknown): void;
 } {
   if (!featureId || featureId.includes("/") || featureId.includes("\\") || featureId.includes("..")) {
     throw new Error(`openFeatureNamespace: invalid featureId "${featureId}"`);
   }
   const resolveDir = (): string => join(root ?? aveHome(), featureId);
-  const authority = platform === "win32" && options?.role === "authority";
+  if (options?.role !== "ordinary" && options?.role !== "authority") throw new Error("Feature namespace storage role is required");
+  const authority = platform === "win32" && options.role === "authority";
   const withEffect = <T>(path: string, work: () => T): T =>
     authority ? withBoundAtomicWrite(path, bindAveHomeAuthority(path), work) : work();
   const namespace: FeatureNamespaceHandle & { writeExistingJsonSync(name: string, value: unknown): void } = {

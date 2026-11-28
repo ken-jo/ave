@@ -44,7 +44,7 @@ export async function sweepOrphanUninstallDirs(
       // Delete recursively only at boot before confined processes can retain writable mounts.
       assertNoConfinedProcessMayRun(path);
       // Reclaim child-removed access and macOS immutable flags before retrying cleanup.
-      await removeOwnedPluginTree(path);
+      await removeOwnedPluginTree(path, "authority");
       return name;
     }),
   );

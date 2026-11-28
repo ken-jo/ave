@@ -1,7 +1,7 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { assertInstalledMcpFilesIntact } from "../marketplace/app/mcp-installer.js";
 import { join } from "node:path";
-import { assertAveHomeInputWritable, isWindowsAveHomeMutationGuarded, readAveHomeInput } from "../shared/ave-home-trust.js";
+import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput } from "../shared/ave-home-trust.js";
 import type {
   McpAuthErrorCode,
   McpAuthStatus,
@@ -374,7 +374,7 @@ export class McpManager {
     if (legacy.length > 0) {
       try {
         assertAveHomeInputWritable(this.configPath);
-        if (isWindowsAveHomeMutationGuarded(this.configPath)) {
+        if (isWindowsAveHomeAuthorityPath(this.configPath)) {
           await this.commitServerMutation(result.servers,
             new Map(legacy.map((config) => [serverApiKeySecretId(config.id), validatedApiKey(config.apiKey)])));
         } else {
@@ -1521,7 +1521,7 @@ export class McpManager {
         await this.bundledSecrets.setSecret(key, value, { requireEncrypted: true });
       }
     };
-    const configFirst = isWindowsAveHomeMutationGuarded(this.configPath);
+    const configFirst = isWindowsAveHomeAuthorityPath(this.configPath);
     const attemptedSecrets: string[] = [];
     let configSaved = false;
     try {

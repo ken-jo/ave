@@ -765,7 +765,7 @@ export function registerWorkBoardHandlers(deps: IpcDeps): void {
     if (!workBoardStore) return { events: [] };
     const existing = await loadAuthorizedItem(itemId);
     if (existing.status !== "found" || !canReadItem(e, existing.item)) return { events: [] };
-    const storage = createDirStorage(openFeatureNamespace("work-board").dir);
+    const storage = createDirStorage(openFeatureNamespace("work-board", undefined, { role: "ordinary" }).dir);
     const events = await readRunTranscript(storage, itemId, runId);
     return { events: canReadItem(e, existing.item) ? events : [] };
   });

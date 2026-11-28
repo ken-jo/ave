@@ -390,7 +390,7 @@ async function startLocalApiServerForBoot(
       : {}),
   };
   try {
-    await openFeatureNamespace(LOCAL_API_FEATURE).writeJson(LOCAL_API_INFO_FILE, info);
+    await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(LOCAL_API_INFO_FILE, info);
   } catch (err) {
     if (runningServer === server) runningServer = null;
     try {
@@ -449,7 +449,7 @@ export async function maybeStartLocalApiServer(
 
 async function tombstoneDiscoveryFile(): Promise<void> {
   try {
-    await openFeatureNamespace(LOCAL_API_FEATURE).writeJson(
+    await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(
       LOCAL_API_INFO_FILE,
       LOCAL_API_TOMBSTONE,
     );

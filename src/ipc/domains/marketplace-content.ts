@@ -1,7 +1,6 @@
 // Load installed content lazily during renderer hydration; settings own activation and removal defaults.
 import { ipcMain, protocol } from "electron";
 import { randomBytes } from "node:crypto";
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
@@ -18,6 +17,7 @@ import { revocationRegistry } from "../../plugins/revocation/revocation-registry
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
@@ -174,7 +174,7 @@ export async function removeAgentPluginData(settings: Pick<IpcDeps["settingsServ
     bundledCredentialKey({ kind: "agent-plugin", name }, server)));
   // Servers may outlive uninstall; tombstone their data for the pre-confinement boot sweep.
   const dataRoot = agentPluginDataRoot();
-  operations.push(removePluginTreeNowOrAtBoot(join(dataRoot, name), dataRoot, (path) => rm(path, { recursive: true, force: true })).then(() => undefined));
+  operations.push(removePluginTreeNowOrAtBoot(join(dataRoot, name), dataRoot, (path) => bindAveHomeFiles(path).remove(path, { recursive: true, force: true })).then(() => undefined));
   const results = await Promise.allSettled(operations);
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length > 0) throw new AggregateError(failures.map((result) => result.reason), "agent plugin data removal failed");

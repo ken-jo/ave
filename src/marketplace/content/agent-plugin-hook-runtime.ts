@@ -56,7 +56,7 @@ export class AgentPluginHookRuntime {
 
   private async trustStore(): Promise<PluginHookTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust").childDir("hooks");
+    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("hooks");
     this.trust = new PluginHookTrustStore(join(dir, "approvals.json"));
     return this.trust;
   }

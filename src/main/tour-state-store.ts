@@ -16,7 +16,7 @@ export const DEFAULT_TOUR_STATE: TourState = {
 };
 
 // `~/.ave/onboarding/` namespace — owns `tour-state.json`.
-const ns = openFeatureNamespace("onboarding");
+const ns = openFeatureNamespace("onboarding", undefined, { role: "ordinary" });
 const TOUR_STATE_FILE = "tour-state.json";
 
 function normaliseState(raw: unknown): TourState {

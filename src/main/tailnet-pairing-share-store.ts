@@ -470,7 +470,7 @@ export class TailnetPairingShareStore {
 
   constructor(options: CreateTailnetPairingShareStoreOptions = {}) {
     this.getOwnerActorId = options.getOwnerActorId ?? (() => null);
-    this.namespace = options.namespace ?? openFeatureNamespace(TAILNET_SHARING_FEATURE);
+    this.namespace = options.namespace ?? openFeatureNamespace(TAILNET_SHARING_FEATURE, undefined, { role: "authority" });
     this.fileName = options.fileName ?? DEFAULT_FILE_NAME;
     this.now = options.now ?? Date.now;
     this.randomUuid = options.randomUuid ?? nodeRandomUuid;

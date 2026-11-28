@@ -1,7 +1,6 @@
 // Hook hashes require explicit acceptance; new or changed hooks stay quarantined in .disabled. Fresh installs ship an empty protected directory without bootstrapping trust (docs/architecture/permission-policy-design.md).
 import {
   existsSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
   statSync,
@@ -71,7 +70,7 @@ export function defaultDisabledDir(): string {
 
 // Discovery requires the supply-chain root to exist with mode 0o700.
 export function ensureHooksDirectory(dir: string = defaultHooksDir()): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  bindAveHomeFilesSync(dir).mkdir(dir, { recursive: true, mode: 0o700 });
 }
 
 function hookTypeFromName(fileName: string): ScriptHookType | null {

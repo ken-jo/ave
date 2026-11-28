@@ -2,7 +2,7 @@
 import { createMarketplaceLogger } from "../log.js";
 import { readFile } from "node:fs/promises";
 import { isMissingPathError } from "../../lib/atomic-file.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { PACKAGE_KINDS, type PackageKind } from "../catalog/types.js";
 import type { PackageKey } from "../sources/policy.js";
@@ -69,7 +69,7 @@ export class AppliedDefaults {
     }
     const { entries, retiredCount } = text === null ? { entries: [], retiredCount: 0 } : parse(text, path);
     if (retiredCount > 0) {
-      await writeFileAtomicAtPath(path, `${JSON.stringify({ version: 1, applied: entries }, null, 2)}\n`);
+      await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, applied: entries }, null, 2)}\n`);
       log.info({ entriesRemoved: retiredCount }, "Retired default install records migrated");
     }
     return new AppliedDefaults(path, new Map(entries.map((entry) => [packageKeyId(entry), entry])));
@@ -91,6 +91,6 @@ export class AppliedDefaults {
     const entry: AppliedDefault = { kind: key.kind, name: key.name, source: key.source, result, ...(reason ? { reason } : {}), at: at.toISOString() };
     this.entries.set(packageKeyId(key), entry);
     const file: AppliedFile = { version: 1, applied: this.list() };
-    await writeFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
   }
 }

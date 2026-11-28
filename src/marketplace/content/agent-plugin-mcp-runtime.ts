@@ -109,7 +109,7 @@ export class AgentPluginMcpRuntime {
 
   private async trustStore(): Promise<PluginMcpTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust").childDir("mcp");
+    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("mcp");
     this.trust = new PluginMcpTrustStore(join(dir, "approvals.json"));
     return this.trust;
   }

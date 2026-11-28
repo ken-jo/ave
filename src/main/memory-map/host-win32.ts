@@ -43,7 +43,7 @@ export class MemoryMapHost {
   private queryGeneration = 0;
   private queryController?: AbortController;
   constructor(protected readonly options: HostOptions) {
-    this.namespace = options.namespace ?? openFeatureNamespace('memory-map');
+    this.namespace = options.namespace ?? openFeatureNamespace('memory-map', undefined, { role: "ordinary" });
     this.runWorker = options.runWorker ?? runMemoryWorker;
     this.registry = options.registry ?? new BuildRegistry();
   }

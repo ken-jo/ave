@@ -60,7 +60,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
     super(options);
-    this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir);
+    this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     this.refreshSearchIndexPolicy = options?.refreshSearchIndexPolicy;
   }

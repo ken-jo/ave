@@ -49,7 +49,7 @@ export function prepareDesktopRelease(input: ReleasePrepInput): ReleasePrepOutpu
     telemetry.track("app_start");
 
     // Store device identity in the telemetry feature namespace.
-    const deviceUuidPath = resolve(openFeatureNamespace("telemetry").dir, "device-uuid");
+    const deviceUuidPath = resolve(openFeatureNamespace("telemetry", undefined, { role: "ordinary" }).dir, "device-uuid");
 
     // Resolve the telemetry endpoint only for opted-in users; announcements have separate consent.
     const ptClient = new PluginTelemetryClient({

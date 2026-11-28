@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi } from "vitest";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { retryAveHomeRename } from "../ave-home-authority.js";
 import * as windowsPathFacts from "../windows-path-facts.js";
 import { carryPluginStateDirs } from "../../plugins/plugin-storage-layout.js";
 
-useConfigurationOwner();
+registerConfigurationOwner();
 
 it.runIf(process.platform === "win32")("keeps plugin state in the source when its own root evidence is refused", async () => {
   const parent = mkdtempSync(join(tmpdir(), "carry-roots-"));

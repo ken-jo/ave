@@ -7,7 +7,7 @@
  * The gate is active for the one home boot evaluated in this process. A process that never booted (tests of single stores) reads
  * these files as before, the same scope slice 1 gives `isInRefusedAveHome`.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats, type WriteFileOptions } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -16,6 +16,7 @@ import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHo
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
+import { bindAveHomeAuthority } from "./ave-home-authority.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
 
@@ -528,26 +529,17 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
   };
 }
 
-/** Payload, runtime data and recovery files share the boundary of their authority stores. */
-const TRUSTED_MUTATION_DIRECTORIES = new Set([
-  "agent-plugin-data", "agent-plugin-trust", "mcp", "mcp-data", "packages", "plugins", "marketplaces",
-]);
-
-export function isWindowsAveHomeMutationGuarded(path: string): boolean {
-  if (process.platform !== "win32" || active === undefined) return false;
-  const segments = homeSegments(active.home, path);
-  if (segments === undefined) return false;
-  const key = foldKey(segments.join("/"));
-  const [first] = segments;
-  return (first !== undefined && TRUSTED_MUTATION_DIRECTORIES.has(foldKey(first)))
-    || key === "config/.ave-trust-manifest.json" || key === "config/ave-secrets.json"
-    || key === "ave-secrets.json" || coveredKey(segments) !== undefined;
+export function isWindowsAveHomeAuthorityPath(path: string): boolean {
+  return process.platform === "win32" && active !== undefined && homeSegments(active.home, path) !== undefined;
 }
 
 function guardWritePhase(path: string): void {
-  if (active === undefined || !isWindowsAveHomeMutationGuarded(path)) return;
-  if (active.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, active.unavailable);
-  assertAveHomeRootWritable(active.home, path);
+  if (process.platform !== "win32") return;
+  // Manifest-owned inputs use their trust record. Other stores bind their logical destinations.
+  const gate = gateFor(path);
+  if (!gate) return;
+  if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, gate.trust.unavailable);
+  assertAveHomeRootWritable(gate.trust.home, path);
 }
 
 /** The atomic-file guard: every whole-file write of a covered input is admitted, staged and recorded. */
@@ -575,13 +567,22 @@ export function batchAveHomeInputWritesSync<T>(write: () => T): T {
 
 /** Record a write that does not go through the atomic-file helpers: `bytes` is exactly what `write` puts at `path`. */
 export function recordAveHomeInputWriteSync<T>(path: string, bytes: string | Uint8Array, write: () => T): T {
+  const admit = bindAveHomeAuthority(path);
+  admit();
   const ticket = guardWrite(path, bytes);
   if (ticket === undefined) return write();
   let result: T;
-  try { result = write(); }
+  try {
+    admit();
+    result = write();
+  }
   catch (error) { ticket.failed(); throw error; }
   ticket.committed();
   return result;
+}
+
+export function writeAveHomeInputFileSync(path: string, bytes: string | Uint8Array, options?: WriteFileOptions): void {
+  recordAveHomeInputWriteSync(path, bytes, () => writeFileSync(path, bytes, options));
 }
 
 /** Drop the entry of an input Ave deleted, so old bytes restored later do not match a stale hash. */

@@ -4,8 +4,7 @@ import { resolve } from "node:path";
 import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
 import type { PermissionRule } from "./permission-manager.js";
 import { DEFAULT_EXECUTION_MODE, type ExecutionMode } from "../shared/permission-mode.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, unverifiedDenyRules, validateRuleList } from "./rules/rule-files.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "./shell-policy-handoff.js";
@@ -95,7 +94,7 @@ export async function updatePermissionsFile(
   };
   await withShellPolicyMutation(() => withPermissionsLock(filePath, async () => {
     checkRoot();
-    await withFileLock(filePath, async () => {
+    await withAveHomeAuthorityLock(filePath, async () => {
       checkRoot();
       assertApprovalPersistenceCurrent(authority);
       const existing = await readPermissionsFile(filePath);
@@ -113,7 +112,7 @@ export async function updatePermissionsFile(
       if (authority) {
         await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority, checkRoot);
       } else {
-        writeUtf8FileAtomicSync(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+        writeAveHomeAuthorityFile(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
     }, { createTarget: authority === undefined && !isWindowsHomeStore });
   }));

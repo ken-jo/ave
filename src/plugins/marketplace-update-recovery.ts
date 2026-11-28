@@ -1,7 +1,8 @@
-import { guardAtomicWritePhase, isMissingPathError } from "../lib/atomic-file.js";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
 // Replacement recovery owns pendingUpdate until state is restored or committed; never delete unattributed state.
 // Park losing state outside swept namespaces and log its path.
-import { mkdir, readFile, rename, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { isResolvedPathWithin } from "./plugin-storage-containment.js";
 import {
@@ -93,7 +94,7 @@ async function discardOwnedPluginRoot(
 }
 
 async function removeRecoveredTreeNow(path: string): Promise<void> {
-  await retryOnTransientFsLock(() => guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true })));
+  await retryOnTransientFsLock(() => bindAveHomeFiles(path).remove(path, { recursive: true, force: true }));
 }
 
 function assertOwnedBackupPath(
@@ -280,18 +281,18 @@ export async function recoverPendingPluginUpdate(
   await carryPluginSocketDirs(installDir, backupDir, RECOVERY_SOCKET_CARRY);
   await removePluginTreeNowOrAtBoot(installDir, paths.pluginsRoot, removeRecoveredTreeNow);
   if (pending.recoveryBackupMode === "rename") {
-    await retryOnTransientFsLock(() => guardAtomicWritePhase(installDir, () => rename(backupDir, installDir)));
+    await retryOnTransientFsLock(() => bindAveHomeFiles(installDir).rename(backupDir, installDir));
   } else {
     const restoreStage = `${installDir}.recovery-${process.pid}-${Date.now()}`;
     await assertPayloadOnlyPluginTree(restoreStage);
-    await guardAtomicWritePhase(restoreStage, () => rm(restoreStage, { recursive: true, force: true }));
-    await guardAtomicWritePhase(restoreStage, () => mkdir(dirname(restoreStage), { recursive: true }));
+    await bindAveHomeFiles(restoreStage).remove(restoreStage, { recursive: true, force: true });
+    await bindAveHomeFiles(restoreStage).mkdir(dirname(restoreStage), { recursive: true });
     try {
       await copyPluginPayload(backupDir, restoreStage, pluginPayloadCopyFilter(backupDir));
-      await retryOnTransientFsLock(() => guardAtomicWritePhase(installDir, () => rename(restoreStage, installDir)));
+      await retryOnTransientFsLock(() => bindAveHomeFiles(installDir).rename(restoreStage, installDir));
     } catch (error) {
       await assertPayloadOnlyPluginTree(restoreStage)
-        .then(() => guardAtomicWritePhase(restoreStage, () => rm(restoreStage, { recursive: true, force: true })))
+        .then(() => bindAveHomeFiles(restoreStage).remove(restoreStage, { recursive: true, force: true }))
         .catch(() => undefined);
       throw error;
     }

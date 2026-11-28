@@ -545,7 +545,7 @@ export class AcpSubscriptionRuntimeConfigStore {
   private writeTail: Promise<void> = Promise.resolve();
 
   constructor(
-    private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("subscription-runtimes"),
+    private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("subscription-runtimes", undefined, { role: "ordinary" }),
   ) {}
 
   async getExecutable(provider: AcpSubscriptionProviderId): Promise<string | null> {

@@ -1,7 +1,7 @@
-import { mkdirSync } from "node:fs";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { dirname } from "node:path";
-import { guardAtomicWritePhase, writeUtf8FileAtomicSync, isMissingPathError } from "../lib/atomic-file.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
+import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 
 export type PluginContributionTrustKind = "hook" | "mcpServer";
 
@@ -136,13 +136,13 @@ export class PluginContributionTrustStore {
   private persist(approvals: ReadonlyMap<string, PluginContributionTrustRecord>): void {
     if (!this.path) return;
     const path = this.path;
-    guardAtomicWritePhase(path, () => mkdirSync(dirname(path), { recursive: true, mode: 0o700 }));
+    bindAveHomeFilesSync(path).mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const body: TrustFileV3 = {
       version: 3,
       kind: this.kind,
       approvals: [...approvals.values()],
     };
-    writeUtf8FileAtomicSync(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    writeAveHomeAuthorityFile(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
   }
 }
 

@@ -715,7 +715,7 @@ export async function sweepSandboxPrivateRoot(root: string, inUse: ReadonlySet<s
       counts.kept += 1;
       continue;
     }
-    await removeOwnedPluginTree(join(root, name));
+    await removeOwnedPluginTree(join(root, name), "ordinary");
     counts.removed += 1;
   }
   return counts;
@@ -793,7 +793,7 @@ export async function sweepStaleWindowsSandboxHomes(
       if (!orphan) {
         const entry = await lstat(home);
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        await removeOwnedPluginTree(home);
+        await removeOwnedPluginTree(home, "ordinary");
         removed += 1;
       } else if ((await lstat(home).catch(() => undefined)) !== undefined) continue;
     } catch {

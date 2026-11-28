@@ -1037,7 +1037,7 @@ export function resetTelegramBridgeServerForTests(): void {
 }
 
 function createTelegramBridgeReceiptStore(): TailnetControllerReceiptStore {
-  const namespace = openFeatureNamespace(TELEGRAM_BRIDGE_FEATURE);
+  const namespace = openFeatureNamespace(TELEGRAM_BRIDGE_FEATURE, undefined, { role: "ordinary" });
   return createTailnetControllerReceiptStore({
     filePath: join(namespace.dir, "command-receipts.json"),
     ttlMs: TELEGRAM_RECEIPT_TTL_MS,

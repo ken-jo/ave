@@ -2,7 +2,7 @@
  * Failed content adoption is retried. */
 import { readFile } from "node:fs/promises";
 import { isMissingPathError } from "../../lib/atomic-file.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
 import type { SourceSnapshot } from "../sources/snapshot.js";
@@ -57,6 +57,6 @@ export async function runLegacyMigration(input: LegacyMigrationInput): Promise<L
       ? { version: 1, completedAt: input.now().toISOString() }
       : { version: 1 };
   if (process.platform === "win32") assertAveHomeAcceptsInstalls();
-  await writeFileAtomicAtPath(input.markerPath, `${JSON.stringify(marker, null, 2)}\n`);
+  await writeAuthorityFileAtomicAtPath(input.markerPath, `${JSON.stringify(marker, null, 2)}\n`);
   return { content };
 }

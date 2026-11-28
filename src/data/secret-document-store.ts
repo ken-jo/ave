@@ -10,12 +10,12 @@ import {
 } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
-import { writeUtf8FileAtomicSync, isMissingPathError, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
+import { isMissingPathError, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
 import { createLogger } from "../lib/logger.js";
 import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { isRecord, hasOnlyKeys } from "../shared/is-record.js";
-import { readAveHomeConfigurationFile, resolveConfigurationFile, withAveHomeConfigurationWrite } from "../shared/ave-home-configuration-access.js";
+import { readAveHomeConfigurationFile, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 
 const DOCUMENT_VERSION = 1;
 const MAX_SECRET_DOCUMENT_BYTES = 4 * 1024 * 1024;
@@ -127,7 +127,7 @@ const DEFAULT_RUNTIME: SecretStoreRuntime = {
   },
   exists: (path) => readAveHomeConfigurationFile(path) !== undefined,
   repairMode: repairSecretFileMode,
-  writeAtomic: writeUtf8FileAtomicSync,
+  writeAtomic: writeOwnerConfigurationFile,
   lock: withInProcessFileQueue,
   warn: (event) => {
     log.warn(

@@ -186,7 +186,7 @@ describe("plugin filesystem identity precision", () => {
   it.skipIf(process.platform === "win32")("refuses owner access restoration on a directory replaced above numeric precision", async () => {
     identities.linked.set(root, LARGE_INO);
     identities.opened.set(root, [LARGE_INO + 1n]);
-    await expect(restoreOwnerAccess(root)).rejects.toThrow(/changed while its access was being restored/);
+    await expect(restoreOwnerAccess(root, "ordinary")).rejects.toThrow(/changed while its access was being restored/);
     expect(identities.chmods).not.toContain(root);
   });
 });

@@ -248,7 +248,7 @@ export class WorkflowRunStore {
    * comes with what authorised it, which is the last the file says of the run's project. */
   onRunsRemoved: ((removed: readonly RemovedRun[]) => void) | undefined;
 
-  constructor(private readonly filePath = join(openFeatureNamespace("work-board").dir, "workflow-runs.json")) {}
+  constructor(private readonly filePath = join(openFeatureNamespace("work-board", undefined, { role: "authority" }).dir, "workflow-runs.json")) {}
 
   /** The file, or undefined while it awaits home content review. Any other read failure throws; a file that holds a key twice throws
    * `workflow-runs-duplicate-key`, so nothing reads it or writes over it until it is fixed by hand. */

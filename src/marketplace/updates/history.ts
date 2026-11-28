@@ -4,7 +4,7 @@ import { createMarketplaceLogger } from "../log.js";
 import { readFile } from "node:fs/promises";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { UPDATE_PACKAGE_STATES, type UpdateDiscoveryResult, type UpdatePackageState } from "../../shared/git-marketplace.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { PACKAGE_KINDS, type PackageKind } from "../catalog/types.js";
@@ -189,7 +189,7 @@ export interface UpdateHistoryStore {
 
 export function updateHistoryStore(path: string): UpdateHistoryStore {
   const save = async (history: UpdateHistory) => {
-    await writeFileAtomicAtPath(path, `${JSON.stringify(history, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify(history, null, 2)}\n`);
   };
   return {
     save,

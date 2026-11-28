@@ -2,23 +2,17 @@ import {
   closeSync,
   existsSync,
   fstatSync,
-  mkdirSync,
-  chmodSync,
-  openSync,
   readFileSync,
   readdirSync,
-  unlinkSync,
-  writeFileSync,
-  constants as fsConstants,
 } from "node:fs";
 import { basename, join, dirname, parse as parsePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
-import * as atomicFile from "../lib/atomic-file.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { getConfiguredHostResources } from "./host-resources.js";
-import { batchAveHomeInputWritesSync, recordAveHomeInputWriteSync } from "../shared/ave-home-trust.js";
+import { batchAveHomeInputWritesSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
+import { bindAveHomeFilesSync, openNoFollowReadOnlyFileSync, replaceAveHomeAuthorityFileIf } from "../shared/ave-home-authority.js";
 
 export interface AveHomeDocUpgradeMarker {
   sourcePath: string;
@@ -39,7 +33,7 @@ export function seedAveHomeDocs(): { seeded: string[]; upgraded: string[] } {
   const home = aveHome();
 
   try {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
+    bindAveHomeFilesSync(home).mkdir(home, { recursive: true, mode: 0o700 });
   } catch (err) {
     console.warn("[seed-ave-home-docs] failed to ensure home dir:", err);
     return result;
@@ -120,7 +114,8 @@ export function discardAveHomeDocUpgradeMarker(
   const marker = resolveUpgradeMarker(markerPath, home);
   if (marker === null) return false;
   try {
-    unlinkSync(join(home, marker.markerPath));
+    const target = join(home, marker.markerPath);
+    bindAveHomeFilesSync(target).unlink(target);
     return true;
   } catch (err) {
     if (isMissingPathError(err)) return false;
@@ -144,7 +139,7 @@ export function retireAppliedAveHomeDocUpgradeMarkers(
       if (bytes === null || !bytes.equals(applied)) continue;
     }
     try {
-      unlinkSync(sibling);
+      bindAveHomeFilesSync(sibling).unlink(sibling);
     } catch (err) {
       if (isMissingPathError(err)) continue;
       console.warn(`[seed-ave-home-docs] failed to retire ${sibling}:`, err);
@@ -221,7 +216,7 @@ function pruneSupersededMarkers(
     try {
       const markerBuf = readRegularFileNoFollow(markerPath);
       if (markerBuf === null || !replaceableHashes.has(sha256Hex(markerBuf))) continue;
-      unlinkSync(markerPath);
+      bindAveHomeFilesSync(markerPath).unlink(markerPath);
     } catch (err) {
       console.warn(`[seed-ave-home-docs] failed to prune ${markerPath}:`, err);
     }
@@ -260,7 +255,7 @@ function seedOne(
       // COPYFILE_EXCL closes the TOCTOU window between existsSync and the write: if another process (concurrent boot from a second app instance, background
       // sync agent) lands a file in the gap, this throws EEXIST and we honor their write rather than clobbering it.
       // The exclusive write of the packaged bytes read above is recorded in the home content trust manifest with their hash.
-      recordAveHomeInputWriteSync(target, packagedBuf, () => writeFileSync(target, packagedBuf, { flag: "wx", mode: 0o600 }));
+      writeAveHomeInputFileSync(target, packagedBuf, { flag: "wx", mode: 0o600 });
       enforceUserFileMode(target);
       result.seeded.push(filename);
     } catch (err) {
@@ -310,7 +305,7 @@ function seedOne(
     const offerTarget = markerPaths.includes(upgradeTarget)
       ? join(home, `${filename}.new.${new Date().toISOString().replace(/[:.]/g, "-")}`)
       : upgradeTarget;
-    recordAveHomeInputWriteSync(offerTarget, packagedBuf, () => writeFileSync(offerTarget, packagedBuf, { mode: 0o600 }));
+    writeAveHomeInputFileSync(offerTarget, packagedBuf, { mode: 0o600 });
     enforceUserFileMode(offerTarget);
     result.upgraded.push(filename);
     pruneSupersededMarkers(markerPaths, upgradeTarget, replaceableHashes);
@@ -341,9 +336,8 @@ function readRegularFileNoFollow(target: string): Buffer | null {
   try {
     // A pre-open lstat check creates its own path-swap race. Require the descriptor-level primitive instead; platforms without O_NOFOLLOW fail closed into
     // the non-clobbering `.new` path.
-    const noFollow = fsConstants.O_NOFOLLOW;
-    if (typeof noFollow !== "number") return null;
-    fd = openSync(target, fsConstants.O_RDONLY | noFollow);
+    fd = openNoFollowReadOnlyFileSync(target) ?? null;
+    if (fd === null) return null;
     if (!fstatSync(fd).isFile()) return null;
     return readFileSync(fd);
   } catch {
@@ -361,7 +355,7 @@ function replaceKnownPackagedCopy(
   expectedHash: string,
 ): boolean {
   try {
-    return atomicFile.replaceUtf8FileAtomicSyncIf(
+    return replaceAveHomeAuthorityFileIf(
       target,
       packagedBuf.toString("utf8"),
       () => {
@@ -387,7 +381,7 @@ function replaceKnownPackagedCopy(
 // there instead of treating the platform mismatch as a fatal error.
 function enforceUserFileMode(target: string): void {
   try {
-    chmodSync(target, 0o600);
+    bindAveHomeFilesSync(target).chmod(target, 0o600);
   } catch {
     // Windows / non-POSIX filesystem — best effort only.
   }
@@ -409,7 +403,7 @@ function seedDir(
 
   const targetDir = join(home, subdir);
   try {
-    mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    bindAveHomeFilesSync(targetDir).mkdir(targetDir, { recursive: true, mode: 0o700 });
   } catch (err) {
     console.warn(`[seed-ave-home-docs] failed to ensure dir ${subdir}:`, err);
     return;

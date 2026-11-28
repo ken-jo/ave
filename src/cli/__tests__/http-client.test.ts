@@ -139,7 +139,7 @@ describe("readLocalApiConnection — discovery via AVE_HOME override", () => {
 
   it("returns null for a tombstone (port 0, empty secret)", async () => {
     const tomb: LocalApiServerInfoFile = { port: 0, secret: "", pid: 0 };
-    await openFeatureNamespace(LOCAL_API_FEATURE).writeJson(LOCAL_API_INFO_FILE, tomb);
+    await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(LOCAL_API_INFO_FILE, tomb);
     expect(await readLocalApiConnection()).toBeNull();
   });
 
@@ -150,7 +150,7 @@ describe("readLocalApiConnection — discovery via AVE_HOME override", () => {
       secret: "deadbeef".repeat(8),
       pid: process.pid,
     };
-    await openFeatureNamespace(LOCAL_API_FEATURE).writeJson(LOCAL_API_INFO_FILE, info);
+    await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(LOCAL_API_INFO_FILE, info);
     expect(await readLocalApiConnection()).toEqual({ port: 51789, secret: info.secret });
   });
 
@@ -166,7 +166,7 @@ describe("readLocalApiConnection — discovery via AVE_HOME override", () => {
       secret: "deadbeef".repeat(8),
       pid: deadPid,
     };
-    await openFeatureNamespace(LOCAL_API_FEATURE).writeJson(LOCAL_API_INFO_FILE, info);
+    await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(LOCAL_API_INFO_FILE, info);
     expect(await readLocalApiConnection()).toBeNull();
   });
 });

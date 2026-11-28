@@ -5,9 +5,10 @@ import { dirname, resolve } from "node:path";
 import type { PluginAccessSpec, PluginRegistry, PluginRegistryEntry, PluginRegistryEntryInstallSource } from "./types.js";
 import { logPluginLifecycle, PluginPhase } from "./lifecycle-log.js";
 import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
-import { isCommittedAtomicWriteError, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
+import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
-import { FileLockReleaseError, withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import { resolveTrustedRegistryManifestPath } from "./registry-manifest-trust.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
@@ -451,7 +452,7 @@ async function withRegistryTransaction<T>(
   const key = resolve(registryPath);
   return withInProcessFileQueue(key, async () => {
     try {
-      const committed = await withFileLock(
+      const committed = await withAveHomeAuthorityLock(
         `${key}.lock-anchor`,
         async () => {
           // A registry pending review is never rewritten from its empty view.
@@ -472,7 +473,7 @@ async function withRegistryTransaction<T>(
           const canonical = canonicalizePluginRegistry(registry);
           const content = `${JSON.stringify(canonical, null, 2)}\n`;
           try {
-            writeUtf8FileAtomicSync(key, content, 0o600);
+            writeAveHomeAuthorityFile(key, content, 0o600);
           } catch (error) {
             if (!isCommittedAtomicWriteError(error)) throw error;
             const persisted = await readFile(key, "utf-8");
