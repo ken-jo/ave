@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -265,10 +266,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
           egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "session-read-fixture" },
         });
         try {
-          const output: Buffer[] = [];
-          holder.process.stdout.on("data", (chunk: Buffer) => output.push(chunk));
-          const { exitCode } = await holder.process.completion;
-          const stdout = Buffer.concat(output).toString("utf8");
+          const [stdout, { exitCode }] = await Promise.all([text(holder.process.stdout), holder.process.completion]);
           expect(exitCode).toBe(1);
           expect(stdout).toContain("ordinary-child-fixture");
           expect(stdout).not.toContain(CONTENT.trim());
