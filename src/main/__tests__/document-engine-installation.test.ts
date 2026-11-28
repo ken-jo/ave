@@ -73,6 +73,7 @@ async function installApp(layout = "Contents/MacOS") {
   const executable = join(root, layout, "soffice");
   const unopkg = join(root, layout, "unopkg");
   await mkdir(join(root, layout), { recursive: true });
+  if (layout === "Contents/MacOS") await writeFile(join(root, "Contents", "Info.plist"), "26.8.3.1");
   for (const [path, text] of [[executable, "engine"], [unopkg, "package manager"]] as const) {
     await writeFile(path, text);
     await chmod(path, 0o755);
@@ -219,7 +220,7 @@ describe.each([
     fixtures.system.mockResolvedValue("26.8.4.1\n");
     const updated = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     expect(updated).toMatchObject({ executable: app.executable, version: "26.8.4.1" });
-    expect(fixtures.verifyPlatform).toHaveBeenCalledTimes(2);
+    expect(fixtures.verifyPlatform).toHaveBeenCalledTimes(3);
   });
 
   it("refuses a spawn once Ave's extension bytes changed, and reports it", async () => {
@@ -239,6 +240,47 @@ describe.each([
     await writeFile(join(home, "document-engine", "installation.json"), "{");
     await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "integrity-failed" });
   });
+});
+
+it("refuses a macOS version file replaced after signature verification", async () => {
+  const app = await installApp();
+  const plist = join(app.root, "Contents", "Info.plist");
+  fixtures.verifyPlatform.mockImplementationOnce(async () => {
+    const replacement = join(apps, "replacement.plist");
+    await writeFile(replacement, "99.1");
+    await rename(replacement, plist);
+  });
+  fixtures.system.mockImplementation(async () => readFile(plist, "utf8"));
+  const phases: string[] = [];
+  await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+    .rejects.toMatchObject({ code: "integrity-failed" });
+  expect.soft(phases).not.toContain("ready");
+  expect(await readdir(join(home, "document-engine"))).toEqual([]);
+});
+
+it("rechecks the macOS bundle seal before publishing a committed installation", async () => {
+  const app = await installApp();
+  const sealed = join(app.root, "Contents", "sealed-resource");
+  await writeFile(sealed, "signed");
+  fixtures.verifyPlatform.mockImplementation(async () => {
+    if (await readFile(sealed, "utf8") !== "signed") throw new Error("Invalid bundle seal");
+  });
+  const namespace = join(home, "document-engine");
+  const receipt = join(namespace, "installation.json");
+  const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
+  setAtomicWriteGuard(path => path === receipt ? {
+    committed() { writeFileSync(sealed, "changed"); },
+    failed() {},
+  } : undefined);
+  try {
+    const phases: string[] = [];
+    await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+      .rejects.toMatchObject({ code: "signature-failed" });
+    expect.soft(phases).not.toContain("ready");
+    expect(await readdir(namespace)).toEqual([]);
+  } finally {
+    setAtomicWriteGuard(undefined);
+  }
 });
 
 it.each([false, true])("rolls back its receipt on cancellation during the committed read (replacement: %s)", async (replaced) => {

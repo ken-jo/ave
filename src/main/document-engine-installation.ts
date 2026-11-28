@@ -8,7 +8,7 @@ import type { AtomicFileIdentity } from "../lib/atomic-file.js";
 import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
-import { assertCodexLocations, capturePosixPathRoute } from "./codex-executable-location.js";
+import { assertCodexLocations, captureNativePathRoute } from "./codex-executable-location.js";
 import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
 import { DOCUMENT_ENGINE_IMPORT_EXTENSION } from "./document-engine-release-pins.js";
 import { verifyDocumentEngineAppSignature } from "./document-engine-signature.js";
@@ -151,9 +151,9 @@ function assertIdentities(identities: readonly PathIdentity[]): void {
   }
 }
 
-async function captureLinuxPathIdentities(path: string): Promise<readonly PathIdentity[]> {
+async function capturePathIdentities(path: string): Promise<readonly PathIdentity[]> {
   const components: PathIdentity[] = [];
-  const { leaf } = await capturePosixPathRoute(path, component => {
+  const { leaf } = await captureNativePathRoute(path, component => {
     const identity = captureIdentity(component);
     components.push(identity);
     return identity;
@@ -166,16 +166,28 @@ async function captureLinuxPathIdentities(path: string): Promise<readonly PathId
 
 async function captureAppIdentities(app: InstalledApp): Promise<readonly PathIdentity[]> {
   const paths = [app.root, app.executable, app.unopkg];
-  if (process.platform !== "linux") return paths.map(captureIdentity);
-  const routes = await Promise.all(paths.map(captureLinuxPathIdentities));
+  if (process.platform === "darwin") paths.push(appVersionPath(app));
+  const routes = await Promise.all(paths.map(capturePathIdentities));
   return routes.flat();
+}
+
+function appVersionPath(app: Pick<InstalledApp, "root">): string {
+  return join(app.root, "Contents", "Info.plist");
 }
 
 async function readAppVersion(app: InstalledApp, signal: AbortSignal): Promise<string> {
   const version = (await runDocumentEngineSystemCommand("/usr/bin/plutil",
-    ["-extract", "CFBundleShortVersionString", "raw", join(app.root, "Contents", "Info.plist")], signal)).trim();
+    ["-extract", "CFBundleShortVersionString", "raw", appVersionPath(app)], signal)).trim();
   if (!/^\d+(\.\d+){1,3}$/u.test(version)) throw new Error("Document engine version is unreadable");
   return version;
+}
+
+async function assertMacAppSignature(root: string, signal: AbortSignal): Promise<void> {
+  try { await verifyDocumentEngineAppSignature(root, signal); }
+  catch (error) {
+    signal.throwIfAborted();
+    throw new DocumentEngineInstallError("signature-failed", "Document engine app signer is invalid", { cause: error });
+  }
 }
 
 /** Verify the install and both program routes before executing the installed app. */
@@ -214,11 +226,12 @@ async function admitInstalledApp(app: InstalledApp, identities: readonly PathIde
   if (dirname(app.executable) !== macos || dirname(app.unopkg) !== macos) {
     throw new DocumentEngineInstallError("signature-failed", "Document engine executables are outside the signed app bundle");
   }
-  try { await verifyDocumentEngineAppSignature(app.root, signal); }
-  catch (error) {
-    signal.throwIfAborted();
-    throw new DocumentEngineInstallError("signature-failed", "Document engine app signer is invalid", { cause: error });
+  const versionPath = appVersionPath(app);
+  if (await fs.realpath(versionPath) !== versionPath || !(await fs.lstat(versionPath)).isFile()) {
+    throw new DocumentEngineInstallError("signature-failed", "Document engine version is outside the signed app bundle");
   }
+  await assertMacAppSignature(app.root, signal);
+  assertIdentities(identities);
   return readAppVersion(app, signal);
 }
 
@@ -320,8 +333,10 @@ function matchesCommittedReceipt(stat: BigIntStats | undefined, identity: Atomic
     && stat.birthtimeNs === identity.birthtimeNs;
 }
 
-function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
-  publish: (state: DocumentEngineInstallationState) => T): T {
+async function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
+  publish: (state: DocumentEngineInstallationState) => T, signal = new AbortController().signal): Promise<T> {
+  if (process.platform === "darwin") await assertMacAppSignature(admission.root, signal);
+  signal.throwIfAborted();
   admission.assertCurrent();
   assertCurrentReceipt(receipt);
   const bytes = DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes;
@@ -378,7 +393,7 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
   let extension: PathIdentity;
   try {
     appIdentities = await captureAppIdentities(app);
-    slotIdentities = process.platform === "linux" ? await captureLinuxPathIdentities(slot) : [captureIdentity(slot)];
+    slotIdentities = process.platform === "linux" ? await capturePathIdentities(slot) : [captureIdentity(slot)];
     extension = captureIdentity(extensionPath);
   }
   catch (error) {
@@ -472,7 +487,7 @@ export async function readDocumentEngineInstallationState<T>(publish: (state: Do
       unsupported = unsupportedReason();
       if (unsupported === undefined) {
         if ("phase" in result) return publish(result);
-        return publishDocumentEngineState(result.installation, result.receipt, publish);
+        return await publishDocumentEngineState(result.installation, result.receipt, publish);
       }
     } catch (error) {
       unsupported = unsupportedReason();
@@ -641,11 +656,11 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
         || !matchesCommittedReceipt(selected.identity.stat, committedReceipt)) {
         throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt changed after commit");
       }
-      publishDocumentEngineState(installation, selected, ready => {
+      await publishDocumentEngineState(installation, selected, ready => {
         readyPublished = true;
         transientState = undefined;
         onProgress(ready);
-      });
+      }, controller.signal);
     } catch (error) {
       if (!readyPublished && committedReceipt) {
         try {

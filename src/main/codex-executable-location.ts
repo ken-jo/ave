@@ -3,7 +3,7 @@ import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { WINDOWS_OWNER_CLAIM_SOURCE } from "../shared/windows-owner-claim.js";
 import { constants, promises as fs, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
+import { posix, sep, win32 } from "node:path";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRecord } from "../shared/is-record.js";
 import { createLogger } from "../lib/logger.js";
@@ -314,11 +314,11 @@ const WINDOWS_ACL_COMMAND = "& { $ErrorActionPreference = 'Stop'; $hostRunspace 
   + Buffer.from(WINDOWS_ACL_SCRIPT.replace(/^ +/gm, ""), "utf8").toString("base64")
   + "'))); try { $hostShell.Invoke() } catch { throw $hostShell.InvocationStateInfo.Reason.ErrorRecord } } finally { $hostShell.Dispose() } } finally { $hostRunspace.Dispose() } }";
 
-function assertAbsolutePath(candidate: string): void {
+function assertAbsolutePath(candidate: string, paths = process.platform === "win32" ? win32 : posix): void {
   if (/[\u0000-\u001f\u007f]/.test(candidate)) {
     throw new CodexExecutableLocationError("Executable path is invalid");
   }
-  const absolute = process.platform === "win32"
+  const absolute = paths === win32
     ? /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/i.test(candidate)
       && !/^[\\/]{2}[?.][\\/]/.test(candidate)
     : posix.isAbsolute(candidate);
@@ -343,9 +343,9 @@ async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, 
   inspect: (path: string) => Entry | Promise<Entry>,
   readLink: (entry: Entry) => string | Promise<string>,
   privateDirectory: boolean,
+  paths = process.platform === "win32" ? win32 : posix,
 ): Promise<Entry> {
-  const paths = process.platform === "win32" ? win32 : posix;
-  const separator = process.platform === "win32" ? /[\\/]/ : /\//;
+  const separator = paths === win32 ? /[\\/]/ : /\//;
   let current = paths.parse(candidate).root;
   let pending = candidate.slice(current.length).split(separator);
   let symlinks = 0;
@@ -370,7 +370,7 @@ async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, 
       const target = await readLink(entry);
       if (/[\u0000-\u001f\u007f]/.test(target)) throw new CodexExecutableLocationError("Executable path is invalid");
       if (paths.isAbsolute(target)) {
-        assertAbsolutePath(target);
+        assertAbsolutePath(target, paths);
         current = paths.parse(target).root;
         entry = await inspect(current);
         if (!entry.stat.isDirectory()) throw new CodexExecutableLocationError("Executable ancestor is not a directory");
@@ -390,17 +390,18 @@ async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, 
 }
 
 /** Capture a route's link hops and final entry before admitting its ownership and location. */
-export async function capturePosixPathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string }>(
+export async function captureNativePathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string }>(
   path: string, capture: (path: string) => Entry,
 ): Promise<{ links: readonly Entry[]; leaf: Entry }> {
-  assertAbsolutePath(path);
+  const paths = sep === "\\" ? win32 : posix;
+  assertAbsolutePath(path, paths);
   const links: Entry[] = [];
   const leaf = await inspectPathRoute(path, capture, entry => {
     const target = entry.target;
     if (target === undefined) throw new CodexExecutableLocationError("Executable link target is unavailable");
     links.push(entry);
     return target;
-  }, false);
+  }, false, paths);
   return { links, leaf };
 }
 

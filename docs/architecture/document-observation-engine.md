@@ -109,7 +109,9 @@ without blocking status reads (`verifying-installation`):
   identifier `org.libreoffice.script`, and the Gatekeeper execution assessment.
   The seal is verified over the whole bundle, and both executables must resolve
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
-  in the app's `Info.plist` can come from outside the sealed bundle.
+  in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
+  that file and its route before verification and re-verifies the signature before
+  publishing ready state, then checks the captured identities again.
 - Linux requires root ownership and no group or world write permission on
   each component of the installation and executable paths. The resolved
   executables must remain in the installation's `program` directory. Ave
