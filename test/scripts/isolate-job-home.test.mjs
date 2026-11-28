@@ -1148,7 +1148,7 @@ describe("Windows job root cleanup diagnostics", () => {
     assert.ok(Buffer.from(args.at(-1), "base64").toString("utf16le").includes(QUERY_VARIABLE));
     const { [QUERY_VARIABLE]: script, ...env } = options.env;
     assert.ok(script.includes(root));
-    assert.equal(options.timeout, 10_000);
+    assert.equal(options.timeout, 20_000);
     assert.deepEqual({ ...options, timeout: undefined, env }, {
       encoding: "utf8", windowsHide: true, timeout: undefined, maxBuffer: 64 * 1024, env: windowsPowerShellEnv(),
     });
