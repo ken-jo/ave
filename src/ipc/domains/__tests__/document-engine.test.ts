@@ -122,6 +122,24 @@ describe("optional document engine local installation", () => {
     expect(mocks.install).toHaveBeenCalledTimes(1);
   });
 
+  it("prefers a fresh Linux refusal over both cached progress and errors", async () => {
+    const installing = deferred<void>();
+    mocks.install.mockImplementation(async () => {
+      await installing.promise;
+      throw new DocumentEngineInstallError("signature-failed", "Signature was refused");
+    });
+    await invoke(CHANNELS.documentEngine.install);
+    const state = { ...ABSENT, phase: "unsupported", error: "linux-socket-filter-unavailable" };
+    mocks.state.mockResolvedValue(state);
+    const during = await invoke(CHANNELS.documentEngine.status);
+    installing.resolve();
+    await vi.waitFor(() => expect(permissionEvents()).toContainEqual(expect.objectContaining({
+      event: "document_engine_install_failed", reasonCode: "signature-failed",
+    })));
+    expect(during).toEqual({ ok: true, state });
+    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state });
+  });
+
   it("cancels the owned job and waits for cleanup before permitting a retry", async () => {
     const cleanup = deferred<void>();
     let signal: AbortSignal | undefined;

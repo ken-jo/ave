@@ -98,7 +98,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
     try {
       const result = await api[action]();
       if (!active.current) return;
-      if (!result.ok) setError(result.error);
+      if (!result.ok && result.error !== "linux-socket-filter-unavailable") setError(result.error);
       else await refresh();
     } catch {
       if (active.current) setError("install-failed");

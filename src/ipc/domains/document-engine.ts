@@ -58,7 +58,9 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     const denied = authorize(event, CHANNELS.documentEngine.status, args);
     if (denied && !denied.ok) return denied;
     try {
-      return { ok: true, state: state && (operation || state.phase === "error") ? state : await refresh() };
+      const current = await getDocumentEngineInstallationState();
+      if (current.phase === "unsupported") return { ok: true, state: current };
+      return { ok: true, state: state && (operation || state.phase === "error") ? state : current };
     } catch (error) {
       return { ok: false, error: failure(error) };
     }

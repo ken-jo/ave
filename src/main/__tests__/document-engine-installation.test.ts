@@ -399,7 +399,7 @@ describe("Linux document engine availability", () => {
 });
 
 describe("Linux document engine admission", () => {
-  it.each([true, false])("admits a system-owned Linux installation only if its path is protected (%s)", async (protectedPath) => {
+  async function linuxApp(protectedPath = true) {
     const app = await installApp("program");
     installer._setDocumentEngineAppCandidatesForTest([app]);
     const { promises: fs } = await import("node:fs");
@@ -414,6 +414,42 @@ describe("Linux document engine admission", () => {
     setProcessPlatform("linux");
     fixtures.linuxFilter.mockReturnValue(true);
     fixtures.system.mockResolvedValue("LibreOffice 24.2.7.2 420(Build:2)\n");
+    return app;
+  }
+
+  it("publishes the filter refusal if proof clears during app discovery", async () => {
+    const app = await linuxApp();
+    const { promises: fs } = await import("node:fs");
+    const stat = fs.stat.bind(fs);
+    vi.spyOn(fs, "stat").mockImplementation((async (path: Parameters<typeof fs.stat>[0]) => {
+      if (path === app.executable) fixtures.linuxFilter.mockReturnValue(false);
+      return stat(path);
+    }) as typeof fs.stat);
+    expect(await installer.getDocumentEngineInstallationState()).toMatchObject({
+      phase: "unsupported", error: "linux-socket-filter-unavailable",
+    });
+  });
+
+  it("refuses receipt publication when proof clears during the atomic write", async () => {
+    await linuxApp();
+    const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
+    const phases: string[] = [];
+    setAtomicWriteGuard((path) => {
+      if (path === join(home, "document-engine", "installation.json")) fixtures.linuxFilter.mockReturnValue(false);
+      return undefined;
+    });
+    try {
+      await expect(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+        .rejects.toMatchObject({ code: "linux-socket-filter-unavailable" });
+      expect(phases).not.toContain("ready");
+      expect(await readdir(join(home, "document-engine"))).toEqual([]);
+    } finally {
+      setAtomicWriteGuard(undefined);
+    }
+  });
+
+  it.each([true, false])("admits a system-owned Linux installation only if its path is protected (%s)", async (protectedPath) => {
+    const app = await linuxApp(protectedPath);
     const install = installer.installDocumentEngine(() => {}, new AbortController().signal);
     if (!protectedPath) {
       await expect(install).rejects.toMatchObject({ code: "integrity-failed" });

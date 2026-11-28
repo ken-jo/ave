@@ -6,7 +6,7 @@ import type { DocumentEngineInstallationError, DocumentEngineInstallationState }
 import { fetchPublicHttpResponse } from "../core/network-guard.js";
 import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { openFeatureNamespace, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
 import { assertCodexLocations } from "./codex-executable-location.js";
 import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
 import { DOCUMENT_ENGINE_IMPORT_EXTENSION } from "./document-engine-release-pins.js";
@@ -115,7 +115,7 @@ async function findInstalledApp(): Promise<InstalledApp | undefined> {
 
 /** Whether the user installed LibreOffice where Ave looks for it; nothing is verified or written. */
 export async function isDocumentEngineAppInstalled(): Promise<boolean> {
-  return unsupportedReason() === undefined && await findInstalledApp() !== undefined;
+  return unsupportedReason() === undefined && await findInstalledApp() !== undefined && unsupportedReason() === undefined;
 }
 
 function captureIdentity(path: string): PathIdentity {
@@ -215,8 +215,8 @@ function isLegacyLinuxReceipt(receipt: Record<string, unknown>): boolean {
     && digest(receipt.treeDigest) && digest(receipt.identityDigest);
 }
 
-/** `remove`: the uninstall's read, which on Linux also accepts the legacy payload's receipt. */
-async function readReceipt(purpose: "use" | "remove" = "use"): Promise<InstallationReceipt | null> {
+/** Receipt validation is independent of whether this Linux boot can use the engine. */
+async function readReceipt(): Promise<InstallationReceipt | null> {
   if (!await assertNamespace()) return null;
   const path = join(namespace.dir, "installation.json");
   let handle;
@@ -238,11 +238,11 @@ async function readReceipt(purpose: "use" | "remove" = "use"): Promise<Installat
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid receipt");
     const receipt = raw as Record<string, unknown>;
     // Linux schema 2 is the old x64 payload. Its full identity is required, even on a boot offering the new engine.
-    if (process.platform === "linux" && receipt.schema === 2 && (purpose === "remove" || unsupportedReason() === undefined)) {
+    if (process.platform === "linux" && receipt.schema === 2) {
       if (!isLegacyLinuxReceipt(receipt)) throw new Error("Invalid legacy receipt identity");
       return { schema: 2, slot: receipt.slot as string };
     }
-    if (!(purpose === "remove" && process.platform === "linux") && unsupportedReason() !== undefined) {
+    if (process.platform !== "linux" && unsupportedReason() !== undefined) {
       throw new Error("Receipt on an unsupported platform");
     }
     if ((receipt.schema !== 2 && receipt.schema !== 3) || typeof receipt.slot !== "string" || !/^slot-[a-f0-9-]{36}$/.test(receipt.slot)
@@ -380,6 +380,7 @@ export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal)
   if (!app) return null;
   const receipt = await readReceipt();
   if (receipt?.schema !== 3 || installing || uninstalling || generation !== lifecycleGeneration) return null;
+  assertEngineSupported();
   let installation: VerifiedDocumentEngineInstallation;
   try { installation = await awaitAdmission(admissionFor(app, receipt).promise, signal); }
   catch (error) {
@@ -395,7 +396,7 @@ export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal)
 
 async function linuxRemovalOptions(): Promise<Pick<DocumentEngineInstallationState, "legacyPayload" | "removableExtension">> {
   if (process.platform !== "linux" || uninstalling) return {};
-  const receipt = await readReceipt("remove").catch(() => null);
+  const receipt = await readReceipt().catch(() => null);
   if (uninstalling) return {};
   if (receipt?.schema === 2) return { legacyPayload: true };
   return receipt?.schema === 3 ? { removableExtension: true } : {};
@@ -403,11 +404,22 @@ async function linuxRemovalOptions(): Promise<Pick<DocumentEngineInstallationSta
 
 /** Never blocks on admission: while it runs the installation reports `verifying-installation`. */
 export async function getDocumentEngineInstallationState(): Promise<DocumentEngineInstallationState> {
-  const unsupported = unsupportedReason();
-  if (unsupported !== undefined) {
-    return { ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
-      ...await linuxRemovalOptions() };
+  let unsupported = unsupportedReason();
+  if (unsupported === undefined) {
+    try {
+      const state = await readSupportedInstallationState();
+      unsupported = unsupportedReason();
+      if (unsupported === undefined) return state;
+    } catch (error) {
+      unsupported = unsupportedReason();
+      if (unsupported === undefined) throw error;
+    }
   }
+  return { ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
+    ...await linuxRemovalOptions() };
+}
+
+async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState> {
   if (transientState?.root === namespace.dir && transientState.state.phase !== "ready" && transientState.state.phase !== "absent") {
     return { ...transientState.state };
   }
@@ -419,6 +431,7 @@ export async function getDocumentEngineInstallationState(): Promise<DocumentEngi
   const receipt = await readReceipt();
   if (receipt?.schema !== 3) return process.platform === "linux" && receipt?.schema === 2
     ? { ...stateFor("absent"), legacyPayload: true } : stateFor("absent");
+  assertEngineSupported();
   const admission = admissionFor(app, receipt);
   if (!admission.settled) return stateFor("verifying-installation");
   const installation = await admission.promise;
@@ -526,8 +539,10 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
   if (signal.aborted) handleAbort();
   try {
     const app = await findInstalledApp();
+    assertEngineSupported();
     if (!app) throw new DocumentEngineInstallError("app-missing", "LibreOffice is not installed");
     const previous = await readReceipt();
+    assertEngineSupported();
     if (previous?.schema === 3) throw new DocumentEngineInstallError("install-failed", "Document engine is already installed");
     lifecycleGeneration += 1;
     installations.clear();
@@ -545,9 +560,16 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
     const admission = admissionFor(app, receipt);
     const installation = await awaitAdmission(admission.promise, controller.signal);
     state.version = installation.version;
-    controller.signal.throwIfAborted();
-    await namespace.writeJson("installation.json", receipt);
-    published = true;
+    const assertCanCommit = (): void => {
+      controller.signal.throwIfAborted();
+      assertEngineSupported();
+    };
+    assertCanCommit();
+    await writeFileAtomicAtPathIf(join(namespace.dir, "installation.json"), `${JSON.stringify(receipt, null, 2)}\n`, () => {
+      assertCanCommit();
+      return true;
+    }, () => { published = true; });
+    assertEngineSupported();
     state.phase = "ready"; publish();
   } catch (error) {
     const failure = signal.aborted ? new DocumentEngineInstallError("cancelled", "Document engine installation cancelled", { cause: error })
@@ -574,7 +596,7 @@ export async function uninstallDocumentEngine(beforeRemove?: () => Promise<void>
   installations.clear();
   try {
     await beforeRemove?.();
-    const receipt = await readReceipt("remove");
+    const receipt = await readReceipt();
     if (!receipt) { transientState = undefined; return; }
     await removeSlot(receipt.slot);
     await fs.unlink(join(namespace.dir, "installation.json"));
