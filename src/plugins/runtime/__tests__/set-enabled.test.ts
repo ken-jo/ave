@@ -1,5 +1,6 @@
 /** Enabled state follows immutable-generation admission; re-enable verifies receipt-covered bytes before publishing. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as lifecycleLog from "../../lifecycle-log.js";
 import { chmod, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,6 +34,20 @@ const registryCommitGate = vi.hoisted(() => ({
 
 // Three 2 s stop attempts, separated by 100 ms and 200 ms retirement retries.
 const STOP_RETRY_WINDOW_MS = 3 * 2000 + 100 + 200;
+
+function captureExpectedStopTimeouts() {
+  const log = lifecycleLog.logPluginLifecycle;
+  const timeouts = vi.fn();
+  vi.spyOn(lifecycleLog, "logPluginLifecycle").mockImplementation((level, context, message) => {
+    if (level === "error" && context.pluginId === "se-plugin" && context.phase === lifecycleLog.PluginPhase.STOP_FAIL
+      && context.err instanceof Error && context.err.message === "stop timeout (>2000ms)") {
+      timeouts();
+      return;
+    }
+    log(level, context, message);
+  });
+  return timeouts;
+}
 
 vi.mock("../../registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../registry.js")>();
@@ -597,6 +612,39 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
     expect(stoppedCard?.stopping).toBeUndefined();
   });
 
+  it("captures an intentional stop deadline and still logs an unexpected stop failure", async () => {
+    const runtime = makeRuntime();
+    const stopRuntime = runtime as unknown as {
+      stopPluginInstance: (typeof runtime)["stopPluginInstance"];
+    };
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const timeouts = captureExpectedStopTimeouts();
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => { releaseStop = resolve; });
+    const stopFailure = new Error("unexpected stop rejection");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const timedStop = stopRuntime.stopPluginInstance("se-plugin", { handlers: {}, stop: () => stopGate }, undefined, false);
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(timedStop).resolves.toBe(false);
+      expect(timeouts).toHaveBeenCalledTimes(1);
+      expect(stderr).not.toHaveBeenCalled();
+
+      await expect(stopRuntime.stopPluginInstance("se-plugin", {
+        handlers: {},
+        stop: async () => { throw stopFailure; },
+      })).resolves.toBe(false);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith("[plugin-lifecycle] plugin stop failed", {
+        pluginId: "se-plugin",
+        phase: lifecycleLog.PluginPhase.STOP_FAIL,
+        err: stopFailure,
+      });
+    } finally {
+      releaseStop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     [1999, 1, false],
     [2000, 2, false],
@@ -626,6 +674,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       settled();
     });
     const retirement = vi.spyOn(runtime, "prepareRuntimeRetirement");
+    const timeouts = captureExpectedStopTimeouts();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const disable = runtime.setPluginEnabled("se-plugin", false).then(
       () => ({ error: undefined }), error => ({ error }),
@@ -647,6 +696,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       expect(card?.stopping).toBeUndefined();
     });
     expect(retirement).toHaveBeenCalledTimes(attempts);
+    expect(timeouts).toHaveBeenCalledTimes(attempts - 1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(runtime.isPluginEnabled("se-plugin")).toBe(false);
     expect(lifecycle.getActive("se-plugin")).toBeUndefined();
@@ -729,6 +779,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       vi.spyOn(runtime, "prepareRuntimeRetirement").mockImplementation(view =>
         prepareRuntimeRetirement({ ...view, disposers: [...(view.disposers ?? []), dispose] }));
     }
+    const timeouts = captureExpectedStopTimeouts();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let outcome: { error?: unknown } | undefined;
     const disable = runtime.setPluginEnabled("se-plugin", false).then(
@@ -741,6 +792,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       await stopSettled;
     }
     await disable;
+    expect(timeouts).toHaveBeenCalledTimes(releaseMs >= STOP_RETRY_WINDOW_MS ? 3 : 1);
     stateChanged.mockClear();
     if (releaseMs >= STOP_RETRY_WINDOW_MS) {
       expect(runtime.listPluginCards().find(card => card.id === "se-plugin")).toMatchObject({
@@ -770,6 +822,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
           }
           await earlyEnable;
         }
+        expect(timeouts).toHaveBeenCalledTimes(6);
         const enableError = enableOutcome?.error;
         expect(enableError).toBeInstanceOf(Error);
         expect((enableError as Error).message).toBe(
