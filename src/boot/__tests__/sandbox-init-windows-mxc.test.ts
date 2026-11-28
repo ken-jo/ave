@@ -1914,3 +1914,54 @@ describe("boot messages follow the effective plan", () => {
       expect(warnings().filter(line => line.includes("NO OS isolation"))).toHaveLength(1);
     });
 });
+
+describe("one start probe owner per boot", () => {
+  it("settles the shell route after an equivalent republish mid-flight, with one probe and no stranded checking", async () => {
+    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const probe = deferred<unknown>();
+    h.startProbe.mockReturnValue(probe.promise);
+    let finishStamp!: (result: { status: "ready" }) => void;
+    h.initialize.mockResolvedValue({ windowsIsolation: new Promise(resolve => { finishStamp = resolve; }), isCurrent: () => true });
+    await initSandboxGate(harness.context(true, true));
+    finishStamp({ status: "ready" });
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "checking" }, extensions: "srt-win" }));
+    probe.resolve(MXC_OK);
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" }, shells: "mxc", extensions: "srt-win" }));
+    expect(h.startProbe).toHaveBeenCalledOnce();
+    expect(getWindowsSandboxSubstrate()?.extensionPlan?.readiness).not.toBe("checking");
+  });
+
+  it("discards a late result once another boot replaced the route", async () => {
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const first = deferred<unknown>();
+    h.startProbe.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ state: "unavailable", reason: "powershell-start-failed", detail: "nonzero-exit", windowsBuild: "10.0.26300.9711" });
+    await initSandboxGate(harness.context(true, false));
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "powershell-start-failed" } }));
+    const replaced = getWindowsSandboxSubstrate();
+    first.resolve(MXC_OK);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(getWindowsSandboxSubstrate()).toBe(replaced);
+  });
+
+  it("settles a pending extension check exactly once when the deadline republish preceded the probe", async () => {
+    h.loadRecord.mockReturnValue({ ok: true, evidence: RELEASE_EVIDENCE });
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const probe = deferred<unknown>();
+    h.startProbe.mockReturnValue(probe.promise);
+    const policy = TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number };
+    const deadline = policy.mxcExtensionReadinessMs;
+    policy.mxcExtensionReadinessMs = 20;
+    try {
+      await initSandboxGate(harness.context(true, true));
+    } finally { policy.mxcExtensionReadinessMs = deadline; }
+    probe.resolve({ state: "unavailable", reason: "unverified-session", detail: "STATUS_DLL_INIT_FAILED", windowsBuild: "10.0.26300.9711" });
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "unverified-session" } }));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", extensionPlan: { readiness: "unavailable", reason: "readiness-deadline" } });
+    expect(h.startProbe).toHaveBeenCalledOnce();
+  });
+});
