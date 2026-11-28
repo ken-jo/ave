@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useScratchLinks, useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { assertAveHomeAcceptsInstalls, createAveHomeIfAbsent, ensureAveHomePrivate, readWindowsDirectoryDacls, win32SystemBinary, setAveHomePrivacyAtBoot, assertAveHomePrivacyForConfinement, _resetAveHomePrivacyForTest } from "../ave-home.js";
+import { assertAveHomeAcceptsInstalls, createAveHomeIfAbsent, ensureAveHomePrivate, getAveHomePrivacyDiagnostic, getAveHomePrivacyFailure, readWindowsDirectoryDacls, win32SystemBinary, setAveHomePrivacyAtBoot, assertAveHomePrivacyForConfinement, _resetAveHomePrivacyForTest } from "../ave-home.js";
 import { createBootHostFixture, createDesktopHostFixture } from "../../__tests__/support/host-runtime.js";
 import { NotificationService } from "../../main/notification-service.js";
 import { notifyHomeBoundaryRepairs } from "../../boot/steps/home-privacy-notice.js";
@@ -250,6 +250,10 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     expect(() => assertAveHomeAcceptsInstalls()).not.toThrow();
     grant(dir, "RX");
     expect(() => assertAveHomeAcceptsInstalls()).toThrow(expect.objectContaining({ reason: "permissions" }));
+    expect(getAveHomePrivacyDiagnostic()).toMatchObject({
+      failedPath: dir, category: "extra-principals", extraPrincipals: [expect.objectContaining({ sid: "S-1-1-0", explicit: true })],
+    });
+    expect(getAveHomePrivacyFailure()).toBeUndefined();
     const project = join(dirname(dir), "project");
     mkdirSync(project);
     await expect(new PermissionManager().prunePathGrantsUnderRoot(project)).rejects.toMatchObject({ reason: "permissions" });

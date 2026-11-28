@@ -16,7 +16,9 @@ import type {
   PluginContributionTrustRow,
 } from "../types.js";
 import { PluginAuthSection } from "../components/PluginAuthSection.js";
+import { HomePrivacyFixCommand, homePrivacyReasonText } from "../components/permissions/HomePrivacyRepair.js";
 import { usePluginAuthStatuses } from "../hooks/use-plugin-auth-status.js";
+import { useSandboxCapability } from "../hooks/use-sandbox-capability.js";
 import { PluginUninstallDialog } from "../dialogs/PluginUninstallDialog.js";
 import { onPluginBackgroundEffectsAnswered, requestPluginBackgroundEffectsReview } from "../dialogs/PluginBackgroundEffectsPrompt.js";
 import {
@@ -42,6 +44,24 @@ import { useAlertKinds } from "../hooks/use-alert-kinds.js";
 
 type KV = { key: string; value: string };
 type BannerType = "error" | "success" | "warning";
+
+function HomePrivacyDoctorEntry({ subscribeToSettings }: { subscribeToSettings?: AveApi["onSettingsUpdated"] }) {
+  const { t } = useTranslation();
+  const { capability } = useSandboxCapability(window.ave?.permission, subscribeToSettings);
+  const error = capability?.platform === "win32" ? capability.homePrivacyError : undefined;
+  if (!error) return null;
+
+  return (
+    <section aria-labelledby="home-privacy-doctor-title" data-testid="ave-home-permissions-unverified"
+      className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
+      <h3 id="home-privacy-doctor-title" className="font-semibold">{t("pluginConfigTab.homePrivacyDoctorTitle")}</h3>
+      <p className="break-all">{error.path}</p>
+      <p>{homePrivacyReasonText(error)}</p>
+      <p>{t("pluginConfigTab.homePrivacyDoctorRestart")}</p>
+      <HomePrivacyFixCommand error={error} />
+    </section>
+  );
+}
 type PluginSettingsRead = {
   requestId: string;
   loading: boolean;
@@ -817,6 +837,9 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         title={t("pluginConfigTab.pageTitle")}
         description={t("pluginConfigTab.pageDescription")}
       />
+      {typeof window.ave?.permission?.sandboxCapability === "function" && (
+        <HomePrivacyDoctorEntry subscribeToSettings={alertsApi?.onSettingsUpdated} />
+      )}
       {/* The installed-plugin list and its detail card are one deep-link
           anchor: every per-plugin switch lives inside the pair. */}
       <div

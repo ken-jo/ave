@@ -135,6 +135,37 @@ afterEach(() => {
 });
 
 describe("PluginConfigTab", () => {
+  it("shows the Windows home permissions Doctor entry even when no plugins are installed", async () => {
+    stubPluginCards(vi.fn(async () => []));
+    const path = "C:\\Users\\example\\.ave";
+    const explicitSid = "S-1-5-21-1000";
+    const inheritedSid = "S-1-5-21-1001";
+    const permission = {
+      sandboxCapability: vi.fn(async () => ({
+        platform: "win32",
+        homePrivacyError: {
+          path,
+          category: "extra-principals",
+          extraPrincipals: [{ sid: explicitSid, account: "EXAMPLE\\Readers", explicit: true }, { sid: inheritedSid }],
+        },
+      })),
+    };
+    Object.assign(window.ave, { permission });
+
+    render(<PluginConfigTab />);
+
+    const entry = await screen.findByTestId("ave-home-permissions-unverified");
+    expect(entry).toHaveTextContent(path);
+    expect(entry).toHaveTextContent("EXAMPLE\\Readers");
+    expect(entry).toHaveTextContent(inheritedSid);
+    expect(entry).toHaveTextContent(/다시 시작/);
+    const command = entry.querySelector("pre")?.textContent;
+    expect(command).toBe([
+      `icacls "${path}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+      `icacls "${path}" /remove *${explicitSid}`,
+    ].join("\r\n"));
+  });
+
   it("shows uninstall failure instead of success when IPC returns ok=false", async () => {
     render(<PluginConfigTab />);
 

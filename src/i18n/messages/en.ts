@@ -4739,6 +4739,8 @@ export const en = {
   "pluginConfigTab.errorLocalInstall": "Local installation failed",
   "pluginConfigTab.doctorButton": "Doctor",
   "pluginConfigTab.doctorTitle": "Extension repair available",
+  "pluginConfigTab.homePrivacyDoctorTitle": "Doctor · Ave folder permissions",
+  "pluginConfigTab.homePrivacyDoctorRestart": "Restart Ave to repair its folder permissions. If the issue persists, see Settings → Permissions.",
   "pluginConfigTab.doctorDescription": "This extension did not load after restart. Doctor can reinstall the latest marketplace package or remove a broken local install.",
   "pluginConfigTab.doctorManifestValidationTitle": "Extension manifest validation failed",
   "pluginConfigTab.doctorManifestValidationDescription": "The extension manifest did not match the current schema. Review the detailed field error below, then reinstall an updated marketplace package or remove the local install.",

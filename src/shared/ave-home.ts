@@ -110,10 +110,38 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
   if (bootHomePrivacy.enforcement === "win32-dacl" && bootHomePrivacy.rootIdentity !== undefined) {
     try {
       const [root] = readWindowsDacls([resolve(home)], { access: true });
-      if (root && windowsObjectKey(root) === bootHomePrivacy.rootIdentity && isStrictWindowsHomeRoot(root)) return;
-    } catch { /* Missing evidence refuses the write. */ }
+      if (root && windowsObjectKey(root) === bootHomePrivacy.rootIdentity) {
+        if (isStrictWindowsHomeRoot(root)) {
+          homePrivacyWriteFailure = undefined;
+          return;
+        }
+        homePrivacyWriteFailure = describeWindowsHomeWriteFailure(home, root);
+      } else {
+        homePrivacyWriteFailure = { enforcement: "none", home, category: "read-back-failed", reason: "Home root identity changed" };
+      }
+    } catch {
+      homePrivacyWriteFailure = { enforcement: "none", home, category: "read-back-failed", reason: "Home root DACL could not be read" };
+    }
   }
   throw new AveHomeConfigurationRefusedWriteError(path, action, aveHomeRefusalReason(home) ?? "permissions");
+}
+
+function describeWindowsHomeWriteFailure(home: string, root: WindowsDaclFacts): Extract<AveHomePrivacy, { enforcement: "none" }> {
+  if (!admitWindowsReparse(root, "evidence")) {
+    return { enforcement: "none", home, category: "reparse-point", reason: "Home root is a link or junction" };
+  }
+  if (root.dacl && root.dacl.owner === root.currentUserSid) {
+    const rules = windowsGrantingRules(windowsOwnerRules(root.dacl));
+    const extraPrincipals = collectForeignHomePrincipals(rules, root.currentUserSid);
+    if (extraPrincipals.length > 0) {
+      return { enforcement: "none", home, failedPath: home, category: "extra-principals", extraPrincipals,
+        reason: "Remove the extra principal entries or move AVE_HOME" };
+    }
+    if (!root.dacl.protected) {
+      return { enforcement: "none", home, category: "not-protected", reason: "Directory DACL is not protected against inheritance" };
+    }
+  }
+  return { enforcement: "none", home, category: "invalid-owner-grant", reason: "Home root DACL shape is unverified" };
 }
 
 function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
@@ -124,6 +152,17 @@ function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
   const grant = allows[0];
   return allows.length === 1 && grant?.sid === root.currentUserSid && grant.flags === 3 && grant.mask === 0x1f01ff
     && dacl.aces.every(ace => (ace.type === 0 || ace.type === 1) && ace.sid !== null && (ace.flags & ~0x1f) === 0);
+}
+
+function collectForeignHomePrincipals(rules: readonly ReturnType<typeof windowsOwnerRules>[number][], ownerSid: string): AveHomePrincipal[] {
+  const principals = new Map<string, AveHomePrincipal>();
+  for (const rule of rules) {
+    if (rule.sid === ownerSid) continue;
+    const account = rule.account ?? principals.get(rule.sid)?.account;
+    principals.set(rule.sid, { sid: rule.sid, ...(account ? { account } : {}),
+      ...(!rule.isInherited || principals.get(rule.sid)?.explicit ? { explicit: true } : {}) });
+  }
+  return [...principals.values()];
 }
 
 /**
@@ -779,6 +818,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
 }
 
 let bootHomePrivacy: AveHomePrivacy | undefined;
+let homePrivacyWriteFailure: Extract<AveHomePrivacy, { enforcement: "none" }> | undefined;
 let reportPrivacyRefusal: ((message: string) => void) | undefined;
 
 /** Main-process audit wiring; no renderer or extension owns this state. */
@@ -789,11 +829,17 @@ export function setAveHomePrivacyRefusalReporter(reporter: (message: string) => 
 /** Boot publishes this once before confinement starts; folder permission repairs require a restart. */
 export function setAveHomePrivacyAtBoot(privacy: AveHomePrivacy): void {
   bootHomePrivacy = Object.freeze(structuredClone(privacy));
+  homePrivacyWriteFailure = undefined;
 }
 
 /** The failed path is safe to show; command diagnostics stay in the host log. */
 export function getAveHomePrivacyFailure(): Extract<AveHomePrivacy, { enforcement: "none" }> | undefined {
   return bootHomePrivacy?.enforcement === "none" ? bootHomePrivacy : undefined;
+}
+
+/** Display evidence only. A write refusal does not change the confinement verdict sealed at boot. */
+export function getAveHomePrivacyDiagnostic(): ReturnType<typeof getAveHomePrivacyFailure> {
+  return getAveHomePrivacyFailure() ?? homePrivacyWriteFailure;
 }
 
 /** Boot published a positive result. An unpublished result is not verified. */
@@ -841,6 +887,7 @@ export function _resetAveHomePrivacyForTest(): void {
   committedConfigurationHomes.clear();
   windowsConfigurationLocations.clear();
   bootHomePrivacy = undefined;
+  homePrivacyWriteFailure = undefined;
   reportPrivacyRefusal = undefined;
 }
 
@@ -1040,10 +1087,8 @@ export function ensureAveHomePrivate(
       }
       // Deny entries never grant access: neither an extra principal nor a `/remove` target (srt-win's sandbox deny on the root).
       const rules = windowsGrantingRules(descriptor.rules);
-      const extraPrincipals = [...new Map(rules
-        .filter((rule) => rule.sid !== sid && (path !== home || !isWindowsHomeRootForeignTraversal(rule)))
-        .map(({ sid, account }) => [sid, { sid, ...(account ? { account } : {}),
-          ...(rules.some((entry) => entry.sid === sid && !entry.isInherited) ? { explicit: true as const } : {}) }])).values()];
+      const extraPrincipals = collectForeignHomePrincipals(rules, sid).filter((principal) =>
+        path !== home || rules.some((rule) => rule.sid === principal.sid && !isWindowsHomeRootForeignTraversal(rule)));
       if (extraPrincipals.length > 0) {
         return { enforcement: "none", home, failedPath: path, category: "extra-principals", extraPrincipals,
           reason: "Remove the extra principal entries or move AVE_HOME" };

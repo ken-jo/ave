@@ -4741,6 +4741,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigTab.errorLocalInstall": "로컬 설치 실패",
   "pluginConfigTab.doctorButton": "Doctor",
   "pluginConfigTab.doctorTitle": "익스텐션 복구 가능",
+  "pluginConfigTab.homePrivacyDoctorTitle": "진단 · Ave 폴더 권한",
+  "pluginConfigTab.homePrivacyDoctorRestart": "Ave를 다시 시작해 폴더 권한을 복구하세요. 문제가 계속되면 설정 → 권한을 확인하세요.",
   "pluginConfigTab.doctorDescription": "앱 재시작 후 이 익스텐션이 로드되지 않았습니다. Doctor에서 최신 마켓플레이스 패키지를 다시 설치하거나 깨진 로컬 설치를 제거할 수 있습니다.",
   "pluginConfigTab.doctorManifestValidationTitle": "익스텐션 manifest 검증 실패",
   "pluginConfigTab.doctorManifestValidationDescription": "익스텐션 manifest가 현재 스키마와 일치하지 않습니다. 아래 상세 필드 오류를 확인한 뒤 업데이트된 마켓플레이스 패키지를 다시 설치하거나 로컬 설치를 제거하세요.",

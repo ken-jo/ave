@@ -868,6 +868,10 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
     try {
       await allowPersistedWorkspaceRoot(canonicalPicked, CHANNELS.workspace.pickRoot);
     } catch (error: unknown) {
+      if (isWindowsHomePermissionsRefusal(error)) {
+        log.warn({ gesture }, "workspace root persist refused: ave-home-permissions-unverified");
+        return { ok: false, error: "ave-home-permissions-unverified", warnings: verdict.adjacencyWarnings };
+      }
       // Log the cause behind persist-failed so settings, lifecycle, and pending-removal faults remain diagnosable.
       log.error(
         { err: error, path: opaqueWorkspaceRootAuditRef(picked), gesture },
@@ -876,9 +880,6 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
       // Unparseable settings require repair; retrying the folder pick cannot fix them.
       if (error instanceof PermissionSettingsUnreadableError) {
         return { ok: false, error: "settings-unreadable", warnings: verdict.adjacencyWarnings };
-      }
-      if (isWindowsHomePermissionsRefusal(error)) {
-        return { ok: false, error: "ave-home-permissions-unverified", warnings: verdict.adjacencyWarnings };
       }
       return { ok: false, error: "persist-failed", warnings: verdict.adjacencyWarnings };
     }
