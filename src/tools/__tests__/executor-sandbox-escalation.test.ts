@@ -157,7 +157,7 @@ it("re-enters normal permission policy before one exact host retry and retains t
   expect(hostId).not.toBe("original-sandbox-call");
   const terminal = capture.events.filter((entry) => entry.event === "permission_decision" && entry.tool === "bash" && entry.decision !== "ask");
   expect(terminal.map((entry) => entry.attempt)).toEqual([1, 2]);
-  expect(terminal[0].correlationId).toMatch(/^[a-f0-9]{32}$/);
+  expect(terminal[0].correlationId).toMatch(/^[a-p]{32}$/);
   expect(terminal[1]).toMatchObject({ decision: "allow", correlationId: terminal[0].correlationId });
   expect(JSON.stringify(terminal)).not.toContain(String(hostId));
 });

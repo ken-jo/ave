@@ -91,7 +91,7 @@ describe("user hook model feedback and permission precedence", () => {
         event.sessionId === "contract-session" && event.decision !== "ask");
       expect(terminal).toEqual([expect.objectContaining({
         decision: "deny", trustOrigin, terminalKind: "denied",
-        correlationId: expect.stringMatching(/^[a-f0-9]{32}$/),
+        correlationId: expect.stringMatching(/^[a-p]{32}$/),
       })]);
     } finally {
       capture.restore();
