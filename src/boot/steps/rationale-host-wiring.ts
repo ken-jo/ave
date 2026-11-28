@@ -6,6 +6,7 @@ import { logPermissionEvent } from "../../lib/permission-log.js";
 import { SafeStorageSecretStore } from "../../lib/protected-secret-store.js";
 import { withFileLock } from "../../lib/with-file-lock.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeAuthority, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { getSandboxGeneration } from "../../permissions/sandbox-capability.js";
 import { FOREGROUND_RATIONALE_PRODUCTION_ENABLED } from "../../tools/pipeline/rationale-control.js";
 import {
@@ -20,7 +21,7 @@ import {
 import type { HostInvocationStartCas } from "../../tools/pipeline/rationale-ticket-lifecycle.js";
 import type { BootContext } from "../context.js";
 
-const namespace = openFeatureNamespace("rationale-execution");
+const namespace = openFeatureNamespace("rationale-execution", undefined, { role: "authority" });
 const EXECUTION_KEY_NAME = "invocation-execution.key";
 
 interface RecoverableInvocationStartCas extends HostInvocationStartCas {
@@ -56,8 +57,9 @@ async function openExecutionState(
   const keyDir = await namespace.childDir("keys");
   await checkDirectory(keyDir);
   const filePath = join(namespace.dir, "invocations.json");
+  const admit = process.platform === "win32" ? bindAveHomeAuthority(filePath) : undefined;
   return withFileLock(filePath, async () => {
-    const checkpointStore = await SafeStorageSecretStore.open(encryption, keyDir, "reject");
+    const checkpointStore = await SafeStorageSecretStore.open(encryption, keyDir, "reject", undefined, undefined, admit);
     let executionKey = checkpointStore.read(EXECUTION_KEY_NAME, 128);
     if (executionKey === null) {
       const existing = await lstat(filePath).catch((error: unknown) => {
@@ -69,8 +71,8 @@ async function openExecutionState(
       checkpointStore.write(EXECUTION_KEY_NAME, executionKey);
     }
     if (!/^[0-9a-f]{64}$/.test(executionKey)) throw new Error("Invalid invocation execution key");
-    return { filePath, executionKey, checkpointStore };
-  }, { createTarget: false });
+    return { filePath, executionKey, checkpointStore, ...(admit ? { writeFileAtomic: writeAveHomeAuthorityFile } : {}) };
+  }, { createTarget: false, beforeCoordination: admit });
 }
 
 /** Publish execution authority after recovery and resolve the reviewer at invocation. */
@@ -99,6 +101,7 @@ export async function wireRationaleHost(
       getSandboxGeneration,
       invocationStartCas,
     };
+    bindAveHomeAuthority()();
     ctx.rationaleHostService =
       overrides.createHostService?.(serviceOptions) ??
       new RationaleHostService(serviceOptions);
