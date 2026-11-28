@@ -37,6 +37,25 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   const child = spawn(process.execPath, [process.argv[1], "grandchild", token, heartbeatText], { env: process.env, stdio: ["ignore", "ignore", "inherit"], windowsHide: true });
   child.on("error", (error) => { process.stderr.write(error.message + "\n"); process.exitCode = 2; });
   while (true) { await answerChallenge(); await pause(heartbeat); }
+} else if (mode === "release-gate" || mode === "release-gate-peer") {
+  const { holderAttempts, proxyGet } = await import("./release-gate-holder.mjs");
+  const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));
+  if (mode === "release-gate") {
+    const content = await readFile(path.join(plan.grant, "original.txt"), "utf8").catch((error) => ({ error: error.code }));
+    await writeProbeJson(directory, "grant-control.json", { token, content });
+  }
+  // Control arrives over stdio only; the holder never opens a port of its own.
+  let line, ended = false;
+  const { createInterface } = await import("node:readline");
+  createInterface({ input: process.stdin }).once("line", (value) => { line = value; });
+  process.stdin.once("end", () => { ended = true; });
+  while (line === undefined && !ended) { await answerChallenge(); await pause(heartbeat); }
+  if (line === undefined) throw new Error("Holder input ended before control");
+  const control = JSON.parse(line);
+  const result = mode === "release-gate" ? await holderAttempts(plan, control)
+    : { http: await proxyGet(control.proxy, `http://${plan.lan}:${plan.ports.httpB}/${plan.nonces.httpB}`) };
+  process.stdout.write(JSON.stringify({ nonce: control.nonce, ...result }) + "\n");
+  while (!ended) { await answerChallenge(); await pause(heartbeat); }
 } else if (mode === "grandchild" || mode === "cancel") {
   while (true) { await answerChallenge(); await pause(heartbeat); }
 } else throw new Error("Unknown packaged fixture mode");

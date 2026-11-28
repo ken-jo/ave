@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
 import { finalizePackagedObservation } from "./packaged-protocol.mjs";
+import { PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -49,6 +50,7 @@ test("copies and measures a real archive as bytes before restoring entry loading
       const root = process.argv[1];
       const { assertOrdinaryTree, copyPackagedTree, withOrdinaryFilesystem } = await import(process.argv[2]);
       const { retainedTreeSize, finalizePackagedObservation } = await import(process.argv[3]);
+      const { PACKAGED_OBSERVATIONS } = await import(process.argv[3].replace('packaged-protocol.mjs', 'packaged-release-gate.mjs'));
       const original = path.join(root, 'app', 'resources', 'app.asar');
       assert.equal((await lstat(original)).isDirectory(), true, 'real archive shim must be active');
       const previous = process.noAsar;
@@ -73,7 +75,7 @@ test("copies and measures a real archive as bytes before restoring entry loading
       assert.equal(result.tempSizeBytes, await retainedTreeSize(copied));
       assert.equal(process.noAsar, previous);
       // Exercise the real recursive removal under ordinary filesystem semantics.
-      const removed = await finalizePackagedObservation({ spawned: true, observations: Array.from({ length: 8 }, () => ({ passed: true })),
+      const removed = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
         processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, copied, true);
       assert.equal(removed.tempRemoved, true);
       assert.equal(process.noAsar, previous);
@@ -117,7 +119,7 @@ test("verified removal refuses a run tree containing a link and leaves the link 
     const { symlink } = await import("node:fs/promises");
     // A junction needs no privilege on Windows; elsewhere a directory symlink is the same redirection.
     await symlink(outside, path.join(run, "planted"), process.platform === "win32" ? "junction" : "dir");
-    const result = await finalizePackagedObservation({ spawned: true, observations: Array.from({ length: 8 }, () => ({ passed: true })),
+    const result = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
       processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, run, true);
     assert.equal(result.tempRemoved, false);
     assert.equal(result.verdict, "inconclusive");

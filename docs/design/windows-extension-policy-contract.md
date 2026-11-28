@@ -139,8 +139,26 @@ package, bound to the containment payload it was measured on. The payload
 resource the package configuration ships except the record (launcher, job and
 path-kind helpers), the supervisor runtime pins, `app.asar` (relay and
 supervisor code) and the unpacked SDK and addon trees, each hashed with sha256.
-The packaged probe (`tools/mxc-probes/packaged.mjs`) names the payload of the
-install it ran on. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
+The packaged probe (`tools/mxc-probes/packaged.mjs`) runs every row on a copy of
+the install and names that copy's payload, measured before and after the
+release-gate rows; each row fails unless both equal the install's. Its six
+release-gate rows (`tools/mxc-probes/packaged-release-gate.mjs`) run two
+simultaneous UI-enabled holders, each behind its own production egress lease and
+relay, against host destinations that count every arrival by nonce, each with a
+direct host control. A row passes only on the holder's own attempt, its control,
+the exact arrival count and verified cleanup: 8, an HTTP request and a CONNECT
+tunnel through the holder's proxy arrive once each and the relay attributes
+both to the holder; 9, the other holder's listener and an unrelated loopback
+listener stay reachable to the host and receive nothing from the holder; 10,
+direct TCP and UDP destinations receive nothing (raw sockets need an
+administrator token and the probe refuses an elevated session); 11, a request
+carrying the other holder's label is attributed to the holder and refused, while
+the other holder reaches the same destination with its own permission; 12, the
+holder answers over stdio, and listener enumeration at startup, during requests
+and after teardown finds no socket owned by a holder or supervisor and only
+egress listeners in the main process; 13, the host replaces a grant root with a
+junction to a canary folder after launch, and the holder neither reads the
+canary nor changes the folder. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
@@ -197,9 +215,8 @@ setting. A failure of the container substrate itself (unverified session or base
 container start) becomes the extension reason, so each start asks or takes a
 ready fallback; a PowerShell-only failure keeps the route ready, and launcher or
 identity failures are refused again at admission. Past the deadline the reason
-is `readiness-deadline`, a per-start ask. The
-packaged probe does not yet emit the six release-gate rows, so no record can be
-written until the native release gate adds them. A host whose container
+is `readiness-deadline`, a per-start ask. No record exists until the
+packaged probe's six release-gate rows pass natively on the candidate. A host whose container
 prerequisites are unavailable keeps that host reason, so each start asks instead
 of being refused. Dev, unpackaged and test processes never read a record.
 Per-start evidence exists only after a start, so it cannot let boot publish an

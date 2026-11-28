@@ -20,6 +20,7 @@ import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 // @ts-expect-error standalone probe argument parser is bundled with this entry
 import { packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
+import { runReleaseGateHolders } from "./packaged-release-gate-main.js";
 
 const emit = (frame: object): void => { process.stdout.write(JSON.stringify(frame) + "\n"); };
 async function run(): Promise<void> {
@@ -38,6 +39,7 @@ async function run(): Promise<void> {
   const queued: string[] = [];
   let controlsClosed = false;
   const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
+  let classify: ((ports: readonly number[]) => void) | undefined;
   const command = (action: string): Promise<void> => {
     if (controlsClosed) return Promise.reject(new Error("Probe controller disconnected"));
     const index = queued.indexOf(action);
@@ -48,11 +50,26 @@ async function run(): Promise<void> {
     if (line.length > 65536) throw new Error("Probe control frame exceeds bound");
     const frame = JSON.parse(line);
     if (frame.action === "owner-challenge") { emit({ event: "owner-confirmed", nonce: frame.nonce, pid: process.pid }); return; }
+    if (frame.action === "classify" && classify && Array.isArray(frame.ports) && frame.ports.every(Number.isInteger)) { classify(frame.ports); return; }
     if (!["begin", "run", "release", "dispose"].includes(frame.action)) throw new Error("Unknown packaged probe command");
     const resolve = waiting.get(frame.action);
     if (resolve) { waiting.delete(frame.action); resolve.resolve(); } else queued.push(frame.action);
   });
   controls.once("close", () => { controlsClosed = true; for (const waiter of waiting.values()) waiter.reject(new Error("Probe controller disconnected")); waiting.clear(); });
+  if (mode === "release-gate") {
+    const retained: unknown[] = [];
+    try {
+      await runReleaseGateHolders({ runDirectory, token, emit, command, inspector, retained, onClassify: (handler) => { classify = handler; } });
+    } catch (error) {
+      emit({ event: "failure", name: error instanceof Error ? error.name : "Error", message: String(error instanceof Error ? error.message : error) }); process.exitCode = 2;
+    } finally {
+      emit({ event: "case-complete", controlsClosed });
+      try { await releasePackagedPins(command, retained, inspector.close); }
+      catch (error) { emit({ event: "failure", name: "HarnessHandleLifetimeError", message: String(error instanceof Error ? error.message : error) }); process.exitCode = 2; }
+      controls.close(); process.stdin.destroy();
+    }
+    return;
+  }
   const proxy = createServer((_request, response) => { response.writeHead(403); response.end(); });
   proxy.on("connect", (_request, socket) => socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"));
   await new Promise<void>((resolve, reject) => { proxy.once("error", reject); proxy.listen(0, "127.0.0.1", resolve); });

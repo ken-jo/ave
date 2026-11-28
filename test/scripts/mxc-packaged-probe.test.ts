@@ -2,6 +2,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
 // @ts-expect-error standalone probe utilities do not emit declarations
 import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, plantedDllRejected, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
 
@@ -168,7 +170,17 @@ describe("packaged probe entry", () => {
 
 describe("packaged observation finalization", () => {
   const root = path.resolve(tmpdir(), "packaged-finalization-owned");
-  const observed = () => ({ temp: root, observations: Array.from({ length: 8 }, (_, index) => ({ name: String(index), passed: true })) });
+  const observed = () => ({ temp: root, observations: PACKAGED_OBSERVATIONS.map((name: string) => ({ name, passed: true })) });
+
+  it.each([
+    ["the rows before the release gate", () => PACKAGED_OBSERVATIONS.slice(0, 8)],
+    ["a repeated row in place of another", () => [...PACKAGED_OBSERVATIONS.slice(1), PACKAGED_OBSERVATIONS[2]]],
+    ["an extra row", () => [...PACKAGED_OBSERVATIONS, "extra"]],
+  ])("is not measured with %s", async (_name, names) => {
+    const io = { measure: vi.fn(async () => 123), remove: vi.fn(async () => {}), write: vi.fn(async () => {}) };
+    const result = await finalizePackagedObservation({ temp: root, observations: names().map((name: string) => ({ name, passed: true })) }, root, true, io);
+    expect(result).toMatchObject({ nativeVerified: false, verdict: "inconclusive" });
+  });
 
   it("removes only the allocated root after verified cleanup", async () => {
     const io = { measure: vi.fn(async () => 123), remove: vi.fn(async () => {}), write: vi.fn(async () => {}) };

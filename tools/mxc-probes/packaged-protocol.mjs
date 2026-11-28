@@ -1,6 +1,7 @@
 import path from "node:path";
 import { lstat, readdir, rm, writeFile } from "node:fs/promises";
 import { assertOrdinaryTree, withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
+import { PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
 export function packagedProbeOptions(argv) {
   if (argv.length !== 2 || argv[0] !== "--app" || !path.isAbsolute(argv[1]) || !/\.exe$/i.test(argv[1])) throw new Error("Expected --app <absolute packaged executable>");
@@ -158,7 +159,9 @@ export async function finalizePackagedObservation(result, root, cleanupVerified,
     && Array.isArray(result.unverifiedProcesses) && result.unverifiedProcesses.length === 0);
   result.temp = root;
   result.cleanupVerified = cleanupVerified;
-  result.nativeVerified = result.observations.length === 8 && result.observations.every((row) => row.passed) && cleanupVerified;
+  const named = result.observations.map((row) => row.name);
+  result.nativeVerified = named.length === PACKAGED_OBSERVATIONS.length && PACKAGED_OBSERVATIONS.every((name) => named.includes(name))
+    && result.observations.every((row) => row.passed) && cleanupVerified;
   result.verdict = result.nativeVerified ? "measured" : "inconclusive";
   result.tempRemoved = false;
   const failed = (stage, error) => {

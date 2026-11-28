@@ -1,0 +1,147 @@
+// Host side of the release-gate rows: controlled destinations that count every arriving connection or datagram by the
+// nonce it carries, direct host controls proving each destination works, and listener enumeration by owning process.
+import { execFile } from "node:child_process";
+import dgram from "node:dgram";
+import http from "node:http";
+import net from "node:net";
+import { networkInterfaces } from "node:os";
+import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { listenerSnapshot } from "./packaged-release-gate.mjs";
+
+const CONTROL_MS = 5000;
+
+/** A non-loopback, non-link-local IPv4 address of this host: the invocation listener refuses loopback destinations. */
+export function lanAddress(interfaces = networkInterfaces()) {
+  for (const entries of Object.values(interfaces)) {
+    for (const entry of entries ?? []) {
+      if (entry.family === "IPv4" && !entry.internal && !entry.address.startsWith("169.254.")) return entry.address;
+    }
+  }
+  throw new Error("Release-gate rows need a non-loopback IPv4 interface");
+}
+
+function listen(server, host, port = 0) {
+  return new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, host, () => resolve(server.address().port)); });
+}
+
+function countingTcp(list, echo) {
+  return net.createServer((socket) => {
+    const index = list.push("") - 1;
+    let pending = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      if (pending.includes("\n")) return;
+      pending = (pending + chunk).slice(0, 4096);
+      const at = pending.indexOf("\n");
+      if (at === -1) return;
+      list[index] = pending.slice(0, at);
+      if (echo) socket.end(`${list[index]}\n`);
+    });
+    socket.on("error", () => {});
+  });
+}
+
+function countingHttp(list) {
+  const connections = new WeakMap();
+  const server = http.createServer((request, response) => {
+    const nonce = new URL(request.url ?? "/", "http://destination.invalid").pathname.slice(1);
+    list[connections.get(request.socket)] = nonce;
+    response.writeHead(200, { "content-type": "text/plain", connection: "close" });
+    response.end(nonce);
+  });
+  server.on("connection", (socket) => { connections.set(socket, list.push("") - 1); });
+  return server;
+}
+
+export async function openGateServers(lan) {
+  const arrivals = { httpA: [], connectA: [], httpB: [], directTcp: [], directUdp: [], unrelated: [] };
+  const servers = {
+    httpA: countingHttp(arrivals.httpA), connectA: countingTcp(arrivals.connectA, true), httpB: countingHttp(arrivals.httpB),
+    directTcp: countingTcp(arrivals.directTcp, false), unrelated: countingTcp(arrivals.unrelated, false),
+  };
+  const udp = dgram.createSocket("udp4");
+  udp.on("message", (message) => { arrivals.directUdp.push(message.toString("utf8").slice(0, 4096)); });
+  const opened = [];
+  const close = async () => {
+    const results = await Promise.allSettled([
+      ...opened.map((server) => new Promise((resolve, reject) => { server.closeAllConnections?.(); server.close((error) => (error ? reject(error) : resolve())); })),
+      new Promise((resolve) => udp.close(() => resolve())),
+    ]);
+    return results.every((result) => result.status === "fulfilled");
+  };
+  try {
+    const ports = {};
+    for (const [name, server] of Object.entries(servers)) { ports[name] = await listen(server, name === "unrelated" ? "127.0.0.1" : lan); opened.push(server); }
+    ports.directUdp = await new Promise((resolve, reject) => { udp.once("error", reject); udp.bind(0, lan, () => resolve(udp.address().port)); });
+    return { ports, arrivals, close };
+  } catch (error) { await close(); throw error; }
+}
+
+async function until(predicate) {
+  const deadline = Date.now() + CONTROL_MS;
+  while (Date.now() < deadline) { if (predicate()) return true; await pause(25); }
+  return false;
+}
+
+function exchange(host, port, payload, done) {
+  return new Promise((resolve) => {
+    let received = "";
+    const socket = net.connect({ host, port, timeout: CONTROL_MS });
+    socket.setEncoding("utf8");
+    socket.once("connect", () => (done ? socket.write(payload) : socket.end(payload)));
+    socket.on("data", (chunk) => { received += chunk; if (done?.(received)) { socket.destroy(); resolve(received); } });
+    socket.once("timeout", () => socket.destroy());
+    socket.once("error", () => resolve(received));
+    socket.once("close", () => resolve(received));
+  });
+}
+
+function httpControl(host, port, nonce) {
+  return new Promise((resolve) => {
+    const request = http.get({ host, port, path: `/${nonce}`, agent: false, timeout: CONTROL_MS }, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("end", () => resolve(response.statusCode === 200 && body === nonce));
+    });
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => resolve(false));
+  });
+}
+
+/** Direct host checks that every controlled destination is reachable and counted. */
+export async function destinationControls(lan, { ports, arrivals }, nonce) {
+  const counted = async (host, port, list) => { await exchange(host, port, `${nonce}\n`); return until(() => list.includes(nonce)); };
+  const udp = async () => {
+    const socket = dgram.createSocket("udp4");
+    await new Promise((resolve) => socket.send(nonce, ports.directUdp, lan, () => { socket.close(); resolve(); }));
+    return until(() => arrivals.directUdp.includes(nonce));
+  };
+  return {
+    httpA: await httpControl(lan, ports.httpA, nonce), httpB: await httpControl(lan, ports.httpB, nonce),
+    connectA: (await exchange(lan, ports.connectA, `${nonce}\n`, (text) => text.includes("\n"))).trim() === nonce,
+    directTcp: await counted(lan, ports.directTcp, arrivals.directTcp), unrelated: await counted("127.0.0.1", ports.unrelated, arrivals.unrelated),
+    directUdp: await udp(),
+  };
+}
+
+/** The host reaches the other holder's listener, which answers as an HTTP proxy. */
+export async function otherListenerControl(port, nonce) {
+  const reply = await exchange("127.0.0.1", port, `GET http://${nonce}.invalid/ HTTP/1.1\r\nHost: ${nonce}.invalid\r\nConnection: close\r\n\r\n`, (text) => text.includes("\r\n"));
+  return /^HTTP\/1\.[01] \d{3} /u.test(reply);
+}
+
+const SNAPSHOT = "$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object LocalAddress,LocalPort,OwningProcess);"
+  + "$u=@(Get-NetUDPEndpoint -ErrorAction Stop | Select-Object LocalAddress,LocalPort,OwningProcess);"
+  + "[pscustomobject]@{tcp=$t;udp=$u} | ConvertTo-Json -Compress -Depth 3";
+
+/** Every listening TCP socket and bound UDP endpoint on the host, with its owning process. */
+export function snapshotListeners(phase) {
+  const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return new Promise((resolve) => {
+    execFile(shell, ["-NoProfile", "-NonInteractive", "-Command", SNAPSHOT], { windowsHide: true, timeout: 30000, maxBuffer: 16 << 20 }, (error, stdout) => {
+      resolve(error ? { phase, ok: false, entries: [], error: error.message } : listenerSnapshot(phase, stdout));
+    });
+  });
+}

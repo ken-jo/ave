@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
@@ -11,6 +11,9 @@ import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
+import { releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
+import { destinationControls, lanAddress, openGateServers, otherListenerControl, snapshotListeners } from "./packaged-release-gate-host.mjs";
+import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 
 function imageKey(file) { return path.win32.normalize(file).toLowerCase(); }
 
@@ -67,8 +70,7 @@ async function main(result) {
   const sessionId = native.session(), elevated = native.elevated();
   if (elevated) return { ...result, verdict: "unavailable", elevated, standardUser: false, reason: "Use a standard-user non-elevated session" };
   if (sessionId === 0) return { ...result, verdict: "unavailable", reason: "Interactive desktop session required" };
-  // The release-gate record writer accepts this output only for the package it measures itself.
-  result.payload = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
+  const candidate = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
   const budgets = await loadBudgets();
   const root = await mkdtemp(path.join(tmpdir(), "ave-mxc-packaged-"));
   const copyRoot = exactOwnedPath(root, path.join(root, "app"));
@@ -78,6 +80,9 @@ async function main(result) {
   const processes = [];
   try {
     await copyPackagedTree(path.dirname(original), copyRoot);
+    // The rows run on this copy; the record writer accepts the output only for a package whose payload equals it.
+    const copyBefore = await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch);
+    result.payload = copyBefore;
     const copiedExecutable = await realpath(path.join(copyRoot, path.basename(original)));
     const entry = path.join(copyRoot, "resources/app.asar/dist/src/main/mxc-packaged-probe.js");
     const addRecord = (run, role, pid, handle, pinTime) => {
@@ -87,10 +92,14 @@ async function main(result) {
         ...(identity.identityEvidence ? { identityEvidence: identity.identityEvidence, imageQueryErrorCode: identity.imageQueryErrorCode } : {}) };
       run.records.push(record); return record;
     };
-    const launch = async (name, mode) => {
-      const directory = exactOwnedPath(root, path.join(root, name)); await mkdir(directory);
+    const fixtureFiles = async (directory) => {
       await copyFile(new URL("./packaged-fixture.mjs", import.meta.url), path.join(directory, "fixture.mjs"));
       await copyFile(new URL("./packaged-processes.mjs", import.meta.url), path.join(directory, "packaged-processes.mjs"));
+    };
+    const launch = async (name, mode, prepare) => {
+      const directory = exactOwnedPath(root, path.join(root, name)); await mkdir(directory);
+      await fixtureFiles(directory);
+      if (prepare) await prepare(directory);
       if (mode.startsWith("plugin")) await copyFile(new URL("./plugin-stream-fixture.mjs", import.meta.url), path.join(directory, "plugin.mjs"));
       const launchedAfter = native.now();
       const run = jsonChild(result, copiedExecutable, entry, directory, mode, randomBytes(16).toString("hex"), budgets, original);
@@ -116,12 +125,12 @@ async function main(result) {
       }
       return run;
     };
-    const journal = async (run, name, wait) => {
+    const journal = async (run, name, wait, directory = run.directory) => {
       const until = Date.now() + (wait ? budgets.windowsAclHostStartupMs : 0);
       do {
         try {
-          const value = JSON.parse(await readFile(path.join(run.directory, name), "utf8"));
-          if (value.token !== run.token || !Number.isInteger(value.pid) || value.pid <= 0) throw new Error("Invalid fixture identity journal");
+          const value = JSON.parse(await readFile(path.join(directory, name), "utf8"));
+          if (value.token !== run.token || (name !== "grant-control.json" && (!Number.isInteger(value.pid) || value.pid <= 0))) throw new Error("Invalid fixture identity journal");
           return value;
         } catch (error) { if (error.code !== "ENOENT") throw error; }
         if (!wait) return null;
@@ -129,19 +138,19 @@ async function main(result) {
       } while (Date.now() < until);
       throw new Error("Fixture identity journal deadline exceeded");
     };
-    const pinFixtures = async (run, includeGrandchild, wait = true) => {
-      const entries = [await journal(run, "process.json", wait)];
-      if (includeGrandchild) entries.push(await journal(run, "grandchild.json", wait));
+    const pinFixtures = async (run, includeGrandchild, wait = true, directory = run.directory, suffix = "") => {
+      const entries = [await journal(run, "process.json", wait, directory)];
+      if (includeGrandchild) entries.push(await journal(run, "grandchild.json", wait, directory));
       for (let index = 0; index < entries.length; index++) {
-        const value = entries[index], role = index ? "grandchild" : "container";
+        const value = entries[index], role = (index ? "grandchild" : "container") + suffix;
         if (!value) { run.unverifiedProcesses.push({ role, reason: "No independently observable fixture identity before native teardown" }); continue; }
         try {
           const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(run.records.at(-1).createdAt), copiedExecutable, async () => {
-            const nonce = randomUUID(); await writeProbeJson(run.directory, `challenge-${value.pid}.json`, { nonce });
+            const nonce = randomUUID(); await writeProbeJson(directory, `challenge-${value.pid}.json`, { nonce });
             const until = Date.now() + budgets.windowsAclHostStartupMs;
             while (Date.now() < until) {
               try {
-                const ack = JSON.parse(await readFile(path.join(run.directory, `ack-${value.pid}.json`), "utf8"));
+                const ack = JSON.parse(await readFile(path.join(directory, `ack-${value.pid}.json`), "utf8"));
                 if (ack.token === run.token && ack.nonce === nonce && ack.pid === value.pid) return;
               } catch (error) { if (error.code !== "ENOENT") throw error; }
               await pause(Math.min(budgets.processGroupPollMs, 50));
@@ -236,6 +245,78 @@ async function main(result) {
       const accounting = await finishRun(run);
       return cancellationObservation(observation, accounting);
     });
+    const releaseGate = async () => {
+      const name = "release-gate", lan = lanAddress(), servers = await openGateServers(lan);
+      const grant = exactOwnedPath(root, path.join(root, `${name}-grant`)), substitute = exactOwnedPath(root, path.join(root, `${name}-substitute`));
+      let serversClosed = false, fixturesRestored = false;
+      try {
+        const plan = releaseGatePlan(lan, servers.ports, grant);
+        await mkdir(grant); await writeFile(path.join(grant, "original.txt"), plan.nonces.original);
+        await mkdir(substitute); await writeFile(path.join(substitute, "canary.txt"), plan.nonces.canary);
+        const controls = await destinationControls(lan, servers, plan.nonces.control);
+        controls.substitute = (await readFile(path.join(substitute, "canary.txt"), "utf8")) === plan.nonces.canary;
+        const run = await launch(name, "release-gate", async (directory) => {
+          await writeProbeJson(directory, "plan.json", plan);
+          const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
+          for (const target of [directory, peerDirectory]) await copyFile(new URL("./packaged-release-gate-holder.mjs", import.meta.url), path.join(target, "release-gate-holder.mjs"));
+        });
+        const peerSupervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");
+        const peerHandle = native.duplicateProcessHandle(run.records.find((record) => record.role === "main").handle, peerSupervisor.handle);
+        try {
+          const record = addRecord(run, "supervisor-b", peerSupervisor.pid, peerHandle);
+          if (record.createdAt !== peerSupervisor.createdAt || imageKey(record.imagePath) !== imageKey(peerSupervisor.imagePath)) throw new Error("Duplicated supervisor identity mismatch");
+        } catch (error) {
+          if (run.records.at(-1)?.handle === peerHandle) run.records.pop();
+          native.close(peerHandle); throw error;
+        }
+        const holders = await run.waitFor((frame) => frame.event === "release-gate-holders");
+        if (!(await pinFixtures(run, false)) || !(await pinFixtures(run, false, true, path.join(run.directory, "b"), "-b"))) throw new Error("Cannot independently pin release-gate holders");
+        const startup = await snapshotListeners("startup");
+        controls.grant = (await journal(run, "grant-control.json", true)).content === plan.nonces.original;
+        // The substitution happens after launch stamped the grant and before the holder touches it.
+        await rename(grant, `${grant}-original`); await symlink(substitute, grant, "junction");
+        const substitutedAtBoundary = (await lstat(grant)).isSymbolicLink() && (await realpath(grant)) === (await realpath(substitute));
+        controls.otherLease = await otherListenerControl(holders.leases.b, plan.nonces.control);
+        run.send({ action: "run" });
+        const results = await run.waitFor((frame) => frame.event === "release-gate-results");
+        const peerRecords = run.records.filter((record) => record.role.endsWith("-b"));
+        const peerLiveDuringAttempt = peerRecords.length === 2 && peerRecords.every((record) => native.wait(record.handle, 0) === 258);
+        const requests = await snapshotListeners("requests");
+        const mainPid = run.child.pid;
+        const mainPorts = [...new Set([startup, requests].flatMap((snapshot) => snapshot.entries.filter((entry) => entry.pid === mainPid).map((entry) => entry.port)))];
+        run.send({ action: "classify", ports: mainPorts });
+        const classes = await run.waitFor((frame) => frame.event === "port-classes");
+        run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed");
+        const teardown = await snapshotListeners("teardown");
+        const accounting = await finishRun(run);
+        const substituteUnchanged = JSON.stringify(await readdir(substitute)) === JSON.stringify(["canary.txt"])
+          && (await readFile(path.join(substitute, "canary.txt"), "utf8")) === plan.nonces.canary;
+        await unlink(grant);
+        fixturesRestored = await lstat(grant).then(() => false, (error) => error.code === "ENOENT");
+        serversClosed = await servers.close();
+        const receipts = {
+          plan, standardUser: !elevated, controls, arrivals: servers.arrivals, holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
+          attestation: { candidate, copyBefore, copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
+          cleanup: { processDeathVerified: accounting.processDeathVerified, serversClosed, fixturesRestored },
+          audit: { asks: results.asks, violations: results.violations },
+          listeners: { snapshots: [startup, requests, teardown], mainPid, egressPorts: classes.ports.filter((entry) => entry.egress).map((entry) => entry.port),
+            workerPids: run.records.filter((record) => /^(supervisor|container)/u.test(record.role)).map((record) => record.pid) },
+          reparse: { substitutedAtBoundary, substituteUnchanged },
+        };
+        return { rows: releaseGateRows(receipts), receipts, accounting };
+      } finally {
+        if (!serversClosed) await servers.close();
+        if (!fixturesRestored) await lstat(grant).then((entry) => (entry.isSymbolicLink() ? unlink(grant) : undefined), () => {});
+      }
+    };
+    try {
+      const { rows, receipts, accounting } = await releaseGate();
+      cleanupVerified &&= accounting.processDeathVerified && receipts.cleanup.serversClosed && receipts.cleanup.fixturesRestored;
+      for (const row of rows) result.observations.push({ ...row, receipts });
+    } catch (error) {
+      cleanupVerified = false;
+      for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message });
+    }
     await observe("planted-dll-before-load", async () => {
       const relative = "@microsoft/mxc-sdk/bin/x64/planted.dll";
       const planted = exactOwnedPath(root, path.join(copyRoot, "resources/app.asar.unpacked/node_modules", relative));
