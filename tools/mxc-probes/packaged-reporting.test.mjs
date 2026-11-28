@@ -1,12 +1,65 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mts";
+import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
 import { releaseGateRows, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
+
+for (const code of [0, 1]) {
+  test(`a result followed by exit ${code} keeps the exit check and bounds child diagnostics`, async () => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const run = observePackagedChild(child, { windowsAclHostStartupMs: 500, processGroupPollMs: 1 });
+    const cancel = { event: "cancel", name: "MxcProcessContractError", pending: true };
+    child.stdout.write(JSON.stringify(cancel) + "\n");
+    const caseResult = await run.waitFor((frame) => frame.event === "cancel");
+    const cleanup = { event: "cleanup-failure", message: "pin close failed" };
+    if (code !== 0) {
+      child.stderr.write("x".repeat(40_000));
+      child.stderr.write("late diagnostic");
+      for (let index = 0; index < 9; index++) {
+        child.stdout.write(JSON.stringify({ event: "failure", message: `failure ${index}` }) + "\n");
+      }
+      child.stdout.write(JSON.stringify({ event: "failure", message: "large " + "x".repeat(9_000) }) + "\n");
+      child.stdout.write(JSON.stringify(cleanup) + "\n");
+      child.stdin.emit("error", Object.assign(new Error("release pipe broke"), { code: "EPIPE" }));
+      child.stderr.emit("error", new Error("stderr pipe closed unexpectedly"));
+    }
+    child.emit("exit", code, null);
+    let finished = false;
+    const finishing = run.finish().then((exit) => { finished = true; return exit; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(finished, false);
+    if (code !== 0) child.stderr.write(" at close");
+    child.emit("close", code, null);
+
+    const exit = await finishing;
+    const row = packagedObservation("cancel-during-native-spawn", cancellationObservation(caseResult, {
+      ...accounting, exit, ...run.completionDiagnostics(exit),
+    }));
+    assert.deepEqual(row.exit, { code, signal: null });
+    assert.equal(row.passed, code === 0);
+    if (code === 0) assert.equal(Object.hasOwn(row, "childDiagnostics"), false);
+    else {
+      const diagnostics = row.childDiagnostics;
+      assert.equal(diagnostics.stderr.length, 32_768);
+      assert.ok(diagnostics.stderr.endsWith("late diagnostic at close"));
+      assert.deepEqual(diagnostics.transportErrors, [
+        { source: "stdin", code: "EPIPE", message: "release pipe broke" },
+        { source: "stderr", message: "stderr pipe closed unexpectedly" },
+      ]);
+      assert.equal(diagnostics.finalFailureFrames.length, 8);
+      assert.equal(diagnostics.finalFailureFrames[0].message, "failure 3");
+      assert.equal(diagnostics.finalFailureFrames.at(-2).truncated, true);
+      assert.deepEqual(diagnostics.finalFailureFrames.at(-1), cleanup);
+    }
+  });
+}
 
 test("the cancellation row keeps its caller name and separately records the error name", () => {
   const frame = { name: "MxcProcessContractError", pending: true };

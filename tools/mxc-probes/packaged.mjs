@@ -8,7 +8,8 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
-import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { observePackagedChild } from "./packaged-child.mjs";
+import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
@@ -25,43 +26,7 @@ function jsonChild(observation, executable, entry, directory, mode, token, budge
   const child = spawn(executable, [entry, directory, mode, token, observerExecutable], { cwd: directory, env: safeEnvironment(directory), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   if (child.pid !== undefined) observation.spawned = true;
   child.once("spawn", () => { observation.spawned = true; });
-  const frames = [];
-  let pending = "", diagnostic = "", bytes = 0, ended = false, failure;
-  const closed = new Promise((resolve) => {
-    child.once("error", (error) => { failure = error; ended = true; resolve({ error: error.message }); });
-    child.once("close", (code, signal) => { ended = true; resolve({ code, signal }); });
-  });
-  child.stdin.on("error", (error) => { failure ??= error; });
-  child.stdout.on("data", (chunk) => {
-    bytes += chunk.length;
-    if (bytes > 1024 * 1024) { failure = new Error("Packaged probe output exceeds bound"); child.kill(); return; }
-    pending += chunk;
-    while (pending.includes("\n")) {
-      const at = pending.indexOf("\n"), line = pending.slice(0, at); pending = pending.slice(at + 1);
-      try { const frame = JSON.parse(line); if (!frame || typeof frame !== "object") throw new Error("Invalid observation"); frames.push(frame); }
-      catch (error) { failure = error; child.kill(); return; }
-    }
-  });
-  child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-32768); });
-  return {
-    child, frames, closed, records: [], unverifiedProcesses: [], directory, mode, token,
-    send(frame) { child.stdin.write(JSON.stringify(frame) + "\n"); },
-    async waitFor(predicate, allowFailure = false) {
-      const until = Date.now() + budgets.windowsAclHostStartupMs;
-      while (Date.now() < until) {
-        const found = pendingFrame(frames, predicate, { allowFailure, failure, ended, diagnostic });
-        if (found) return found;
-        await pause(Math.min(budgets.processGroupPollMs, 50));
-      }
-      throw new Error("Packaged observation deadline exceeded");
-    },
-    async finish() {
-      let timer;
-      try {
-        return await Promise.race([closed, new Promise((_, reject) => { timer = setTimeout(() => { child.kill(); reject(new Error("Packaged main close deadline")); }, budgets.windowsAclHostStartupMs); })]);
-      } finally { clearTimeout(timer); }
-    },
-  };
+  return { ...observePackagedChild(child, budgets), records: [], unverifiedProcesses: [], directory, mode, token };
 }
 
 async function main(result) {
@@ -195,7 +160,7 @@ async function main(result) {
       const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
       const survivorsBeforeCleanup = processObservations.filter((record) => !record.signaled);
       const unverifiedProcesses = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
-      return { exit, processObservations, survivorsBeforeCleanup, unverifiedProcesses,
+      return { exit, ...run.completionDiagnostics(exit), processObservations, survivorsBeforeCleanup, unverifiedProcesses,
         processDeathVerified: survivorsBeforeCleanup.length === 0 && unverifiedProcesses.length === 0 };
     };
     const observe = async (name, operation) => {
@@ -267,7 +232,7 @@ async function main(result) {
           const exit = await run.finish(), until = Date.now() + budgets.windowsAclHostStartupMs;
           while (Date.now() < until && run.records.some((record) => native.wait(record.handle, 0) === 258)) await pause(Math.min(budgets.processGroupPollMs, 50));
           const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
-          accounting = { exit, processObservations, survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled), processDeathVerified: processObservations.every((record) => record.signaled) };
+          accounting = { exit, ...run.completionDiagnostics(exit), processObservations, survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled), processDeathVerified: processObservations.every((record) => record.signaled) };
         } else accounting = await finishRun(run);
         return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
       });
@@ -312,6 +277,7 @@ async function main(result) {
         errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch,
         supervisorDied: died("supervisor"), containerDied: died("container"), unverified: accounting.unverifiedProcesses,
         processDeathVerified: accounting.processDeathVerified, processObservations: accounting.processObservations,
+        ...(accounting.childDiagnostics && { exit: accounting.exit, childDiagnostics: accounting.childDiagnostics }),
         fixturesRestored: after.isFile() && JSON.stringify(afterChain) === JSON.stringify(originalImageChain)
           && createHash("sha256").update(await readFile(original)).digest("hex") === result.runtime.sha256 };
     };
@@ -400,6 +366,7 @@ async function main(result) {
         const roles = Object.fromEntries(RELEASE_GATE_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
         const { reparse } = results.holder;
         const receipts = {
+          ...(accounting.childDiagnostics && { diagnosticMain: { exit: accounting.exit, childDiagnostics: accounting.childDiagnostics } }),
           plan, standardUser: !elevated, controls, arrivals: servers.arrivals, leaseArrivals: results.leaseArrivals, inbound,
           holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
           attestation: { candidate, copyBefore,
