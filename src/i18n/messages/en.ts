@@ -2222,6 +2222,7 @@ export const en = {
   "documentEngine.app.verifyingInstallation": "Verifying LibreOffice before first use",
   "documentEngine.appMissing": "LibreOffice is not installed. Install it from libreoffice.org, then check again.",
   "documentEngine.getLibreOffice": "Get LibreOffice",
+  "documentEngine.linuxSocketFilterUnavailable": "The Linux document engine requires the Unix socket filter. The filter could not be verified for this Ave session.",
   "documentEngine.unsupported": "This platform does not have a supported optional engine package. Existing viewers remain available.",
   "documentEngine.cancelled": "Installation cancelled. Existing viewers remain available.",
   "documentEngine.busy": "Another installation operation is still finishing. Try again shortly.",

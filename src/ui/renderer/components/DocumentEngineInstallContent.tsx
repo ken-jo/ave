@@ -32,6 +32,7 @@ function installationErrorKey(error: DocumentEngineApiError): string {
     case "download-failed": return "documentEngine.downloadFailed";
     case "integrity-failed": return "documentEngine.integrityFailed";
     case "signature-failed": return "documentEngine.signatureFailed";
+    case "linux-socket-filter-unavailable": return "documentEngine.linuxSocketFilterUnavailable";
     case "unsupported-platform": return "documentEngine.unsupported";
     case "cancelled": return "documentEngine.cancelled";
     case "app-missing": return "documentEngine.appMissing";

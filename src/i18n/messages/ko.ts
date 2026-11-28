@@ -2224,6 +2224,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "documentEngine.app.verifyingInstallation": "처음 사용하기 전에 LibreOffice 확인 중",
   "documentEngine.appMissing": "LibreOffice가 설치되어 있지 않습니다. libreoffice.org에서 설치한 뒤 다시 확인하세요.",
   "documentEngine.getLibreOffice": "LibreOffice 받기",
+  "documentEngine.linuxSocketFilterUnavailable": "Linux 문서 엔진에는 Unix 소켓 필터가 필요합니다. 이번 Ave 세션에서 필터를 확인하지 못했습니다.",
   "documentEngine.unsupported": "이 플랫폼에서는 선택 문서 엔진 패키지를 지원하지 않습니다. 기존 뷰어는 계속 사용할 수 있습니다.",
   "documentEngine.cancelled": "설치를 취소했습니다. 기존 뷰어는 계속 사용할 수 있습니다.",
   "documentEngine.busy": "다른 설치 작업이 마무리 중입니다. 잠시 후 다시 시도하세요.",

@@ -50,6 +50,7 @@ import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
 import { canonicalizePathForMatch, caseFoldForMatch, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
+import { verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { hardenLinuxSandboxWrap } from "./linux-sandbox-wrap.js";
 import { assertMacSandboxWrapperSize, hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
 import { onTailnetListenerPortsChanged, tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
@@ -137,13 +138,16 @@ export function getVerifiedSrtWinExePath(): string {
 }
 
 // ASRT's vendored seccomp arch directories (`getVendorArchitecture`); ia32 and others have none.
-const SECCOMP_VENDOR_ARCH: Partial<Record<string, string>> = { x64: "x64", arm64: "arm64" };
+const SECCOMP_VENDOR_PINS: Readonly<Partial<Record<string, string>>> = {
+  arm64: "4fee55ac7f22dd023ba1674ff1c3fa1b502ef8121800a78ae1bc9c515091ab17",
+  x64: "7effeb0f2d94f7b8bbb8d25a9b21fe77416e5f5c7e408cefea5a07f7560ca24a",
+};
 
 // The seccomp helper must be executable and visible inside the namespace even under read denies. Canonicalize its unpacked disk path so execution and read grants agree; virtual archive existence is insufficient. Unsupported/missing helpers return undefined with a one-time warning, and capability requires a successful native probe.
 export function getVendoredApplySeccompPath(): string | undefined {
   if (process.platform !== "linux") return undefined;
-  const arch = SECCOMP_VENDOR_ARCH[process.arch];
-  if (arch === undefined) return undefined;
+  const arch = process.arch;
+  if (!Object.hasOwn(SECCOMP_VENDOR_PINS, arch)) return undefined;
   const packageJson = createRequire(import.meta.url).resolve(
     "@anthropic-ai/sandbox-runtime/package.json",
   );
@@ -1418,6 +1422,11 @@ let holderConfinementIsExternal = false;
 // Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a spawn path asks isShellSandboxActive or isPluginWorkerConfinementActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
 export function isAsrtSandboxActive(): boolean {
   return active;
+}
+
+/** Linux publishes activity only after the configured wrapper passes its runtime probe with the pinned socket filter. */
+export function isLinuxSocketFilterActive(): boolean {
+  return process.platform === "linux" && active;
 }
 
 /** Offline host processes always require OS isolation, independently of shell and extension routing. */
@@ -3172,11 +3181,16 @@ function executeAsrtRuntimeProbe(
 // Verify the actual configured native wrapper on supported Unix hosts before publishing activity. Dependency presence alone cannot prove OS admission.
 async function verifyAsrtRuntime(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>>,
+  configuredHelper: string | undefined,
 ): Promise<void> {
   if (process.platform !== "linux" && process.platform !== "darwin") return;
   const RuntimeProbeError = process.platform === "darwin" ? AsrtMacRuntimeProbeError : AsrtLinuxRuntimeProbeError;
-  if (process.platform === "linux" && getVendoredApplySeccompPath() === undefined) {
-    throw new RuntimeProbeError("Unix socket filtering helper is unavailable");
+  if (process.platform === "linux") {
+    if (configuredHelper === undefined) throw new RuntimeProbeError("Unix socket filtering helper is unavailable");
+    const pin = SECCOMP_VENDOR_PINS[process.arch];
+    if (pin === undefined || !await verifyLinuxExecutable(configuredHelper, pin)) {
+      throw new RuntimeProbeError("Unix socket filtering helper does not match its release pin");
+    }
   }
 
   const abortController = new AbortController();
@@ -3506,7 +3520,7 @@ async function initializeSandboxRuntime(
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
     // A host may reject a configured profile even when every dependency exists. Publish activity only after a real confined workload starts.
-    await verifyAsrtRuntime(SandboxManager);
+    await verifyAsrtRuntime(SandboxManager, fullConfig.seccomp?.applyPath);
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
     refreshTailnetPortDenies(SandboxManager);

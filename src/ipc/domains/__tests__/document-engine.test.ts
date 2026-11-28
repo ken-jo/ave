@@ -71,6 +71,14 @@ describe("optional document engine local installation", () => {
     expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: { ...ABSENT, phase: "unsupported" } });
   });
 
+  it("returns the Linux socket filter refusal for status and install before download", async () => {
+    const state = { ...ABSENT, phase: "unsupported", error: "linux-socket-filter-unavailable" };
+    mocks.state.mockResolvedValue(state);
+    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state });
+    expect(await invoke(CHANNELS.documentEngine.install)).toEqual({ ok: false, error: state.error });
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
   it.each(["guest", "subframe", "partition", "unregistered", "destroyed"])("refuses a %s sender before reading or changing installation state", async (kind) => {
     const sender = event.sender;
     let frame = event.senderFrame;

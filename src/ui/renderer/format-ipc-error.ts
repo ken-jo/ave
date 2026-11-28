@@ -399,6 +399,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "invalid-entry-url": "formatIpcError.invalidEntryUrl",
   "entry-url-outside-install-root": "formatIpcError.entryUrlOutsideInstallRoot",
   "install-failed": "formatIpcError.installFailed",
+  "linux-socket-filter-unavailable": "documentEngine.linuxSocketFilterUnavailable",
   "unsupported-platform": "documentEngine.unsupported",
   "uninstall-failed": "formatIpcError.uninstallFailed",
   // Uninstall refusals from the `ave://` deep link (#1967). Both used to be

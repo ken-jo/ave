@@ -10,7 +10,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 
 const fixtures = vi.hoisted(() => ({
   extension: new TextEncoder().encode("pinned extension"),
-  fetch: vi.fn(), verifyPlatform: vi.fn(), system: vi.fn(),
+  fetch: vi.fn(), verifyPlatform: vi.fn(), system: vi.fn(), linuxFilter: vi.fn(),
 }));
 
 /**
@@ -44,6 +44,7 @@ vi.mock("../codex-executable-artifact.js", async (original) => {
     return handle;
   } };
 });
+vi.mock("../../permissions/asrt-sandbox.js", () => ({ isLinuxSocketFilterActive: fixtures.linuxFilter }));
 vi.mock("../../core/network-guard.js", () => ({ fetchPublicHttpResponse: fixtures.fetch }));
 vi.mock("../codex-executable-location.js", async (original) => ({ ...await original<typeof import("../codex-executable-location.js")>(), assertCodexLocations: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../document-engine-release-pins.js", async () => {
@@ -80,6 +81,7 @@ beforeEach(async () => {
   host.noFollow = true;
   vi.resetModules();
   vi.clearAllMocks();
+  fixtures.linuxFilter.mockReturnValue(false);
   setProcessPlatform("darwin");
   fixtures.verifyPlatform.mockResolvedValue(undefined);
   fixtures.system.mockResolvedValue("26.8.3.1\n");
@@ -269,15 +271,18 @@ describe.each(["win32", "linux"] as const)("the document engine on %s", (platfor
   });
   afterEach(() => { Object.defineProperty(process, "arch", { value: HOST_ARCH, configurable: true }); });
 
+  const unsupportedError = platform === "linux" ? "linux-socket-filter-unavailable" : "unsupported-platform";
+  const unsupportedReason = platform === "linux" ? { error: unsupportedError } : {};
+
   it("reports main's unsupported payload and offers nothing", async () => {
-    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", version: "26.8.1",
+    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", ...unsupportedReason, version: "26.8.1",
       downloadBytes: fixtures.extension.length, downloadedBytes: 0, installedBytes: 0 });
     expect(await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal)).toBeNull();
     expect(await installer.isDocumentEngineAppInstalled()).toBe(false);
   });
 
   it("refuses the install before any network step, signature check or write", async () => {
-    await expect(installer.installDocumentEngine(() => {}, new AbortController().signal)).rejects.toMatchObject({ code: "unsupported-platform" });
+    await expect(installer.installDocumentEngine(() => {}, new AbortController().signal)).rejects.toMatchObject({ code: unsupportedError });
     expect(fixtures.fetch).not.toHaveBeenCalled();
     expect(fixtures.verifyPlatform).not.toHaveBeenCalled();
     expect(fixtures.system).not.toHaveBeenCalled();
@@ -288,7 +293,7 @@ describe.each(["win32", "linux"] as const)("the document engine on %s", (platfor
     await placeLegacyPayload(JSON.stringify({ schema: 3, slot: LEGACY_SLOT }));
     await expect(installer.uninstallDocumentEngine()).rejects.toMatchObject({ code: "integrity-failed" });
     expect(await readdir(join(home, "document-engine"))).toEqual(expect.arrayContaining([LEGACY_SLOT, "installation.json"]));
-    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", version: "26.8.1",
+    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", ...unsupportedReason, version: "26.8.1",
       downloadBytes: fixtures.extension.length, downloadedBytes: 0, installedBytes: 0 });
   });
 });
@@ -303,13 +308,13 @@ describe("a payload main installed", () => {
   it("on Linux is offered for removal, removed by uninstall, and the engine stays unsupported", async () => {
     setProcessPlatform("linux");
     const slot = await placeLegacyPayload(legacyReceipt());
-    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", version: "26.8.1",
+    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", error: "linux-socket-filter-unavailable", version: "26.8.1",
       downloadBytes: fixtures.extension.length, downloadedBytes: 0, installedBytes: 0, legacyPayload: true });
     expect(await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal)).toBeNull();
     await installer.uninstallDocumentEngine();
     expect(await readdir(join(home, "document-engine"))).toEqual([]);
     await expect(readFile(join(slot, "program", "soffice.bin"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", version: "26.8.1",
+    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", error: "linux-socket-filter-unavailable", version: "26.8.1",
       downloadBytes: fixtures.extension.length, downloadedBytes: 0, installedBytes: 0 });
     expect(fixtures.fetch).not.toHaveBeenCalled();
   });
@@ -335,5 +340,22 @@ describe("a payload main installed", () => {
     await placeLegacyPayload(legacyReceipt());
     await expect(installer.uninstallDocumentEngine()).rejects.toMatchObject({ code: "integrity-failed" });
     expect(await installer.getDocumentEngineInstallationState()).not.toHaveProperty("legacyPayload");
+  });
+});
+
+describe("Linux document engine availability", () => {
+  it("offers installation only while the current boot has an active socket filter", async () => {
+    setProcessPlatform("linux");
+    await installApp();
+    fixtures.linuxFilter.mockReturnValue(true);
+    expect((await installer.getDocumentEngineInstallationState()).phase).toBe("absent");
+    fixtures.linuxFilter.mockReturnValue(false);
+    expect(await installer.getDocumentEngineInstallationState()).toMatchObject({
+      phase: "unsupported", error: "linux-socket-filter-unavailable",
+    });
+    await expect(installer.installDocumentEngine(() => {}, new AbortController().signal))
+      .rejects.toMatchObject({ code: "linux-socket-filter-unavailable" });
+    expect(fixtures.fetch).not.toHaveBeenCalled();
+    expect(fixtures.system).not.toHaveBeenCalled();
   });
 });

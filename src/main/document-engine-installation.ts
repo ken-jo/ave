@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { DocumentEngineInstallationError, DocumentEngineInstallationState } from "../shared/document-engine.js";
 import { fetchPublicHttpResponse } from "../core/network-guard.js";
+import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { openFeatureNamespace, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
 import { assertCodexLocations } from "./codex-executable-location.js";
@@ -69,15 +70,22 @@ export function _setDocumentEngineAppCandidatesForTest(candidates: readonly Inst
   candidatesForTest = candidates;
 }
 
-/**
- * The standard install locations of the app; undefined where the engine is not offered. Only macOS is offered.
- * Windows: the session's readiness check knows the POSIX single-instance pipe only. Linux: unsupported after the
- * slice 8 flip too, which could not prove the unconfined office's `/tmp` pipe unreachable from the host-owned
- * processes that stay on the wrap (permission-decision-tree, document engine).
- */
-function appCandidates(platform: NodeJS.Platform = process.platform): readonly InstalledApp[] | undefined {
+function unsupportedReason(): "unsupported-platform" | "linux-socket-filter-unavailable" | undefined {
+  if (process.platform === "linux") return isLinuxSocketFilterActive() ? undefined : "linux-socket-filter-unavailable";
+  if (process.platform !== "darwin" && candidatesForTest === undefined) return "unsupported-platform";
+  return undefined;
+}
+
+function assertEngineSupported(): void {
+  const reason = unsupportedReason();
+  if (reason !== undefined) throw new DocumentEngineInstallError(reason, reason === "linux-socket-filter-unavailable"
+    ? "Linux Unix socket filtering is unavailable" : "Document engine platform is unsupported");
+}
+
+/** The app's standard locations. Discovery is independent of the current boot's execution gate. */
+function appCandidates(): readonly InstalledApp[] {
   if (candidatesForTest !== undefined) return candidatesForTest;
-  if (platform !== "darwin") return undefined;
+  if (process.platform !== "darwin") return [];
   return ["/Applications/LibreOffice.app", join(homedir(), "Applications", "LibreOffice.app")].map(root => ({
     root, executable: join(root, "Contents", "MacOS", "soffice"), unopkg: join(root, "Contents", "MacOS", "unopkg"),
   }));
@@ -91,7 +99,7 @@ async function isExecutableFile(path: string): Promise<boolean> {
 
 /** The first candidate whose engine and package tool both exist, canonicalised; undefined when none is installed. */
 async function findInstalledApp(): Promise<InstalledApp | undefined> {
-  for (const candidate of appCandidates() ?? []) {
+  for (const candidate of appCandidates()) {
     if (!await isExecutableFile(candidate.executable) || !await isExecutableFile(candidate.unopkg)) continue;
     return { root: await fs.realpath(candidate.root), executable: await fs.realpath(candidate.executable),
       unopkg: await fs.realpath(candidate.unopkg) };
@@ -101,7 +109,7 @@ async function findInstalledApp(): Promise<InstalledApp | undefined> {
 
 /** Whether the user installed LibreOffice where Ave looks for it; nothing is verified or written. */
 export async function isDocumentEngineAppInstalled(): Promise<boolean> {
-  return await findInstalledApp() !== undefined;
+  return unsupportedReason() === undefined && await findInstalledApp() !== undefined;
 }
 
 function captureIdentity(path: string): PathIdentity {
@@ -202,7 +210,7 @@ async function readReceipt(purpose: "use" | "remove" = "use"): Promise<Installat
     const receipt = raw as Record<string, unknown>;
     // An unsupported platform holds no receipt this build can use. Windows never had one, so any receipt is refused there,
     // as main refused it; Linux keeps one exception: removing the payload an earlier build installed.
-    if (appCandidates() === undefined) {
+    if (unsupportedReason() !== undefined) {
       if (purpose === "remove" && isLegacyLinuxReceipt(receipt)) return { schema: 2, slot: receipt.slot as string };
       throw new Error("Receipt on an unsupported platform");
     }
@@ -255,6 +263,7 @@ function bindInstallation(app: InstalledApp, version: string, slot: string): {
     return failure;
   };
   const assertCurrent = (): void => {
+    assertEngineSupported();
     if (!current()) throw new DocumentEngineInstallError("integrity-failed", "Document engine installation is no longer current");
     if (failure) throw failure;
     if (!anchors) throw new DocumentEngineInstallError("integrity-failed", "Document engine installation was not admitted");
@@ -333,7 +342,7 @@ function awaitAdmission<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
  */
 export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal): Promise<VerifiedDocumentEngineInstallation | null> {
   signal.throwIfAborted();
-  if (installing || uninstalling || appCandidates() === undefined) return null;
+  if (installing || uninstalling || unsupportedReason() !== undefined) return null;
   const generation = lifecycleGeneration;
   const app = await findInstalledApp();
   if (!app) return null;
@@ -354,14 +363,15 @@ export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal)
 
 /** Never blocks on admission: while it runs the installation reports `verifying-installation`. */
 export async function getDocumentEngineInstallationState(): Promise<DocumentEngineInstallationState> {
+  const unsupported = unsupportedReason();
+  if (unsupported !== undefined) {
+    const legacy = process.platform === "linux" && !uninstalling
+      && await readReceipt("remove").then(receipt => receipt?.schema === 2, () => false);
+    return { ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
+      ...(legacy ? { legacyPayload: true } : {}) };
+  }
   if (transientState?.root === namespace.dir && transientState.state.phase !== "ready" && transientState.state.phase !== "absent") {
     return { ...transientState.state };
-  }
-  if (appCandidates() === undefined) {
-    // Linux: offer removal of an earlier build's payload; a receipt that is not one leaves the plain unsupported state.
-    const legacy = process.platform === "linux" && !uninstalling
-      && await readReceipt("remove").then(receipt => receipt !== null, () => false);
-    return legacy ? { ...stateFor("unsupported"), legacyPayload: true } : stateFor("unsupported");
   }
   const app = await findInstalledApp();
   if (!app) return stateFor("app-missing");
@@ -459,7 +469,7 @@ async function removeSlot(slotName: string): Promise<void> {
  */
 export async function installDocumentEngine(onProgress: (state: DocumentEngineInstallationState) => void, signal: AbortSignal): Promise<void> {
   if (installing || uninstalling) throw new DocumentEngineInstallError("install-failed", "Document engine installation is already running");
-  if (appCandidates() === undefined) throw new DocumentEngineInstallError("unsupported-platform", "Document engine platform is unsupported");
+  assertEngineSupported();
   signal.throwIfAborted();
   installing = true;
   const slotName = `slot-${randomUUID()}`;

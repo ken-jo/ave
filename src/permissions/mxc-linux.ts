@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn, type StdioOptions } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
@@ -18,6 +18,7 @@ import type {
   LinuxRawIpVerdict, SandboxContainerHolderSupport, SandboxContainerHolderUnavailableReason, SandboxContainerShellSupport,
   SandboxContainerShellUnavailableReason,
 } from "../shared/sandbox-capability-info.js";
+import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
@@ -229,26 +230,6 @@ export async function requireMxcLinuxShellPrograms(resources: HostResources) {
       }
     },
   };
-}
-
-const executableChecks = new Map<string, Promise<boolean>>();
-
-function verifyLinuxExecutable(path: string, expected: string): Promise<boolean> {
-  let identity: string;
-  try { identity = executableIdentity(path); } catch { return Promise.resolve(false); }
-  const key = `${path}\0${expected}\0${identity}`;
-  let verified = executableChecks.get(key);
-  if (verified === undefined) {
-    verified = readFile(path).then((bytes) => createHash("sha256").update(bytes).digest("hex") === expected
-      && executableIdentity(path) === identity).catch(() => false);
-    executableChecks.set(key, verified);
-  }
-  return verified;
-}
-
-function executableIdentity(path: string): string {
-  const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
-  return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
 }
 
 function linuxShellPrograms(resources: HostResources, arch: string) {

@@ -86,7 +86,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     // Nothing is downloaded where the engine cannot run: no supported platform, or no LibreOffice installed by the user.
     if (initial.phase === "unsupported" || initial.phase === "app-missing") {
       operation = undefined;
-      return { ok: false, error: initial.phase === "unsupported" ? "unsupported-platform" : "app-missing" };
+      return { ok: false, error: initial.phase === "unsupported" ? initial.error ?? "unsupported-platform" : "app-missing" };
     }
     state = { ...initial, phase: "downloading", error: undefined };
     current.completion = (async () => {
