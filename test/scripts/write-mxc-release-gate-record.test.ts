@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
 import { parseMxcReleaseGateRecord, readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
+import { measureMxcReleasePayload, mxcReleasePayloadRoots } from "../../scripts/lib/mxc-release-payload.mjs";
 import {
   buildMxcReleaseGateRecord,
   MXC_RELEASE_GATE_FIELDS,
+  MXC_RELEASE_GATE_PROBE,
+  MXC_RELEASE_GATE_ROWS,
   mxcReleaseGateRecordFile,
   parseArguments,
   writeMxcReleaseGateRecord,
@@ -16,51 +20,97 @@ import {
 // The packager's per-arch macro, spelled out so it is not read as a template literal.
 const ARCH_MACRO = "$" + "{arch}";
 const OBSERVED = Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map(field => [field, true]));
-const build = (arch: "x64" | "arm64", appVersion = "1.2.3") => ({ appVersion, arch, launcherSha256: pinnedLauncherSha256(`win32-${arch}`) });
+const PAYLOAD_A = { "app.asar": "a".repeat(64), "mxc/x64/wxc-exec.exe": "b".repeat(64) };
+const PAYLOAD_B = { ...PAYLOAD_A, "app.asar": "c".repeat(64) };
+const ROWS = [
+  { name: "packaged-stdio-bytes-eof", passed: true },
+  ...MXC_RELEASE_GATE_FIELDS.map(field => ({ name: MXC_RELEASE_GATE_ROWS[field], passed: true })),
+];
+const probeOutput = (payload: Record<string, string>, arch = "x64", overrides: Record<string, unknown> = {}) => ({
+  probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true,
+  runtime: { arch }, payload, observations: ROWS, ...overrides,
+});
+const build = (arch: "x64" | "arm64", payload: Record<string, string>, appVersion = "1.2.3") =>
+  ({ appVersion, arch, launcherSha256: pinnedLauncherSha256(`win32-${arch}`), payload });
+
+// The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.
+const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
+
+function writePackage(resources: string, arch: string): void {
+  const { files, trees } = mxcReleasePayloadRoots(arch);
+  for (const relative of [...files, ...trees.map(tree => `${tree}/index.js`)]) {
+    const file = join(resources, ...relative.split("/"));
+    mkdirSync(dirname(file), { recursive: true });
+    plainFs.writeFileSync(file, `bytes of ${relative}`);
+  }
+}
 
 describe("release-gate record producer", () => {
   const dirs: string[] = [];
-  afterEach(async () => { await Promise.all(dirs.splice(0).map(cleanupTmpDir)); });
+  afterEach(async () => {
+    for (const dir of dirs) plainFs.rmSync(dir, { recursive: true, force: true });
+    await Promise.all(dirs.splice(0).map(cleanupTmpDir));
+  });
 
-  it.each(["x64", "arm64"] as const)("writes a %s record the boot loader accepts", arch => {
-    const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch, observations: OBSERVED });
-    expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch))).toEqual({ ok: true, evidence: OBSERVED });
+  it.each(["x64", "arm64"] as const)("writes a %s record the boot loader accepts for the measured package only", arch => {
+    const record = buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch, probeOutput: probeOutput(PAYLOAD_A, arch), payload: PAYLOAD_A });
+    expect(record.observationsSha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch, PAYLOAD_A))).toEqual({ ok: true, evidence: OBSERVED });
+    expect(parseMxcReleaseGateRecord(JSON.stringify(record), build(arch, PAYLOAD_B))).toEqual({ ok: false, reason: "build-mismatch" });
   });
 
   it.each([
-    ["a false observation", { ...OBSERVED, noWorkerPort: false }, "did not observe noWorkerPort"],
-    ["a missing observation", { ...OBSERVED, reparseSubstitutionRefused: undefined }, "did not observe reparseSubstitutionRefused"],
-    ["a truthy non-boolean", { ...OBSERVED, ownProxySucceeded: "true" }, "did not observe ownProxySucceeded"],
-    ["an unknown observation", { ...OBSERVED, extra: true }, "Unknown release-gate observation: extra"],
-    ["no observations", null, "must be an object"],
+    ["bare booleans", OBSERVED, "not from the packaged probe"],
+    ["no output", null, "must be an object"],
     ["a list", [OBSERVED], "must be an object"],
-  ])("writes nothing for %s", (_label, observations, message) => {
-    expect(() => buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "x64", observations })).toThrow(message);
+    ["another probe", probeOutput(PAYLOAD_A, "x64", { probe: "egress-policy" }), "not from the packaged probe"],
+    ["an inconclusive run", probeOutput(PAYLOAD_A, "x64", { verdict: "inconclusive" }), "did not measure"],
+    ["an unverified run", probeOutput(PAYLOAD_A, "x64", { nativeVerified: false }), "did not measure"],
+    ["an unverified cleanup", probeOutput(PAYLOAD_A, "x64", { cleanupVerified: false }), "did not measure"],
+    ["a run on another architecture", probeOutput(PAYLOAD_A, "arm64"), "another architecture"],
+    ["a failed row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.map(row => row.name === MXC_RELEASE_GATE_ROWS.noWorkerPort ? { ...row, passed: false } : row) }), "did not observe noWorkerPort"],
+    ["a missing row", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.filter(row => row.name !== MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused) }), "did not observe reparseSubstitutionRefused"],
+    ["a repeated row", probeOutput(PAYLOAD_A, "x64", { observations: [...ROWS, ROWS[1]] }), "did not observe ownProxySucceeded"],
+    ["only the packaged process rows", probeOutput(PAYLOAD_A, "x64", { observations: ROWS.slice(0, 1) }), "did not observe ownProxySucceeded"],
+    ["a run that named no payload", probeOutput(PAYLOAD_A, "x64", { payload: undefined }), "another payload"],
+    ["a run against another package", probeOutput(PAYLOAD_B), "another payload"],
+  ])("writes nothing for %s", (_label, output, message) => {
+    expect(() => buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "x64", probeOutput: output, payload: PAYLOAD_A })).toThrow(message);
   });
 
-  it("refuses an unknown architecture, a malformed version and a missing launcher pin", () => {
-    expect(() => buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "ia32", observations: OBSERVED })).toThrow("architecture");
-    expect(() => buildMxcReleaseGateRecord({ appVersion: "unknown", arch: "x64", observations: OBSERVED })).toThrow("version");
-    expect(() => buildMxcReleaseGateRecord({ appVersion: "1.2.3", arch: "x64", observations: OBSERVED, pins: { targets: {} } })).toThrow("launcher pin");
+  it("refuses an unknown architecture, a malformed version, a missing launcher pin and an empty payload", () => {
+    const input = { appVersion: "1.2.3", arch: "x64", probeOutput: probeOutput(PAYLOAD_A), payload: PAYLOAD_A };
+    expect(() => buildMxcReleaseGateRecord({ ...input, arch: "ia32" })).toThrow("architecture");
+    expect(() => buildMxcReleaseGateRecord({ ...input, appVersion: "unknown" })).toThrow("version");
+    expect(() => buildMxcReleaseGateRecord({ ...input, pins: { targets: {} } })).toThrow("launcher pin");
+    expect(() => buildMxcReleaseGateRecord({ ...input, payload: {} })).toThrow("payload");
   });
 
-  it("binds the record to the checkout's version and writes it where the Windows package collects it", () => {
+  it("measures the package itself and binds the record to it", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-release-gate-producer-"));
     dirs.push(root);
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ave", version: "2.0.0" }));
-    const observationsFile = join(root, "observations.json");
-    writeFileSync(observationsFile, JSON.stringify(OBSERVED));
-    const file = writeMxcReleaseGateRecord({ root, arch: "x64", observationsFile });
+    const resources = join(root, "package", "resources");
+    writePackage(resources, "x64");
+    const measured = await measureMxcReleasePayload(resources, "x64");
+    const probeOutputFile = join(root, "probe.json");
+    writeFileSync(probeOutputFile, JSON.stringify(probeOutput(measured)));
+    const file = await writeMxcReleaseGateRecord({ root, arch: "x64", probeOutputFile, packageResources: resources });
     expect(file).toBe(mxcReleaseGateRecordFile(root, "x64"));
     expect(file).toBe(join(root, "resources", "mxc-release-gate", "x64.json"));
-    expect(readMxcReleaseGateRecord(file, build("x64", "2.0.0"))).toEqual({ ok: true, evidence: OBSERVED });
-    expect(readMxcReleaseGateRecord(file, build("x64", "2.0.1"))).toEqual({ ok: false, reason: "build-mismatch" });
+    expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.0"))).toEqual({ ok: true, evidence: OBSERVED });
+    expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.1"))).toEqual({ ok: false, reason: "build-mismatch" });
+
+    plainFs.writeFileSync(join(resources, "app.asar"), "rebuilt relay");
+    expect(readMxcReleaseGateRecord(file, build("x64", await measureMxcReleasePayload(resources, "x64"), "2.0.0")))
+      .toEqual({ ok: false, reason: "build-mismatch" });
+    await expect(writeMxcReleaseGateRecord({ root, arch: "x64", probeOutputFile, packageResources: resources })).rejects.toThrow("another payload");
   });
 
-  it("takes exactly an architecture and an observations file", () => {
-    expect(parseArguments(["--arch", "x64", "--observations", "gate.json"])).toMatchObject({ arch: "x64" });
-    expect(() => parseArguments(["--arch", "x64"])).toThrow("Usage");
-    expect(() => parseArguments(["--observations", "gate.json", "--arch", "x64"])).toThrow("Usage");
+  it("takes exactly an architecture, a probe output and a package", () => {
+    expect(parseArguments(["--arch", "x64", "--probe-output", "probe.json", "--package", "resources"])).toMatchObject({ arch: "x64" });
+    expect(() => parseArguments(["--arch", "x64", "--observations", "gate.json"])).toThrow("Usage");
+    expect(() => parseArguments(["--package", "resources", "--arch", "x64", "--probe-output", "probe.json"])).toThrow("Usage");
   });
 
   it("ships the record in the Windows package beside the other per-arch resources", () => {

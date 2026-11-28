@@ -1,4 +1,5 @@
-/** The release-gate record (contract fields 8-13) shipped inside a packaged Windows build and read once at boot. */
+/** The release-gate record (contract fields 8-13) shipped inside a packaged Windows build and read once at boot. It is bound
+ * to the measured containment payload of the package it ships in; the installed package directory is the trust boundary. */
 import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -9,14 +10,18 @@ import { containerTarget } from "../shared/container-platform.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { pinnedLauncherSha256 } from "./mxc-launcher.js";
 import type { MxcExtensionReleaseGateEvidence } from "./mxc-extension-readiness.js";
+import { measureMxcReleasePayload, type MxcReleasePayload, sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 
-export const MXC_RELEASE_GATE_RECORD_SCHEMA = 1;
-const MAX_RECORD_BYTES = 4096;
+export const MXC_RELEASE_GATE_RECORD_SCHEMA = 2;
+const MAX_RECORD_BYTES = 1 << 20;
+const SHA256 = /^[a-f0-9]{64}$/u;
 
 export interface MxcReleaseGateBuild {
   readonly appVersion: string;
   readonly arch: string;
   readonly launcherSha256: string;
+  /** The containment payload measured in this install, as `{ "<path under resources>": sha256 }`. */
+  readonly payload: MxcReleasePayload;
 }
 
 /** The process facts that decide whether this is a packaged install reading its own resources. */
@@ -48,6 +53,8 @@ const RecordSchema = z.strictObject({
   arch: z.string(),
   appVersion: z.string(),
   launcherSha256: z.string(),
+  payload: z.record(z.string().min(1), z.string().regex(SHA256)),
+  observationsSha256: z.string().regex(SHA256),
   evidence: z.strictObject({
     ownProxySucceeded: z.boolean(),
     otherListenerRefused: z.boolean(),
@@ -72,7 +79,8 @@ export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBui
   if (!parsed.success) return { ok: false, reason: "malformed" };
   const record = parsed.data;
   if (record.arch !== build.arch) return { ok: false, reason: "wrong-arch" };
-  if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256) return { ok: false, reason: "build-mismatch" };
+  if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256
+      || !sameMxcReleasePayload(record.payload, build.payload)) return { ok: false, reason: "build-mismatch" };
   return { ok: true, evidence: Object.freeze({ ...record.evidence }) };
 }
 
@@ -88,9 +96,16 @@ function pinnedRecordIdentity(pin: MxcReleaseGatePathPin, path: string): { dev: 
   return { dev: BigInt(facts.volumeSerialNumber), ino: BigInt(facts.fileIndex) };
 }
 
+type RecordText = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: MxcReleaseGateRecordFailure };
+
 /** Reads a regular file only, never through a link, and no more than the size cap. With `pin`, every component of the
  * path must be free of reparse points and the opened file must be the object the pin named. */
 export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuild, pin?: MxcReleaseGatePathPin): MxcReleaseGateRecordResult {
+  const read = readMxcReleaseGateRecordText(path, pin);
+  return read.ok ? parseMxcReleaseGateRecord(read.text, build) : read;
+}
+
+function readMxcReleaseGateRecordText(path: string, pin?: MxcReleaseGatePathPin): RecordText {
   let entry: BigIntStats | undefined;
   try { entry = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return { ok: false, reason: "unreadable" }; }
   if (entry === undefined) return { ok: false, reason: "missing" };
@@ -118,7 +133,7 @@ export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuil
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-  return parseMxcReleaseGateRecord(text, build);
+  return { ok: true, text };
 }
 
 function currentRuntime(): MxcReleaseGateRuntime {
@@ -133,13 +148,17 @@ export function isMxcReleaseGateIneligibleRuntime(runtime: MxcReleaseGateRuntime
     || env.AVE_RESOURCES_DIR !== undefined;
 }
 
+export type MxcReleasePayloadMeasure = (resources: string, arch: string) => Promise<MxcReleasePayload>;
+
+
 /** Only a packaged Windows process reads its own install's resources folder; dev, tests and headless resource overrides get
  * no evidence. Every check can only withhold evidence. */
-export function loadPackagedMxcReleaseGateRecord(
+export async function loadPackagedMxcReleaseGateRecord(
   proc: MxcReleaseGateProcess = process,
   pin: MxcReleaseGatePathPin = (path) => pinWindowsPaths([path])[0],
   runtime: MxcReleaseGateRuntime = currentRuntime(),
-): MxcReleaseGateRecordResult {
+  measure: MxcReleasePayloadMeasure = measureMxcReleasePayload,
+): Promise<MxcReleaseGateRecordResult> {
   if (isMxcReleaseGateIneligibleRuntime(runtime)) return { ok: false, reason: "ineligible-runtime" };
   const resources = getConfiguredHostResources();
   const target = containerTarget("win32", proc.arch);
@@ -149,6 +168,9 @@ export function loadPackagedMxcReleaseGateRecord(
   }
   const appVersion = getAveAppVersion();
   if (appVersion === "unknown") return { ok: false, reason: "build-mismatch" };
-  return readMxcReleaseGateRecord(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch),
-    { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target) }, pin);
+  const read = readMxcReleaseGateRecordText(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch), pin);
+  if (!read.ok) return read;
+  let payload: MxcReleasePayload;
+  try { payload = await measure(proc.resourcesPath, proc.arch); } catch { return { ok: false, reason: "unreadable" }; }
+  return parseMxcReleaseGateRecord(read.text, { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target), payload });
 }

@@ -10,6 +10,7 @@ import { pinRuntimeProcesses } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
+import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 
 function imageKey(file) { return path.win32.normalize(file).toLowerCase(); }
 
@@ -66,6 +67,8 @@ async function main(result) {
   const sessionId = native.session(), elevated = native.elevated();
   if (elevated) return { ...result, verdict: "unavailable", elevated, standardUser: false, reason: "Use a standard-user non-elevated session" };
   if (sessionId === 0) return { ...result, verdict: "unavailable", reason: "Interactive desktop session required" };
+  // The release-gate record writer accepts this output only for the package it measures itself.
+  result.payload = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
   const budgets = await loadBudgets();
   const root = await mkdtemp(path.join(tmpdir(), "ave-mxc-packaged-"));
   const copyRoot = exactOwnedPath(root, path.join(root, "app"));

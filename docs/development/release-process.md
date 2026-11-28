@@ -85,11 +85,12 @@ adding secrets to this unsigned workflow.
 
 ## Windows release gates
 
-- **Extension containers.** Run the native release gate on the packaged x64
-  build, and on arm64 if a host exists. Then run
-  `node scripts/write-mxc-release-gate-record.mjs --arch <arch> --observations <file>`
-  before the release package build. Without that record the package confines no
-  extension in a container. See the
+- **Extension containers.** Run the packaged probe on the packaged x64 build
+  (the probe runs only on x64; arm64 ships without a record). Then run
+  `node scripts/write-mxc-release-gate-record.mjs --arch x64 --probe-output <file> --package <resources>`
+  against that package's resources folder and rebuild the package; the record
+  is accepted only if the rebuilt containment payload is byte-identical. Without
+  that record the package confines no extension in a container. See the
   [extension policy contract](../design/windows-extension-policy-contract.md),
   "Current delivery status".
 - **Toast cleanup.** Withhold any all-profile cleanup claim until the release

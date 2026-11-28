@@ -47,7 +47,7 @@ let unregisterBootReleaseGate: (() => void) | undefined;
 async function registerPackagedMxcReleaseGate(): Promise<void> {
   if (getMxcReleaseGateState() !== undefined) return;
   const { loadPackagedMxcReleaseGateRecord } = await import("../../permissions/mxc-release-gate-record.js");
-  const record = loadPackagedMxcReleaseGateRecord();
+  const record = await loadPackagedMxcReleaseGateRecord();
   if (!record.ok) {
     const fields = { mxcReleaseGateState: "unavailable", mxcReleaseGateReason: record.reason };
     if (record.reason === "missing" || record.reason === "not-packaged" || record.reason === "ineligible-runtime") log.info(fields, "boot: no release-gate record (%s)", record.reason);

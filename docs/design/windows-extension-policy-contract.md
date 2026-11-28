@@ -132,18 +132,35 @@ propagate; externally reported capability unavailability can select the
 already-ready fallback. Cancellation rejects without fallback.
 
 Current delivery status: the release-gate record reaches an install inside the
-package. After the native release gate passes on the packaged build,
-`scripts/write-mxc-release-gate-record.mjs --arch <arch> --observations <file>`
-writes `resources/mxc-release-gate/<arch>.json` (schema 1: platform, arch, app
-version, pinned launcher sha256 and fields 8-13). It writes nothing unless all
-six fields were observed. The Windows package ships the file as
-`<resources>/mxc-release-gate/<arch>.json`. At the start of `initSandboxGate`, a
-packaged Windows process registers it through `registerMxcReleaseGateEvidence`.
-The process must pass `isPackagedElectronProcess()` and its host resources must
-be its own `process.resourcesPath`. Boot then derives `extensionMxc` from the
-registered record. A missing, unreadable, linked, oversized, malformed,
-other-schema, other-arch or other-build record registers nothing; boot logs the
-cause and keeps `native-validation-required`. A host whose container
+package, bound to the containment payload it was measured on. The payload
+(`scripts/lib/mxc-release-payload.mjs`) is every per-architecture Windows
+resource the package configuration ships except the record (launcher, job and
+path-kind helpers), the supervisor runtime pins, `app.asar` (relay and
+supervisor code) and the unpacked SDK and addon trees, each hashed with sha256.
+The packaged probe (`tools/mxc-probes/packaged.mjs`) names the payload of the
+install it ran on. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
+--probe-output <file> --package <resources>` measures that package itself and
+writes `resources/mxc-release-gate/<arch>.json` (schema 2: platform, arch, app
+version, pinned launcher sha256, payload manifest, digest of the probe's
+observations and fields 8-13). It writes nothing unless the output is the
+packaged probe's, measured, cleanup-verified, on the same architecture, names
+the same payload, and carries one passed row per field
+(`MXC_RELEASE_GATE_ROWS`). Bare booleans and earlier observations are refused.
+The Windows package ships the file as `<resources>/mxc-release-gate/<arch>.json`.
+At the start of `initSandboxGate`, a packaged Windows process registers it
+through `registerMxcReleaseGateEvidence`. The process must pass
+`isPackagedElectronProcess()`, must not be a test, end-to-end or
+resources-override runtime, and its host resources must be its own
+`process.resourcesPath`. Every component of the record path, the resources
+folder and its ancestors included, must be free of reparse points, and the
+opened file must be the pinned one. Boot then hashes the installed payload and
+requires the record's manifest to match it exactly. The trust boundary is the
+installed package directory, the same boundary that protects the launcher; the
+record is not signed. A missing, unreadable, linked, oversized, malformed,
+other-schema, other-arch, other-build or other-payload record registers
+nothing; boot logs the cause and keeps `native-validation-required`. The
+packaged probe does not yet emit the six release-gate rows, so no record can be
+written until the native release gate adds them. A host whose container
 prerequisites are unavailable keeps that host reason, so each start asks instead
 of being refused. Dev, unpackaged and test processes never read a record.
 Per-start evidence exists only after a start, so it cannot let boot publish an
