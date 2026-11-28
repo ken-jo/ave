@@ -883,7 +883,7 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(earlier.state).toBe("operational");
     const lossEpoch = backendEvidence.getWindowsContainerBackendLossEpoch();
     checkStart.mockClear();
-    if (revokes) checkStart.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", windowsBuild: null, detail: diagnostics });
+    if (revokes) checkStart.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", windowsBuild: null, detail: "base-container-start-failed" });
     childProcessMock.spawn.mockImplementation((command: string) =>
       command === WXC_EXEC ? fakeChild("", code, diagnostics) : fakeChild(PARSED, 0));
     expect((await executePowerShell(context("ps-mxc-exit"))).isError).toBe(true);
@@ -893,7 +893,7 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   const STARTUP_DIAGNOSTIC = "Error: BaseContainer job-object setup failed (5)";
-  const START_FAILED = { state: "unavailable", reason: "powershell-start-failed", windowsBuild: null, detail: STARTUP_DIAGNOSTIC } as const;
+  const START_FAILED = { state: "unavailable", reason: "powershell-start-failed", windowsBuild: null, detail: "base-container-start-failed" } as const;
   const START_OK = { state: "available", windowsBuild: null } as const;
   async function issuedContainerEvidence() {
     bootMxcShells();

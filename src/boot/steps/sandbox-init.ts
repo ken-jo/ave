@@ -914,18 +914,13 @@ async function detectWindowsBootInputs(
 type WindowsMxcShellEgressProbe = WindowsMxcShellEgressMeasurement | { coverage: EgressProtocolCoverage };
 
 /** Probe a real shell start after boot. */
-/** A start-probe failure of the container substrate itself, which extension holders share, rather than of PowerShell. */
-export function isSharedMxcStartLoss(reason: string, detail: string): boolean {
-  return reason === "unverified-session" || (reason === "powershell-start-failed" && detail === "base-container-start-failed");
-}
-
 async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined): Promise<{
   mxc: WindowsSandboxPlanInputs["mxc"]; egress?: WindowsMxcShellEgressProbe; sharedLoss: boolean;
 }> {
   if (launcherIdentity === undefined) return { mxc: { state: "unavailable", reason: "launcher-mismatch" }, sharedLoss: false };
   const started = Date.now();
   try {
-    const { probeHostMxcPowerShellStart } = await import("../../permissions/mxc-windows.js");
+    const { isSharedMxcStartLoss, probeHostMxcPowerShellStart } = await import("../../permissions/mxc-windows.js");
     const mxc = await probeHostMxcPowerShellStart(launcherIdentity);
     if (mxc.state === "available") {
       log.info({ mxcShellState: mxc.state }, "boot: MXC shell start probe succeeded in %d ms", Date.now() - started);
@@ -938,7 +933,7 @@ async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined):
     }
     log.warn({ mxcShellState: mxc.state, mxcShellReason: mxc.reason },
       "boot: MXC shell start probe failed in %d ms (build %s): %s", Date.now() - started, mxc.windowsBuild ?? "unknown", mxc.detail);
-    return { mxc: { state: "unavailable", reason: mxc.reason }, sharedLoss: isSharedMxcStartLoss(mxc.reason, mxc.detail) };
+    return { mxc: { state: "unavailable", reason: mxc.reason }, sharedLoss: isSharedMxcStartLoss(mxc) };
   } catch {
     log.warn({ mxcShellState: "unavailable", mxcShellReason: "powershell-start-failed" },
       "boot: MXC shell start probe failed in %d ms: launch-rejected", Date.now() - started);
