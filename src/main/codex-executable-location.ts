@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { WINDOWS_OWNER_CLAIM_SOURCE } from "../shared/windows-owner-claim.js";
-import { constants, promises as fs, type Stats } from "node:fs";
+import { constants, lstatSync, promises as fs, readlinkSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { posix, sep, win32 } from "node:path";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -338,19 +338,19 @@ function assertPosixOwnership(path: InspectedPath, groupWritableDirectories: Rea
   }
 }
 
-async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink"> }>(
+type RouteEntry = { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string };
+
+function* walkPathRoute<Entry extends RouteEntry>(
   candidate: string,
-  inspect: (path: string) => Entry | Promise<Entry>,
-  readLink: (entry: Entry) => string | Promise<string>,
   privateDirectory: boolean,
   paths = process.platform === "win32" ? win32 : posix,
-): Promise<Entry> {
+): Generator<string, Entry, Entry> {
   const separator = paths === win32 ? /[\\/]/ : /\//;
   let current = paths.parse(candidate).root;
   let pending = candidate.slice(current.length).split(separator);
   let symlinks = 0;
 
-  let entry = await inspect(current);
+  let entry = yield current;
   if (!entry.stat.isDirectory()) throw new CodexExecutableLocationError("Executable ancestor is not a directory");
 
   while (pending.length > 0) {
@@ -358,26 +358,27 @@ async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, 
     if (!component || component === ".") continue;
     if (component === "..") {
       current = paths.dirname(current);
-      entry = await inspect(current);
+      entry = yield current;
       continue;
     }
-    entry = await inspect(paths.join(current, component));
+    entry = yield paths.join(current, component);
     if (entry.stat.isSymbolicLink()) {
       if (privateDirectory && pending.every((part) => part === "" || part === ".")) {
         throw new CodexExecutableLocationError("Runtime directory must not be a symbolic link");
       }
       if (++symlinks > MAX_SYMLINKS) throw new CodexExecutableLocationError("Executable path has too many symbolic links");
-      const target = await readLink(entry);
+      const target = entry.target;
+      if (target === undefined) throw new CodexExecutableLocationError("Executable link target is unavailable");
       if (/[\u0000-\u001f\u007f]/.test(target)) throw new CodexExecutableLocationError("Executable path is invalid");
       if (paths.isAbsolute(target)) {
         assertAbsolutePath(target, paths);
         current = paths.parse(target).root;
-        entry = await inspect(current);
+        entry = yield current;
         if (!entry.stat.isDirectory()) throw new CodexExecutableLocationError("Executable ancestor is not a directory");
         pending = [...target.slice(current.length).split(separator), ...pending];
       } else {
         pending = [...target.split(separator), ...pending];
-        if (pending.every(part => part === "" || part === ".")) entry = await inspect(current);
+        if (pending.every(part => part === "" || part === ".")) entry = yield current;
       }
       continue;
     }
@@ -389,18 +390,27 @@ async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, 
   return entry;
 }
 
+async function inspectPathRoute<Entry extends RouteEntry>(
+  candidate: string, inspect: (path: string) => Entry | Promise<Entry>, privateDirectory: boolean,
+  paths = process.platform === "win32" ? win32 : posix,
+): Promise<Entry> {
+  const route = walkPathRoute<Entry>(candidate, privateDirectory, paths);
+  let step = route.next();
+  while (!step.done) step = route.next(await inspect(step.value));
+  return step.value;
+}
+
 /** Capture a route's link hops and final entry before admitting its ownership and location. */
-export async function captureNativePathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string }>(
+export async function captureNativePathRoute<Entry extends RouteEntry>(
   path: string, capture: (path: string) => Entry,
 ): Promise<{ links: readonly Entry[]; leaf: Entry }> {
   const paths = sep === "\\" ? win32 : posix;
   assertAbsolutePath(path, paths);
   const links: Entry[] = [];
-  const leaf = await inspectPathRoute(path, capture, entry => {
-    const target = entry.target;
-    if (target === undefined) throw new CodexExecutableLocationError("Executable link target is unavailable");
-    links.push(entry);
-    return target;
+  const leaf = await inspectPathRoute(path, component => {
+    const entry = capture(component);
+    if (entry.stat.isSymbolicLink()) links.push(entry);
+    return entry;
   }, false, paths);
   return { links, leaf };
 }
@@ -427,19 +437,29 @@ function aclBatches<T extends { readonly path: string }>(inspected: readonly T[]
   return batches;
 }
 
+function macAccessRuleCommand(inspected: readonly InspectedPath[]) {
+  const args = ["-ldne", "-D", "%s", "--", ...inspected.map((entry) => entry.path)];
+  return { args, options: {
+    encoding: "utf8" as const,
+    timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs,
+    maxBuffer: aclOutputBytes(inspected),
+    env: { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" },
+  } };
+}
+
 async function assertExtendedAccessRules(inspected: readonly InspectedPath[], privateDirectories: ReadonlySet<string>): Promise<void> {
+  const { args, options } = macAccessRuleCommand(inspected);
   const stdout = await new Promise<string>((resolve, reject) => {
-    execFile("/bin/ls", ["-ldne", "-D", "%s", "--", ...inspected.map((entry) => entry.path)], {
-      encoding: "utf8",
-      timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs,
-      maxBuffer: aclOutputBytes(inspected),
-      env: { LC_ALL: "C", LANG: "C", PATH: "/usr/bin:/bin" },
-    }, (error, output, stderr) => {
+    execFile("/bin/ls", args, options, (error, output, stderr) => {
       if (error) reject(error);
       else if (stderr.trim()) reject(new CodexExecutableLocationError("Executable access rules could not be read"));
       else resolve(output);
     });
   });
+  assertMacAccessRules(stdout, inspected, privateDirectories);
+}
+
+function assertMacAccessRules(stdout: string, inspected: readonly InspectedPath[], privateDirectories: ReadonlySet<string>): void {
   const seen = new Set<string>();
   let current: InspectedPath | undefined;
   for (const line of stdout.split("\n")) {
@@ -756,15 +776,60 @@ async function inspectLocation(
   requireRootOwnership = false,
 ): Promise<InspectedPath> {
   assertAbsolutePath(candidate);
-  const inspect = async (path: string): Promise<InspectedPath> => {
+  const inspect = async (path: string): Promise<InspectedPath & RouteEntry> => {
     const entry = { path, stat: await fs.lstat(path) };
     if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories, requireRootOwnership);
     inspected.set(process.platform === "win32" ? win32.normalize(path) : path, entry);
-    return entry;
+    return entry.stat.isSymbolicLink() ? { ...entry, target: await fs.readlink(path) } : entry;
   };
-  const readLink = (entry: InspectedPath) => fs.readlink(entry.path);
-  await inspectPathRoute(candidate, inspect, readLink, privateDirectory);
-  return inspectPathRoute(await fs.realpath(candidate), inspect, readLink, false);
+  await inspectPathRoute(candidate, inspect, privateDirectory);
+  return inspectPathRoute(await fs.realpath(candidate), inspect, false);
+}
+
+function assertPrivateDirectory(leaf: InspectedPath): void {
+  if (!leaf.stat.isDirectory()) throw new CodexExecutableLocationError("Runtime path is not a directory");
+  if (process.platform !== "win32" && (leaf.stat.uid !== process.getuid?.() || (leaf.stat.mode & 0o7777) !== 0o700)) {
+    throw new CodexExecutableLocationError("Runtime directory must be private to the current account");
+  }
+}
+
+/** Revalidate macOS private routes without yielding before a caller publishes readiness. */
+export function assertMacPrivateDirectoriesSync(candidates: readonly string[]): void {
+  if (process.platform !== "darwin") throw new CodexExecutableLocationError("Runtime path verification requires macOS");
+  const inspected = new Map<string, InspectedPath>();
+  const privateDirectories = new Set<string>();
+  const groupWritableDirectories = new Set<string>();
+  function inspect(candidate: string, privateDirectory: boolean): InspectedPath {
+    const route = walkPathRoute<InspectedPath & RouteEntry>(candidate, privateDirectory, posix);
+    let step = route.next();
+    while (!step.done) {
+      const path = step.value;
+      const entry = { path, stat: lstatSync(path) };
+      assertPosixOwnership(entry, groupWritableDirectories, false);
+      inspected.set(path, entry);
+      step = route.next(entry.stat.isSymbolicLink() ? { ...entry, target: readlinkSync(path) } : entry);
+    }
+    return step.value;
+  }
+  for (const candidate of candidates) {
+    assertAbsolutePath(candidate, posix);
+    if (lstatSync(candidate).isSymbolicLink()) {
+      throw new CodexExecutableLocationError("Runtime directory must not be a symbolic link");
+    }
+    inspect(candidate, true);
+    const leaf = inspect(realpathSync(candidate), false);
+    assertPrivateDirectory(leaf);
+    privateDirectories.add(leaf.path);
+  }
+  for (const batch of aclBatches([...inspected.values()])) {
+    const { args, options } = macAccessRuleCommand(batch);
+    const result = spawnSync("/bin/ls", args, options);
+    if (result.error) throw result.error;
+    if (result.status !== 0 || result.stderr.trim()) {
+      throw new CodexExecutableLocationError("Executable access rules could not be read");
+    }
+    assertMacAccessRules(result.stdout, batch, privateDirectories);
+  }
 }
 
 // Batch deduplicated routes; native sources may name exact group-writable directories while private paths remain strict.
@@ -805,10 +870,7 @@ async function inspectCodexLocations(requests: readonly CodexLocationRequest[], 
     } else if (kind === "directory") {
       if (!leaf.stat.isDirectory()) throw new CodexExecutableLocationError("Executable package path is not a directory");
     } else {
-      if (!leaf.stat.isDirectory()) throw new CodexExecutableLocationError("Runtime path is not a directory");
-      if (process.platform !== "win32" && (leaf.stat.uid !== process.getuid?.() || (leaf.stat.mode & 0o7777) !== 0o700)) {
-        throw new CodexExecutableLocationError("Runtime directory must be private to the current account");
-      }
+      assertPrivateDirectory(leaf);
       privateDirectories.add(process.platform === "win32" ? win32.normalize(leaf.path) : leaf.path);
     }
   }
