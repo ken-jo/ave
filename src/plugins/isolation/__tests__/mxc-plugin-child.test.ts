@@ -11,6 +11,8 @@ import type { OwnedMxcExtensionProcess } from "../../../permissions/mxc-extensio
 import { MxcProcessCleanupError, MxcProcessContractError } from "../../../permissions/mxc-extension-errors.js";
 import { liveMxcPluginChildHolder, registerMxcHolderLifetime } from "../../../permissions/mxc-holder-lifetime.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../../__tests__/support/mxc-staging-parent.js";
+import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { windowsCommandLine } from "../../../shared/windows-command-line.js";
 import { PluginChildTerminationUnverifiedError } from "../plugin-child-transport.js";
 import { attachMxcPluginChild, spawnMxcPluginChild } from "../mxc-plugin-child.js";
@@ -78,10 +80,31 @@ function fixture() {
 }
 
 describe("native plugin stream ownership", () => {
+  registerConfigurationOwner();
   // Windows-shaped launches: the adapter branches on the platform it runs on.
   const hostPlatform = process.platform;
   beforeEach(() => { setProcessPlatform("win32"); });
   afterEach(() => { setProcessPlatform(hostPlatform); });
+  it.runIf(hostPlatform === "win32")("refuses a native plugin start after transport preparation restamps home", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "native-plugin-home-"));
+    const boundary = bootWindowsHomeDriftFixture(parent);
+    const { launch, intent } = fixture();
+    const didSpawn = vi.fn();
+    spawn.mockImplementationOnce(async (spec: MxcConfinedChildSpec) => {
+      boundary.restamp();
+      spec.assertStillValid?.();
+      didSpawn();
+      throw new Error("Unexpected native spawn");
+    });
+    try {
+      await expect(spawnMxcPluginChild(launch, intent)).rejects.toMatchObject({ reason: "permissions" });
+      expect(didSpawn).not.toHaveBeenCalled();
+      expect(launch.release).toHaveBeenCalledOnce();
+    } finally {
+      boundary.close();
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
   it("uses native streams and the container identity without a relay or process facade", async () => {
     const { owned, launch, resolve } = fixture();
     const child = attachMxcPluginChild(owned, launch, "native-probe", "windows-mxc");

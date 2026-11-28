@@ -1,4 +1,5 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
  * Worker confinement is independent of shell confinement: disabled children receive no isolation relaxation; enabled wrapping is mandatory and failure prevents loading. */
 import { mkdirSync, statSync } from "node:fs";
@@ -575,6 +576,7 @@ export async function spawnConfinedPluginChild(
       ? windowsLoopbackLaunchLine(args, baseEnv, extraEnv)
       : { args: referenceStdio ? [...args, CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : args };
     const floorPierces = spec.envelope.read.filter((path) => hostDirectoryFloorPierces().includes(path));
+    const admitStart = bindAveHomeAuthority();
     const { child, confinement } = await spawnConfinedChild({
       command,
       ...launchLine,
@@ -611,6 +613,7 @@ export async function spawnConfinedPluginChild(
       assertStillValid: () => {
         spec.assertStillValid?.();
         grant?.assertAlive();
+        admitStart();
       },
     });
     if (processLaunch && confinement !== "macos-sandbox" && confinement !== "linux-bubblewrap") {
