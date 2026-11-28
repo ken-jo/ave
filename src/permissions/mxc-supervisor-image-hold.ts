@@ -153,8 +153,15 @@ export function holdMxcSupervisorImage(
     }
     const heldImage = handles[handles.length - 1];
     for (const held of handles.slice(0, -1)) verifyOrdinary(held);
-    // Use the held image's current native volume name for both SDK calls.
-    // The path-only SDK still resolves GLOBALROOT through the caller's DosDevices map.
+    // For both SDK calls, Ave retains ordinary ancestors and the leaf with read-only sharing,
+    // checks the install chain and ACLs, derives the native path and volume from the held leaf,
+    // and checks the exact-token reopen against its identity. These checks cover Ave's opens.
+    // If an SDK lookup uses the caller's effective logon device map, a medium-integrity peer
+    // in the same logon session that can affect that map could shadow GLOBALROOT. Other logon
+    // sessions and accounts have distinct maps. Low-integrity and AppContainer processes cannot
+    // shadow it for a non-sandboxed caller's lookup. Both native lookup contexts and shadowability
+    // on supported builds remain unverified. The Windows extension policy contract records
+    // the owner acceptance and the object-bound and suspended-launch closure criteria.
     const sdkPath = GLOBAL_ROOT + verifyOrdinary(heldImage);
     const sdkImage = retain(sdkPath, false);
     verifyOrdinary({ ...heldImage, handle: sdkImage });

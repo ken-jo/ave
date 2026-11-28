@@ -209,15 +209,24 @@ image chain and executable hash must be unchanged. The current SDK supplies
 only a PID-derived pin, so its mapping evidence is inconclusive and Step 4
 remains pending.
 
-**Known launch-binding limit.** Ave binds the volume, path and file ID from
-the held image handle and re-checks them when it opens the exact SDK path.
-The path-only MXC SDK resolves the leading `GLOBALROOT` name through the
-caller's `DosDevices` lookup. A medium-integrity process in the same user's
-logon session could shadow that name. Processes at that integrity level in
-the same session share a Windows security boundary. Low-integrity,
-AppContainer and other-account principals cannot shadow it for the caller.
-Closing this hop requires the MXC SDK to support handle-bound launch or
-verify the mapped image before resuming a suspended start.
+**Known launch-binding limit (owner accepted 2026-11-29).** Ave retains the
+ordinary ancestors and image leaf with read-only sharing and checks the install
+chain and ACLs. It derives the native volume and path from the held leaf handle
+and checks that reopening the exact SDK token yields the same file identity.
+These checks cover Ave's own opens for both SDK calls.
+
+If an SDK lookup resolves `GLOBALROOT` through the caller's effective logon
+device map, an ordinary medium-integrity peer in the same logon session that
+can affect that map could shadow the name. Other logon sessions and accounts
+have distinct maps. Low-integrity and AppContainer processes cannot shadow the
+name for lookup by a non-sandboxed caller. The context of both native SDK
+lookups and shadowability on currently supported builds remain unverified.
+
+Closing the limit requires the SDK to use the same verified file object at
+its relevant lookup boundaries, or a suspended launch with a creator-bound
+comparison of the mapped image against the held leaf before any child code
+runs. Terminate the suspended process if the comparison shows a mismatch or
+the evidence is indeterminate.
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
