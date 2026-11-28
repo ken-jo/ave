@@ -10,6 +10,7 @@ import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import type { ResolvedMcpServer } from "../../resolve/mcp.js";
 import { assertInstalledMcpFilesIntact, McpInstaller, mcpInstallOrigins } from "../mcp-installer.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
 
 const SNAPSHOT = "a".repeat(40);
@@ -285,6 +286,29 @@ describe("McpInstaller", () => {
     manager.failNextAdd = true;
     await expect(installer.install(resolved("1.0.0"), { switchSource: false })).rejects.toThrow("connect refused");
     expect(await readFile(join(home, "mcp-data", "notes", "state.db"), "utf8")).toBe("kept");
+  });
+
+  it.each(["win32", "darwin", "linux"] as const)("handles first-install data after a configuration write refusal on %s", async (platform) => {
+    const data = join(home, "mcp-data", "notes");
+    const saved = join(data, "state.db");
+    const refusal = new AveHomeConfigurationRefusedWriteError(join(home, "mcp", "servers.json"), "save the MCP config", "pending");
+    const host = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    const addConfig = vi.spyOn(manager, "addConfig");
+    try {
+      addConfig.mockRejectedValueOnce(refusal);
+      await expect(installer.install(resolved("1.0.0"), { switchSource: false })).rejects.toBe(refusal);
+      if (platform === "win32") expect((await stat(data)).isDirectory()).toBe(true);
+      else await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
+
+      await mkdir(data, { recursive: true });
+      await writeFile(saved, "kept");
+      addConfig.mockRejectedValueOnce(refusal);
+      await expect(installer.install(resolved("1.0.0"), { switchSource: false })).rejects.toBe(refusal);
+      expect(await readFile(saved, "utf8")).toBe("kept");
+    } finally {
+      addConfig.mockRestore();
+      host.mockRestore();
+    }
   });
 
   it("removes the previous version's files when the new one runs none", async () => {

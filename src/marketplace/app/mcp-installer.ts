@@ -321,7 +321,8 @@ export class McpInstaller implements McpInstallerPort {
       return await this.register(records, previous, record, zipBuffer);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
-      if (createdDataDir && !(error instanceof AveHomeConfigurationRefusedWriteError)) {
+      const windowsWriteRefused = process.platform === "win32" && error instanceof AveHomeConfigurationRefusedWriteError;
+      if (createdDataDir && !windowsWriteRefused) {
         await this.files.remove(dataDir, { recursive: true, force: true });
       }
       throw error;
