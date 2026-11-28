@@ -6,7 +6,7 @@ import AdmZip from "adm-zip";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { isMissingPathError } from "../../lib/atomic-file.js";
+import { guardAtomicWritePhase, isMissingPathError } from "../../lib/atomic-file.js";
 import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import type { McpServerConfig, ValidationResult } from "../../mcp/types.js";
 import { parseMcpRuntimeSpec } from "../../plugins/mcp-runtime-spec.js";
@@ -204,7 +204,7 @@ export interface McpInstallerDeps {
   manager: {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }): Promise<{ connected: boolean; warning?: string }>;
     removeConfig(id: string): Promise<void>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig): ValidationResult;
@@ -286,7 +286,15 @@ export class McpInstaller implements McpInstallerPort {
   }
 
   /** Replace the config of `previous` with `next`; a failed add puts the previous one back. */
-  private async swapConfig(previous: McpRecord | null, next: McpServerConfig): Promise<string | null> {
+  private async swapConfig(
+    previous: McpRecord | null,
+    next: McpServerConfig,
+    afterSave: () => Promise<void>,
+  ): Promise<string | null> {
+    if (process.platform === "win32") {
+      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, afterSave });
+      return added.connected ? null : added.warning ?? "the server did not connect";
+    }
     assertAveHomeAcceptsInstalls();
     if (previous) await this.deps.manager.removeConfig(previous.name);
     try {
@@ -304,8 +312,7 @@ export class McpInstaller implements McpInstallerPort {
     this.admit(record.name, record.runtime);
     const dataDir = this.dataDir(record.name);
     const createdDataDir = !(await exists(dataDir));
-    assertAveHomeAcceptsInstalls();
-    await mkdir(dataDir, { recursive: true });
+    await guardAtomicWritePhase(dataDir, () => mkdir(dataDir, { recursive: true }));
     try {
       return await this.register(records, previous, record, zipBuffer);
     } catch (error) {
@@ -321,10 +328,10 @@ export class McpInstaller implements McpInstallerPort {
       const tree = record.origin?.filesTree;
       if (typeof tree === "string") installingTrees.set(record.name, tree);
       let connectionWarning: string | null;
-      try { connectionWarning = await this.swapConfig(previous, this.configFor(record)); }
+      try { connectionWarning = await this.swapConfig(previous, this.configFor(record), () => this.write(next)); }
       finally { installingTrees.delete(record.name); }
+      if (process.platform === "win32") return connectionWarning;
       try {
-        assertAveHomeAcceptsInstalls();
         await this.write(next);
       } catch (error) {
         await this.deps.manager.removeConfig(record.name);
@@ -343,8 +350,7 @@ export class McpInstaller implements McpInstallerPort {
           if (!extracted.has(entry) || !isResolvedPathWithin(installDir, target)) {
             throw new Error(`MCP server ${record.name}: executable zip entry ${JSON.stringify(entry)} was not extracted as named`);
           }
-          assertAveHomeAcceptsInstalls();
-          await chmod(target, 0o755);
+          await guardAtomicWritePhase(target, () => chmod(target, 0o755));
         }
         return register();
       }, { assertWritable: assertAveHomeAcceptsInstalls });

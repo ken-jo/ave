@@ -78,7 +78,8 @@ class FakeManager {
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig) {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }) {
+    await transaction?.afterSave();
     this.configs.set(config.id, config);
     return { connected: true };
   }

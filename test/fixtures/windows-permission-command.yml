@@ -410,6 +410,7 @@
     src/marketplace/content/__tests__/agent-plugin-hook-runtime.test.ts
     src/marketplace/content/__tests__/mutation-admission.test.ts
     src/mcp/__tests__/mcp-manager-bundled-generation.test.ts
+    src/mcp/__tests__/mcp-manager-config.test.ts
     src/mcp/__tests__/mcp-oauth-integration.test.ts
     src/mcp/__tests__/mcp-policy-home-review.test.ts
     src/permissions/__tests__/permission-mode-apply.test.ts

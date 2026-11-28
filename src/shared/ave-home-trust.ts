@@ -533,14 +533,18 @@ const TRUSTED_MUTATION_DIRECTORIES = new Set([
   "agent-plugin-data", "agent-plugin-trust", "mcp", "mcp-data", "packages", "plugins", "marketplaces",
 ]);
 
-function guardWritePhase(path: string): void {
-  if (process.platform !== "win32" || active === undefined) return;
+export function isWindowsAveHomeMutationGuarded(path: string): boolean {
+  if (process.platform !== "win32" || active === undefined) return false;
   const segments = homeSegments(active.home, path);
-  if (segments === undefined) return;
+  if (segments === undefined) return false;
   const key = foldKey(segments.join("/"));
-  if (!TRUSTED_MUTATION_DIRECTORIES.has(foldKey(segments[0]!))
-    && key !== "config/.ave-trust-manifest.json" && key !== "config/ave-secrets.json"
-    && key !== "ave-secrets.json" && coveredKey(segments) === undefined) return;
+  return TRUSTED_MUTATION_DIRECTORIES.has(foldKey(segments[0]!))
+    || key === "config/.ave-trust-manifest.json" || key === "config/ave-secrets.json"
+    || key === "ave-secrets.json" || coveredKey(segments) !== undefined;
+}
+
+function guardWritePhase(path: string): void {
+  if (active === undefined || !isWindowsAveHomeMutationGuarded(path)) return;
   if (active.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, active.unavailable);
   assertAveHomeRootWritable(active.home, path);
 }

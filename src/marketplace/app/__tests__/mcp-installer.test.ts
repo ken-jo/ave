@@ -37,12 +37,13 @@ class FakeManager {
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig) {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }) {
     if (this.failNextAdd) {
       this.failNextAdd = false;
       throw new Error("connect refused");
     }
-    if (this.configs.has(config.id)) throw new Error(`${config.id} exists`);
+    if (this.configs.has(config.id) && !transaction?.replaceExisting) throw new Error(`${config.id} exists`);
+    await transaction?.afterSave();
     this.configs.set(config.id, config);
     const warning = this.disconnectedNextAdd;
     this.disconnectedNextAdd = null;
@@ -156,10 +157,10 @@ describe("McpInstaller", () => {
     // The manager checks the files while it connects, inside addConfig, as McpManager.connectServer does.
     const checked: string[] = [];
     const add = manager.addConfig.bind(manager);
-    vi.spyOn(manager, "addConfig").mockImplementation(async (config) => {
+    vi.spyOn(manager, "addConfig").mockImplementation(async (config, transaction) => {
       await assertInstalledMcpFilesIntact(home, config.id);
       checked.push(config.id);
-      return add(config);
+      return add(config, transaction);
     });
     await installer.install(resolved("2.0.0", { files: serverZip("#!/bin/sh\necho v2\n") }), { switchSource: false });
     expect(checked).toEqual(["notes"]);
@@ -188,7 +189,9 @@ describe("McpInstaller", () => {
     let entered!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const started = new Promise<void>((resolve) => { entered = resolve; });
-    vi.spyOn(manager, "addConfig").mockImplementationOnce(async () => { entered(); await held; return { connected: true }; });
+    vi.spyOn(manager, "addConfig").mockImplementationOnce(async (_config, transaction) => {
+      await transaction?.afterSave(); entered(); await held; return { connected: true };
+    });
     const pending = installer.install(resolved("1.0.0"), { switchSource: false });
     try {
       expect(hasMarketplaceInstallInFlight()).toBe(true);

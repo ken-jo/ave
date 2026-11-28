@@ -1,9 +1,9 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { assertInstalledMcpFilesIntact } from "../marketplace/app/mcp-installer.js";
 import { mkdir, unlink } from "node:fs/promises";
-import { assertAtomicWritePhase } from "../lib/atomic-file.js";
+import { assertAtomicWritePhase, guardAtomicWritePhase } from "../lib/atomic-file.js";
 import { join } from "node:path";
-import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
+import { assertAveHomeInputWritable, isWindowsAveHomeMutationGuarded, readAveHomeInput } from "../shared/ave-home-trust.js";
 import type {
   McpAuthErrorCode,
   McpAuthStatus,
@@ -30,7 +30,7 @@ import type { McpInputRequestResolver } from "./mcp-client.js";
 import { withFileLock } from "../lib/with-file-lock.js";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
-import { aveHome } from "../shared/ave-home.js";
+import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
 import { t } from "../i18n/index.js";
 import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
@@ -216,7 +216,7 @@ export class McpManager {
 
   private withConfigFileLock<T>(fn: () => Promise<T>): Promise<T> {
     // Lock a stable sibling sentinel so Windows atomic config replacement is not disturbed.
-    return withFileLock(this.configLockPath, fn);
+    return withFileLock(this.configLockPath, fn, process.platform === "win32" ? { createTarget: false } : undefined);
   }
 
   constructor(
@@ -372,8 +372,13 @@ export class McpManager {
     if (legacy.length > 0) {
       try {
         assertAveHomeInputWritable(this.configPath);
-        for (const config of legacy) await this.storeServerApiKey(config.id, validatedApiKey(config.apiKey));
-        await this.saveConfigs(result.servers);
+        if (isWindowsAveHomeMutationGuarded(this.configPath)) {
+          await this.commitServerMutation(result.servers,
+            new Map(legacy.map((config) => [serverApiKeySecretId(config.id), validatedApiKey(config.apiKey)])));
+        } else {
+          for (const config of legacy) await this.storeServerApiKey(config.id, validatedApiKey(config.apiKey));
+          await this.saveConfigs(result.servers);
+        }
       } catch {
         throw new McpCredentialMigrationError();
       }
@@ -540,6 +545,7 @@ export class McpManager {
         throw error;
       }
     } : this.networkFetch;
+    assertAtomicWritePhase(this.configPath);
     const client = new McpClient(
       connectConfig,
       this.governance,
@@ -1479,7 +1485,11 @@ export class McpManager {
   }
 
   /** Call only while holding both configuration locks; no runtime client changes until this commits. */
-  private async commitServerMutation(configs: McpServerConfig[] | undefined, changes: ReadonlyMap<string, string | null>): Promise<void> {
+  private async commitServerMutation(
+    configs: McpServerConfig[] | undefined,
+    changes: ReadonlyMap<string, string | null>,
+    afterSave?: () => Promise<void>,
+  ): Promise<void> {
     this.assertConfigRecoverable();
     assertAveHomeInputWritable(this.configPath);
     const previousFile = await readAveHomeInput(this.configPath);
@@ -1494,10 +1504,23 @@ export class McpManager {
         await this.bundledSecrets.setSecret(key, value, { requireEncrypted: true });
       }
     };
+    const configFirst = isWindowsAveHomeMutationGuarded(this.configPath);
+    const attemptedSecrets: string[] = [];
+    let configSaved = false;
     try {
-      for (const [key, value] of changes) await writeSecret(key, value);
-      if (configs !== undefined) await this.saveConfigs(configs);
+      if (configFirst && configs !== undefined) {
+        await this.saveConfigs(configs);
+        configSaved = true;
+      }
+      for (const [key, value] of changes) {
+        assertAtomicWritePhase(this.configPath);
+        attemptedSecrets.push(key);
+        await writeSecret(key, value);
+      }
+      if (!configFirst && configs !== undefined) await this.saveConfigs(configs);
+      await afterSave?.();
     } catch (error) {
+      if (configFirst && !configSaved && error instanceof AveHomeConfigurationRefusedWriteError && attemptedSecrets.length === 0) throw error;
       const recoveryErrors: unknown[] = [];
       try {
         const current = await readAveHomeInput(this.configPath);
@@ -1507,19 +1530,23 @@ export class McpManager {
         if (!unchanged) {
           const written = configs === undefined ? undefined : Buffer.from(this.serializedConfigs(configs));
           if (!written || currentBytes?.equals(written) !== true) throw new Error("MCP configuration changed during recovery");
-          if (previousBytes === undefined) await unlink(this.configPath);
+          if (previousBytes === undefined) await guardAtomicWritePhase(this.configPath, () => unlink(this.configPath));
           else await writeFileAtomicAtPath(this.configPath, previousBytes);
         }
       } catch (recoveryError) { recoveryErrors.push(recoveryError); }
       // A failed file recovery may leave a different server at this id; never attach its predecessor's credentials.
       if (recoveryErrors.length === 0) {
-        for (const [key, value] of snapshots) {
-          try { await writeSecret(key, value); }
+        for (const key of (configFirst ? attemptedSecrets : snapshots.keys())) {
+          try {
+            assertAtomicWritePhase(this.configPath);
+            await writeSecret(key, snapshots.get(key) ?? null);
+          }
           catch (recoveryError) { recoveryErrors.push(recoveryError); }
         }
       }
       if (recoveryErrors.length > 0) {
         this.configRecoveryBlocked = true;
+        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
         throw new McpConfigRecoveryError(new AggregateError([error, ...recoveryErrors], "MCP configuration transaction failed"));
       }
       throw error;
@@ -1617,7 +1644,7 @@ export class McpManager {
     return this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig): Promise<McpConfigMutationResult> {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -1660,18 +1687,23 @@ export class McpManager {
           throw new Error(code ? `${code}: ${message}` : message);
         }
         const existing = await this.loadConfigForWrite();
-        if (existing.some((s) => s.id === normalizedId)) {
+        const exists = existing.some((server) => server.id === normalizedId);
+        if (exists && !transaction?.replaceExisting) {
           throw new Error(`[mcp-manager] ${t("be_mcpManager.serverIdAlreadyExists", { id: normalizedId })}`);
         }
-        const updated = [...existing, normalizedConfig];
+        if (!exists && transaction?.replaceExisting) throw new Error("The previous MCP configuration is missing");
+        const updated = exists
+          ? existing.map((server) => server.id === normalizedId ? normalizedConfig : server)
+          : [...existing, normalizedConfig];
         await this.commitServerMutation(updated, new Map([
           [serverApiKeySecretId(normalizedId), normalizedConfig.apiKey === undefined ? null : validatedApiKey(normalizedConfig.apiKey)],
           [userServerTrustSecretId(normalizedId), null],
-        ]));
+        ]), transaction?.afterSave);
       });
       if (requiresTrust) return { connected: false, requiresTrust: true };
       try {
-        await this.connectServer(normalizedConfig);
+        assertAtomicWritePhase(this.configPath);
+        await this.connectServer(normalizedConfig, transaction?.replaceExisting ? { force: true } : undefined);
         return { connected: true };
       } catch (err) {
         if (normalizedConfig.transport === "http" && normalizedConfig.auth === "oauth") {
@@ -1704,6 +1736,7 @@ export class McpManager {
       }
       if (!this.bundledSecrets) throw new Error("bundled MCP credential store is unavailable");
       const secret = validatedApiKey(value);
+      assertAtomicWritePhase(this.configPath);
       await this.bundledSecrets.setSecret(bundledCredentialKey(packageRef, serverName),
         packageRef.kind === "agent-plugin" ? boundBundledCredential(bundledCredentialDeclaration(declaration), secret) : secret);
       for (const serverId of this.bundledOwners.keys()) {
@@ -1725,8 +1758,8 @@ export class McpManager {
     const previous = await this.bundledSecrets.getSecret(key);
     if (previous === null) return async () => undefined;
     if (expectedDeclaration && readBoundBundledCredential(previous)?.declaration === expectedDeclaration) return async () => undefined;
-    await this.bundledSecrets.deleteSecret(key);
-    return () => this.bundledSecrets!.setSecret(key, previous);
+    await guardAtomicWritePhase(this.configPath, () => this.bundledSecrets!.deleteSecret(key));
+    return () => guardAtomicWritePhase(this.configPath, () => this.bundledSecrets!.setSecret(key, previous));
   }
 
   async setApiKey(serverId: string, apiKey: string): Promise<{ connected: boolean; warning?: string }> {

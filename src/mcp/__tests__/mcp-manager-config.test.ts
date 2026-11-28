@@ -1,10 +1,12 @@
+import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../shared/mcp-error-code.js";
 /** Config mutation tests use isolated temporary state and never launch real clients. */
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readFile, writeFile, mkdir, rm, rename, readdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir } from "node:fs/promises";
 import { existsSync, promises as fileSystem } from "node:fs";
 
 const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false }));
@@ -73,6 +75,8 @@ import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, 
 import { studioExportFiles } from "../../studio/package.js";
 import { BACKGROUND_ATTEMPTS } from "../../lib/transient-fs-lock-retry.js";
 
+useConfigurationOwner();
+
 const testDir = join(tmpdir(), `ave-mcp-test-${process.pid}`);
 const testConfigPath = join(testDir, "mcp-servers.json");
 const storedSecrets = new Map<string, string>();
@@ -82,14 +86,14 @@ const secretStore = {
   deleteSecret: vi.fn(async (key: string) => { storedSecrets.delete(key); }),
 };
 
-async function makeManager(bundledSecrets?: { getSecret(key: string): string | null }) {
+async function makeManager(bundledSecrets?: { getSecret(key: string): string | null }, configPath = testConfigPath) {
   const { McpGovernance } = await import("../mcp-governance.js");
   const { ToolRegistry } = await import("../../tools/registry.js");
   return new McpManager(
     new (McpGovernance as new () => InstanceType<typeof McpGovernance>)(),
     new (ToolRegistry as new () => InstanceType<typeof ToolRegistry>)(),
     unusedNetworkFetch,
-    testConfigPath,
+    configPath,
     undefined,
     undefined,
     (bundledSecrets ?? secretStore) as never,
@@ -113,6 +117,48 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await rm(testDir, { recursive: true, force: true });
+});
+
+it.runIf(process.platform === "win32").each([false, true])("refuses writes after reading credential snapshots (replacement: %s)", async (replacing) => {
+  const root = await mkdtemp(join(testDir, "home-drift-"));
+  const fixture = bootWindowsHomeDriftFixture(root);
+  const configPath = join(fixture.home, "mcp", "servers.json");
+  const manager = await makeManager(undefined, configPath);
+  const setSecret = secretStore.setSecret;
+  const deleteSecret = secretStore.deleteSecret;
+  const getSecret = secretStore.getSecret;
+  const previous = { id: replacing ? "candidate" : "existing", transport: "http", url: "https://existing.example.test/mcp" } as const;
+  await manager.addConfig(previous);
+  const before = await readFile(configPath);
+  setSecret.mockClear();
+  deleteSecret.mockClear();
+  mockConnect.mockClear();
+  let snapshotRead = false;
+  getSecret.mockImplementation(async (key) => {
+    const stored = storedSecrets.get(key) ?? null;
+    if (key.includes("candidate") && key.includes("trust")) {
+      snapshotRead = true;
+      await Promise.resolve();
+      fixture.restamp();
+    }
+    return stored;
+  });
+  const afterSave = vi.fn(async () => undefined);
+  try {
+    await expect(manager.addConfig({ id: "candidate", transport: "http", url: "https://candidate.example.test/mcp",
+      auth: "api-key", apiKey: "fixture-key", apiKeyHeader: "Authorization" },
+      replacing ? { replaceExisting: true, afterSave } : undefined))
+      .rejects.toMatchObject({ reason: "permissions" });
+    expect(snapshotRead).toBe(true);
+    expect(setSecret).not.toHaveBeenCalled();
+    expect(deleteSecret).not.toHaveBeenCalled();
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(afterSave).not.toHaveBeenCalled();
+    expect(await readFile(configPath)).toEqual(before);
+  } finally {
+    getSecret.mockImplementation(async (key) => storedSecrets.get(key) ?? null);
+    fixture.close();
+  }
 });
 
 describe("McpManager — getConfigs()", () => {
