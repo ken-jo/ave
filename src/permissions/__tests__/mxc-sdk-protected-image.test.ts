@@ -1,9 +1,8 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, parse } from "node:path";
+import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { expect, it } from "vitest";
-import { createMxcExtensionRequest } from "../../__tests__/support/mxc-supervisor.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { MxcNativeProcess } from "../mxc-native-process.js";
@@ -26,17 +25,18 @@ it.runIf(process.platform === "win32")("launches a protected system image throug
   try {
     expect(hold.command).toMatch(/^"\\\\\.\\GLOBALROOT\\Device\\HarddiskVolume\d+\\[^"]+" \/d \/c echo verified-volume-image$/u);
     root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-protected-sdk-")));
+    // Exercise native device-path launch independently of the extension's ancestor-enumeration policy.
     const request = {
-      ...createMxcExtensionRequest(),
       command: hold.command,
-      containment: { type: "processcontainer" as const, config: { filesystem: { enumeratePaths: [...new Set([parse(root).root, parse(system).root])] } } },
+      containment: { type: "processcontainer" as const },
       workingDirectory: root,
       environment: { SystemRoot: system, LOCALAPPDATA: root, HOME: root, TEMP: root, TMP: root, TMPDIR: root },
+      inheritDefaultEnvironment: false,
       filesystem: { readwritePaths: [root], readonlyPaths: [system], deniedPaths: [], clearPolicyOnExit: true },
       timeoutMs: TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs,
     };
     expect(sdk.probe(request)).toMatchObject({
-      tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true },
+      tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerApiPresent: true },
     });
     const owned = new MxcNativeProcess(await sdk.spawn(request));
     try {
