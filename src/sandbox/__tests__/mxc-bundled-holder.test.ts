@@ -306,9 +306,9 @@ describe("container holder selection", () => {
     expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
-  it("stays gated in production: boot still reports native-validation-required, which selects no container holder", () => {
+  it("stays gated without a release-gate record: boot reports native-validation-required, which selects no container holder", () => {
     const source = actualReadFile("src/boot/steps/sandbox-init.ts", "utf8");
-    expect(source).toContain('extensionMxc: { state: "unavailable", reason: "native-validation-required" }');
+    expect(source).toContain('extensionMxc: releaseGate === undefined ? { state: "unavailable", reason: "native-validation-required" }');
     for (const ready of [true, false]) {
       state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
         fallback: { version: "0.0.80", ready } });
