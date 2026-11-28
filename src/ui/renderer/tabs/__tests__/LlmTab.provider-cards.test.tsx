@@ -1475,18 +1475,20 @@ describe("LlmTab provider cards", () => {
   });
 
   it.each([
-    ["en", "ChatGPT", "ChatGPT", "ChatGPT subscription", "ChatGPT plan (Sign in with ChatGPT)"],
-    ["ko", "ChatGPT", "ChatGPT", "ChatGPT 구독", "ChatGPT 플랜 (ChatGPT로 로그인)"],
-    ["en", "Primary Example", "Paired Example", "Primary Example subscription", "Paired Example plan (Sign in with Paired Example)"],
-    ["ko", "Primary Example", "Paired Example", "Primary Example 구독", "Paired Example 플랜 (Paired Example로 로그인)"],
-  ])("offers %s sign-ins for %s and %s on the subscription row", async (locale, subscriptionPlanName, pairedPlanName, subscriptionLabel, planLabel) => {
+    ["en", "ChatGPT", "ChatGPT", "ChatGPT subscription", "ChatGPT plan (Sign in with ChatGPT)", "Continue with ChatGPT"],
+    ["ko", "ChatGPT", "ChatGPT", "ChatGPT 구독", "ChatGPT 플랜 (ChatGPT로 로그인)", "ChatGPT로 계속하기"],
+    ["en", "Primary Example", "Paired Example", "Primary Example subscription", "Paired Example plan (Sign in with Paired Example)", "Continue with Paired Example"],
+    ["ko", "Primary Example", "Paired Example", "Primary Example 구독", "Paired Example 플랜 (Paired Example로 로그인)", "Paired Example로 계속하기"],
+  ])("offers %s sign-ins for %s and %s on the subscription row", async (locale, subscriptionPlanName, pairedPlanName, subscriptionLabel, planLabel, continueLabel) => {
     const previousLocale = getLocale();
     onTestFinished(() => { setLocale(previousLocale); });
     setLocale(locale);
     const subscription = codexView({
       status: { runtime: "ready", connection: "connected", models: [] },
     });
-    const plan = chatgptPlanView();
+    const plan = chatgptPlanView({
+      status: { runtime: "ready", connection: "signed-out", models: [], notice: "sign-in-failed" },
+    });
     installSubscription([
       { ...subscription, descriptor: { ...subscription.descriptor, planName: subscriptionPlanName } },
       { ...plan, descriptor: { ...plan.descriptor, planName: pairedPlanName } },
@@ -1509,7 +1511,11 @@ describe("LlmTab provider cards", () => {
     expect(planOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: pairedPlanName }));
     fireEvent.click(planOption);
     expect(screen.getByTestId("subscription-provider:chatgpt-plan:login-browser"))
-      .toHaveTextContent(t("subscriptionProvidersSection.chatgptPlanContinue"));
+      .toHaveAccessibleName(continueLabel);
+    expect(screen.getByTestId("subscription-provider:chatgpt-plan:billing-disclosure"))
+      .toHaveTextContent(pairedPlanName);
+    expect(screen.getByTestId("subscription-provider:chatgpt-plan:notice"))
+      .toHaveTextContent(continueLabel);
     expect(screen.queryByTestId("subscription-provider:codex:login-browser")).not.toBeInTheDocument();
     expect(screen.queryByTestId("llm-api-key-input")).not.toBeInTheDocument();
     // Plan usage runs no executable, so there is nothing to pick or forget.
