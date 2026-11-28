@@ -214,7 +214,7 @@ describe("tool approval expiration attribution", () => {
     expect(result.tool_use_id).toBe("approval-expiry-call");
     const decisions = logs.events.filter((entry) => entry.event === "permission_decision" && entry.tool === "write_probe");
     expect(decisions).toEqual([
-      expect.objectContaining({ decision: "ask", correlationId: expect.stringMatching(/^[a-f0-9]{32}$/) }),
+      expect.objectContaining({ decision: "ask", correlationId: expect.stringMatching(/^[a-p]{32}$/) }),
       expect.objectContaining({ decision: "deny", terminalKind: "cancelled", correlationId: decisions[0]?.correlationId }),
     ]);
     expect(JSON.stringify(decisions)).not.toContain(result.tool_use_id);
