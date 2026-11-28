@@ -9,11 +9,48 @@ import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-package
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
 import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
-import { ancestorRenameAttempts } from "./packaged-release-gate-holder.mjs";
+import { ancestorRenameAttempts, rawSocketAttempt } from "./packaged-release-gate-holder.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
+
+for (const [label, code, signal, timedOut] of [
+  ["clean completion", 0, null, false],
+  ["nonzero exit", 7, null, false],
+  ["signal", null, "SIGTERM", false],
+  ["timeout", null, "SIGTERM", true],
+]) {
+  test(`raw socket refusal after ${label}`, async () => {
+    const stdout = "refused 10013\n";
+    const launch = () => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      const finish = () => {
+        child.emit("exit", code, signal);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", code, signal);
+      };
+      child.kill = finish;
+      queueMicrotask(() => {
+        child.stdout.write(stdout);
+        if (!timedOut) finish();
+      });
+      return child;
+    };
+    const result = await rawSocketAttempt(25, { launch });
+    if (code === 0) {
+      assert.equal(result.outcome, "refused");
+      assert.equal(result.code, 10013);
+    } else {
+      assert.equal(result.outcome, "unrecognised");
+      assert.equal(result.completion.code, code);
+      assert.equal(result.completion.signal, signal);
+      assert.equal(result.completion.timedOut, timedOut);
+      assert.equal(result.completion.stdout, stdout);
+    }
+  });
+}
 
 for (const code of [0, 1]) {
   test(`a result followed by exit ${code} keeps the exit check and bounds child diagnostics`, async () => {

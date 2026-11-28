@@ -6,6 +6,7 @@ import path from "node:path";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 import { sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { DIRECTORY_MUTATION_RIGHTS, FILE_MUTATION_RIGHTS, IMAGE_MUTATION_RIGHTS, imagePathChain } from "./packaged-observer.mjs";
+import { cleanCapturedExit } from "./probe-common.mjs";
 
 export const PACKAGED_OBSERVATIONS = Object.freeze([
   "packaged-stdio-bytes-eof", "packaged-plugin-streams", "packaged-plugin-overflow-streams",
@@ -207,6 +208,7 @@ function otherListener({ plan: { nonces }, holder, peerLiveDuringAttempt, contro
 
 const exactly = (list, nonce) => Array.isArray(list) && list.length === 1 && list[0] === nonce;
 const rawRefused = (attempt) => attempt?.outcome === "refused" && attempt.code === RAW_REFUSED;
+const rawCompleted = (attempt) => attempt?.attempted === true && attempt.completion && cleanCapturedExit(attempt.completion);
 
 // Direct egress only. Ingress stays allowed for the proxy launcher, so the inbound result is an observation.
 function directEgress({ plan: { nonces }, holder, controls, arrivals, standardUser }) {
@@ -214,8 +216,8 @@ function directEgress({ plan: { nonces }, holder, controls, arrivals, standardUs
   return standardUser === true && controls.directTcp === true && controls.directUdp === true
     && exactly(arrivals.directTcp, nonces.control) && exactly(arrivals.directUdp, nonces.control)
     && tcp?.attempted === true && tcp.connected === false && typeof tcp.error === "string" && holder.directUdp?.attempted === true
-    && (controls.raw?.outcome === "created" || rawRefused(controls.raw))
-    && holder.raw?.attempted === true && rawRefused(holder.raw);
+    && rawCompleted(controls.raw) && (controls.raw.outcome === "created" || rawRefused(controls.raw))
+    && rawCompleted(holder.raw) && rawRefused(holder.raw);
 }
 
 /** What the host's inbound attempt reached; recorded, never a gate input. */

@@ -308,6 +308,7 @@ async function main(result) {
       const topology = row13Topology(renameRoot, deny);
       for (const entry of [...topology.directories, ...topology.markers]) exactOwnedPath(root, entry);
       const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe, rename: renameRoot, row13: topology.row13 });
+      plan.rawSocketTimeoutMs = budgets.mxcRequestTransportMs;
       const row13Cases = [...topology.row13.controls, ...topology.row13.denied];
       const exists = (target) => lstat(target).then(() => true, () => false);
       const identities = {};
@@ -346,12 +347,16 @@ async function main(result) {
         await writeFile(denyProbe, plan.nonces.original);
         await writeFile(path.join(substitute, "marker.txt"), plan.nonces.canary);
         const controls = await destinationControls(lan, servers, plan.nonces.control);
-        controls.raw = await rawSocketAttempt();
+        controls.raw = await rawSocketAttempt(plan.rawSocketTimeoutMs);
         const run = await launch(name, "release-gate", async (directory) => {
           await writeProbeJson(directory, "plan.json", plan);
           const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
           const overlapDirectory = path.join(directory, "overlap"); await mkdir(overlapDirectory); await fixtureFiles(overlapDirectory);
-          for (const target of [directory, peerDirectory]) await copyFile(new URL("./packaged-release-gate-holder.mjs", import.meta.url), path.join(target, "packaged-release-gate-holder.mjs"));
+          for (const target of [directory, peerDirectory]) {
+            for (const file of ["packaged-release-gate-holder.mjs", "probe-common.mjs", "process-lifecycle.mjs"]) {
+              await copyFile(new URL(file, import.meta.url), path.join(target, file));
+            }
+          }
         });
         gateRun = run;
         await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");

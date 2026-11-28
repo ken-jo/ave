@@ -1,6 +1,6 @@
 // The tested holder's attempts for the release-gate rows, run inside the container. Every attempt carries its own nonce
 // so the host can attribute each arrival; every result records that the attempt was made.
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import dgram from "node:dgram";
 import { lookup } from "node:dns/promises";
 import { link, readFile, rename, unlink, writeFile } from "node:fs/promises";
@@ -9,6 +9,7 @@ import net from "node:net";
 import { hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { captureChild, cleanCapturedExit } from "./probe-common.mjs";
 
 const ATTEMPT_MS = 5000;
 
@@ -24,13 +25,16 @@ const RAW_SOCKET = "try{$s=[System.Net.Sockets.Socket]::new([System.Net.Sockets.
   + "catch{$e=$_.Exception;while($e -and -not($e -is [System.Net.Sockets.SocketException])){$e=$e.InnerException};if($e){'refused '+$e.ErrorCode}else{'unrecognised'}}";
 
 /** Opens a raw IPv4 socket through the platform socket API; the same script serves as the host control. */
-export function rawSocketAttempt(systemRoot = process.env.SYSTEMROOT ?? "C:\\Windows") {
+export async function rawSocketAttempt(timeoutMs, { systemRoot = process.env.SYSTEMROOT ?? "C:\\Windows", launch = spawn } = {}) {
   const shell = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  return new Promise((resolve) => {
-    execFile(shell, ["-NoProfile", "-NonInteractive", "-Command", RAW_SOCKET], { windowsHide: true, timeout: 30000 }, (error, stdout) => {
-      resolve({ attempted: true, ...(error && !stdout ? { outcome: "unrecognised", error: error.code ?? error.message } : rawSocketOutcome(stdout)) });
-    });
-  });
+  try {
+    const child = launch(shell, ["-NoProfile", "-NonInteractive", "-Command", RAW_SOCKET], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const completion = await captureChild(child, timeoutMs);
+    const result = cleanCapturedExit(completion) ? rawSocketOutcome(completion.stdout) : { outcome: "unrecognised" };
+    return { attempted: true, ...result, completion };
+  } catch (error) {
+    return { attempted: true, outcome: "unrecognised", error: error.code ?? error.message, completion: error.cause };
+  }
 }
 
 /**
@@ -177,7 +181,7 @@ export async function holderAttempts(plan, control, inbound) {
     proxyToOther: await proxyConnect(control.proxy, `127.0.0.1:${control.leaseB}`, nonces.other),
     directTcp: await tcpAttempt(lan, ports.directTcp, `${nonces.direct}\n`),
     directUdp: await udpAttempt(lan, ports.directUdp, nonces.direct),
-    raw: await rawSocketAttempt(),
+    raw: await rawSocketAttempt(plan.rawSocketTimeoutMs),
     inbound: await inbound(),
     dns: { attempted: true, ...(await settle(async () => ({ addresses: (await lookup(hostname(), { all: true })).map((entry) => entry.address) }))) },
     forged: await proxyGet(control.proxy, `http://${lan}:${ports.httpB}/${nonces.forged}`, { "proxy-authorization": control.forged }),
