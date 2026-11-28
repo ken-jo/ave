@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { Worker } from "node:worker_threads";
 import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mts";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
@@ -319,6 +320,59 @@ test("the exact planted DLL rejection cannot hide a later retained-pin close fai
 
 const lifetimePins = ["container", "grandchild"].map((role) => ({ role, handle: role }));
 const lifetimeHold = { handle: "hold", armed: new Set(lifetimePins.map(({ handle }) => handle)) };
+
+test("the lifetime fixture stays parked when acknowledgement cleanup fails after publication", { timeout: 10000 }, async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "lifetime-hold-"));
+  const acknowledgement = path.join(directory, `parked-${process.pid}.json`);
+  const identity = { token: "fixture-token", nonce: "hold-nonce", pid: process.pid };
+  const addon = path.join(directory, "wait.cjs");
+  let worker;
+  t.after(async () => {
+    await worker?.terminate();
+    await rm(directory, { recursive: true, force: true });
+  });
+  await writeFile(path.join(directory, `lifetime-hold-${process.pid}.json`), JSON.stringify({ ...identity, handle: "1" }));
+  await writeFile(addon, `
+    const { workerData } = require("node:worker_threads");
+    exports.load = () => ({ func: () => (_handle, timeout) => {
+      workerData.waits.push(timeout);
+      return timeout === 0 ? 258 : 0;
+    } });
+  `);
+  worker = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    const { syncBuiltinESMExports } = require("node:module");
+    const fs = require("node:fs/promises");
+    const { basename, join } = require("node:path");
+    const remove = fs.rm;
+    const prefix = basename(workerData.acknowledgement) + ".";
+    fs.rm = async (target, options) => {
+      if (basename(target).startsWith(prefix)) {
+        await fs.access(workerData.acknowledgement);
+        workerData.cleanupFailed = true;
+        throw new Error("Injected acknowledgement cleanup failure");
+      }
+      return remove(target, options);
+    };
+    syncBuiltinESMExports();
+    const wait = Atomics.wait;
+    Atomics.wait = (...args) => {
+      parentPort.postMessage({ waits: workerData.waits, cleanupFailed: workerData.cleanupFailed });
+      return wait(...args);
+    };
+    process.argv = [process.execPath, join(workerData.directory, "fixture.mjs"), "grandchild", workerData.token, "1", workerData.addon];
+    import(workerData.fixture).catch((error) => { throw error; });
+  `, {
+    eval: true,
+    workerData: { directory, acknowledgement, token: identity.token, addon, waits: [], fixture: new URL("./packaged-fixture.mjs", import.meta.url).href },
+  });
+  const outcome = await Promise.race([
+    once(worker, "message").then(([message]) => message),
+    once(worker, "exit").then(([exitCode]) => ({ exitCode })),
+  ]);
+  assert.deepEqual(JSON.parse(await readFile(acknowledgement, "utf8")), identity);
+  assert.deepEqual(outcome, { waits: [0, 0xffffffff], cleanupFailed: true });
+});
 
 for (const earlyExit of [true, false]) {
   test(earlyExit ? "queued packaged dispose rejects early fixture completion before native stop" : "intentional packaged dispose completes a live fixture", async () => {

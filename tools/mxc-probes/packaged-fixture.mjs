@@ -32,11 +32,15 @@ async function parkOnLifetimeHold(hold) {
   const handle = BigInt(hold.handle);
   if (wait(handle, 0) !== 258) throw new Error("Lifetime hold is not a valid unsignaled handle");
   const parked = new Int32Array(new SharedArrayBuffer(4));
-  await writeProbeJson(directory, `parked-${process.pid}.json`, { token, nonce: hold.nonce, pid: process.pid });
-  try { wait(handle, 0xffffffff); }
-  finally {
-    // An unexpected native return must also leave the fixture parked.
-    for (;;) Atomics.wait(parked, 0, 0);
+  try {
+    await writeProbeJson(directory, `parked-${process.pid}.json`, { token, nonce: hold.nonce, pid: process.pid });
+  } finally {
+    // Publication may already be visible even if journal cleanup failed.
+    try { wait(handle, 0xffffffff); }
+    finally {
+      // An unexpected native return must also leave the fixture parked.
+      for (;;) Atomics.wait(parked, 0, 0);
+    }
   }
 }
 if (mode === "plugin" || mode === "plugin-overflow") {
