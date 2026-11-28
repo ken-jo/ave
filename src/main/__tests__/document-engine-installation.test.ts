@@ -11,7 +11,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 
 const fixtures = vi.hoisted(() => ({
   extension: new TextEncoder().encode("pinned extension"),
-  fetch: vi.fn(), verifyPlatform: vi.fn(), system: vi.fn(), linuxFilter: vi.fn(),
+  fetch: vi.fn(), verifyPlatform: vi.fn(), system: vi.fn(), linuxFilter: vi.fn(), privateLocation: vi.fn(),
 }));
 
 /**
@@ -50,7 +50,7 @@ vi.mock("../../core/network-guard.js", () => ({ fetchPublicHttpResponse: fixture
 vi.mock("../codex-executable-location.js", async (original) => ({ ...await original<typeof import("../codex-executable-location.js")>(), assertCodexLocations: async (...args: Parameters<typeof import("../codex-executable-location.js").assertCodexLocations>) => {
   if (args[1]?.requireRootOwnership) {
     await (await original<typeof import("../codex-executable-location.js")>()).assertCodexLocations(...args);
-  }
+  } else await fixtures.privateLocation(...args);
 } }));
 vi.mock("../document-engine-release-pins.js", async () => {
   const { createHash } = await import("node:crypto");
@@ -90,6 +90,7 @@ beforeEach(async () => {
   fixtures.linuxFilter.mockReturnValue(false);
   setProcessPlatform("darwin");
   fixtures.verifyPlatform.mockResolvedValue(undefined);
+  fixtures.privateLocation.mockResolvedValue(undefined);
   fixtures.system.mockResolvedValue("26.8.3.1\n");
   previousHome = process.env.AVE_HOME;
   home = await mkdtemp(join(tmpdir(), "ave-document-install-"));
@@ -281,6 +282,33 @@ it("rechecks the macOS bundle seal before publishing a committed installation", 
   } finally {
     setAtomicWriteGuard(undefined);
   }
+});
+
+it.each(["namespace mode", "route ACL"])("refuses macOS publication when the private %s changes after the receipt read", async (change) => {
+  await installApp();
+  await installer.installDocumentEngine(() => {}, new AbortController().signal);
+  const namespace = join(home, "document-engine");
+  const receipt = join(namespace, "installation.json");
+  const { promises: fs } = await import("node:fs");
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === receipt) {
+      const close = handle.close.bind(handle);
+      vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+        await close();
+        if (change === "namespace mode") fixtures.verifyPlatform.mockImplementationOnce(async () => chmod(namespace, 0o770));
+        else fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
+          if (entry.path.startsWith(join(namespace, "slot-"))) throw new Error("Private route access rules changed");
+        });
+      });
+    }
+    return handle;
+  });
+
+  const publish = vi.fn();
+  await expect.soft(installer.readDocumentEngineInstallationState(publish)).rejects.toMatchObject({ code: "integrity-failed" });
+  expect(publish).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("rolls back its receipt on cancellation during the committed read (replacement: %s)", async (replaced) => {

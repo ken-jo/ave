@@ -247,6 +247,15 @@ async function assertNamespace(): Promise<boolean> {
   }
 }
 
+async function assertPrivateSlot(slot: string): Promise<void> {
+  try {
+    if (!await assertNamespace()) throw new Error("Document engine namespace is missing");
+    await assertCodexLocations([{ path: slot, kind: "private-directory", routeKind: "native" }]);
+  } catch (error) {
+    throw new DocumentEngineInstallError("integrity-failed", "Document engine private slot could not be verified", { cause: error });
+  }
+}
+
 /**
  * The receipt of the confined Linux x64 payload earlier Ave builds installed, validated as they validated it (seven keys,
  * schema 2, their release identity, a slot name and two digests). Accepted only for removal.
@@ -336,6 +345,7 @@ function matchesCommittedReceipt(stat: BigIntStats | undefined, identity: Atomic
 async function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
   publish: (state: DocumentEngineInstallationState) => T, signal = new AbortController().signal): Promise<T> {
   if (process.platform === "darwin") await assertMacAppSignature(admission.root, signal);
+  await assertPrivateSlot(dirname(admission.extensionPath));
   signal.throwIfAborted();
   admission.assertCurrent();
   assertCurrentReceipt(receipt);
@@ -393,7 +403,7 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
   let extension: PathIdentity;
   try {
     appIdentities = await captureAppIdentities(app);
-    slotIdentities = process.platform === "linux" ? await capturePathIdentities(slot) : [captureIdentity(slot)];
+    slotIdentities = await capturePathIdentities(slot);
     extension = captureIdentity(extensionPath);
   }
   catch (error) {
@@ -407,8 +417,7 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
   const admission: Admission = {
     settled: false,
     promise: (async () => {
-      if (!await assertNamespace()) throw new Error("Document engine namespace is missing");
-      await assertCodexLocations([{ path: slot, kind: "private-directory", routeKind: "native" }]);
+      await assertPrivateSlot(slot);
       const verifiedExtension = await verifyFile(extensionPath, DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes,
         DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
       if (statIdentity(verifiedExtension.stat) !== statIdentity(extension.stat)) {

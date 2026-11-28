@@ -118,10 +118,11 @@ without blocking status reads (`verifying-installation`):
   checks the paths again before launching a document-engine process.
 
 The admission is bound to the app's identity (device, inode, mode, owner, group,
-size, mtime and ctime of its root and executables). On Linux the identity includes
-the device, inode, mode, owner and group of every checked ancestor directory
-on the app and private slot routes, along with every symbolic link hop and the
-resolved targets. The extension identity comes from the descriptor used to hash
+size, mtime and ctime of its root and executables). On Linux and macOS the
+identity includes the protection metadata of the app and private slot routes,
+including each ancestor directory, symbolic link hop, and resolved target.
+Publication rechecks the private directory routes and their access rules,
+including extended ACLs on macOS. The extension identity comes from the descriptor used to hash
 its bytes before the version probe. An update or replacement triggers a fresh
 admission. A change found at launch invalidates the old admission in the same
 process. A failed admission stays failed until its inputs or the lifecycle change.
