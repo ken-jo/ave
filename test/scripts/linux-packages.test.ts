@@ -1,0 +1,161 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const PACKAGE = "office-core";
+const PIN = "4:24.2.7-0ubuntu0.24.04.7";
+const OTHER_VERSION = "4:24.2.7-0ubuntu0.24.04.6";
+const ACTION = parse(readFileSync(new URL("../../.github/actions/linux-packages/action.yml", import.meta.url), "utf8")) as {
+  runs: { steps: { id?: string; run?: string; if?: string }[] };
+};
+
+const PACKAGE_COMMANDS = String.raw`
+dpkg-query() {
+  local version
+  read -r version < installed-version || return 1
+  case "$2" in
+    '-f=$''{Status} $''{Version}') printf 'install ok installed %s' "$version" ;;
+    '-f=$''{Version}') printf '%s' "$version" ;;
+    '-f=$''{Status}') printf 'install ok installed' ;;
+    *) return 2 ;;
+  esac
+}
+sudo() {
+  printf '%s\n' "$*" >> sudo-calls
+  case "$*" in
+    '-n true') test "$SUDO_AVAILABLE" = yes ;;
+    'apt-get update') ;;
+    'apt-get install '*) touch "$ARCHIVES/package.deb" ;;
+    'dpkg -i '*) printf '%s\n' "$INSTALL_VERSION" > installed-version ;;
+    *) return 2 ;;
+  esac
+}
+`;
+
+type Scenario = {
+  packages?: string;
+  installedVersion?: string;
+  installVersion?: string;
+  beforeVerifyVersion?: string;
+  sudoAvailable?: boolean;
+  cacheHit?: boolean;
+};
+
+function runAction({
+  packages = `${PACKAGE}=${PIN}`,
+  installedVersion,
+  installVersion = PIN,
+  beforeVerifyVersion,
+  sudoAvailable = true,
+  cacheHit = false,
+}: Scenario) {
+  const root = mkdtempSync(join(tmpdir(), "linux-packages-"));
+  const output = join(root, "output");
+  const env = {
+    ...process.env,
+    PACKAGES: packages,
+    COMMANDS: "",
+    GITHUB_OUTPUT: "output",
+    RUNNER_TEMP: ".",
+    ImageOS: "fixture",
+    ImageVersion: "fixture",
+    SUDO_AVAILABLE: sudoAvailable ? "yes" : "no",
+    INSTALL_VERSION: installVersion,
+  };
+
+  try {
+    if (installedVersion) writeFileSync(join(root, "installed-version"), `${installedVersion}\n`);
+    writeFileSync(output, "");
+    const sudoCalls = join(root, "sudo-calls");
+    writeFileSync(sudoCalls, "");
+
+    let archives = "";
+    let installedFromCache = false;
+    let stdout = "";
+    let status = 0;
+    for (const step of ACTION.runs.steps) {
+      if (!step.run) continue;
+      if (step.id === "install-cache" && (!archives || !cacheHit)) continue;
+      if (step.id === "download-install" && (!archives || installedFromCache)) continue;
+      if (!step.id) {
+        expect(step.if).toBeUndefined();
+        if (beforeVerifyVersion) writeFileSync(join(root, "installed-version"), `${beforeVerifyVersion}\n`);
+      }
+
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", PACKAGE_COMMANDS + step.run], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...env, ARCHIVES: archives },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      stdout += result.stdout;
+      status = result.status ?? -1;
+      if (status !== 0) break;
+
+      const outputs = readFileSync(output, "utf8");
+      archives = outputs.match(/^archives=(.+)$/m)?.[1] ?? "";
+      installedFromCache = outputs.includes("installed=true\n");
+      if (step.id === "prepare" && archives && cacheHit) {
+        writeFileSync(join(root, archives, "package.deb"), "");
+      }
+    }
+    return { status, stdout, sudoCalls: readFileSync(sudoCalls, "utf8") };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe("Linux package version pins", () => {
+  it("fails when a different version is installed and passwordless sudo is unavailable", () => {
+    const result = runAction({ installedVersion: OTHER_VERSION, sudoAvailable: false });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("::error::");
+    expect(result.stdout).toContain("passwordless sudo is unavailable");
+    expect(result.sudoCalls).toBe("-n true\n");
+  });
+
+  it.each([
+    { path: "cached", cacheHit: true },
+    { path: "downloaded", cacheHit: false },
+  ])("rejects a mismatched installed version after the $path install", ({ cacheHit }) => {
+    const result = runAction({ cacheHit, installVersion: OTHER_VERSION });
+    expect(result.sudoCalls).toContain("dpkg -i ");
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(PIN);
+    expect(result.stdout).toContain(OTHER_VERSION);
+  });
+
+  it.each([
+    { path: "cached", cacheHit: true },
+    { path: "downloaded", cacheHit: false },
+  ])("accepts the exact pin after the $path install", ({ cacheHit }) => {
+    const result = runAction({ cacheHit, installedVersion: OTHER_VERSION });
+    expect(result.status).toBe(0);
+    expect(result.sudoCalls).toContain("dpkg -i ");
+    expect(result.sudoCalls.includes("apt-get update")).toBe(!cacheHit);
+  });
+
+  it("accepts the exact pin already installed without calling sudo", () => {
+    const result = runAction({ installedVersion: PIN, sudoAvailable: false });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Requested packages already present");
+    expect(result.sudoCalls).toBe("");
+  });
+
+  it("rejects a changed version after the already-installed skip", () => {
+    const result = runAction({ installedVersion: PIN, beforeVerifyVersion: OTHER_VERSION });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(OTHER_VERSION);
+    expect(result.sudoCalls).toBe("");
+  });
+
+  it("installs an unpinned package without restricting its version", () => {
+    const result = runAction({ packages: PACKAGE, installVersion: OTHER_VERSION });
+    expect(result.status).toBe(0);
+    expect(result.sudoCalls).toContain("dpkg -i ");
+  });
+});

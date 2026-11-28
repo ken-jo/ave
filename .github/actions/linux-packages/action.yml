@@ -55,8 +55,8 @@ runs:
           exit 0
         fi
         if ! sudo -n true 2>/dev/null; then
-          echo "::notice::Packages are missing and passwordless sudo is unavailable; skipping installation"
-          exit 0
+          echo "::error::Requested packages are missing or at the wrong version and passwordless sudo is unavailable"
+          exit 1
         fi
         packages_hash=$(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1)
         # The cache also versions its path: keep it stable across jobs, while
@@ -133,3 +133,24 @@ runs:
       with:
         path: ${{ steps.prepare.outputs.archives }}/*.deb
         key: linux-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
+
+    - name: Verify installed package pins
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -r -a packages <<< "$PACKAGES"
+        for spec in "${packages[@]}"; do
+          if [[ "$spec" != *=* ]]; then continue; fi
+          package=${spec%%=*}
+          if ! installed=$(dpkg-query -W -f='${Version}' "$package") ||
+            ! status=$(dpkg-query -W -f='${Status}' "$package") ||
+            [ "$status" != 'install ok installed' ]; then
+            echo "::error::Pinned package $spec is not installed"
+            exit 1
+          fi
+          if [ "$installed" != "${spec#*=}" ]; then
+            echo "::error::Expected $spec but found $package=$installed"
+            exit 1
+          fi
+        done
