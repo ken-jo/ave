@@ -169,10 +169,12 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const f = transportFixture();
     const holdExecutable = vi.fn(() => { throw new Error("Image path is unverified"); });
     f.runtime.holdExecutable = holdExecutable;
-    const owned = await f.launch().catch((error: unknown) => error);
-    if (owned && typeof owned === "object" && "dispose" in owned) await (owned as OwnedMxcExtensionProcess).dispose();
+    const lifecycle: MxcProcessLifecycleEvent[] = [];
+    await expect(f.launch(undefined, event => lifecycle.push(event))).rejects.toMatchObject({ code: "image-path-unverified" });
+    await expect(f.service).rejects.toMatchObject({ code: "image-path-unverified" });
+    expect(f.probe).not.toHaveBeenCalled();
     expect(f.spawn).not.toHaveBeenCalled();
-    expect(owned).toMatchObject({ code: "image-path-unverified" });
+    expect(lifecycle).toEqual([{ type: "supervisor-started", pid: 314159 }]);
     expect(holdExecutable).toHaveBeenCalledOnce();
   });
 

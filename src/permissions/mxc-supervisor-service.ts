@@ -90,6 +90,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
           starting = (async () => {
             const runtime = await bootstrap();
             if (stopping) return null;
+            // Hold the admitted image before either SDK call and through native creation.
+            try { releaseImage = runtime.holdExecutable(frame.request.command); }
+            catch (cause) { throw new MxcImagePathUnverifiedError({ cause }); }
+            if (!releaseImage) throw new MxcImagePathUnverifiedError();
             const probe = (() => {
               try { return runtime.sdk.probe(frame.request); }
               catch (error) { throw classifyBackendFailure(error); }
@@ -106,10 +110,6 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             }
             runtime.auditModules();
             if (stopping) return null;
-            // Hold before the owner's last identity check and keep the same name pinned through SDK creation.
-            let imageFailure: MxcImagePathUnverifiedError | undefined;
-            try { releaseImage = runtime.holdExecutable(frame.request.command); }
-            catch (cause) { imageFailure = new MxcImagePathUnverifiedError({ cause }); }
             const authorized = new Promise<boolean | MxcReleaseProof>((resolve) => { admissionAuthorization = { resolve }; });
             await channel.send({ type: "creating" });
             // No native creation until the owner revalidates admitted roots after
@@ -117,8 +117,6 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             const release = await authorized;
             if (!release) return null;
             if (stopping) return null;
-            if (imageFailure) throw imageFailure;
-            if (!releaseImage) throw new MxcImagePathUnverifiedError();
             // A single argument is deliberate: telemetry options are never passed.
             const requestDigest = mxcRequestDigest(frame.request);
             let nativePending!: ReturnType<MxcSupervisorRuntime["sdk"]["spawn"]>;
