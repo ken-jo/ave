@@ -242,7 +242,9 @@ async function readReceipt(purpose: "use" | "remove" = "use"): Promise<Installat
       if (!isLegacyLinuxReceipt(receipt)) throw new Error("Invalid legacy receipt identity");
       return { schema: 2, slot: receipt.slot as string };
     }
-    if (unsupportedReason() !== undefined) throw new Error("Receipt on an unsupported platform");
+    if (!(purpose === "remove" && process.platform === "linux") && unsupportedReason() !== undefined) {
+      throw new Error("Receipt on an unsupported platform");
+    }
     if ((receipt.schema !== 2 && receipt.schema !== 3) || typeof receipt.slot !== "string" || !/^slot-[a-f0-9-]{36}$/.test(receipt.slot)
       || receipt.schema === 3 && Object.keys(receipt).length !== 2) throw new Error("Invalid receipt identity");
     return { schema: receipt.schema, slot: receipt.slot };
@@ -391,24 +393,27 @@ export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal)
   return installation;
 }
 
+async function linuxRemovalOptions(): Promise<Pick<DocumentEngineInstallationState, "legacyPayload" | "removableExtension">> {
+  if (process.platform !== "linux" || uninstalling) return {};
+  const receipt = await readReceipt("remove").catch(() => null);
+  if (uninstalling) return {};
+  if (receipt?.schema === 2) return { legacyPayload: true };
+  return receipt?.schema === 3 ? { removableExtension: true } : {};
+}
+
 /** Never blocks on admission: while it runs the installation reports `verifying-installation`. */
 export async function getDocumentEngineInstallationState(): Promise<DocumentEngineInstallationState> {
   const unsupported = unsupportedReason();
   if (unsupported !== undefined) {
-    const legacy = process.platform === "linux" && !uninstalling
-      && await readReceipt("remove").then(receipt => receipt?.schema === 2, () => false);
     return { ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
-      ...(legacy ? { legacyPayload: true } : {}) };
+      ...await linuxRemovalOptions() };
   }
   if (transientState?.root === namespace.dir && transientState.state.phase !== "ready" && transientState.state.phase !== "absent") {
     return { ...transientState.state };
   }
   const app = await findInstalledApp();
   if (!app) {
-    const state = stateFor("app-missing");
-    const legacy = process.platform === "linux" && !uninstalling
-      && await readReceipt("remove").then(receipt => receipt?.schema === 2, () => false);
-    return legacy ? { ...state, legacyPayload: true } : state;
+    return { ...stateFor("app-missing"), ...await linuxRemovalOptions() };
   }
   if (uninstalling) return stateFor("absent");
   const receipt = await readReceipt();

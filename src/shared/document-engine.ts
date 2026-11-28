@@ -19,4 +19,6 @@ export interface DocumentEngineInstallationState {
    * Linux only: a confined payload an earlier Ave installed is still on disk and may be removed.
    */
   legacyPayload?: true;
+  /** Linux only: the import extension can be removed even when the engine is unavailable. */
+  removableExtension?: true;
 }

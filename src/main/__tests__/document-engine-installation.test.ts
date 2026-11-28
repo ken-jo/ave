@@ -293,13 +293,6 @@ describe.each(["win32", "linux"] as const)("the document engine on %s", (platfor
     expect(await readdir(home)).toEqual([]);
   });
 
-  it("refuses a receipt of this build's own kind and removes nothing", async () => {
-    await placeLegacyPayload(JSON.stringify({ schema: 3, slot: LEGACY_SLOT }));
-    await expect(installer.uninstallDocumentEngine()).rejects.toMatchObject({ code: "integrity-failed" });
-    expect(await readdir(join(home, "document-engine"))).toEqual(expect.arrayContaining([LEGACY_SLOT, "installation.json"]));
-    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", ...unsupportedReason, version: "26.8.1",
-      downloadBytes: fixtures.extension.length, downloadedBytes: 0, installedBytes: 0 });
-  });
 });
 
 describe("a payload main installed", () => {
@@ -344,6 +337,37 @@ describe("a payload main installed", () => {
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "app-missing", legacyPayload: true });
     await installer.uninstallDocumentEngine();
     expect(await readdir(join(home, "document-engine"))).toEqual([]);
+  });
+
+  it.each([true, false])("offers and removes the installed extension with boot proof=%s", async (proof) => {
+    setProcessPlatform("linux");
+    fixtures.linuxFilter.mockReturnValue(proof);
+    installer._setDocumentEngineAppCandidatesForTest([]);
+    await placeLegacyPayload(JSON.stringify({ schema: 3, slot: LEGACY_SLOT }));
+    expect(await installer.getDocumentEngineInstallationState()).toMatchObject({
+      phase: proof ? "app-missing" : "unsupported", removableExtension: true,
+    });
+    expect(await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal)).toBeNull();
+    await installer.uninstallDocumentEngine();
+    expect(await readdir(join(home, "document-engine"))).toEqual([]);
+  });
+
+  it.each([true, false])("refuses a schema 3 receipt with extra fields with boot proof=%s", async (proof) => {
+    setProcessPlatform("linux");
+    fixtures.linuxFilter.mockReturnValue(proof);
+    installer._setDocumentEngineAppCandidatesForTest([]);
+    await placeLegacyPayload(JSON.stringify({ schema: 3, slot: LEGACY_SLOT, extra: true }));
+    expect(await installer.getDocumentEngineInstallationState()).not.toHaveProperty("removableExtension");
+    await expect(installer.uninstallDocumentEngine()).rejects.toMatchObject({ code: "integrity-failed" });
+  });
+
+  it("on Windows refuses a current receipt and keeps its files", async () => {
+    setProcessPlatform("win32");
+    await placeLegacyPayload(JSON.stringify({ schema: 3, slot: LEGACY_SLOT }));
+    await expect(installer.uninstallDocumentEngine()).rejects.toMatchObject({ code: "integrity-failed" });
+    expect(await readdir(join(home, "document-engine"))).toEqual(expect.arrayContaining([LEGACY_SLOT, "installation.json"]));
+    expect(await installer.getDocumentEngineInstallationState()).toEqual({ phase: "unsupported", version: "26.8.1",
+      downloadBytes: fixtures.extension.length, downloadedBytes: 0, installedBytes: 0 });
   });
 
   it("on Windows is refused and kept, exactly as main refused any receipt", async () => {

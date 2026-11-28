@@ -120,6 +120,8 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
   const working = state !== undefined && ACTIVE_INSTALL_PHASES.includes(state.phase);
   const ready = state?.phase === "ready";
   const uninstallLabel = state?.legacyPayload ? translate("documentEngine.uninstall") : t("documentEngine.uninstall");
+  const canRemoveUnavailable = !statusReadFailed && !working && !ready
+    && (error === "integrity-failed" || error === "signature-failed" || state?.legacyPayload === true || state?.removableExtension === true);
   const appMissing = state?.phase === "app-missing";
   const supported = state?.phase !== "unsupported";
   const percent = state && state.downloadBytes > 0
@@ -139,7 +141,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
       : working ? []
         : ready ? [{ label: uninstallLabel, disabled: acting, run: () => { void handleAction("uninstall"); } }]
           : [{ label: t(error ? "documentEngine.retry" : "documentEngine.install"), disabled: acting || (!state && !error) || !supported, run: () => { void handleAction("install"); } }];
-  if (!statusReadFailed && !working && !ready && (error === "integrity-failed" || error === "signature-failed" || state?.legacyPayload === true)) {
+  if (canRemoveUnavailable) {
     historyActions.push({ label: uninstallLabel, disabled: acting, run: () => { void handleAction("uninstall"); } });
   }
   const announcedByHistory = useBannerNotice("banner:document-engine", onDismiss ? {
@@ -198,7 +200,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
           <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{uninstallLabel}</Button>
           : <Button type="button" size="sm" disabled={acting || (!state && !error) || !supported} onClick={() => void handleAction("install")}>
             {t(error ? "documentEngine.retry" : "documentEngine.install")}</Button>}
-      {!statusReadFailed && !working && !ready && (error === "integrity-failed" || error === "signature-failed" || state?.legacyPayload === true)
+      {canRemoveUnavailable
         ? <Button type="button" size="sm" variant="outline" disabled={acting} onClick={() => void handleAction("uninstall")}>
           <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{uninstallLabel}</Button> : null}
       {onDismiss ? <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>{t("documentEngine.later")}</Button> : null}

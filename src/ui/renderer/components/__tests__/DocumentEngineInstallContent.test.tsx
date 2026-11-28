@@ -170,6 +170,15 @@ describe("optional document engine installation", () => {
     expect(install).not.toHaveBeenCalled();
   });
 
+  it("offers extension removal after losing Linux socket filter proof", async () => {
+    const { api, uninstall } = installation({ ...UNSUPPORTED, error: "linux-socket-filter-unavailable", removableExtension: true });
+    render(<DocumentEngineInstallContent darwin={false} api={api} />);
+    const remove = await screen.findByRole("button", { name: "Remove import extension" });
+    expect(screen.getByRole("button", { name: "Retry setup" })).toBeDisabled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(uninstall).toHaveBeenCalledOnce());
+  });
+
   it("offers no removal on an unsupported platform without such a payload", async () => {
     const { api } = installation(UNSUPPORTED);
     render(<DocumentEngineInstallContent darwin={false} api={api} />);
