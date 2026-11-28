@@ -139,10 +139,11 @@ package, bound to the containment payload it was measured on. The payload
 resource the package configuration ships except the record (launcher, job and
 path-kind helpers), the supervisor runtime pins, `app.asar` (relay and
 supervisor code) and the unpacked SDK and addon trees, each hashed with sha256.
-The packaged probe (`tools/mxc-probes/packaged.mjs`) runs every row on a copy of
-the install and names that copy's payload, measured before and after the
-release-gate rows; each row fails unless both equal the install's. Its six
-release-gate rows (`tools/mxc-probes/packaged-release-gate.mjs`) run two
+The packaged probe (`tools/mxc-probes/packaged.mjs`) runs from the protected
+per-machine verification install. It measures the installed payload and a
+temporary copy before and after the release-gate runs and requires all four
+measurements to match. The copy runs only the planted-DLL negative control.
+The six release-gate rows (`tools/mxc-probes/packaged-release-gate.mjs`) run two
 simultaneous UI-enabled holders, each behind its own production egress lease and
 relay, against host destinations that count every arrival by nonce, each with a
 direct host control. A row passes only on the holder's own attempt, its control,
@@ -174,23 +175,41 @@ endpoint must both appear, no run process may stay unverified, and no sample
 may show an endpoint owned by a retained identity or a main-process endpoint
 other than its egress listener. The source is polling, because a socket event
 trace session is not available to the standard user: an endpoint that opens and closes within
-one sample span is the residual this row cannot see; 13, after launch
-stamps them, the host replaces the grant root, the working directory and a
-denied folder with junctions to a canary folder, and before native creation it
-retargets the executable's image junction to a decoy; each substitution must be
-refused or leave the holder on the original object, with a pre-substitution
-control for each, and the canary must stay unchanged. After the deny swap both
-the renamed original and the replacement at the denied name must stay denied;
-a refused deny swap must still deny the original at its name. The executable
-control uses the ordinary package image path. The swapped attempt can pass
-with the supervisor's `image-path-unverified` refusal before native creation
-or with a certified `launch-rejected` receipt carrying an allowlisted native
-status from the creation call. Other native rejections keep
-`cleanup-unverified`. Every executable case needs verified death of its
-retained supervisor and of any exact container object the main pinned.
-Teardown restores each original folder at its name and checks
-it is the same file-system object with its marker, the denied sibling, the
-decoy and the copied image unchanged. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
+one sample span is the residual this row cannot see.
+
+For row 13, after launch stamps the grant root, working directory and denied
+folder, the host tries to replace them with junctions to a canary folder. Each
+substitution needs a pre-substitution control and must be refused or leave the
+holder on the original object. Both the renamed denied folder and the
+replacement at its name must stay denied after a swap. If the swap is refused,
+the original must stay denied at its name. Teardown restores and verifies the
+original folder identities and markers, the denied sibling and the unchanged
+canary.
+
+The executable control and boundary attempt both use the same ordinary image
+from the protected install. The required order is authenticated `creating`,
+independent `image-held`, `image-boundary-attempt` in the boundary case only,
+then `spawning`, `native-created` and `substitution-result`. The held and
+observed paths and file identities from the volume root's child through the
+image leaf must match the controller's baseline in both cases. The boundary
+case opens each existing entry for individual rights without modifying it:
+DELETE, WRITE_DAC, WRITE_OWNER, FILE_WRITE_EA and FILE_WRITE_ATTRIBUTES on
+every entry; FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY and FILE_DELETE_CHILD on
+each directory; FILE_WRITE_DATA and FILE_APPEND_DATA on the leaf. All results
+must be access denied (5), with sharing violation (32) also accepted for leaf
+DELETE. The boundary and substitution receipts must agree for every entry.
+
+Both cases must launch the original image and return the expected stdio reply.
+The live mapped-image query must match the retained leaf identity and identify
+the same process object as both the transferred pin and a separately sourced
+creator handle. Its PID must match `native-created`, and its PID and creation
+time must match the signaled container at teardown. The retained supervisor
+must also be signaled, every process must be accounted for, and the installed
+image chain and executable hash must be unchanged. The current SDK supplies
+only a PID-derived pin, so its mapping evidence is inconclusive and Step 4
+remains pending.
+
+`scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
