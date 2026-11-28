@@ -33,6 +33,20 @@ export function cancellationObservation(frame, accounting) {
       : frame.pending === true ? {} : { inconclusive: "Cancellation did not overlap the native spawn await" }) };
 }
 
+/**
+ * The awaited frame, undefined to keep waiting, or a throw carrying why it can no longer arrive. A tolerated failure
+ * stops being tolerable once the case completed: the main then only waits for release, so the failure is the answer.
+ */
+export function pendingFrame(frames, predicate, { allowFailure = false, failure, ended = false, diagnostic = "" } = {}) {
+  const found = frames.find(predicate);
+  if (found) return found;
+  const error = frames.find((frame) => frame.event === "failure");
+  const completed = frames.some((frame) => frame.event === "case-complete");
+  if ((error && (!allowFailure || completed)) || failure || ended) throw new Error(JSON.stringify(error ?? { message: failure?.message ?? "Packaged main exited", diagnostic }));
+  if (completed) throw new Error("Packaged case completed without the awaited frame");
+  return undefined;
+}
+
 export function packagedObservation(name, observation) {
   const fields = { ...observation };
   // Verdict belongs to the controller; row identity belongs to the caller.

@@ -8,7 +8,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
@@ -49,10 +49,8 @@ function jsonChild(observation, executable, entry, directory, mode, token, budge
     async waitFor(predicate, allowFailure = false) {
       const until = Date.now() + budgets.windowsAclHostStartupMs;
       while (Date.now() < until) {
-        const found = frames.find(predicate);
+        const found = pendingFrame(frames, predicate, { allowFailure, failure, ended, diagnostic });
         if (found) return found;
-        const error = frames.find((frame) => frame.event === "failure");
-        if ((!allowFailure && error) || failure || ended) throw new Error(JSON.stringify(error ?? { message: failure?.message ?? "Packaged main exited", diagnostic }));
         await pause(Math.min(budgets.processGroupPollMs, 50));
       }
       throw new Error("Packaged observation deadline exceeded");
@@ -411,8 +409,10 @@ async function main(result) {
       for (const row of rows) result.observations.push({ ...row, receipts });
     } catch (error) {
       cleanupVerified = false;
-      const processes = gateRun ? [{ mainPid: gateRun.child.pid, observations: gateRun.frames, pinned: gateRun.records.map(({ handle, ...record }) => record), unverifiedProcesses: gateRun.unverifiedProcesses }] : [];
-      for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message, processes, executable });
+      // A launch that failed before returning still left its run in `processes`; its frames carry the start error.
+      const failedRun = gateRun ?? processes.findLast((run) => path.basename(run.directory) === "release-gate");
+      const evidence = failedRun ? [{ mainPid: failedRun.child.pid, observations: failedRun.frames, pinned: failedRun.records.map(({ handle, ...record }) => record), unverifiedProcesses: failedRun.unverifiedProcesses }] : [];
+      for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message, processes: evidence, executable });
     }
     await observe("planted-dll-before-load", async () => {
       const relative = "@microsoft/mxc-sdk/bin/x64/planted.dll";

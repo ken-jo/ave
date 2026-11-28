@@ -4,8 +4,9 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
+import { establishProbeRuntimeRoot, ProbeRuntimeRootError } from "../../tools/mxc-probes/packaged-runtime-root.js";
 // @ts-expect-error standalone probe utilities do not emit declarations
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, pendingFrame, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
 
 const executable = path.resolve(tmpdir(), "packaged-probe", "Ave.exe");
 
@@ -286,6 +287,52 @@ describe("negative-control identity and limited stdio claims", () => {
   it("does not claim that local writable thresholds establish end-to-end backpressure", () => {
     expect(stdioObservation(completeStdioFrame()).passed).toBe(true);
     expect(stdioObservation({ ...completeStdioFrame(), backpressureWrites: 0 }).passed).toBe(true);
+  });
+});
+
+describe("probe runtime root", () => {
+  it("establishes the root and HOME parent through the production function, once", () => {
+    const establish = vi.fn(() => "C:\\owned\\Ave\\mxc-runtime\\homes");
+    expect(establishProbeRuntimeRoot(establish)).toBe("C:\\owned\\Ave\\mxc-runtime\\homes");
+    expect(establish).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed with a probe-level error that keeps the refusal", () => {
+    const refusal = new Error("Container runtime root is not private");
+    const error = (() => { try { establishProbeRuntimeRoot(() => { throw refusal; }); } catch (caught) { return caught; } })();
+    expect(error).toBeInstanceOf(ProbeRuntimeRootError);
+    expect(error).toMatchObject({ name: "ProbeRuntimeRootError", message: expect.stringContaining(refusal.message), cause: refusal });
+  });
+
+  it("establishes the root in the probe main before any mode can spawn", () => {
+    const source = readFileSync("tools/mxc-probes/packaged-main.ts", "utf8");
+    const established = source.indexOf("establishProbeRuntimeRoot();");
+    expect(established).toBeGreaterThan(source.indexOf("configureHostResources("));
+    expect(established).toBeLessThan(source.indexOf("runReleaseGateHolders : runExecutableSubstitution"));
+    expect(established).toBeLessThan(source.indexOf("await spawnMxcExtensionProcessForDiagnostics("));
+    expect(source).toContain('import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js"');
+  });
+});
+
+describe("waiting for a packaged frame", () => {
+  const failure = { event: "failure", name: "MxcRuntimeRootError", message: "Container runtime root was not established when the sandbox started" };
+  const supervisor = (frame: { event?: string }) => frame.event === "supervisor-pinned";
+
+  it("reports the start failure once the case completed without the awaited frame", () => {
+    expect(() => pendingFrame([{ event: "main-ready" }, failure, { event: "case-complete" }], supervisor, { allowFailure: true }))
+      .toThrow(/MxcRuntimeRootError.*runtime root was not established/u);
+  });
+
+  it("keeps waiting through a tolerated failure while the case still runs", () => {
+    expect(pendingFrame([failure], supervisor, { allowFailure: true })).toBeUndefined();
+    expect(pendingFrame([failure, { event: "supervisor-pinned", pid: 2 }, { event: "case-complete" }], supervisor, { allowFailure: true })).toEqual({ event: "supervisor-pinned", pid: 2 });
+  });
+
+  it("reports an untolerated failure, a probe failure and an exited main at once", () => {
+    expect(() => pendingFrame([failure], supervisor, {})).toThrow(/MxcRuntimeRootError/u);
+    expect(() => pendingFrame([], supervisor, { failure: new Error("Packaged probe output exceeds bound") })).toThrow(/exceeds bound/u);
+    expect(() => pendingFrame([], supervisor, { ended: true, diagnostic: "boom" })).toThrow(/Packaged main exited/u);
+    expect(() => pendingFrame([{ event: "case-complete" }], supervisor, { allowFailure: true })).toThrow(/case completed without/u);
   });
 });
 

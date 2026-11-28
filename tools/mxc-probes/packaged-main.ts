@@ -21,6 +21,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 // @ts-expect-error standalone probe argument parser is bundled with this entry
 import { packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
 import { runExecutableSubstitution, runReleaseGateHolders } from "./packaged-release-gate-main.js";
+import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 
 const emit = (frame: object): void => { process.stdout.write(JSON.stringify(frame) + "\n"); };
 async function run(): Promise<void> {
@@ -30,6 +31,8 @@ async function run(): Promise<void> {
   }
   const resources = path.join(path.dirname(process.execPath), "resources");
   configureHostResources({ resourcePath: resources, isPackaged: true });
+  // Fails closed through the top-level failure frame; no mode spawns without the root boot would establish.
+  establishProbeRuntimeRoot();
   // The independent pin inspector uses the untouched trusted package. The
   // public primitive below still launches and verifies the copied package.
   const inspector = openPackagedObserver(observerExecutable, PINS);

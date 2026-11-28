@@ -13,6 +13,7 @@ import { openEgressInvocation, type EgressInvocation } from "../../src/permissio
 import { egressRelayViolationLines, startEgressRelayService, stopEgressRelayService } from "../../src/permissions/egress-relay/relay.js";
 import { mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
+import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { buildProbeFilesystem } from "./filesystem-policy.mjs";
@@ -105,6 +106,7 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
 }
 
 export async function runReleaseGateHolders(context: ReleaseGateContext): Promise<void> {
+  establishProbeRuntimeRoot();
   const { runDirectory, token, emit, command } = context;
   const plan = JSON.parse(await readFile(path.join(runDirectory, "plan.json"), "utf8")) as Plan;
   // Every connection each lease listener accepts, counted by the runtime, not by the listener under test.
@@ -187,6 +189,7 @@ interface SubstitutionPlan { readonly substitute: boolean; readonly link: string
  * to `decoy` when native creation is requested, after the request was built and before the image is opened.
  */
 export async function runExecutableSubstitution(context: ReleaseGateContext): Promise<void> {
+  establishProbeRuntimeRoot();
   const { runDirectory, token, emit, command } = context;
   const plan = JSON.parse(await readFile(path.join(runDirectory, "substitution.json"), "utf8")) as SubstitutionPlan;
   const proxy = createServer((_request, response) => { response.writeHead(403); response.end(); });
