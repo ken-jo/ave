@@ -2051,7 +2051,8 @@ describe("installer smoke and packaging discipline", () => {
     const hit = steps.find((step: { id?: string }) => step.id === "install-cache");
     expect(hit.if).toContain("steps.cache.outputs.cache-hit == 'true'");
     expect(hit.run).toContain('sudo dpkg -i');
-    expect(hit.run).not.toContain("apt-get");
+    // A healthy cache hit may check local dependencies. APT transactions belong to the recovery step.
+    expect(hit.run.match(/\bapt-get\b[^;\n&|]*/gu)).toEqual(["apt-get check"]);
     expect(hit.run).toContain('installed=true');
     const miss = steps.find((step: { id?: string }) => step.id === "download-install");
     expect(miss.if).toContain("steps.install-cache.outputs.installed != 'true'");
