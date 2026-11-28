@@ -11,12 +11,12 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { selectOfficeFixture } from "../../__tests__/support/office-fixture.js";
 import { OfficePipeReadinessError, prepareOfficePipeCleanup, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
-import { findHostProgram } from "../../shared/host-program-path.js";
 import { containerTarget } from "../../shared/container-platform.js";
 import { createContainedShellLifecycle } from "../../tools/contained-shell-lifecycle.js";
 import { hostShellGrantAuthorizer } from "../../tools/host-shell-control-channel.js";
@@ -162,11 +162,9 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
   }
 
   it("blocks a live office pipe from the holder, offline wrap and shell while the host connects", async (context) => {
-    const office = findHostProgram("soffice", { PATH: "/usr/local/bin:/usr/bin:/bin" });
+    const office = selectOfficeFixture(process.env.AVE_REQUIRE_SANDBOX_CASES === "1");
     if (office === null) {
-      const reason = "The live office pipe case requires a system installation of LibreOffice (soffice)";
-      if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") throw new Error(reason);
-      context.skip(reason);
+      context.skip("The live office pipe case requires a system installation of soffice");
       return;
     }
 
