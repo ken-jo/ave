@@ -42,8 +42,14 @@ export function assertApprovalPersistenceCurrent(guard: ApprovalPersistenceGuard
 }
 
 /** Call under the write queue after all asynchronous file preparation. */
-export async function commitApprovalFile(filePath: string, body: string, authority: ApprovalPersistenceGuard): Promise<void> {
+export async function commitApprovalFile(
+  filePath: string,
+  body: string,
+  authority: ApprovalPersistenceGuard,
+  assertWritable?: () => void,
+): Promise<void> {
   await refreshApprovalPersistence(authority);
+  assertWritable?.();
   if (!replaceUtf8FileAtomicSyncIf(filePath, body, () => authority.isCurrent())) {
     throw new ApprovalPersistenceError();
   }

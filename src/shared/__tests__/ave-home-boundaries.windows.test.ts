@@ -18,6 +18,7 @@ import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
 import { permissionSettingsPath, readPermissionSettings } from "../../permissions/permission-settings-store.js";
 import { loadPolicy, userPolicyPath } from "../../permissions/policy-store.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { permissionsFilePath, updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
 import { removeNoFollow } from "../ave-home-trust.js";
 
@@ -258,6 +259,37 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     mkdirSync(project);
     await expect(new PermissionManager().prunePathGrantsUnderRoot(project)).rejects.toMatchObject({ reason: "permissions" });
     expect(existsSync(join(dir, "permissions.json"))).toBe(false);
+  });
+
+  it("does not create a permissions file while an ordinary rule update is still preparing", async () => {
+    const dir = fixture();
+    vi.stubEnv("AVE_HOME", dir);
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(dir));
+    const path = permissionsFilePath();
+    let targetExisted = false;
+    await expect(updatePermissionsFile(path, async () => {
+      await Promise.resolve();
+      grant(dir, "RX");
+      targetExisted = existsSync(path);
+    })).rejects.toMatchObject({ reason: "permissions" });
+    expect(targetExisted).toBe(false);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("refuses a permissions write after root drift during approval authority refresh", async () => {
+    const dir = fixture();
+    vi.stubEnv("AVE_HOME", dir);
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(dir));
+    const path = permissionsFilePath();
+    await expect(updatePermissionsFile(path, () => undefined, {
+      refresh: async () => {
+        await Promise.resolve();
+        grant(dir, "RX");
+        return true;
+      },
+      isCurrent: () => true,
+    })).rejects.toMatchObject({ reason: "permissions" });
+    expect(existsSync(path)).toBe(false);
   });
 
   function native(script: string, path: string, source = WINDOWS_HOME_BOUNDARY_SOURCE): string {

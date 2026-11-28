@@ -88,12 +88,15 @@ export async function updatePermissionsFile(
 ): Promise<void> {
   // The store reads as absent in a refused home; rewriting it from that view would erase the user's file.
   if (isInRefusedAveHome(filePath)) throw new AveHomeConfigurationRefusedWriteError(filePath);
+  const isWindowsHomeStore = process.platform === "win32"
+    && resolve(filePath).toLowerCase() === permissionsFilePath().toLowerCase();
   const checkRoot = (): void => {
-    if (process.platform === "win32" && filePath === permissionsFilePath()) assertAveHomeRootWritable(aveHome(), filePath);
+    if (isWindowsHomeStore) assertAveHomeRootWritable(aveHome(), filePath);
   };
   await withShellPolicyMutation(() => withPermissionsLock(filePath, async () => {
     checkRoot();
     await withFileLock(filePath, async () => {
+      checkRoot();
       assertApprovalPersistenceCurrent(authority);
       const existing = await readPermissionsFile(filePath);
       const file: PermissionsFile = existing ?? {
@@ -108,10 +111,10 @@ export async function updatePermissionsFile(
       validateRuleList(filePath, file.rules, { keepInertWildcards: inert });
       file.updatedAt = new Date().toISOString();
       if (authority) {
-        await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority);
+        await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority, checkRoot);
       } else {
         writeUtf8FileAtomicSync(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
-    }, { createTarget: authority === undefined });
+    }, { createTarget: authority === undefined && !isWindowsHomeStore });
   }));
 }
