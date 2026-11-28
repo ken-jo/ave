@@ -36,6 +36,7 @@ import type { AsrtSandboxInitialization } from "../../permissions/asrt-sandbox.j
 import { isWindowsBackgroundFeatureReleaseEnabled } from "../../permissions/windows-background-features.js";
 import { isWindowsAccountBackendAbsent } from "../../permissions/windows-confinement-evidence.js";
 import { getMxcReleaseGateState, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 const log = createLogger("ave");
 
@@ -197,17 +198,27 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       let windowsMxc = windowsInputs?.mxc;
       let windowsShellEgress: WindowsMxcShellEgressProbe | undefined;
       let shellStartProbe: ReturnType<typeof settleWindowsMxcStartProbe> | undefined;
+      // Extension holders share the container substrate the start probe exercises: a certified extension route stays
+      // checking until that probe settles it, before boot completes and so before any extension start.
+      let windowsExtensionMxc = windowsInputs?.extensionMxc;
+      let extensionCheck: Promise<void> | undefined;
+      let extensionPending = false;
       const publishWindows = (substrate: SandboxWindowsSubstrateInfo): void => {
         const capability = substrate.shells === "mxc" ? mxcShellCapability() : undefined;
         const measurement = capability !== undefined && windowsShellEgress !== undefined && "evidenceKind" in windowsShellEgress
           ? windowsShellEgress : undefined;
-        setWindowsSandboxSubstrate(substrate, capability, measurement);
+        setWindowsSandboxSubstrate(substrate, capability, measurement, extensionPending ? true : undefined);
       };
       /** Publish slow shell-probe results only if the startup record has not been replaced meanwhile. */
       const recordWindows = (started: "srt-win" | "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;
+        const probing = windowsMxc?.state === "checking" && !failed && started !== "none";
+        if (probing && windowsInputs.workerRequested && windowsExtensionMxc?.state === "available" && extensionCheck === undefined) {
+          extensionPending = true;
+        }
         const at = (mxc: WindowsSandboxPlanInputs["mxc"]) => {
-          const substrate = windowsSubstrateFor({ ...windowsInputs, mxc }, started);
+          const extensionMxc = extensionPending && !failed && started !== "none" ? { state: "checking" } as const : windowsExtensionMxc;
+          const substrate = windowsSubstrateFor({ ...windowsInputs, mxc, ...(extensionMxc !== undefined ? { extensionMxc } : {}) }, started);
           if (failed) return windowsSubstrateWithoutAsrt(substrate);
           return substrate.shells === "mxc" && windowsShellEgress !== undefined
             ? { ...substrate, shellEgressProtocolCoverage: windowsShellEgress.coverage } : substrate;
@@ -217,11 +228,17 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         if (started === "proxy-only" && !failed) {
           setActiveSandboxCapability(windowsProxyOnlyCapability(first));
         }
-        // The probe only settles the shell route; skip it when no shell will take that route.
-        if (windowsMxc?.state !== "checking" || failed || started === "none" || !windowsInputs.shellRequested) return;
+        // The probe settles the shell route and this boot's extension check; skip it when neither takes a container.
+        if (!probing || (!windowsInputs.shellRequested && !extensionPending && extensionCheck === undefined)) return;
         const recordedMxc = getWindowsSandboxSubstrate()?.mxc;
         shellStartProbe ??= settleWindowsMxcStartProbe(windowsInputs.launcherIdentity);
-        void shellStartProbe.then(({ mxc, egress }) => {
+        const settling = shellStartProbe.then(({ mxc, egress, sharedLoss }) => {
+          // Only a failure of the container substrate itself is the holders' too; a PowerShell-only failure stays with
+          // shells, and launcher or identity failures are refused again at each holder's admission.
+          if (extensionPending) {
+            extensionPending = false;
+            if (mxc.state === "unavailable" && sharedLoss) windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
+          }
           if (getWindowsSandboxSubstrate()?.mxc !== recordedMxc) return;
           windowsMxc = mxc.state === "available" && !windowsInputs.isLauncherCurrent()
             ? { state: "unavailable", reason: "launcher-mismatch" } : mxc;
@@ -232,12 +249,26 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             setActiveSandboxCapability(windowsProxyOnlyCapability(settled));
           }
           log.info(
-            "boot: Windows sandbox settled — MXC %s, shells: %s, shell egress identity: %s",
+            "boot: Windows sandbox settled — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
             windowsMxc.state === "unavailable" ? `unavailable (${windowsMxc.reason})` : windowsMxc.state,
             settled.shells,
+            settled.extensions,
             settled.shellEgressIdentity,
           );
         });
+        if (extensionPending) extensionCheck ??= settling;
+        void settling;
+      };
+      /** Bound the pending extension check: past the deadline a start has no backend and asks (U2), never a refusal. */
+      const settleWindowsExtensionCheck = async (started: "srt-win" | "proxy-only"): Promise<void> => {
+        if (extensionCheck === undefined || !extensionPending) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const expired = new Promise<void>((resolve) => { timer = setTimeout(resolve, TOOL_TIMEOUT_POLICY.mxcExtensionReadinessMs); });
+        await Promise.race([extensionCheck, expired]).finally(() => clearTimeout(timer));
+        if (!extensionPending) return;
+        extensionPending = false;
+        windowsExtensionMxc = { state: "unavailable", reason: "readiness-deadline" };
+        recordWindows(started, false);
       };
       // Proxy-only startup can confine container shells while extensions remain unconfined.
       const decision: { action: SandboxGateAction; reason: SandboxGateReason } =
@@ -497,7 +528,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           if (windowsStart !== "proxy-only") publishFullCapability(asrtBackend);
           if (windowsInputs !== undefined && windowsStart !== undefined) {
             recordWindows(windowsStart, false);
-            const substrate = windowsSubstrateFor(windowsInputs, windowsStart);
+            if (windowsStart !== "none") await settleWindowsExtensionCheck(windowsStart);
+            const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
             const extensionWarning = workerRequested && windowsPlan?.start !== "srt-win"
               ? windowsExtensionBootWarning(substrate) : undefined;
             if (extensionWarning !== undefined) log.warn(extensionWarning);
@@ -878,8 +910,15 @@ async function detectWindowsBootInputs(
 type WindowsMxcShellEgressProbe = WindowsMxcShellEgressMeasurement | { coverage: EgressProtocolCoverage };
 
 /** Probe a real shell start after boot. */
-async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined): Promise<{ mxc: WindowsSandboxPlanInputs["mxc"]; egress?: WindowsMxcShellEgressProbe }> {
-  if (launcherIdentity === undefined) return { mxc: { state: "unavailable", reason: "launcher-mismatch" } };
+/** A start-probe failure of the container substrate itself, which extension holders share, rather than of PowerShell. */
+export function isSharedMxcStartLoss(reason: string, detail: string): boolean {
+  return reason === "unverified-session" || (reason === "powershell-start-failed" && detail === "base-container-start-failed");
+}
+
+async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined): Promise<{
+  mxc: WindowsSandboxPlanInputs["mxc"]; egress?: WindowsMxcShellEgressProbe; sharedLoss: boolean;
+}> {
+  if (launcherIdentity === undefined) return { mxc: { state: "unavailable", reason: "launcher-mismatch" }, sharedLoss: false };
   const started = Date.now();
   try {
     const { probeHostMxcPowerShellStart } = await import("../../permissions/mxc-windows.js");
@@ -887,18 +926,18 @@ async function settleWindowsMxcStartProbe(launcherIdentity: string | undefined):
     if (mxc.state === "available") {
       log.info({ mxcShellState: mxc.state }, "boot: MXC shell start probe succeeded in %d ms", Date.now() - started);
       const rawIpProbe = mxc.rawIpProbe;
-      if (rawIpProbe === undefined) return { mxc: { state: "available" } };
+      if (rawIpProbe === undefined) return { mxc: { state: "available" }, sharedLoss: false };
       const coverage: EgressProtocolCoverage = { dns: "host-resolver", rawIp: rawIpProbe.rawIp };
       const egress: WindowsMxcShellEgressProbe = rawIpProbe.rawIp === "blocked"
         ? { coverage, evidenceKind: rawIpProbe.evidenceKind } : { coverage };
-      return { mxc: { state: "available" }, egress };
+      return { mxc: { state: "available" }, egress, sharedLoss: false };
     }
     log.warn({ mxcShellState: mxc.state, mxcShellReason: mxc.reason },
       "boot: MXC shell start probe failed in %d ms (build %s): %s", Date.now() - started, mxc.windowsBuild ?? "unknown", mxc.detail);
-    return { mxc: { state: "unavailable", reason: mxc.reason } };
+    return { mxc: { state: "unavailable", reason: mxc.reason }, sharedLoss: isSharedMxcStartLoss(mxc.reason, mxc.detail) };
   } catch {
     log.warn({ mxcShellState: "unavailable", mxcShellReason: "powershell-start-failed" },
       "boot: MXC shell start probe failed in %d ms: launch-rejected", Date.now() - started);
-    return { mxc: { state: "unavailable", reason: "powershell-start-failed" } };
+    return { mxc: { state: "unavailable", reason: "powershell-start-failed" }, sharedLoss: false };
   }
 }

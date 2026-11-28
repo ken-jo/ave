@@ -24,8 +24,8 @@ export interface WindowsSandboxPlanInputs {
   readonly mxc: SandboxWindowsSubstrateInfo["mxc"];
   /** Whether extension holders may select the container. A successful shell launcher probe cannot supply this, and
    * neither can a holder's start evidence, which exists only after a start: it follows the install's release-gate record.
-   * Boot supplies a settled state only: `checking` belongs to per-holder readiness. */
-  readonly extensionMxc?: Exclude<WindowsExtensionMxcState, { readonly state: "checking" }>;
+   * `checking` while boot's container start check, which holders share, is pending. */
+  readonly extensionMxc?: WindowsExtensionMxcState;
   /** Readiness must belong to this boot, and the installed fallback must have the exact version. */
   readonly fallbackVersion?: string;
   /** Backend of an already-admitted holder/ancestor, if any; boot itself has none. */

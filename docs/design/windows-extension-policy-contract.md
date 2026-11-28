@@ -158,7 +158,14 @@ requires the record's manifest to match it exactly. The trust boundary is the
 installed package directory, the same boundary that protects the launcher; the
 record is not signed. A missing, unreadable, linked, oversized, malformed,
 other-schema, other-arch, other-build or other-payload record registers
-nothing; boot logs the cause and keeps `native-validation-required`. The
+nothing; boot logs the cause and keeps `native-validation-required`. With a
+registered record, boot holds the extension plan `checking` and waits, at most
+`mxcExtensionReadinessMs`, for the container start probe, whichever the shell
+setting. A failure of the container substrate itself (unverified session or base
+container start) becomes the extension reason, so each start asks or takes a
+ready fallback; a PowerShell-only failure keeps the route ready, and launcher or
+identity failures are refused again at admission. Past the deadline the reason
+is `readiness-deadline`, a per-start ask. The
 packaged probe does not yet emit the six release-gate rows, so no record can be
 written until the native release gate adds them. A host whose container
 prerequisites are unavailable keeps that host reason, so each start asks instead

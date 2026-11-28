@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { answerEachStart, FIXTURE_START_IDENTITY as ID } from "../../__tests__/support/approved-extension-start.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
+import { planWindowsSandbox, windowsSubstrateFor } from "../../boot/steps/windows-sandbox-plan.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -684,6 +684,36 @@ describe("extension start after the backend readiness deadline expired", () => {
     __resetWindowsSandboxSubstrateForTest();
     publish({ state: "unavailable", reason: "runtime-start-failed" }, "srt-win");
     expect(hostOwned()).toBe("extension-readiness-refused");
+  });
+});
+
+describe("a start after boot found the container substrate lost", () => {
+  // The plan boot publishes on a proxy-only start once its start probe reports a shared container loss and no fallback.
+  const publishLost = (shellRequested: boolean, admittedAncestorBackend?: "mxc" | "srt-win") => {
+    __resetWindowsSandboxSubstrateForTest();
+    const lost = { state: "unavailable", reason: "unverified-session" } as const;
+    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested, workerRequested: true, mxc: lost, extensionMxc: lost,
+      windowsBuild: null, srtWinReady: false, ...(admittedAncestorBackend ? { admittedAncestorBackend } : {}) }, "proxy-only"));
+  };
+
+  it.each([true, false])("asks once per attended start, starts no headless one and refuses a descendant (shells: %s)", async (shellRequested) => {
+    publishLost(shellRequested);
+    expect(getExtensionBackendPlan()).toMatchObject({ selectedBackend: "none", readiness: "unavailable", reason: "unverified-session" });
+    expect(probeExtensionStart()).toBe("no-backend");
+    const asker = fakeAsker(["yes", "yes"]);
+    setExtensionStartAsker(asker);
+    const first = await requestExtensionStartConsent(start("plugin-child:a"), ATTENDED);
+    expect(gate("plugin-child:a", first, true)).toBe("started");
+    expect(gate("plugin-child:a", first, true)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);
+    const second = await requestExtensionStartConsent(start("plugin-child:a"), ATTENDED);
+    expect(gate("plugin-child:a", second, true)).toBe("started");
+    expect(asker.ask).toHaveBeenCalledTimes(2);
+    expect(await requestExtensionStartConsent(start("mcp-stdio:b"), HEADLESS)).toBe("unavailable");
+    expect(gate("mcp-stdio:b", undefined, true)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);
+    for (const ancestor of ["mxc", "srt-win"] as const) {
+      publishLost(shellRequested, ancestor);
+      expect(gate("plugin-child:c", undefined, true)).toBe("extension-readiness-refused");
+    }
   });
 });
 

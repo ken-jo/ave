@@ -127,6 +127,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
 import { __resetBootMxcReleaseGateForTest, initSandboxGate } from "../steps/sandbox-init.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createMemoryMapRuntime } from "../../ipc/domains/memory-map-runtime-win32.js";
 import { rendererSettingsSnapshot } from "../../ipc/domains/settings.js";
 import type { IpcDeps } from "../../ipc/types.js";
@@ -1742,16 +1743,104 @@ describe("release-gate record at boot", () => {
     }));
   });
 
-  it("keeps the static extension plan when the shell start probe fails", async () => {
+  const SHARED_LOSS = [
+    { reason: "unverified-session", detail: "STATUS_DLL_INIT_FAILED" },
+    { reason: "powershell-start-failed", detail: "base-container-start-failed" },
+  ] as const;
+  const POWERSHELL_ONLY = [
+    { reason: "powershell-start-failed", detail: "nonzero-exit" },
+    { reason: "powershell-start-failed", detail: "startup-deadline" },
+    { reason: "powershell-start-failed", detail: "launch-rejected" },
+  ] as const;
+  const failedStart = (failure: { reason: string; detail: string }) => ({ state: "unavailable", windowsBuild: "10.0.26300.9711", ...failure });
+
+  it.each(SHARED_LOSS.flatMap(failure => [true, false].map(shells => ({ ...failure, shells }))))(
+    "settles a shared container loss ($reason, $detail) to the per-start ask before boot completes (shells: $shells)",
+    async ({ reason, detail, shells }) => {
+      h.loadRecord.mockReturnValue(record());
+      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      h.startProbe.mockResolvedValue(failedStart({ reason, detail }));
+      await initSandboxGate(harness.context(shells, true));
+      expect(h.startProbe).toHaveBeenCalledOnce();
+      expect(getWindowsSandboxSubstrate()).toMatchObject({
+        mxc: { state: "unavailable", reason },
+        extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason },
+      });
+    },
+  );
+
+  it.each(POWERSHELL_ONLY.flatMap(failure => [true, false].map(shells => ({ ...failure, shells }))))(
+    "keeps the proven extension route ready when only PowerShell failed ($detail, shells: $shells)",
+    async ({ reason, detail, shells }) => {
+      h.loadRecord.mockReturnValue(record());
+      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      h.startProbe.mockResolvedValue(failedStart({ reason, detail }));
+      await initSandboxGate(harness.context(shells, true));
+      expect(getWindowsSandboxSubstrate()).toMatchObject({
+        mxc: { state: "unavailable", reason },
+        extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
+      });
+    },
+  );
+
+  it("selects the ready fallback after a shared container loss", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockResolvedValue(failedStart(SHARED_LOSS[0]));
+    await initSandboxGate(harness.context(false, true));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "srt-win", extensionPlan: { selectedBackend: "srt-win", readiness: "fallback", reason: "unverified-session" },
+    });
+  });
+
+  it("holds the extension route checking until the start probe settles, and boot waits for it", async () => {
     h.loadRecord.mockReturnValue(record());
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
     h.detectMxc.mockResolvedValue(MXC_OK);
-    h.startProbe.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", windowsBuild: "10.0.26300.9711" });
-    await initSandboxGate(harness.context(true, true));
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable" } }));
+    const probe = deferred<unknown>();
+    h.startProbe.mockReturnValue(probe.promise);
+    let booted = false;
+    const boot = initSandboxGate(harness.context(false, true)).then(() => { booted = true; });
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "checking" },
+    }));
+    expect(booted).toBe(false);
+    probe.resolve(MXC_OK);
+    await boot;
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
+  });
+
+  it("settles an unanswered start probe to the deadline ask, and a late result does not reopen the route", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const probe = deferred<unknown>();
+    h.startProbe.mockReturnValue(probe.promise);
+    const policy = TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number };
+    const deadline = policy.mxcExtensionReadinessMs;
+    policy.mxcExtensionReadinessMs = 20;
+    try {
+      await initSandboxGate(harness.context(false, true));
+    } finally { policy.mxcExtensionReadinessMs = deadline; }
     expect(getWindowsSandboxSubstrate()).toMatchObject({
-      extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
+      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" },
     });
+    probe.resolve(MXC_OK);
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" } }));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { readiness: "unavailable", reason: "readiness-deadline" } });
+  });
+
+  it("runs no extension check without a record, and boot does not wait for the shell probe", async () => {
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockReturnValue(new Promise(() => {}));
+    await initSandboxGate(harness.context(false, true));
+    expect(h.startProbe).not.toHaveBeenCalled();
+    await initSandboxGate(harness.context(true, true));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "checking" }, extensionPlan: { reason: "native-validation-required" } });
   });
 
   it("keeps an already registered record and does not read the file again", async () => {
