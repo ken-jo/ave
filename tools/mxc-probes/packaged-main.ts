@@ -153,7 +153,9 @@ async function run(): Promise<void> {
     const finishManaged = observeManagedProcess(owned);
     emit({ event: "owned", mainPid: process.pid, id: owned.id, diagnostics: owned.diagnostics, filesystemPolicy: policy, proxyPort: address.port });
     if (mode === "cancel") {
-      await owned.dispose(); emit({ event: "cancel", error: "Cancellation completed after readiness", pending: false });
+      await owned.dispose();
+      await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
+      emit({ event: "cancel", error: "Cancellation completed after readiness", pending: false });
       process.exitCode = 2;
     } else if (mode === "plugin" || mode === "plugin-overflow") {
       await command("run");

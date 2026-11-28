@@ -198,11 +198,15 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     await command("begin");
     const overlap = await overlapAttempt(context, request("overlap", leaseA.url));
     emit({ event: "overlap-result", ...overlap });
-    owned.push(await spawnMxcExtensionProcessForDiagnostics(request("a", leaseA.url), { onLifecycle: pinningLifecycle(context, "a") }));
-    owned.push(await spawnMxcExtensionProcessForDiagnostics(request("b", leaseB.url), { onLifecycle: pinningLifecycle(context, "b") }));
-    const finishHolders = owned.map((child) => observeManagedProcess(child));
-    const [holderA, holderB] = owned as [OwnedMxcExtensionProcess, OwnedMxcExtensionProcess];
-    for (const child of owned) child.stderr.resume();
+    const startHolder = async (holder: "a" | "b", proxyUrl: string) => {
+      const child = await spawnMxcExtensionProcessForDiagnostics(request(holder, proxyUrl), { onLifecycle: pinningLifecycle(context, holder) });
+      owned.push(child);
+      const finish = observeManagedProcess(child);
+      child.stderr.resume();
+      return { child, finish };
+    };
+    const { child: holderA, finish: finishA } = await startHolder("a", leaseA.url);
+    const { child: holderB, finish: finishB } = await startHolder("b", leaseB.url);
     emit({ event: "release-gate-holders", leases: { a: leaseA.port, b: leaseB.port }, diagnostics: holderA.diagnostics });
     await command("run");
     const replies = [firstLine(holderA.stdout), firstLine(holderB.stdout)];
@@ -216,7 +220,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     await command("dispose");
     for (const child of owned) child.stdin.end();
     await Promise.all(owned.map((child) => child.dispose()));
-    await Promise.all(finishHolders.map((finish) => finish(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs)));
+    await Promise.all([finishA, finishB].map((finish) => finish(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs)));
     const leasesClosed = (await Promise.allSettled(leases.splice(0).map((opened) => opened.close()))).every((result) => result.status === "fulfilled");
     for (const invocation of Object.values(invocations)) invocation?.release();
     await stopEgressRelayService();
