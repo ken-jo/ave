@@ -388,10 +388,18 @@ describe("release-gate record file", () => {
     host.resources = { resourcePath: resourcesPath, isPackaged: true };
     const load = () => loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath }, undefined, PRODUCTION, measured);
     expect(await load()).toEqual({ ok: false, reason: "foreign-writer" });
+    // An administrator's default owner can be the group. Give this record an individual owner.
+    const user = readWindowsDacls([record], { access: true })[0]?.currentUserSid;
+    if (!user) throw new Error("no current user");
+    icacls(record, "/grant", `*${user}:(WO)`);
+    try { icacls(record, "/setowner", `*${user}`); }
+    finally { icacls(record, "/remove:g", `*${user}`); }
     const restore = installedLayout(dir);
     try {
       expect(await load()).toEqual({ ok: false, reason: "foreign-writer" });
-      expect(mxcReleaseGateWritableByOthers(readWindowsDacls([record], { access: true })[0]?.dacl, false)).toBe(true);
+      const { dacl } = readWindowsDacls([record], { access: true })[0] ?? {};
+      expect(dacl?.owner).toBe(user);
+      expect(mxcReleaseGateWritableByOthers(dacl, false)).toBe(true);
       expect(judgeNatively(record, resourcesPath)).toEqual(NONE_WRITABLE);
       const install = dirname(resourcesPath);
       const grants = [
