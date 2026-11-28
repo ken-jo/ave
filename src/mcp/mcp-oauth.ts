@@ -1,6 +1,8 @@
 import { authorizeDeviceCode, discoverDeviceAuthorizationMetadata, isOAuthConnectionTimeout, DeviceAuthorizationError, DEVICE_CODE_GRANT_TYPE, type DeviceCodePresentation } from "../auth/oauth-device-code.js";
 import { createDpopFetch, DpopKey, DpopError, negotiateDpop } from "../auth/oauth-dpop.js";
 import { createHash, randomBytes } from "node:crypto";
+import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { assertMcpStartAdmission } from "./mcp-start-admission.js";
 import {
   discoverAuthorizationServerMetadata,
   discoverOAuthProtectedResourceMetadata,
@@ -369,6 +371,11 @@ export class McpOAuthSession {
     this.assertActive();
   }
 
+  private readonly dispatch: typeof fetch = (input, init) => {
+    assertMcpStartAdmission();
+    return this.dependencies.networkFetch(input, init);
+  };
+
   private readonly authFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     this.assertActive();
     const raw = input instanceof Request ? input.url : String(input);
@@ -380,7 +387,7 @@ export class McpOAuthSession {
         allowPrivateNetworks: this.config.allowPrivateNetworks === true,
         allowLoopback: this.config.allowPrivateNetworks === true,
       });
-      const response = await this.dependencies.networkFetch(input, { ...init, redirect: "error", signal: abortSignal });
+      const response = await this.dispatch(input, { ...init, redirect: "error", signal: abortSignal });
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel();
         throw new Error(AUTH_FAILED);
@@ -409,6 +416,7 @@ export class McpOAuthSession {
       return new Response(new Uint8Array(Buffer.concat(chunks)), { status: response.status, headers: response.headers });
     }, TOOL_TIMEOUT_POLICY.networkFetchDefaultMs, signal, "MCP authorization");
     if (!outcome.ok) {
+      if (outcome.error instanceof AveHomeConfigurationRefusedWriteError) throw outcome.error;
       if (outcome.reason === "ceiling" || isOAuthConnectionTimeout(outcome.error)) {
         throw new DOMException("MCP authorization timed out", "TimeoutError");
       }
@@ -737,6 +745,7 @@ export class McpOAuthSession {
       await accepted;
       return true;
     } catch (error) {
+      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
       if (!isCurrent() && this.credentialGeneration !== acceptedGeneration) return Boolean(this.credentials?.tokens);
       if (error instanceof InvalidGrantError || error instanceof InvalidClientError || error instanceof UnauthorizedClientError || error instanceof McpOAuthBindingChangedError) {
         this.credentialGeneration += 1;
@@ -791,11 +800,11 @@ export class McpOAuthSession {
         headers.delete("authorization");
         headers.delete("dpop");
         if (accessToken && !this.dpopKey) headers.set("authorization", `Bearer ${accessToken}`);
-        let resourceFetch = this.dependencies.networkFetch;
+        let resourceFetch = this.dispatch;
         if (accessToken && this.dpopKey) {
           if (this.resourceProofFetch?.key !== this.dpopKey || this.resourceProofFetch.token !== accessToken) {
             this.resourceProofFetch = { key: this.dpopKey, token: accessToken,
-              fetch: createDpopFetch(this.dpopKey, this.dependencies.networkFetch, "resource", accessToken) };
+              fetch: createDpopFetch(this.dpopKey, this.dispatch, "resource", accessToken) };
           }
           resourceFetch = this.resourceProofFetch.fetch;
         }
@@ -845,7 +854,8 @@ export class McpOAuthSession {
         await this.save();
       }
       throw new Error(AUTH_REQUIRED);
-    } catch {
+    } catch (error) {
+      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
       throw new Error(this.status === "required" ? AUTH_REQUIRED : AUTH_FAILED);
     }
   }

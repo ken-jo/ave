@@ -31,6 +31,7 @@ import { withFileLock } from "../lib/with-file-lock.js";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
 import { t } from "../i18n/index.js";
 import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
@@ -510,7 +511,7 @@ export class McpManager {
       return;
     }
 
-    if (existing) {
+    if (existing && process.platform !== "win32") {
       await existing.disconnect();
       this.clients.delete(config.id);
     }
@@ -546,7 +547,13 @@ export class McpManager {
         throw error;
       }
     } : this.networkFetch;
-    assertAtomicWritePhase(this.configPath);
+    const admitStart = bindAveHomeAuthority(this.configPath);
+    admitStart();
+    if (existing && process.platform === "win32") {
+      await existing.disconnect();
+      if (this.clients.get(config.id) === existing) this.clients.delete(config.id);
+      admitStart();
+    }
     const client = new McpClient(
       connectConfig,
       this.governance,
@@ -554,6 +561,8 @@ export class McpManager {
       clientFetch,
       undefined,
       this.inputResolverFactory?.(config.id),
+      undefined,
+      admitStart,
     );
     this.clients.set(config.id, client);
     try {
@@ -986,6 +995,8 @@ export class McpManager {
         const connectConfig = projection.config.transport === "stdio"
           ? { ...projection.config, ...(credential ? { apiKey: credential } : {}), sandboxRoot: await this.ensureStdioSandboxRoot(projection.serverId) }
           : { ...projection.config, ...(credential ? { apiKey: credential } : {}) };
+        const admitStart = bindAveHomeAuthority(this.configPath);
+        admitStart();
         const client = new McpClient(
           connectConfig,
           scopedGovernance,
@@ -993,6 +1004,8 @@ export class McpManager {
           oauthSession ? oauthSession.fetch : this.networkFetch,
           undefined,
           this.inputResolverFactory?.(projection.serverId),
+          undefined,
+          admitStart,
         );
         try {
           await client.connect();
@@ -1008,6 +1021,7 @@ export class McpManager {
               `bundled MCP candidate connection and cleanup failed (${projection.serverId})`,
             );
           }
+          if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
           const message = scrubSecrets(errorMessage(error));
           degraded.push(Object.freeze({
             pluginId: owner.pluginId,
@@ -1074,23 +1088,24 @@ export class McpManager {
   publishBundledGeneration(prepared: PreparedBundledMcpGeneration): void {
     if (prepared.published) return;
     prepared.governancePublication.assertAdmitted();
-    assertAtomicWritePhase(this.configPath);
-    prepared.registryReplacement.publish();
-    prepared.governancePublication.publish();
-    for (const serverId of prepared.predecessorServerIds) this.activeBundledServerIds.delete(serverId);
-    for (const record of prepared.records) {
-      const serverId = record.projection.serverId;
-      this.clients.set(serverId, record.client);
-      this.bundledOwners.set(serverId, record.projection.owner);
-      const bundled = record.projection.approval.bundled;
-      if (bundled) this.bundledStableIds.set(serverId, bundledConfigId(this.packageRefFromApproval(bundled.package), bundled.server));
-      this.bundledToolSnapshots.set(serverId, record.baseTools);
-      this.activeBundledServerIds.add(serverId);
-    }
-    const degradedKey = `${prepared.pluginId}\0${prepared.generationId}`;
-    if (prepared.degraded.length > 0) this.bundledDegraded.set(degradedKey, prepared.degraded);
-    else this.bundledDegraded.delete(degradedKey);
-    prepared.published = true;
+    publishAveHomeAuthority(bindAveHomeAuthority(this.configPath), () => {
+      prepared.registryReplacement.publish();
+      prepared.governancePublication.publish();
+      for (const serverId of prepared.predecessorServerIds) this.activeBundledServerIds.delete(serverId);
+      for (const record of prepared.records) {
+        const serverId = record.projection.serverId;
+        this.clients.set(serverId, record.client);
+        this.bundledOwners.set(serverId, record.projection.owner);
+        const bundled = record.projection.approval.bundled;
+        if (bundled) this.bundledStableIds.set(serverId, bundledConfigId(this.packageRefFromApproval(bundled.package), bundled.server));
+        this.bundledToolSnapshots.set(serverId, record.baseTools);
+        this.activeBundledServerIds.add(serverId);
+      }
+      const degradedKey = `${prepared.pluginId}\0${prepared.generationId}`;
+      if (prepared.degraded.length > 0) this.bundledDegraded.set(degradedKey, prepared.degraded);
+      else this.bundledDegraded.delete(degradedKey);
+      prepared.published = true;
+    });
   }
 
   async discardBundledGeneration(prepared: PreparedBundledMcpGeneration): Promise<void> {
@@ -1566,6 +1581,7 @@ export class McpManager {
       this.governance.unregisterRuntimeApproval(config.id);
       throw new Error("mcp-trust-required: Review the server command and arguments before starting");
     }
+    bindAveHomeAuthority(this.configPath)();
     this.governance.unregisterRuntimeApproval(config.id);
     this.governance.registerRuntimeApproval(userServerApproval(config));
   }

@@ -695,6 +695,26 @@ describe("McpManager — addConfig()", () => {
     expect(mockConnect.mock.calls.length).toBeGreaterThan(connectCallsBefore);
   });
 
+  it.runIf(process.platform === "win32")("retains the current client when a fresh reconnect is refused", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "mcp-reconnect-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    try {
+      const config: McpServerConfig = { id: "reconnect", transport: "http", url: "https://mcp.example.test/rpc" };
+      const manager = await makeManager(undefined, join(fixture.home, "mcp", "servers.json"));
+      await manager.connectServer(config);
+      mockDisconnect.mockClear();
+      mockConnect.mockClear();
+      fixture.restamp();
+
+      await expect(manager.connectServer(config, { force: true })).rejects.toMatchObject({ reason: "permissions" });
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(mockConnect).not.toHaveBeenCalled();
+    } finally {
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
   it("setApiKey logs a successful credential update", async () => {
     const servers: McpServerConfig[] = [
       { id: "audit-key-srv", transport: "stdio", command: "uvx", auth: "api-key", apiKeyEnv: "MY_KEY" },

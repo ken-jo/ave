@@ -14,6 +14,7 @@ import { getAveAppVersion } from "../../shared/app-version.js";
 import { EventEmitter } from "node:events";
 import { windowsAppAliasFixture } from "../../__tests__/support/windows-app-alias-fixture.js";
 import * as hostPrograms from "../../shared/host-program-path.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 
 /** Read the fetch stub at call time so per-test replacements affect the injected HTTP transport. */
 const stubbedGlobalNetworkFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -92,6 +93,25 @@ function httpApproval(
     ...overrides,
   };
 }
+
+it.runIf(process.platform === "win32")("refuses HTTP dispatch after the request DNS lookup", async () => {
+  const url = "https://mcp.example.com/rpc";
+  let requestLookupComplete = false;
+  lookupMock.mockImplementation(async () => {
+    requestLookupComplete = lookupMock.mock.calls.length > 1;
+    return [{ address: "93.184.216.34", family: 4 }];
+  });
+  const request = vi.fn<typeof fetch>();
+  const registry = new ToolRegistry();
+  const refusal = new AveHomeConfigurationRefusedWriteError(url);
+  const client = new McpClient({ id: "http", transport: "http", url },
+    governanceWithPolicy(buildPolicy([httpApproval("http", url)])), registry, request,
+    undefined, undefined, undefined, () => { if (requestLookupComplete) throw refusal; });
+
+  await expect(client.connect()).rejects.toBe(refusal);
+  expect(request).not.toHaveBeenCalled();
+  expect(registry.listAll()).toEqual([]);
+});
 
 
 function readRpcField<T>(init: RequestInit | undefined, field: string): T | undefined {
@@ -708,6 +728,24 @@ describe("HttpTransport — SSE streaming", () => {
 });
 
 describe("StdioTransport — regression", () => {
+  it.runIf(process.platform === "win32")("refuses dispatch after executable preparation without spawning", async () => {
+    const command = "ave-mcp-fs";
+    let executablePrepared = false;
+    const resolve = vi.spyOn(hostPrograms, "resolveHostProgram").mockImplementationOnce(() => {
+      executablePrepared = true;
+      return command;
+    });
+    const refuse = new AveHomeConfigurationRefusedWriteError(command);
+    const client = new McpClient({ id: "fs", transport: "stdio", command },
+      governanceWithPolicy(buildPolicy([stdioApproval("fs", command)])), new ToolRegistry(), stubbedGlobalNetworkFetch,
+      undefined, undefined, undefined, () => { if (executablePrepared) throw refuse; });
+    try {
+      await expect(client.connect()).rejects.toBe(refuse);
+      expect(spawnMock).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
   it.each([false, true])("uses the host alias directory with child LOCALAPPDATA override %s", async (override) => {
     const alias = windowsAppAliasFixture();
     const env: Record<string, string> = override ? { PATH: alias.outside, LOCALAPPDATA: alias.outsideLocal } : { PATH: alias.aliases };

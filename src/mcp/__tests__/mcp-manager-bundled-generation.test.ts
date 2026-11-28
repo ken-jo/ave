@@ -18,6 +18,18 @@ const constructedConfigs: Array<Record<string, unknown>> = [];
 const constructedFetches: unknown[] = [];
 let discoveryReadOnlyHint = false;
 const oauth = vi.hoisted(() => ({ sessions: [] as Array<{ config: { id: string }; credentialKey: string; status: string; fetch: unknown; authenticate: () => Promise<void> }> }));
+const sandboxPreparation = vi.hoisted(() => ({ afterMkdir: undefined as ((path: string) => void) | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      const result = await actual.mkdir(...args);
+      sandboxPreparation.afterMkdir?.(String(args[0]));
+      return result;
+    },
+  };
+});
 vi.mock("../mcp-oauth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../mcp-oauth.js")>();
   return {
@@ -127,6 +139,63 @@ beforeEach(() => {
 });
 
 describe("McpManager bundled generation", () => {
+  it.runIf(process.platform === "win32")("refuses a bundled HTTP connection after credential lookup restamps the home", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-credential-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    const secrets = {
+      getSecret: async () => {
+        fixture.restamp();
+        return "fixture-key";
+      },
+      setSecret: vi.fn(),
+      deleteSecret: vi.fn(),
+    };
+    const registry = new ToolRegistry();
+    const manager = new McpManager(new McpGovernance(join(fixture.home, "governance", "mcp-policy.json")),
+      registry, unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"), undefined, undefined, secrets);
+    const owner = { pluginId: "sampleportal", generationId: "credential-generation" };
+    const projection = prepareBundledMcpProjection({ ...owner, pluginVersion: "1.0.0",
+      activationId: owner.generationId, localId: "portal", fingerprint: "b".repeat(64) },
+    { transport: "http", url: "https://portal.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Token" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore();
+    trust.approve(projection);
+
+    try {
+      await expect(manager.prepareBundledGeneration(owner, [projection], trust)).rejects.toMatchObject({ reason: "permissions" });
+      expect(constructedConfigs).toEqual([]);
+      expect(registry.listAll()).toEqual([]);
+    } finally {
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses bundled stdio at the end of sandbox preparation", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-sandbox-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    const registry = new ToolRegistry();
+    const manager = new McpManager(new McpGovernance(join(fixture.home, "governance", "mcp-policy.json")),
+      registry, unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"));
+    const owner = { pluginId: "sampleportal", generationId: "sandbox-generation" };
+    const projection = prepareBundledMcpProjection({ ...owner, pluginVersion: "1.0.0",
+      activationId: owner.generationId, localId: "portal", fingerprint: "b".repeat(64) },
+    { transport: "stdio", command: "fixture-program" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore();
+    trust.approve(projection);
+    sandboxPreparation.afterMkdir = (path) => {
+      if (path.endsWith(join("mcp", projection.serverId, "sandbox"))) fixture.restamp();
+    };
+    try {
+      await expect(manager.prepareBundledGeneration(owner, [projection], trust)).rejects.toMatchObject({ reason: "permissions" });
+      expect(constructedConfigs).toEqual([]);
+      expect(registry.listAll()).toEqual([]);
+    } finally {
+      sandboxPreparation.afterMkdir = undefined;
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32")("refuses to publish a generation prepared before home permissions drift", async () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-home-drift-"));
     const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
