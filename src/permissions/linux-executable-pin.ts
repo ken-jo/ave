@@ -2,19 +2,25 @@ import { createHash } from "node:crypto";
 import { type BigIntStats, constants, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 
-const executableChecks = new Map<string, Promise<boolean>>();
+const executableChecks = new Map<string, Promise<string | undefined>>();
 
-export function verifyLinuxExecutable(path: string, expected: string): Promise<boolean> {
+export function verifyLinuxExecutable(path: string, expected: string): Promise<string | undefined> {
   let identity: string;
-  try { identity = executableIdentity(path); } catch { return Promise.resolve(false); }
+  try { identity = executableIdentity(path); } catch { return Promise.resolve(undefined); }
   const key = `${path}\0${expected}\0${identity}`;
-  let verified = executableChecks.get(key);
-  if (verified === undefined) {
-    verified = readPinnedLinuxExecutableIdentity(path, expected).then((verifiedIdentity) => verifiedIdentity === identity
-      && executableIdentity(path) === identity).catch(() => false);
-    executableChecks.set(key, verified);
-  }
-  return verified;
+  const existing = executableChecks.get(key);
+  if (existing !== undefined) return existing;
+
+  const check = readPinnedLinuxExecutableIdentity(path, expected)
+    .then(verifiedIdentity => verifiedIdentity === identity && executableIdentity(path) === verifiedIdentity
+      ? verifiedIdentity : undefined)
+    .catch(() => undefined)
+    .then(verifiedIdentity => {
+      if (verifiedIdentity === undefined) executableChecks.delete(key);
+      return verifiedIdentity;
+    });
+  executableChecks.set(key, check);
+  return check;
 }
 
 export function executableIdentity(path: string): string {

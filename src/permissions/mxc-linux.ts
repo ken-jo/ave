@@ -217,15 +217,15 @@ export async function requireMxcLinuxShellPrograms(resources: HostResources) {
     throw new Error("Linux container shell programs are unavailable on this architecture");
   }
   const inputs = [[launcher, pinnedLauncherSha256(target)], [helper, filterPins[helperArch]]] as const;
-  const identities = inputs.map(([path]) => executableIdentity(path));
-  const verified = await Promise.all(inputs.map(([path, pin]) => verifyLinuxExecutable(path, pin)));
-  if (verified.includes(false) || inputs.some(([path], index) => executableIdentity(path) !== identities[index])) {
+  const identities = await Promise.all(inputs.map(([path, pin]) => verifyLinuxExecutable(path, pin)));
+  const identitiesMatch = () => inputs.every(([path], index) => executableIdentity(path) === identities[index]);
+  if (identities.includes(undefined) || !identitiesMatch()) {
     throw new Error("Linux container shell programs do not match their pins");
   }
   return {
     launcher, helper, env,
     validate() {
-      if (inputs.some(([path], index) => executableIdentity(path) !== identities[index])) {
+      if (!identitiesMatch()) {
         throw new Error("Linux container shell programs changed before launch");
       }
     },
@@ -257,7 +257,7 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
         verifyLinuxExecutable(launcher, pinnedLauncherSha256(target)),
         verifyLinuxExecutable(helper, filterPins[helperArch]),
       ]);
-      return launcherVerified && helperVerified;
+      return launcherVerified !== undefined && helperVerified !== undefined;
     },
     requireRuntimeRoot: requireMxcContainerStartRoot,
     missingTools: () => LINUX_TOOLS.filter(tool => {
