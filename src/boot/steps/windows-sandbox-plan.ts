@@ -150,5 +150,5 @@ export function windowsExtensionBootWarning(substrate: SandboxWindowsSubstrateIn
     ? "the extension backend did not become ready in time (readiness-deadline)"
     : `extension containers are unavailable (${plan?.reason ?? "native-validation-required"})`;
   return `boot: extension confinement is ON but ${containers} and the Windows sandbox (srt-win) is NOT ready — ` +
-    `plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation${shells}.`;
+    `plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation; a start nobody can approve is refused${shells}.`;
 }

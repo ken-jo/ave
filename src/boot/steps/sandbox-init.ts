@@ -480,6 +480,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               ...(start === "srt-win" ? { windows: { backgroundInitialization: true } } : {}),
             }, egressAskCallback, false, startupSignal);
           let initialization: AsrtSandboxInitialization | undefined;
+          let srtWinRetried = false;
           try {
             initialization = await initializeAs(windowsStart);
           } catch (srtWinErr) {
@@ -490,11 +491,13 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               || aveHomeBoundaryFailure(srtWinErr) !== undefined || isObligationRefusal(srtWinErr)) {
               throw srtWinErr;
             }
+            // What extensions get instead is the settled plan's warning below.
             log.warn(
-              "boot: the Windows sandbox (srt-win) failed to start — extensions run with NO OS isolation this session; " +
-                "retrying ASRT as the proxy only so agent shells can run in Microsoft Execution Containers. " +
-                `Cause: ${errorMessage(srtWinErr)}`,
+              "boot: the Windows sandbox (srt-win) failed to start; retrying ASRT as the proxy only" +
+                (windowsInputs.shellRequested ? " so agent shells can run in Microsoft Execution Containers" : "") +
+                `. Cause: ${errorMessage(srtWinErr)}`,
             );
+            srtWinRetried = true;
             windowsStart = "proxy-only";
             await initializeAs(windowsStart);
           }
@@ -506,7 +509,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             process.platform === "darwin"
               ? "Seatbelt"
               : process.platform === "win32"
-                ? windowsStart === "proxy-only" ? "proxy only, shells in MXC" : "srt-win"
+                ? windowsStart === "proxy-only" ? windowsInputs?.shellRequested === true ? "proxy only, shells in MXC" : "proxy only" : "srt-win"
                 : "bwrap";
           const confinementKind = process.platform === "win32" ? "partial" : "full";
           const confines = sandboxConfinementForPlatform(
@@ -530,7 +533,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             recordWindows(windowsStart, false);
             if (windowsStart !== "none") await settleWindowsExtensionCheck(windowsStart);
             const substrate = getWindowsSandboxSubstrate() ?? windowsSubstrateFor(windowsInputs, windowsStart);
-            const extensionWarning = workerRequested && windowsPlan?.start !== "srt-win"
+            const extensionWarning = workerRequested && (windowsPlan?.start !== "srt-win" || srtWinRetried)
               ? windowsExtensionBootWarning(substrate) : undefined;
             if (extensionWarning !== undefined) log.warn(extensionWarning);
             log.info(
@@ -566,10 +569,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
               return;
             }
             const cause = errorMessage(result.error);
-            log.warn(
-              "boot: the Windows sandbox (srt-win) failed to start — extensions run with NO OS isolation this session; " +
-                `ASRT stays proxy only. Cause: ${cause}`,
-            );
+            log.warn(`boot: the Windows sandbox (srt-win) failed to start; ASRT stays proxy only. Cause: ${cause}`);
+            const current = getWindowsSandboxSubstrate();
+            const extensionWarning = workerRequested && current !== null ? windowsExtensionBootWarning(current) : undefined;
+            if (extensionWarning !== undefined) log.warn(extensionWarning);
             const containersAvailable = windowsInputs !== undefined
               && canRetryWindowsAsProxyOnly(windowsInputs, "srt-win");
             recordGate(containersAvailable ? "activate" : "degrade",

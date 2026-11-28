@@ -1853,3 +1853,54 @@ describe("release-gate record at boot", () => {
     } finally { unregister(); }
   });
 });
+
+describe("boot messages follow the effective plan", () => {
+  const record = { ok: true, evidence: RELEASE_EVIDENCE };
+  const warnings = () => h.logger.warn.mock.calls.map(call => call.filter(arg => typeof arg === "string").join(" "));
+  const initLabel = () => h.logger.info.mock.calls.find(call => String(call[0]).includes("ASRT OS tool sandbox initialized"))?.[2];
+  const failAccount = (when: "startup" | "background") => {
+    if (when === "startup") h.initialize.mockRejectedValueOnce(new Error("account isolation startup failed"));
+    else h.initialize.mockResolvedValueOnce({
+      windowsIsolation: Promise.resolve({ status: "failed", error: new Error("account isolation setup failed") }), isCurrent: () => true,
+    });
+  };
+
+  it.each([[false, "proxy only"], [true, "proxy only, shells in MXC"]] as const)(
+    "names the proxy-only backend by the shells it serves (shells: %s)", async (shells, label) => {
+      h.loadRecord.mockReturnValue(record);
+      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      await initSandboxGate(harness.context(shells, true));
+      expect(initLabel()).toBe(label);
+    });
+
+  it.each((["startup", "background"] as const).flatMap(when => [true, false].map(shells => ({ when, shells }))))(
+    "does not claim unisolated extensions when the account sandbox fails and containers stay ready ($when, shells: $shells)",
+    async ({ when, shells }) => {
+      h.loadRecord.mockReturnValue(record);
+      h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      failAccount(when);
+      await initSandboxGate(harness.context(shells, true));
+      await vi.waitFor(() => expect(warnings().some(line => line.includes("(srt-win) failed to start"))).toBe(true));
+      expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc", extensionPlan: { readiness: "ready" } });
+      expect(warnings().filter(line => line.includes("NO OS isolation"))).toEqual([]);
+      expect(warnings().some(line => line.includes("agent shells"))).toBe(when === "startup" && shells);
+    });
+
+  it.each([
+    { when: "startup", shells: true },
+    { when: "background", shells: true },
+    { when: "background", shells: false },
+  ] as const)("names the per-start approval floor when the account sandbox fails with no extension backend ($when, shells: $shells)",
+    async ({ when, shells }) => {
+      h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      failAccount(when);
+      await initSandboxGate(harness.context(shells, true));
+      const floor = "each wait for a per-start approval and then run with NO OS isolation; a start nobody can approve is refused";
+      await vi.waitFor(() => expect(warnings().filter(line => line.includes(floor))).toHaveLength(1));
+      expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "none", extensionPlan: { readiness: "unavailable" } });
+      expect(warnings().filter(line => line.includes("NO OS isolation"))).toHaveLength(1);
+    });
+});
