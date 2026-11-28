@@ -25,7 +25,7 @@ vi.mock("../../../observation/document-engine-host.js", () => ({ stopHostDocumen
 import { registerDocumentEngineHandlers } from "../document-engine.js";
 import { DocumentEngineInstallError } from "../../../main/document-engine-installation.js";
 
-const ABSENT: DocumentEngineInstallationState = { phase: "absent", version: "26.8.1", downloadBytes: 300_000_000,
+const ABSENT: DocumentEngineInstallationState = { phase: "absent", version: "", downloadBytes: 300_000_000,
   downloadedBytes: 0, installedBytes: 900_000_000 };
 let event: IpcMainInvokeEvent;
 let deps: IpcDeps;
@@ -66,10 +66,10 @@ describe("optional document engine local installation", () => {
   });
 
   it("refuses installation on a platform without engine confinement before any download starts", async () => {
-    mocks.state.mockResolvedValue({ ...ABSENT, phase: "unsupported" });
+    mocks.state.mockResolvedValue({ ...ABSENT, phase: "unsupported", version: "26.8.1" });
     await expect(invoke(CHANNELS.documentEngine.install)).resolves.toEqual({ ok: false, error: "unsupported-platform" });
     expect(mocks.install).not.toHaveBeenCalled();
-    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: { ...ABSENT, phase: "unsupported" } });
+    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: { ...ABSENT, phase: "unsupported", version: "26.8.1" } });
   });
 
   it("returns the Linux socket filter refusal for status and install before download", async () => {

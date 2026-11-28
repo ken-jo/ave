@@ -33,7 +33,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     (removed) => { if (removed > 0) log.info("removed %d stale document engine runtime directories", removed); },
     (error: unknown) => { log.warn("stale document engine runtime cleanup failed: %s", errorMessage(error)); });
   let operation: InstallationOperation | undefined;
-  let state: DocumentEngineInstallationState | undefined;
+  let state: (DocumentEngineInstallationState & { version: "" }) | undefined;
 
   const authorize = (event: IpcMainInvokeEvent, channel: string, args: readonly unknown[]): DocumentEngineActionResult | undefined => {
     if (!validateAppWindowMainFrameSender(event, deps)) {
@@ -49,7 +49,8 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     return code;
   };
   const cacheProgress = (current: DocumentEngineInstallationState): void => {
-    state = current.phase === "ready" ? undefined : current;
+    const { phase } = current;
+    state = phase === "ready" || phase === "unsupported" ? undefined : { ...current, phase, version: "" };
   };
 
   ipcMain.handle(CHANNELS.documentEngine.status, async (event, ...args: unknown[]): Promise<DocumentEngineStatusResult> => {
@@ -92,7 +93,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
       operation = undefined;
       return { ok: false, error: initial.phase === "unsupported" ? initial.error ?? "unsupported-platform" : "app-missing" };
     }
-    state = { ...initial, phase: "downloading", error: undefined };
+    state = { ...initial, phase: "downloading", version: "", error: undefined };
     current.completion = (async () => {
       try {
         controller.signal.throwIfAborted();
@@ -100,7 +101,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
         await readDocumentEngineInstallationState(cacheProgress);
       } catch (error) {
         const code = controller.signal.aborted ? "cancelled" : failure(error);
-        state = { ...(state ?? initial), phase: "error", error: code };
+        state = { ...(state ?? initial), phase: "error", version: "", error: code };
       } finally {
         if (operation === current) operation = undefined;
       }

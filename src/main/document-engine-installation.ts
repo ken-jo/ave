@@ -56,6 +56,10 @@ interface PathIdentity {
   readonly follow?: true;
   readonly ancestor?: true;
 }
+type ProgressState = DocumentEngineInstallationState & {
+  phase: Exclude<DocumentEngineInstallationState["phase"], "ready" | "unsupported">;
+  version: "";
+};
 
 const namespace = openFeatureNamespace("document-engine");
 /** Per app and extension identity; a failed admission stays failed until its inputs or the lifecycle change. */
@@ -64,7 +68,7 @@ let networkFetch: typeof fetch | undefined;
 let installing = false;
 let uninstalling = false;
 let lifecycleGeneration = 0;
-let transientState: { root: string; state: DocumentEngineInstallationState } | undefined;
+let transientState: { root: string; state: ProgressState } | undefined;
 
 /** The host supplies its proxy-aware, credential-free single-hop transport. */
 export function initializeDocumentEngineInstallationNetwork(fetchImpl: typeof fetch): void {
@@ -296,11 +300,10 @@ async function verifyFile(path: string, bytes: number, sha256: string, signal: A
 }
 
 /** An unsupported platform reports exactly main's payload, so its card and status read as they did before. */
-const UNSUPPORTED_STATE: DocumentEngineInstallationState = Object.freeze({ phase: "unsupported", version: "26.8.1",
+const UNSUPPORTED_STATE = Object.freeze({ phase: "unsupported", version: "26.8.1",
   downloadBytes: DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes, downloadedBytes: 0, installedBytes: 0 });
 
-function stateFor(phase: Exclude<DocumentEngineInstallationState["phase"], "ready">): DocumentEngineInstallationState {
-  if (phase === "unsupported") return { ...UNSUPPORTED_STATE };
+function stateFor(phase: ProgressState["phase"]): ProgressState {
   const bytes = DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes;
   return { phase, version: "", downloadBytes: bytes, downloadedBytes: 0, installedBytes: bytes };
 }
@@ -476,7 +479,7 @@ export async function readDocumentEngineInstallationState<T>(publish: (state: Do
       if (unsupported === undefined) throw error;
     }
   }
-  return publish({ ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
+  return publish({ ...UNSUPPORTED_STATE, ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
     ...await linuxRemovalOptions() });
 }
 
