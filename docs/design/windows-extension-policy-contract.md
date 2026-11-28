@@ -182,9 +182,14 @@ refused or leave the holder on the original object, with a pre-substitution
 control for each, and the canary must stay unchanged. After the deny swap both
 the renamed original and the replacement at the denied name must stay denied;
 a refused deny swap must still deny the original at its name. A refused image
-substitution passes only as the supervisor's certified contract receipt after
-native creation began with no native process reported (the error class names
-the certified path, not the native reason), and every executable case needs
+substitution passes only as the supervisor's `launch-rejected` receipt for the
+swapped image: the pinned SDK rejected the creation call with its native status,
+operation and native code before any process handle existed, that rejection is
+the supervisor's terminal cause, no lifecycle observer failed, and the native
+code is one native evidence lists for a substituted image (none yet, so this
+branch cannot pass until a native run names it). Any other SDK rejection keeps
+`cleanup-unverified`; `launch-rejected` is still a cleanup error to every
+production caller. Every executable case needs
 verified death of its retained supervisor and of the exact container object
 the main pinned. Teardown restores each original folder at its name and checks
 it is the same file-system object with its marker, the denied sibling, the

@@ -1,10 +1,10 @@
 import type { Readable } from "node:stream";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
-import { MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
+import { isMxcLaunchRejection, MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
 import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { assertMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
@@ -14,6 +14,15 @@ function classifyBackendFailure(error: unknown): unknown {
   return error instanceof Error && "code" in error && error.code === "backend_unavailable"
     ? new MxcBaseContainmentUnavailableError({ cause: error })
     : error;
+}
+
+// The pinned SDK reports a failed native creation call as its MxcError with that call's own operation and native code
+// and the FFI status, before any lifecycle handle exists. A status the SDK raises after a handle exists carries neither.
+function nativeLaunchRejection(error: unknown): MxcLaunchRejection | undefined {
+  if (!(error instanceof Error) || error.name !== "MxcError") return undefined;
+  const { code, operation, nativeCode, details } = error as Error & Partial<Record<"code" | "operation" | "nativeCode", unknown>> & { details?: { ffiStatus?: unknown } };
+  const launch = { code, operation, nativeCode, ffiStatus: details?.ffiStatus };
+  return isMxcLaunchRejection(launch) ? launch : undefined;
 }
 
 /** One container incarnation per supervisor. All dependencies are host-owned. */
@@ -26,6 +35,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   let ownerLost = false;
   let starting: Promise<{ exitCode: number; timedOut: boolean } | null> | undefined;
   let creationStarted = false;
+  let launchRejection: { error: unknown; launch: MxcLaunchRejection } | undefined;
   let spawnPending = false;
   let forwarding = false;
   let spawnPendingAtCancellation = false;
@@ -121,7 +131,11 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               }, () => {
                 creationStarted = true;
                 spawnPending = true;
-                nativePending = runtime.sdk.spawn(frame.request).catch((error: unknown) => { throw classifyBackendFailure(error); })
+                nativePending = runtime.sdk.spawn(frame.request).catch((error: unknown) => {
+                  const launch = nativeLaunchRejection(error);
+                  if (launch) launchRejection = { error, launch };
+                  throw classifyBackendFailure(error);
+                })
                   .finally(() => { spawnPending = false; releaseDirectory?.(); });
               });
             } catch (error) {
@@ -235,20 +249,27 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
         }),
       ]);
       if (creationStarted && (!owned || owned.state !== "terminated")) {
-        failure = new MxcProcessCleanupError("Supervisor cleanup is unverified", { cause });
+        // Only the creation call's own rejection, as the terminal cause with no process adopted, certifies no creation.
+        const rejected = !owned && launchRejection?.error === cause ? launchRejection : undefined;
+        failure = rejected
+          ? new MxcLaunchRejectedError("Native creation was refused before any process existed", rejected.launch, { cause })
+          : new MxcProcessCleanupError("Supervisor cleanup is unverified", { cause });
       }
     } catch (error) {
       failure = error;
     } finally { clearTimeout(timer); }
-    const code = failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
+    const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
+      : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"
       : failure instanceof MxcCapabilityUnavailableError ? "capability-unavailable"
       : failure instanceof MxcSupervisorLostError ? "supervisor-lost" : "contract";
     try {
       // Every other error receipt certifies that creation never began or native
-      // termination and disposal completed; cleanup failure has its own code.
-      await channel.send({ type: "error", code, ...(backendLoss ? { backendLoss } : {}),
-        message: failure instanceof Error ? failure.message.slice(0, 1024) : "Supervisor failed" });
+      // termination and disposal completed; cleanup failure has its own code, and a
+      // refused creation call carries its native failure on top of it.
+      const message = failure instanceof Error ? failure.message.slice(0, 1024) : "Supervisor failed";
+      await channel.send(failure instanceof MxcLaunchRejectedError ? { type: "error", code: "launch-rejected", message, launch: failure.launch }
+        : { type: "error", code: code as Exclude<typeof code, "launch-rejected">, ...(backendLoss ? { backendLoss } : {}), message });
       await channel.end();
     } catch { /* The parent may already be gone; process exit closes the native job. */ }
     throw failure;

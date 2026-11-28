@@ -14,6 +14,29 @@ export class MxcProcessCleanupError extends Error {
   }
 }
 
+/** The native creation call's own failure, as the SDK reported it. */
+export interface MxcLaunchRejection {
+  readonly code: string;
+  readonly operation: string;
+  readonly nativeCode: string;
+  readonly ffiStatus: number;
+}
+
+/**
+ * The SDK refused native creation with a native status before any process handle existed. Still a cleanup error, so
+ * every caller keeps the same fail-closed handling; only a diagnostic reads `launch`.
+ */
+export class MxcLaunchRejectedError extends MxcProcessCleanupError {
+  constructor(message: string, readonly launch: MxcLaunchRejection, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "MxcLaunchRejectedError";
+  }
+}
+
+export function mxcLaunchRejection(error: unknown): MxcLaunchRejection | undefined {
+  return error instanceof MxcLaunchRejectedError ? error.launch : undefined;
+}
+
 /** A macOS holder start that the container refused before the holder ran: nothing of it is left, the sweep proved it. */
 export class MxcHolderStartRefusedError extends MxcProcessContractError {
   constructor(readonly reason: "request-rejected" | "holder-start-failed" | "integrity", detail: string, options?: ErrorOptions) {

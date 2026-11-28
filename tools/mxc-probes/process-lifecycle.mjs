@@ -27,7 +27,7 @@ export function fixtureAnchor(records, kind, suffix = "") {
 
 const holderSuffix = (frame) => (frame.holder === "b" ? "-b" : "");
 
-const CERTIFIED_REFUSAL = "MxcProcessContractError";
+const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
 
 /** Every holder whose supervisor started or whose native creation began, judged independently: each needs its own
  * retained supervisor, and a container pin, a recorded reason it has none, or a certified refusal with no native
@@ -36,7 +36,7 @@ export function unaccountedHolderRoles(frames, records, unverified) {
   const missing = [];
   const has = (role) => records.some((record) => record.role === role);
   const ofHolder = (suffix, test) => frames.some((frame) => holderSuffix(frame) === suffix && test(frame));
-  const neverCreated = (suffix) => ofHolder(suffix, (frame) => frame.event === "creation-refused" && frame.errorName === CERTIFIED_REFUSAL)
+  const neverCreated = (suffix) => ofHolder(suffix, (frame) => frame.event === "creation-refused" && frame.errorName === CERTIFIED_REFUSAL && typeof frame.launch?.nativeCode === "string")
     && !ofHolder(suffix, (frame) => frame.event === "lifecycle" && frame.type === "native-created");
   for (const frame of frames) {
     if (frame.event !== "lifecycle") continue;

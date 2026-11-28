@@ -11,6 +11,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { openMxcEgressLease } from "../../src/permissions/egress-host-listener.js";
 import { openEgressInvocation, type EgressInvocation } from "../../src/permissions/egress-invocations.js";
 import { egressRelayViolationLines, startEgressRelayService, stopEgressRelayService } from "../../src/permissions/egress-relay/relay.js";
+import { mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
@@ -214,8 +215,9 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
       owned = await spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle: (event) => { if (event.type === "native-created") nativeCreated = true; lifecycle(event); } });
     } catch (error) {
       const errorName = error instanceof Error ? error.name : "Error";
-      if (!nativeCreated) emit({ event: "creation-refused", errorName });
-      emit({ event: "substitution-result", created: false, errorName, error: String(error instanceof Error ? error.message : error), substitution });
+      const launch = mxcLaunchRejection(error);
+      if (!nativeCreated && launch) emit({ event: "creation-refused", errorName, launch });
+      emit({ event: "substitution-result", created: false, errorName, ...(launch ? { launch } : {}), error: String(error instanceof Error ? error.message : error), substitution });
       return;
     }
     owned.stderr.resume();

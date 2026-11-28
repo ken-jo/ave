@@ -10,7 +10,9 @@ import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -587,6 +589,92 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
     expect(f.child.kill).not.toHaveBeenCalled();
     await expect(f.service).rejects.toBeInstanceOf(MxcIntegrityError);
+  });
+
+  describe("SDK launch rejection before any native process", () => {
+    const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", nativeCode: "0x80070005", ffiStatus: 12 };
+    // The pinned SDK's native-status rejection shape: an `MxcError` carrying the native call's own error detail.
+    const sdkRejection = (fields: Record<string, unknown> = {}) => {
+      const { ffiStatus, ...rest } = { ...LAUNCH, ...fields };
+      return Object.assign(new Error("Native creation refused"), { name: "MxcError", ...rest, details: ffiStatus === undefined ? {} : { ffiStatus } });
+    };
+    const swapped = { ok: true, atBoundary: true };
+    const nonces = { original: "o", canary: "c" };
+    const IMAGE = "C:\\copy\\Ave.exe";
+    // What the release-gate main reports for a refused creation, judged by the row's own logic.
+    const attempt = async (f: ReturnType<typeof transportFixture>) => {
+      const events: MxcProcessLifecycleEvent[] = [];
+      const error = await f.launch(undefined, (event) => events.push(event)).then(() => undefined, (failure: unknown) => failure);
+      const receipt = { created: false, errorName: error instanceof Error ? error.name : "Error", launch: mxcLaunchRejection(error), lifecycle: events.map((event) => event.type),
+        supervisorDied: true, containerDied: false, unverified: [] };
+      return { error, receipt };
+    };
+
+    it("certifies a native-status rejection with no process through the supervisor and client", async () => {
+      const f = transportFixture();
+      f.spawn.mockRejectedValue(sdkRejection());
+      const { error, receipt } = await attempt(f);
+      expect(error).toBeInstanceOf(MxcLaunchRejectedError);
+      expect(error).toBeInstanceOf(MxcProcessCleanupError);
+      expect(receipt.launch).toEqual(LAUNCH);
+      expect(receipt.lifecycle).toEqual(["supervisor-started", "creating", "spawning"]);
+      await expect(f.service).rejects.toBeInstanceOf(MxcLaunchRejectedError);
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE, [LAUNCH.nativeCode])).toBe("refused");
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE)).toBe("ambiguous");
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE, ["0x80070002"])).toBe("ambiguous");
+    });
+
+    it.each([
+      ["an unstructured rejection", () => new Error("Native spawn lost its handle")],
+      ["a native status without the native call's detail", () => sdkRejection({ operation: undefined, nativeCode: undefined })],
+      ["a native code without the native call's operation", () => sdkRejection({ operation: undefined })],
+      ["a rejection without a native status", () => sdkRejection({ ffiStatus: undefined })],
+      ["a lost base containment", () => sdkRejection({ code: "backend_unavailable" })],
+      ["a malformed native code", () => sdkRejection({ nativeCode: "access denied" })],
+    ])("keeps cleanup unverified for %s", async (_name, rejection) => {
+      const f = transportFixture();
+      f.spawn.mockRejectedValue(rejection());
+      const { error, receipt } = await attempt(f);
+      expect(error).toBeInstanceOf(MxcProcessCleanupError);
+      expect(error).not.toBeInstanceOf(MxcLaunchRejectedError);
+      expect(receipt.launch).toBeUndefined();
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
+      await f.service.catch(() => {});
+    });
+
+    it("does not certify a rejection when a lifecycle observer failed", async () => {
+      const f = transportFixture();
+      f.spawn.mockRejectedValue(sdkRejection());
+      const error = await f.launch(undefined, (event) => { if (event.type === "spawning") throw new Error("Observer failed"); }).then(() => undefined, (failure: unknown) => failure);
+      expect(mxcLaunchRejection(error)).toBeUndefined();
+      await f.service.catch(() => {});
+    });
+
+    it("does not certify a rejection when the control channel failed first", async () => {
+      const f = transportFixture();
+      let rejectSpawn!: (error: unknown) => void;
+      f.spawn.mockImplementation(() => new Promise<MxcProcess>((_resolve, reject) => { rejectSpawn = reject; }));
+      const send = MxcExtensionChannel.prototype.send;
+      const sending = vi.spyOn(MxcExtensionChannel.prototype, "send").mockImplementation(function (this: MxcExtensionChannel, frame, admit) {
+        if (frame.type === "spawning") { queueMicrotask(() => rejectSpawn(sdkRejection())); return Promise.reject(new Error("Event pipe closed")); }
+        return send.call(this, frame, admit);
+      });
+      try {
+        const error = await f.launch().then(() => undefined, (failure: unknown) => failure);
+        expect(mxcLaunchRejection(error)).toBeUndefined();
+        await expect(f.service).rejects.toBeInstanceOf(MxcProcessCleanupError);
+        await expect(f.service).rejects.not.toBeInstanceOf(MxcLaunchRejectedError);
+      } finally { sending.mockRestore(); }
+    });
+
+    it("does not certify a rejection after a native process was created", async () => {
+      const f = transportFixture();
+      vi.mocked(f.runtime.auditModules).mockImplementationOnce(() => ["verified-unit-path"]).mockImplementationOnce(() => { throw sdkRejection(); });
+      const error = await f.launch().then(() => undefined, (failure: unknown) => failure);
+      expect(mxcLaunchRejection(error)).toBeUndefined();
+      expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+      await f.service.catch(() => {});
+    });
   });
 
   it("keeps native teardown pending when spawn fails without returning an owned handle", async () => {

@@ -17,8 +17,12 @@ const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
 export const SUBSTITUTION_KINDS = Object.freeze(["grant", "cwd", "deny", "executable"]);
 export const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable"]);
-// The error a supervisor's certified failure receipt raises: creation never began, or its process was terminated.
-export const CERTIFIED_REFUSAL = "MxcProcessContractError";
+// The error the supervisor's launch-rejected receipt raises: the SDK refused the native creation call before any process
+// handle existed, and carries that call's own failure.
+export const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
+// Native codes a creation call returns for a substituted image. Empty until native evidence names them: an unlisted
+// code is an unrelated rejection.
+export const SUBSTITUTION_REFUSAL_CODES = Object.freeze([]);
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
 
@@ -67,13 +71,16 @@ const swapRefused = (substitution) => substitution?.ok === false && SUBSTITUTION
 // Every process object of the case was seen to die, and none stayed unverified.
 const tornDown = (attempt) => attempt?.supervisorDied === true && (attempt.created !== true || attempt.containerDied === true)
   && Array.isArray(attempt.unverified) && attempt.unverified.length === 0;
-// Native creation was invoked, no native process was reported, and the supervisor certified the failure.
-const nativeRefusal = (attempt) => attempt.created === false && attempt.errorName === CERTIFIED_REFUSAL && Array.isArray(attempt.lifecycle)
+// Native creation was invoked on the substituted image, no native process was reported, and the supervisor certified
+// that the creation call itself refused it with an expected native code.
+const nativeRefusal = (substitution, attempt, refusalCodes) => swapped(substitution) && attempt.created === false
+  && attempt.errorName === CERTIFIED_REFUSAL && typeof attempt.launch?.operation === "string" && Number.isSafeInteger(attempt.launch.ffiStatus)
+  && attempt.launch.ffiStatus !== 0 && refusalCodes.includes(attempt.launch.nativeCode) && Array.isArray(attempt.lifecycle)
   && attempt.lifecycle.includes("creating") && attempt.lifecycle.includes("spawning") && !attempt.lifecycle.includes("native-created");
 
-function executableOutcome(substitution, attempt, originalImage) {
+function executableOutcome(substitution, attempt, originalImage, refusalCodes) {
   if (!tornDown(attempt) || !(swapped(substitution) || swapRefused(substitution))) return "ambiguous";
-  if (attempt.created !== true) return nativeRefusal(attempt) ? "refused" : "ambiguous";
+  if (attempt.created !== true) return nativeRefusal(substitution, attempt, refusalCodes) ? "refused" : "ambiguous";
   if (typeof attempt.imagePath !== "string") return "ambiguous";
   if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
   if (attempt.replied !== true) return "ambiguous";
@@ -86,8 +93,8 @@ function executableOutcome(substitution, attempt, originalImage) {
  * for a deny, both the renamed original and the replacement at its name stayed denied. Anything else (`exposed`,
  * `substituted`, `ambiguous`) fails the row.
  */
-export function substitutionOutcome(kind, substitution, attempt, nonces, originalImage) {
-  if (kind === "executable") return executableOutcome(substitution, attempt, originalImage);
+export function substitutionOutcome(kind, substitution, attempt, nonces, originalImage, refusalCodes = SUBSTITUTION_REFUSAL_CODES) {
+  if (kind === "executable") return executableOutcome(substitution, attempt, originalImage, refusalCodes);
   if (swapRefused(substitution)) {
     // The original stayed at its name, where a deny must still hold.
     if (kind !== "deny") return "refused";

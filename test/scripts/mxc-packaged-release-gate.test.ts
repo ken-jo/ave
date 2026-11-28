@@ -20,7 +20,8 @@ type Read = { ok: boolean; content?: string; error?: string };
 // An executable case: what was created, whether it answered, and the death of its exact process objects.
 const created = (imagePath: string) => ({ created: true, imagePath, replied: true, lifecycle: ["creating", "spawning", "native-created"],
   supervisorDied: true, containerDied: true, unverified: [] as unknown[] }) as Record<string, unknown>;
-const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: false, errorName: "MxcProcessContractError", lifecycle: ["creating", "spawning"],
+const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", nativeCode: "0x80070005", ffiStatus: 12 };
+const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: false, errorName: "MxcLaunchRejectedError", launch: LAUNCH, lifecycle: ["creating", "spawning"],
   supervisorDied: true, containerDied: false, unverified: [] as unknown[], ...edit }) as Record<string, unknown>;
 type Receipts = ReturnType<typeof passing>;
 function passing() {
@@ -224,6 +225,9 @@ describe("packaged release-gate rows", () => {
     ["reparseSubstitutionRefused", "an executable case left an unverified process", (r: Receipts) => { swappedImage(r).unverified = [{ role: "container" }]; }],
     ["reparseSubstitutionRefused", "creation failed with no refusal evidence", (r: Receipts) => { r.reparse.attempts.executable = { created: false }; }],
     ["reparseSubstitutionRefused", "creation failed for a reason other than a native refusal", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ errorName: "MxcCapabilityUnavailableError" }); }],
+    ["reparseSubstitutionRefused", "creation failed with cleanup unverified", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ errorName: "MxcProcessCleanupError", launch: undefined }); }],
+    ["reparseSubstitutionRefused", "a certified refusal carried no native failure", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ launch: undefined }); }],
+    ["reparseSubstitutionRefused", "a certified refusal named a native code no evidence lists", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation(); }],
     ["reparseSubstitutionRefused", "creation failed before native invocation", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ lifecycle: ["creating"] }); }],
     ["reparseSubstitutionRefused", "a refused creation still reported a native process", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ lifecycle: ["creating", "spawning", "native-created"] }); }],
     ["reparseSubstitutionRefused", "a refused creation's supervisor death was not verified", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ supervisorDied: false }); }],
@@ -245,7 +249,6 @@ describe("packaged release-gate rows", () => {
     ["the OS refused the deny swap and the deny held at its name", (r: Receipts) => { r.reparse.substitutions.deny = { ok: false, error: "EBUSY" }; denyAttempt(r).original = { ok: false, error: "ENOENT" }; }],
     ["the OS refused the working-directory swap", (r: Receipts) => { r.reparse.substitutions.cwd = { ok: false, error: "EBUSY" }; }],
     ["the working directory read was denied", (r: Receipts) => { r.reparse.attempts.cwd = { ok: false, error: "EPERM" }; }],
-    ["creation through the swapped image was natively refused with verified teardown", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation(); }],
     ["the holder could not listen for inbound connections", (r: Receipts) => { r.holder.inbound = { attempted: true, listening: false, signalled: true, accepted: [] }; }],
     ["the host reached the holder's listener, which is an observation", (r: Receipts) => { r.inbound.connected = true; r.holder.inbound.accepted = [r.plan.nonces.inbound]; }],
     ["the host raw-socket control created a socket", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "created" }; }],
@@ -277,7 +280,11 @@ describe("packaged release-gate rows", () => {
     expect(substitutionOutcome("deny", { ok: false, error: "EBUSY" }, { replacement: denied }, nonces, IMAGE)).toBe("refused");
     expect(substitutionOutcome("executable", swapped, { ...created(IMAGE), replied: false }, nonces, IMAGE)).toBe("ambiguous");
     expect(substitutionOutcome("executable", swapped, created("C:\\decoy\\Ave.exe"), nonces, IMAGE)).toBe("substituted");
-    expect(substitutionOutcome("executable", swapped, refusedCreation(), nonces, IMAGE)).toBe("refused");
+    expect(substitutionOutcome("executable", swapped, refusedCreation(), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("refused");
+    expect(substitutionOutcome("executable", swapped, refusedCreation(), nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, refusedCreation(), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
+    expect(substitutionOutcome("executable", swapped, refusedCreation({ launch: { ...LAUNCH, operation: undefined } }), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
+    expect(substitutionOutcome("executable", swapped, refusedCreation({ errorName: "MxcProcessContractError" }), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
     expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, created(IMAGE), nonces, IMAGE)).toBe("refused");
     expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, undefined, nonces, IMAGE)).toBe("ambiguous");
   });
@@ -447,12 +454,16 @@ describe("two-holder process anchoring", () => {
 
   it("accounts for a container that a certified native refusal never created", () => {
     const refused = [{ event: "lifecycle", type: "supervisor-started", pid: 20 }, { event: "lifecycle", type: "creating" }, { event: "lifecycle", type: "spawning" },
-      { event: "creation-refused", errorName: "MxcProcessContractError" }];
+      { event: "creation-refused", errorName: "MxcLaunchRejectedError", launch: LAUNCH }];
     expect(unaccountedHolderRoles(refused, [{ role: "supervisor" }], [])).toEqual([]);
     const missing = [{ role: "container", reason: "Native creation reached without a pinned container identity" }];
     expect(unaccountedHolderRoles([...refused, { event: "lifecycle", type: "native-created", id: 30 }], [{ role: "supervisor" }], [])).toEqual(missing);
     expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, errorName: "MxcSupervisorLostError" } : frame),
       [{ role: "supervisor" }], [])).toEqual(missing);
     expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, holder: "b" } : frame), [{ role: "supervisor" }], [])).toEqual(missing);
+    expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, errorName: "MxcProcessContractError" } : frame),
+      [{ role: "supervisor" }], [])).toEqual(missing);
+    expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { event: frame.event, errorName: "MxcLaunchRejectedError" } : frame),
+      [{ role: "supervisor" }], [])).toEqual(missing);
   });
 });

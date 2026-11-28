@@ -2,10 +2,21 @@ import { isAbsolute, win32 as winPath } from "node:path";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import { MxcProcessContractError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 
 export const MXC_FRAME_MAX_BYTES = 64 * 1024;
+
+/** Exactly the four fields of a native creation call's failure, each in the SDK's own format. */
+export function isMxcLaunchRejection(value: unknown): value is MxcLaunchRejection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const launch = value as Record<string, unknown>;
+  return Object.keys(launch).length === 4
+    && typeof launch.code === "string" && /^[a-z_]{1,64}$/.test(launch.code) && launch.code !== "backend_unavailable"
+    && typeof launch.operation === "string" && /^[A-Za-z0-9_.:]{1,128}$/.test(launch.operation)
+    && typeof launch.nativeCode === "string" && /^(0x[0-9a-fA-F]{1,16}|-?[0-9]{1,20})$/.test(launch.nativeCode)
+    && Number.isSafeInteger(launch.ffiStatus) && launch.ffiStatus !== 0;
+}
 export const MXC_STREAM_CHUNK_BYTES = 32 * 1024;
 
 /** Contract fields 1-5: what a holder's own start observed, carried on its ready frame. Nothing else is start evidence. */
@@ -40,6 +51,7 @@ type ExitFrame = { type: "exit"; exitCode: number; timedOut: boolean };
 type FailureFrame = { type: "error"; message: string } & (
   { code: "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost" | "cwd-changed"; backendLoss?: "extension" | "common" }
   | { code: "start-refused"; sdkCode?: string }
+  | { code: "launch-rejected"; launch: MxcLaunchRejection }
 );
 export type MxcStreamFrame = (StreamFrame | ControlFrame | WindowsExtensionReleaseFrame | StoppedFrame | NativeCreatedFrame | NativeObservedFrame | StartFrame | ReadyFrame | ShellStartFrame | ShellCwdVerifiedFrame | ShellReadyFrame | ExitFrame | FailureFrame) & {
   version: 1;
@@ -120,10 +132,13 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["exitCode", "timedOut"];
       break;
     case "error":
-      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed"].includes(String(frame.code))
+      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected"].includes(String(frame.code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
-      if (frame.code === "start-refused") {
+      if (frame.code === "launch-rejected") {
+        if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
+        fields.push("launch");
+      } else if (frame.code === "start-refused") {
         if (Object.hasOwn(frame, "sdkCode") && (typeof frame.sdkCode !== "string" || !/^[a-z_]{1,64}$/.test(frame.sdkCode))) fail();
         fields.push("sdkCode");
       } else if (protocol === "windows-extension") {
