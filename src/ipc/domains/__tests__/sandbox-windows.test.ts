@@ -8,6 +8,7 @@ import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 import { UNAUTHORIZED_FRAME } from "../../gated.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import * as containerPlatform from "../../../shared/container-platform.js";
 import * as srtIntegrity from "../../../permissions/srt-win-integrity.js";
 import * as asrtSandbox from "../../../permissions/asrt-sandbox.js";
 import {
@@ -344,7 +345,7 @@ describe("sandboxWindowsInstall", () => {
   });
 });
 
-describe("sandboxCapability win32 reconcile", () => {
+describe("sandboxCapability platform reconciliation", () => {
   it("reports win32 as available with fs+network partial confines (matches boot SOT)", async () => {
     setProcessPlatform("win32");
     await setup();
@@ -366,15 +367,27 @@ describe("sandboxCapability win32 reconcile", () => {
     expect(result.runtime.kind).toBe("none");
     expect(result.runtime.reason).toContain("shell sandbox not requested at boot");
     expect(result.confines).toEqual({ filesystem: true, process: false, network: true });
+    expect(result).not.toHaveProperty("extensionHolderReadiness");
   });
 
   it.each([
-    [true, false],
-    [false, true],
-    [true, true],
-    [false, false],
-  ])("reports each scope's runtime from its own boot seal (shell=%s, workers=%s)", async (shell, workers) => {
+    [true, false, false],
+    [false, true, false],
+    [true, true, false],
+    [false, false, false],
+    [true, false, true],
+    [false, true, true],
+    [true, true, true],
+    [false, false, true],
+  ])("reports each Linux scope's runtime from its own boot seal (shell=%s, workers=%s, holder route=%s)", async (shell, workers, linuxHolderEnabled) => {
     setProcessPlatform("linux");
+    const isHolderRouteEnabled = containerPlatform.isContainerHolderRouteEnabled;
+    const route = vi.spyOn(containerPlatform, "isContainerHolderRouteEnabled").mockImplementation(
+      (platform) => platform === "linux" ? linuxHolderEnabled : isHolderRouteEnabled(platform),
+    );
+    onTestFinished(() => {
+      route.mockRestore();
+    });
     const capability = await import("../../../permissions/sandbox-capability.js");
     capability.setActiveSandboxCapability({
       kind: "asrt",
@@ -396,7 +409,11 @@ describe("sandboxCapability win32 reconcile", () => {
       expect(result.enabled).toBe(shell);
       expect(result.runtime.kind).toBe(shell ? "full" : "none");
       expect(result.workerRuntime.kind).toBe(workers ? "full" : "none");
-      expect(result.extensionHolderReadiness).toBeUndefined();
+      if (linuxHolderEnabled) {
+        expect(result.extensionHolderReadiness).toBe(workers ? "unavailable" : "off");
+      } else {
+        expect(result).not.toHaveProperty("extensionHolderReadiness");
+      }
     } finally {
       capability.__resetActiveSandboxCapabilityForTest();
       capability.__resetSandboxRequestedAtBootForTest();
