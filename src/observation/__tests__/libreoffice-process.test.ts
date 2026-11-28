@@ -281,6 +281,37 @@ describe("private conversion process ownership", () => {
     expect(spawnManaged).not.toHaveBeenCalled();
   });
 
+  it.each(["before final identity", "during a throwing final identity check"] as const)(
+    "refuses launch when verification expires %s before the timer runs", async expiry => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      const expire = (): void => { clock.mockReturnValue(TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs + 1); };
+      const identity = vi.fn(() => {
+        expire();
+        throw new Error("Installation identity changed.");
+      });
+      if (expiry === "during a throwing final identity check") {
+        vi.mocked(installation.assertCurrent).mockImplementationOnce(() => {}).mockImplementationOnce(identity);
+      }
+      const entered = deferred<AbortSignal>();
+      vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
+        entered.resolve(signal);
+        if (expiry === "before final identity") expire();
+        return Promise.resolve();
+      });
+      try {
+        await expect(pool.prepare(installation, "verification-expiry", "docx", new AbortController().signal))
+          .rejects.toMatchObject({ code: "engine-verification-timeout" });
+        expect(installation.assertCurrent).toHaveBeenCalledTimes(expiry === "before final identity" ? 1 : 2);
+        expect((await entered.promise).reason).toMatchObject({ code: "engine-verification-timeout" });
+        expect(spawnManaged).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("excludes pre-spawn verification from the unchanged conversion deadline", async () => {
     const signal = new AbortController().signal;
     await pool.prepare(installation, "conversion-timeout", "docx", signal);

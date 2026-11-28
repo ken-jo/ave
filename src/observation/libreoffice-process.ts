@@ -705,24 +705,36 @@ export class LibreOfficeSessionPool {
       job.pauseConversionDeadline();
       const verificationStartedAt = performance.now();
       const deadlineMs = TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs;
+      const elapsedDeadline = new AbortController();
+      const checkVerificationDeadline = (): void => {
+        if (performance.now() - verificationStartedAt >= deadlineMs) {
+          elapsedDeadline.abort(verificationTimedOut());
+          aborted(elapsedDeadline.signal);
+        }
+      };
       try {
-        try {
-          const outcome = await runWithAbortableDeadline(
-            verificationSignal => session.installation.verifyBeforeSpawn(verificationSignal, timing.verification),
-            { deadlineMs, callerAbortSignal: signal, createDeadlineError: verificationTimedOut });
-          if (!outcome.ok) throw outcome.error;
-        } finally {
-          timing.verifyBeforeSpawnMs = performance.now() - verificationStartedAt;
-        }
+        const outcome = await runWithAbortableDeadline(async deadlineSignal => {
+          const verificationSignal = AbortSignal.any([deadlineSignal, elapsedDeadline.signal]);
+          try {
+            await session.installation.verifyBeforeSpawn(verificationSignal, timing.verification);
+          } finally {
+            timing.verifyBeforeSpawnMs ??= performance.now() - verificationStartedAt;
+          }
+          aborted(verificationSignal);
+          checkVerificationDeadline();
+          const identityStartedAt = performance.now();
+          try {
+            session.installation.assertCurrent();
+          } finally {
+            timing.identityMs = performance.now() - identityStartedAt;
+            checkVerificationDeadline();
+          }
+        }, { deadlineMs, callerAbortSignal: signal, createDeadlineError: verificationTimedOut });
+        if (!outcome.ok) throw outcome.error;
         aborted(signal);
-        const identityStartedAt = performance.now();
-        try {
-          session.installation.assertCurrent();
-        } finally {
-          timing.identityMs = performance.now() - identityStartedAt;
-        }
-        if (performance.now() - verificationStartedAt >= deadlineMs) throw verificationTimedOut();
+        checkVerificationDeadline();
       } finally {
+        timing.verifyBeforeSpawnMs ??= performance.now() - verificationStartedAt;
         job.resumeConversionDeadline();
       }
       timing.launchedAt = performance.now();
