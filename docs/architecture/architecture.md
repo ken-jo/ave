@@ -3663,15 +3663,17 @@ stops a launcher that writes more.
 
 Cancellation sends TERM to the launcher and escalates to its process group
 after two seconds if necessary. The launcher also enforces the command deadline,
-and a run it ends that way is reported as timed out. A launcher stopped by a
-signal cannot remove its own `/tmp/mxc-bwrap-proxy-*` state folder, so the
-launch removes it afterwards. The launch reads the folder's path from the argv
-of that launcher's network supervisor while the command runs. It never sweeps
-any other folder. Git quarantine runs after
-every launch. The command shares stderr with the launcher, so an error line
-there is never read as the launcher's verdict. A refused start is read only
-from the launcher's own log, which it writes into the request's staging folder
-under the runtime root, out of the container's reach. The request staging and
+and a run it ends that way is reported as timed out. Before spawn, the host
+sets the launcher's `TMPDIR` to a private directory inside the invocation's
+staging folder. After the launcher closes, the host scans that directory and
+removes any remaining launcher-owned network state. The post-close watchdog
+bounds discovery and removal. If cleanup cannot be verified, completion
+reports the failure and the host logs the affected path. The raw-IP firewall
+probe still locates state through its live network supervisor. Git quarantine
+runs after every launch. The command shares stderr with the launcher, so an
+error line there is never read as the launcher's verdict. A refused start is
+read only from the launcher's own log in the request's staging folder under the
+runtime root, out of the container's reach. The request staging and
 placeholder holds are released after exit. The extra
 network setup adds roughly 0.1–0.2 seconds to a typical command on the measured
 arm64 host.
