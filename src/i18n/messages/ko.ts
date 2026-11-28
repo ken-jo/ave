@@ -4657,7 +4657,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxWindowsExtensionsFolderNames": "폴더 이름: 컨테이너는 자기 폴더까지 이어지는 경로의 폴더 이름과 메타데이터(내용은 아님)를 볼 수 있고, 그 아래 하위 폴더까지 목록이 보입니다. 사용자 프로필 안의 이름(예: Documents), Ave 데이터 폴더 안의 이름, 다른 익스텐션 ID 가 드러날 수 있습니다.",
   "permissionsTab.osSandboxWindowsExtensionsTemp": "임시 파일: Windows 는 컨테이너의 임시 파일을 Ave 데이터 폴더 아래 그 컨테이너 전용 스테이징 폴더 안의 프로필 폴더에 둡니다.",
   "permissionsTab.osSandboxWindowsExtensionsDll": "DLL: 컨테이너 안 프로세스의 작업 폴더·PATH 폴더·쓰기 가능한 폴더에 놓인 DLL 은 그 프로세스가 로드할 수 있습니다. 그 컨테이너 안에 머물지만 Ave 가 막지는 않습니다.",
-  "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Bash 훅은 컨테이너에서 시작할 수 없습니다. 익스텐션의 Bash 훅은 거부되고, 셸도 컨테이너에서 실행 중이면 사용자 Bash 훅도 거부됩니다. 컨테이너 셸 밖의 사용자 훅은 기존 경로를 유지합니다.",
+  "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Ave는 컨테이너에서 실행하도록 선택된 Bash 훅을 거부합니다. 등록된 컨테이너 기록이 없으면 컨테이너 셸 정책에 따라 실행이 허용된 사용자 훅은 해당 경로가 활성 상태인 동안 이미 설정된 샌드박스 계정을 사용할 수 있습니다. 두 격리 경로를 모두 사용할 수 없으면 훅을 시작하지 않습니다. 호스트 실행을 승인받은 사용자 훅은 그 승인에 따라 실행됩니다.",
   "permissionsTab.osSandboxWindowsExtensionsEnvironment": "환경 변수: NODE_OPTIONS 나 NODE_PATH 를 설정한 MCP 서버·훅은 srt-win 에서는 시작되더라도 컨테이너에서는 거부됩니다.",
   "permissionsTab.osSandboxWindowsExtensionsReviewer": "리뷰어: 권한 리뷰어에게는 MCP 서버가 샌드박스 안에 있는지만 전달되고, 컨테이너와 srt-win 중 무엇이 격리하는지는 전달되지 않습니다.",
 
