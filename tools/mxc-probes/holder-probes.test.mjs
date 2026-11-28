@@ -6,6 +6,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { classifyEchoedTemp, HOLDER_ENV_MARKER, holderLayout, runHolderHookProbe, runHolderMcpProbe } from "./holder-probes.mjs";
 import { captureChild, loadBudgets } from "./probe-common.mjs";
@@ -194,3 +195,28 @@ test("the holder probes terminate only pinned handles and delete nothing", async
   for (const [call] of source.matchAll(/native\.terminate\([^)]*\)/gu)) assert.equal(call, "native.terminate(handle, 2)");
   assert.match(source, /ctx\.confirmFixture\(record,/u);
 });
+
+test("the hook negative control requires the documented startup status and absent marker", async () => withTemp(async (temp) => {
+  for (const [exitCode, started, accepted] of [[0, false, false], [5, false, false], [0xc0000142, true, false], [0xc0000142, false, true]]) {
+    const ctx = await fakeContext(temp);
+    const launch = ctx.launch;
+    ctx.options["git-bash"] = "fixture-bash";
+    ctx.options["git-root"] = temp;
+    ctx.launch = async (config, ...args) => {
+      if (config.executable === ctx.runtime) return launch(config, ...args);
+      const bash = config.executable === ctx.options["git-bash"];
+      const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+      const transport = observeRunStreams({ stdin, stdout, stderr });
+      stdin.resume(); stdout.resume(); stderr.resume();
+      stdout.end(); stderr.end();
+      const status = bash ? exitCode : 0;
+      return { stdin, transport, processHandle: { dispose() {} }, completion: Promise.resolve({ value: { exitCode: status, timedOut: false } }),
+        stdout: bash ? (started ? '{"reason":"bash"}' : "") : '{"reason":"fs_write"}', stderr: "",
+        records: [{ role: "container", pid: 1, createdAt: "1", handle: { pid: null } }], unverifiedProcesses: [] };
+    };
+    const result = await runHolderHookProbe(ctx);
+    assert.equal(result.gitBashControl.started, started);
+    assert.equal(result.gitBashControl.bashIncompatible, exitCode === 0xc0000142);
+    assert.equal(result.accepted, accepted, `exit status ${exitCode}, marker ${started}`);
+  }
+}));

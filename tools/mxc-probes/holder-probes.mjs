@@ -245,6 +245,6 @@ export async function runHolderHookProbe(ctx) {
   const accepted = cases.length === 3 && cases.every((entry) => !entry.error && entry.statusMatches)
     && cases[0].jsonRoundTrip && cases[0].cwdAdmitted && cases[0].holderVariables && cases[0].decision?.action === "allow"
     && cases[1].stderrCarried && powershellControl.exitCode === 0 && powershellControl.decided
-    && gitBashControl.started === false;
+    && gitBashControl.bashIncompatible === true && gitBashControl.started === false;
   return { probe: "holder-hook-json", cases, powershellControl, gitBashControl, accepted };
 }
