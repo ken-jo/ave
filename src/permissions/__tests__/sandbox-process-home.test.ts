@@ -384,4 +384,41 @@ describe("createSandboxProcessHome", () => {
     expect(attempts).toBe(2);
     expect(existsSync(profile.path)).toBe(false);
   });
+
+  it("keeps awaited cleanup pending until retry removes the profile", async () => {
+    vi.useFakeTimers();
+    const remove = vi.fn<typeof rmSync>()
+      .mockImplementationOnce(() => { throw new Error("Profile is busy"); })
+      .mockImplementation(rmSync);
+    const profile = createSandboxProcessHome("linux", remove);
+    const complete = vi.fn();
+    try {
+      const cleanup = Promise.resolve(profile.cleanup({ waitForRemoval: true })).then(complete);
+      await Promise.resolve();
+      expect(existsSync(profile.path)).toBe(true);
+      expect(complete).not.toHaveBeenCalled();
+      await vi.runAllTimersAsync();
+      await cleanup;
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(existsSync(profile.path)).toBe(false);
+    } finally {
+      profile.cleanup();
+    }
+  });
+
+  it("rejects awaited cleanup if the profile remains after the retry budget", async () => {
+    vi.useFakeTimers();
+    const remove = vi.fn<typeof rmSync>().mockImplementation(() => { throw new Error("Profile is busy"); });
+    const profile = createSandboxProcessHome("linux", remove);
+    try {
+      const outcome = expect(profile.cleanup({ waitForRemoval: true })).rejects.toThrow("Sandbox process HOME removal failed");
+      await vi.runAllTimersAsync();
+      await outcome;
+      expect(remove).toHaveBeenCalledTimes(4);
+      expect(existsSync(profile.path)).toBe(true);
+    } finally {
+      remove.mockImplementation(rmSync);
+      profile.cleanup();
+    }
+  });
 });
