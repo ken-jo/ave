@@ -29,15 +29,16 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, constants, default: { ...actual, constants },
     fstatSync: (fd: number, options?: Parameters<typeof actual.fstatSync>[1]) => {
       const stat = actual.fstatSync(fd, options);
-      if (host.posixReceiptBirthtime && typeof stat.ino === "bigint") {
-        Object.assign(stat, { birthtimeNs: stat.ino });
-      }
+      if (host.posixReceiptBirthtime) setReceiptFixtureBirthtime(stat);
       return stat;
     },
     lstatSync: (path: Parameters<typeof actual.lstatSync>[0], options?: Parameters<typeof actual.lstatSync>[1]) => {
       if (typeof path === "string" && isLinuxFixturePath(path)) return linuxStat(path, false, options?.bigint);
       const stat = actual.lstatSync(path, options);
       if (stat && path === join(home, "document-engine")) setNamespaceFixtureMode(stat, path === writableNamespace);
+      if (stat && host.posixReceiptBirthtime && path === join(home, "document-engine", "installation.json")) {
+        setReceiptFixtureBirthtime(stat);
+      }
       return stat;
     },
     statSync: (path: Parameters<typeof actual.statSync>[0], options?: Parameters<typeof actual.statSync>[1]) => {
@@ -104,6 +105,30 @@ let writableNamespace: string | undefined;
 function setNamespaceFixtureMode(stat: { mode: number | bigint }, writable: boolean): void {
   const mode = writable ? 0o770 : 0o700;
   stat.mode = typeof stat.mode === "bigint" ? (stat.mode & ~0o777n) | BigInt(mode) : (stat.mode & ~0o777) | mode;
+}
+
+function setReceiptFixtureBirthtime(stat: { ino: number | bigint; birthtimeNs?: bigint }): void {
+  if (typeof stat.ino === "bigint") stat.birthtimeNs = stat.ino;
+}
+
+async function modelPosixReceiptBirthtime(): Promise<void> {
+  // Reusing a deleted name can inherit its creation time. Model birth time as a property of the inode.
+  host.posixReceiptBirthtime = true;
+  const receipt = join(home, "document-engine", "installation.json");
+  const { promises: fs } = await import("node:fs");
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === receipt) {
+      const stat = handle.stat.bind(handle);
+      vi.spyOn(handle, "stat").mockImplementation((async (options) => {
+        const info = options?.bigint ? await stat({ bigint: true }) : await stat();
+        setReceiptFixtureBirthtime(info);
+        return info;
+      }) as typeof handle.stat);
+    }
+    return handle;
+  });
 }
 
 type LinuxEntry = { ino: number; mode: number; kind: "directory" | "file" | "link"; target?: string };
@@ -309,25 +334,7 @@ describe.each([
       arch: "arm64", slot: legacy, treeDigest: "a".repeat(64), identityDigest: "b".repeat(64) }));
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "absent" });
     expect(await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal)).toBeNull();
-    if (HOST_PLATFORM === "win32") {
-      // Reused names on the runner can inherit NTFS creation times. Model a POSIX birth time tied to the file identity.
-      host.posixReceiptBirthtime = true;
-      const receipt = join(home, "document-engine", "installation.json");
-      const { promises: fs } = await import("node:fs");
-      const open = fs.open.bind(fs);
-      vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-        const handle = await open(...args);
-        if (args[0] === receipt) {
-          const stat = handle.stat.bind(handle);
-          vi.spyOn(handle, "stat").mockImplementation((async options => {
-            const info = options?.bigint ? await stat({ bigint: true }) : await stat();
-            if (typeof info.ino === "bigint") Object.assign(info, { birthtimeNs: info.ino });
-            return info;
-          }) as typeof handle.stat);
-        }
-        return handle;
-      });
-    }
+    await modelPosixReceiptBirthtime();
     await installer.installDocumentEngine(() => {}, new AbortController().signal);
     expect(await readdir(join(home, "document-engine"))).not.toContain(legacy);
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready" });
@@ -431,6 +438,9 @@ it.each([true, false])("reports an engine integrity error on the first conversio
   const { createDocumentObservationEngine } = await import("../../observation/libreoffice-engine.js");
   const { spawnManaged } = await import("../managed-child-processes.js");
   const engine = createDocumentObservationEngine();
+  // The simulated macOS resident needs a UID to derive its instance pipe before launch verification.
+  const lentUid = process.getuid === undefined;
+  if (lentUid) process.getuid = () => 501;
   try {
     await expect.soft(engine.parse(Buffer.from("table"), "xlsx", 0, signal, { sessionId: "conversion" })).rejects.toMatchObject({
       name: "TableDocumentError", code: "engine-integrity-failed", cause: { code: "signature-failed" },
@@ -439,6 +449,7 @@ it.each([true, false])("reports an engine integrity error on the first conversio
     await expect.soft(installer.getVerifiedDocumentEngineInstallation(signal)).rejects.toMatchObject({ code: "signature-failed" });
     expect(() => admitted.assertCurrent()).toThrow(expect.objectContaining({ code: "signature-failed" }));
   } finally {
+    if (lentUid) delete (process as { getuid?: () => number }).getuid;
     await engine.dispose?.();
   }
 });
@@ -885,6 +896,7 @@ describe("Linux document engine admission", () => {
 
   it.each([false, true])("rolls back only its own receipt after a post-rename identity change (replacement: %s)", async (replaced) => {
     const app = await linuxApp();
+    await modelPosixReceiptBirthtime();
     const namespace = join(home, "document-engine");
     const receipt = join(namespace, "installation.json");
     const replacementReceipt = join(home, "replacement.json");
