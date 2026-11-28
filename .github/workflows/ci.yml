@@ -1337,6 +1337,7 @@ jobs:
         with: *test-only-plan-artifact
       - name: Run Windows regressions
         env:
+          AVE_LIVE_REGISTRY_TESTS: '1'
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
           AVE_WINDOWS_TEST_PLAN: ${{ runner.temp }}/windows-ci/windows-plan.json
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
