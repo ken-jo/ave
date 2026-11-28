@@ -19,9 +19,9 @@ vi.mock("../../../main/storage/feature-namespace.js", async (importOriginal) => 
   const actual = await importOriginal<typeof import("../../../main/storage/feature-namespace.js")>();
   return {
     ...actual,
-    writeFileAtomicAtPath: async (...args: Parameters<typeof actual.writeFileAtomicAtPath>) => {
+    writeAuthorityFileAtomicAtPath: async (...args: Parameters<typeof actual.writeAuthorityFileAtomicAtPath>) => {
       if (recordWrites.fail) throw new Error("disk full");
-      return actual.writeFileAtomicAtPath(...args);
+      return actual.writeAuthorityFileAtomicAtPath(...args);
     },
   };
 });

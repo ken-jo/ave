@@ -1,5 +1,5 @@
 import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import { chmod, mkdir, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { renameDirectory, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
@@ -57,6 +57,10 @@ export function bindAveHomeFiles(destination: string) {
       admit();
       return mkdir(path, options);
     },
+    mkdtemp: (prefix: string) => {
+      admit();
+      return mkdtemp(prefix);
+    },
     remove: (path: string, options: Parameters<typeof rm>[1]) => {
       admit();
       return rm(path, options);
@@ -73,9 +77,9 @@ export function bindAveHomeFiles(destination: string) {
       admit();
       return unlink(path);
     },
-    write: (path: string, bytes: Uint8Array) => {
+    write: (path: string, bytes: Uint8Array, options?: Parameters<typeof writeFile>[2]) => {
       admit();
-      return writeFile(path, bytes);
+      return writeFile(path, bytes, options);
     },
     rename: (from: string, to: string, move: typeof rename = rename, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();

@@ -1,13 +1,14 @@
 /** Ledger entries bind installed bytes and provenance; unreadable ledgers stop the store.
  * Current installs have unique payload directories; legacy installs use version directories. */
-import { lstat, realpath, rm, rmdir } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
@@ -173,6 +174,7 @@ async function retiredPathExists(root: string, relative: string): Promise<boolea
 
 /** Validate every target before deleting payloads; prune only empty package-owned parent directories. */
 async function removeRetiredPayloads(root: string, payloadDirs: readonly string[]): Promise<number> {
+  const files = bindAveHomeFiles(root);
   const existing: string[] = [];
   const parents = new Set<string>();
   for (const relative of payloadDirs) {
@@ -181,10 +183,10 @@ async function removeRetiredPayloads(root: string, payloadDirs: readonly string[
     if (parent.endsWith("/.installs")) parents.add(parent);
     parents.add(relative.split("/").slice(0, 2).join("/"));
   }
-  for (const path of existing) await rm(path, { recursive: true, force: true });
+  for (const path of existing) await files.remove(path, { recursive: true, force: true });
   for (const relative of parents) {
     if (!await retiredPathExists(root, relative)) continue;
-    try { await rmdir(join(root, relative)); }
+    try { await files.rmdir(join(root, relative)); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (!isMissingPathError(error) && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
@@ -214,7 +216,7 @@ export class ContentLedger {
     if (parsed.retiredCount > 0) {
       await withInstalledStateMutation(async () => {
         const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), parsed.retiredPayloadDirs);
-        await writeFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries, pendingInstall: parsed.pendingInstall }, null, 2)}\n`);
+        await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries, pendingInstall: parsed.pendingInstall }, null, 2)}\n`);
         log.info({ entriesRemoved: parsed.retiredCount, payloadsRemoved }, "Retired content migrated");
       });
     }
@@ -301,7 +303,7 @@ export class ContentLedger {
   /** The file is written first, so a failed write leaves memory and disk agreeing. */
   private async write(next: Map<string, LedgerEntry>, pendingInstall?: PendingInstall): Promise<void> {
     const file: LedgerFile = { version: 1, packages: [...next.values()], pendingInstall };
-    await writeFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
     if (next !== this.entries) {
       this.entries.clear();
       for (const [key, entry] of next) this.entries.set(key, entry);

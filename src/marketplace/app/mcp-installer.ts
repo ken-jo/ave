@@ -4,10 +4,11 @@ import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } f
 import { aveHomeTreeDigest, readAveHomeInput, readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import AdmZip from "adm-zip";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { guardAtomicWritePhase, isMissingPathError } from "../../lib/atomic-file.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { isMissingPathError } from "../../lib/atomic-file.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import type { McpServerConfig, ValidationResult } from "../../mcp/types.js";
 import { parseMcpRuntimeSpec } from "../../plugins/mcp-runtime-spec.js";
 import { assertSafeArtifactSlug } from "../../plugins/plugin-id.js";
@@ -233,8 +234,11 @@ async function exists(path: string): Promise<boolean> {
 
 export class McpInstaller implements McpInstallerPort {
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly files: ReturnType<typeof bindAveHomeFiles>;
 
-  constructor(private readonly deps: McpInstallerDeps) {}
+  constructor(private readonly deps: McpInstallerDeps) {
+    this.files = bindAveHomeFiles(deps.recordsPath);
+  }
 
   private serial<T>(run: () => Promise<T>): Promise<T> {
     return withInstalledStateMutation(() => {
@@ -272,7 +276,7 @@ export class McpInstaller implements McpInstallerPort {
 
   private async write(records: McpRecord[]): Promise<void> {
     const file: RecordFile = { version: 1, servers: records };
-    await writeFileAtomicAtPath(this.deps.recordsPath, `${JSON.stringify(file, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.deps.recordsPath, `${JSON.stringify(file, null, 2)}\n`);
   }
 
   /** The record for `name`; PACKAGE_ID_CONFLICT when the MCP config holds a server by that name this installer did not install. */
@@ -312,13 +316,13 @@ export class McpInstaller implements McpInstallerPort {
     this.admit(record.name, record.runtime);
     const dataDir = this.dataDir(record.name);
     const createdDataDir = !(await exists(dataDir));
-    await guardAtomicWritePhase(dataDir, () => mkdir(dataDir, { recursive: true }));
+    await this.files.mkdir(dataDir, { recursive: true });
     try {
       return await this.register(records, previous, record, zipBuffer);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
       if (createdDataDir && !(error instanceof AveHomeConfigurationRefusedWriteError)) {
-        await guardAtomicWritePhase(dataDir, () => rm(dataDir, { recursive: true, force: true }));
+        await this.files.remove(dataDir, { recursive: true, force: true });
       }
       throw error;
     }
@@ -352,7 +356,7 @@ export class McpInstaller implements McpInstallerPort {
           if (!extracted.has(entry) || !isResolvedPathWithin(installDir, target)) {
             throw new Error(`MCP server ${record.name}: executable zip entry ${JSON.stringify(entry)} was not extracted as named`);
           }
-          await guardAtomicWritePhase(target, () => chmod(target, 0o755));
+          await this.files.chmod(target, 0o755);
         }
         return register();
       });
@@ -361,7 +365,7 @@ export class McpInstaller implements McpInstallerPort {
     const connectionWarning = await register();
     if (previous?.hasFiles) {
       const oldFiles = this.deps.files.installDirFor(record.name);
-      await guardAtomicWritePhase(oldFiles, () => rm(oldFiles, { recursive: true, force: true }));
+      await this.files.remove(oldFiles, { recursive: true, force: true });
     }
     return connectionWarning;
   }
@@ -435,11 +439,11 @@ export class McpInstaller implements McpInstallerPort {
       }
       if (current.hasFiles) {
         const target = this.deps.files.installDirFor(name);
-        await guardAtomicWritePhase(target, () => rm(target, { recursive: true, force: true }));
+        await this.files.remove(target, { recursive: true, force: true });
       }
       const dataDir = this.dataDir(name);
       if (options.removeData) {
-        await guardAtomicWritePhase(dataDir, () => rm(dataDir, { recursive: true, force: true }));
+        await this.files.remove(dataDir, { recursive: true, force: true });
         return { keptDataDir: null };
       }
       return { keptDataDir: (await exists(dataDir)) ? dataDir : null };

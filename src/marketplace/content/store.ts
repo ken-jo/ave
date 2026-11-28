@@ -1,10 +1,10 @@
 /** Installs use unique directories and roll back failed activation without moving live files.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
-import { guardAtomicWritePhase } from "../../lib/atomic-file.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -92,8 +92,9 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
   const dataPlan = asDataPlan(plan);
   const descriptor: PackageDescriptor = await readDescriptorAtVersion(dataPlan, access);
   const rule = CONTENT_RULES[dataPlan.kind];
-  await guardAtomicWritePhase(options.workRoot, () => mkdir(options.workRoot, { recursive: true }));
-  const dest = await guardAtomicWritePhase(options.workRoot, () => mkdtemp(join(options.workRoot, "content-")));
+  const scratch = bindAveHomeFiles(options.workRoot);
+  await scratch.mkdir(options.workRoot, { recursive: true });
+  const dest = await scratch.mkdtemp(join(options.workRoot, "content-"));
   try {
     const exported = await access.treeAt(dataPlan.versionCommit).exportPath(
       dataPlan.packagePath,
@@ -115,7 +116,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
     });
     return { plan: dataPlan, files, contentSha256: digestOf(files), content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
   } finally {
-    await rm(dest, { recursive: true, force: true });
+    await scratch.remove(dest, { recursive: true, force: true });
   }
 }
 
@@ -186,11 +187,14 @@ async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
 
 export class ContentStore {
   private queue: Promise<unknown> = Promise.resolve();
+  readonly #files: ReturnType<typeof bindAveHomeFiles>;
 
   private constructor(
     private readonly options: ContentStoreOptions,
     private readonly ledger: ContentLedger,
-  ) {}
+  ) {
+    this.#files = bindAveHomeFiles(options.root);
+  }
 
   /** Reads the ledger only; nothing is created until the first install. */
   static async open(options: ContentStoreOptions): Promise<ContentStore> {
@@ -265,8 +269,8 @@ export class ContentStore {
       try {
         for (const file of staged.files) {
           const target = join(dir, ...file.path.split("/"));
-          await guardAtomicWritePhase(target, () => mkdir(dirname(target), { recursive: true }));
-          await guardAtomicWritePhase(target, () => writeFile(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 }));
+          await this.#files.mkdir(dirname(target), { recursive: true });
+          await this.#files.write(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
         }
         await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
@@ -291,7 +295,7 @@ export class ContentStore {
       } catch (error) {
         const selected = this.ledger.get(entry.kind, entry.name);
         if (process.platform !== "win32" || selected?.origin.installId !== installId) {
-          await undo([["remove the new files", () => guardAtomicWritePhase(dir, () => rm(dir, { recursive: true, force: true }))]]);
+          await undo([["remove the new files", () => this.#files.remove(dir, { recursive: true, force: true })]]);
         }
         throw error;
       }
@@ -306,7 +310,7 @@ export class ContentStore {
         // A same-version legacy reinstall leaves nothing to remove twice; a directory a live entry names is never removed.
         const current = this.ledger.get(previous.kind, previous.name);
         if (current && this.packageDir(current) === dir) return;
-        await guardAtomicWritePhase(dir, () => rm(dir, { recursive: true, force: true }));
+        await this.#files.remove(dir, { recursive: true, force: true });
       }))
       .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files stay until the next start"));
   }
@@ -340,7 +344,7 @@ export class ContentStore {
               : SAFE_VERSION.test(child.name) ? [join(packageRoot, child.name)] : [];
             for (const candidate of candidates) {
               if (named.has(candidate)) continue;
-              await guardAtomicWritePhase(candidate, () => rm(candidate, { recursive: true, force: true }));
+              await this.#files.remove(candidate, { recursive: true, force: true });
               removed.push(candidate);
             }
           }
@@ -373,7 +377,7 @@ export class ContentStore {
       await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
       const target = join(this.options.root, kind, name);
-      await guardAtomicWritePhase(target, () => rm(target, { recursive: true, force: true }));
+      await this.#files.remove(target, { recursive: true, force: true });
       return entry;
     });
   }
