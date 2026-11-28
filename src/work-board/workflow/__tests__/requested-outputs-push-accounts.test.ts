@@ -14,6 +14,10 @@ const ALICE_SECRET = "fixture-alice-credential";
 const BOB_SECRET = "fixture-bob-credential";
 const RUN_ID = "accounts";
 const REF = `refs/heads/${runBranch(RUN_ID)}`;
+// The ref lock spans Git preflight, TLS authentication and the receive backend.
+const GIT_TIMEOUT_MS = 10_000;
+// Hosted fixture setup and authentication have taken over eleven seconds in total.
+const ACCOUNT_TEST_TIMEOUT_MS = 25_000;
 
 async function bind(git: HostGit, repo: string) {
   const result = await configuredWorkflowPush(git, repo, RUN_ID, { remote: "origin" });
@@ -115,18 +119,18 @@ fi
 }
 
 it('a push that would need a credential prompt fails with "push failed: authentication" and does not hang', () => withAccounts(async (fixture, endpoint, requests) => {
-  const git = createHostGit({ env: { ...fixture.env, GIT_ASKPASS: "invalid-askpass-program" }, timeoutMs: 2_000 });
+  const git = createHostGit({ env: { ...fixture.env, GIT_ASKPASS: "invalid-askpass-program" }, timeoutMs: GIT_TIMEOUT_MS });
   const binding = await bind(git, fixture.repo);
   expect(binding?.url).toBe(endpoint);
   const result = await executeWorkflowPush(git, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
   expect(result.status).toBe("failed");
   expect(JSON.parse(result.detail)).toMatchObject({ exit: { code: "push-authentication" } });
   expect(requests).toEqual([""]);
-}), 10_000);
+}), ACCOUNT_TEST_TIMEOUT_MS);
 
 it('the push of a remote whose https URL names alice asks the helper with the URL without a user name, and ends in one of two ways: it uses the credential the fixture configures for that URL, or it ends failed with "push failed: authentication"', () => withAccounts(async (fixture, endpoint, requests) => {
   const trace = installHelper(fixture, endpoint);
-  const runner = createHostGit({ env: fixture.env, timeoutMs: 2_000 });
+  const runner = createHostGit({ env: fixture.env, timeoutMs: GIT_TIMEOUT_MS });
   const resolved = await bind(runner, fixture.repo);
   expect(resolved?.url).toBe(endpoint);
   const result = await executeWorkflowPush(runner, fixture.repo, RUN_ID, { ...resolved }, () => true, new AbortController().signal);
@@ -142,16 +146,16 @@ it('the push of a remote whose https URL names alice asks the helper with the UR
   expect(JSON.stringify({ resolved, result, observed })).not.toContain(ALICE_SECRET);
   expect(JSON.stringify({ resolved, result, observed })).not.toContain(BOB_SECRET);
   expect(en["reasonCodes.push-authentication"]).toBe("push failed: authentication");
-}), 10_000);
+}), ACCOUNT_TEST_TIMEOUT_MS);
 
 it("after a push through a credential helper, and after a failed one, the run record, the audit log and the logs hold no credential and no password or token from a URL; the record holds only the remote name, the URL host, the branch, the pushed SHA and the exit result", async () => {
   for (const succeeds of [true, false]) {
     await withAccounts(async (fixture, endpoint, requests) => {
       const trace = installHelper(fixture, endpoint);
-      const runner = createHostGit({ env: fixture.env, timeoutMs: 3_000 });
+      const runner = createHostGit({ env: fixture.env, timeoutMs: GIT_TIMEOUT_MS });
       const binding = await bind(runner, fixture.repo);
       const result = await executeWorkflowPush(runner, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
-      expect(result.status).toBe(succeeds ? "done" : "failed");
+      expect(result.status, result.detail).toBe(succeeds ? "done" : "failed");
       if (succeeds) expect(fixture.userGit(join(fixture.base, "repo.git"), "rev-parse", REF)).toBe(binding?.sha);
       const receipt = JSON.parse(result.detail);
       expect(Object.keys(receipt).sort()).toEqual(["branch", "exit", "host", "remote", "sha"]);
@@ -161,10 +165,13 @@ it("after a push through a credential helper, and after a failed one, the run re
       expect(requests.join(" ")).not.toContain(BOB_SECRET);
     }, succeeds);
   }
-}, 15_000);
+}, 2 * ACCOUNT_TEST_TIMEOUT_MS);
 
 it.each([
-  { title: "git never prompts and the call ends inside the timeout", verify: (value: AccountObservation) => expect(value.elapsed).toBeLessThan(3_000) },
+  { title: "git reports authentication failure before the timeout", verify: (value: AccountObservation) => {
+    expect(value.exitCode).toBe("push-authentication");
+    expect(value.elapsed).toBeLessThan(GIT_TIMEOUT_MS);
+  } },
   { title: "the helper is asked for one push attempt and nothing is retried", verify: (value: AccountObservation) => expect(value.helper.match(/protocol=https/gu)).toHaveLength(1) },
   { title: "bob's secret is never sent to the endpoint", verify: (value: AccountObservation) => expect(value.requested.join(" ")).not.toContain(BOB_SECRET) },
   { title: "neither secret is in the run record, the audit log, the logs or the card text", verify: (value: AccountObservation) => {
@@ -173,17 +180,19 @@ it.each([
   } },
 ])("$title", ({ verify }) => withAccounts(async (fixture, endpoint, requested) => {
   const trace = installHelper(fixture, endpoint);
-  const runner = createHostGit({ env: { ...fixture.env, GIT_ASKPASS: "invalid-askpass-program" }, timeoutMs: 3_000 });
+  const runner = createHostGit({ env: { ...fixture.env, GIT_ASKPASS: "invalid-askpass-program" }, timeoutMs: GIT_TIMEOUT_MS });
   const binding = await bind(runner, fixture.repo);
   const now = performance.now();
   const result = await executeWorkflowPush(runner, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
+  const elapsed = performance.now() - now;
   expect(result.status).toBe("failed");
   const helper = readFileSync(trace, "utf8");
-  verify({ elapsed: performance.now() - now, helper, requested, hostText: JSON.stringify({ binding, result, helper }) });
-}), 10_000);
+  verify({ elapsed, exitCode: JSON.parse(result.detail).exit.code, helper, requested, hostText: JSON.stringify({ binding, result, helper }) });
+}), ACCOUNT_TEST_TIMEOUT_MS);
 
 interface AccountObservation {
   elapsed: number;
+  exitCode: string;
   helper: string;
   requested: string[];
   hostText: string;
