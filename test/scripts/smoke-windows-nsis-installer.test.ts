@@ -5,15 +5,13 @@ import {
   existsSync,
   lstatSync,
   realpathSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve, sep } from "node:path";
 import { describe, expect, it, type TestContext, vi } from "vitest";
 import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-job-home.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
@@ -52,8 +50,6 @@ vi.mock("node:fs", async (importOriginal) => {
     realpathSync: Object.assign(fs.realpathSync.bind(fs), { native: vi.fn(fs.realpathSync.native) }),
   };
 });
-
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 describe("uninstall dialog observations", () => {
   const confirmation = { kind: "confirmation", visible: true, topmost: true };
@@ -111,7 +107,7 @@ const WINDOWS_UNINSTALL_REGISTRY_PATH =
 function runWithIsolatedInstallerProfile(
   run: () => void,
   env: NodeJS.ProcessEnv,
-  skip: TestContext["skip"],
+  skip: (note: string) => void,
 ) {
   if (env.CI === undefined && env.GITHUB_ACTIONS === undefined && env.AVE_LIVE_REGISTRY_TESTS === undefined) {
     return skip("Live installer tests only run in the Windows CI shard");
@@ -170,8 +166,15 @@ it.each([
 it.each([
   ["without opt-in", {}, false],
   ["with opt-in", { AVE_LIVE_REGISTRY_TESTS: "1" }, true],
-] as const)("installer profile guard checks a matching identity %s", (_name, optIn, admitted) => {
-  const entry = lstatSync(tmpdir(), { bigint: true });
+] as const)("installer profile guard checks a matching identity %s", async (_name, optIn, admitted) => {
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const directory = tmpdir();
+  const entry = fs.lstatSync(directory, { bigint: true });
+  const statFixture = new Proxy(fs.lstatSync, {
+    apply(target, _receiver, [, options]) {
+      return Reflect.apply(target, fs, [directory, options]);
+    },
+  });
   const env = {
     ...ISOLATED_PROFILE_ENV,
     ...optIn,
@@ -179,7 +182,7 @@ it.each([
   };
   const run = vi.fn();
   const skip = vi.fn();
-  vi.mocked(lstatSync).withImplementation((() => entry) as typeof lstatSync, () => {
+  vi.mocked(lstatSync).withImplementation(statFixture, () => {
     vi.mocked(realpathSync.native).withImplementation((path) => String(path), () => {
       expect(() => assertIsolatedWindowsJobProfile(env)).not.toThrow();
       if (admitted) {
