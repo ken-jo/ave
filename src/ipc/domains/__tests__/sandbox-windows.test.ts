@@ -391,10 +391,12 @@ describe("sandboxCapability win32 reconcile", () => {
         enabled: boolean;
         runtime: { kind: string };
         workerRuntime: { kind: string };
+        extensionHolderReadiness?: string;
       };
       expect(result.enabled).toBe(shell);
       expect(result.runtime.kind).toBe(shell ? "full" : "none");
       expect(result.workerRuntime.kind).toBe(workers ? "full" : "none");
+      expect(result.extensionHolderReadiness).toBeUndefined();
     } finally {
       capability.__resetActiveSandboxCapabilityForTest();
       capability.__resetSandboxRequestedAtBootForTest();
@@ -414,6 +416,38 @@ describe("sandboxCapability win32 reconcile", () => {
     expect(result.kind).toBe("full");
     expect(result.potentialReason).toContain("Seatbelt");
     expect(result.confines).toEqual({ filesystem: true, process: true, network: true });
+  });
+
+  it("reports the macOS holder plan independently of the generic worker runtime", async () => {
+    setProcessPlatform("darwin");
+    const capability = await import("../../../permissions/sandbox-capability.js");
+    capability.setPluginWorkerConfinementRequestedAtBoot(true);
+    capability.setActiveSandboxCapability({
+      kind: "asrt",
+      confidence: "verified",
+      platform: "darwin",
+      reason: "Sandbox runtime registered at boot",
+      confines: { filesystem: true, process: true, network: true },
+    });
+    capability.setMacExtensionPlan({
+      platform: "darwin",
+      requestedBackend: "mxc",
+      selectedBackend: "none",
+      readiness: "unavailable",
+      reason: "holder-start-failed",
+      egressIdentity: "shared",
+    });
+    try {
+      await setup({ pluginWorkerConfinement: true });
+      expect(await invoke(PERMISSIONS.sandboxCapability, hostFrameEvent())).toMatchObject({
+        workerRuntime: { available: true, kind: "full" },
+        extensionHolderReadiness: "unavailable",
+      });
+    } finally {
+      capability.__resetMacExtensionPlanForTest();
+      capability.__resetActiveSandboxCapabilityForTest();
+      capability.__resetSandboxRequestedAtBootForTest();
+    }
   });
 
   it("reports active runtime separately from platform potential when ASRT is registered", async () => {

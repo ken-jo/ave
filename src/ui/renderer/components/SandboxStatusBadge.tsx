@@ -29,11 +29,13 @@ export function SandboxStatusBadge({
   const { t } = useTranslation();
   const plan = capability?.shellExecutionPlan;
   const extensionPlan = capability?.windowsSubstrate?.extensionPlan;
+  const holderReadiness = capability?.extensionHolderReadiness;
   const workerRuntime = capability?.workerRuntime;
-  const extensionReadiness = extensionPlan?.readiness
+  const extensionReadiness = extensionPlan?.readiness ?? holderReadiness
     ?? (!workerRuntime ? "unknown" : !workerRuntime.available ? "off" : workerRuntime.kind === "full" ? "ready" : "partial");
   const extension = EXTENSION_STATUS[statusQueryFailed ? "unknown" : extensionReadiness];
-  const extensionWarning = extensionPlan?.requestedBackend === "mxc" && extensionReadiness !== "off"
+  const extensionWarning = (extensionPlan?.requestedBackend === "mxc" || holderReadiness !== undefined)
+    && extensionReadiness !== "off"
     && extension.label !== null;
 
   const containerUnavailable = capability?.containerShell?.state === "unavailable";

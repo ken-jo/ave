@@ -258,14 +258,32 @@ describe("SandboxStatusBadge — extension backend", () => {
     const active = capability({ platform, active: true });
     const { rerender } = render(<SandboxStatusBadge showAllStates capability={{
       ...active, workerRuntime: { available: true, kind: "full", reason: "" },
+      ...(platform === "darwin" ? { extensionHolderReadiness: "ready" as const } : {}),
     }} />);
     expect(screen.getByRole("status")).toHaveTextContent(/^Sandbox on$/);
     expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("Extension isolation is active."));
     rerender(<SandboxStatusBadge showAllStates capability={{
       ...active, workerRuntime: { available: false, kind: "none", reason: "" }, workerRestartPending: true,
+      ...(platform === "darwin" ? { extensionHolderReadiness: "off" as const } : {}),
     }} />);
     expect(screen.getByRole("status")).toHaveTextContent(/^Sandbox limited$/);
     expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("Restart to apply"));
+  });
+
+  it("warns when the macOS extension holder is unavailable even with a ready generic sandbox", () => {
+    const active = capability({ platform: "darwin", active: true });
+    const snapshot: SandboxCapabilityInfo = {
+      ...active,
+      workerRuntime: { available: true, kind: "full", reason: "active" },
+      extensionHolderReadiness: "unavailable",
+    };
+    const { rerender } = render(<SandboxStatusBadge showAllStates capability={snapshot} />);
+    const badge = screen.getByRole("status");
+    expect(badge).toHaveTextContent(/^Sandbox limited$/);
+    expect(badge).toHaveAccessibleDescription(/Extension isolation is unavailable/);
+    expect(badge).not.toHaveAccessibleDescription(/Extension isolation is active/);
+    rerender(<SandboxStatusBadge capability={snapshot} />);
+    expect(screen.getByRole("status")).toBeVisible();
   });
 
   it("claims only shell isolation when the extension runtime reports partial capability", () => {
