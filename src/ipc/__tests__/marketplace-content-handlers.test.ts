@@ -25,6 +25,7 @@ vi.mock("../gated.js", () => ({
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
+import * as featureNamespace from "../../main/storage/feature-namespace.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
 import { ContentLedger } from "../../marketplace/content/ledger.js";
@@ -132,9 +133,9 @@ describe("loadInstalledContent", () => {
   });
 
   /** Install `content` from `files` the way the install path does, without a git source. */
-  async function install(kind: "skill" | "agent-plugin", name: string, files: Record<string, unknown>, content: ParsedContent, into?: ContentStore) {
+  async function install(kind: "skill" | "agent-plugin", name: string, files: Record<string, unknown>, content: ParsedContent, into?: ContentStore, version = "1.0.0") {
     const list = Object.entries(files).map(([path, value]) => ({ path, data: Buffer.from(typeof value === "string" ? value : JSON.stringify(value)) }));
-    const plan = { sourceId: "acme", sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: `${kind}s/${name}`, kind, name, version: "1.0.0", minAppVersion: "0.12.0" } as PackagePlan;
+    const plan = { sourceId: "acme", sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: `${kind}s/${name}`, kind, name, version, minAppVersion: "0.12.0" } as PackagePlan;
     const staged = { plan, files: list, contentSha256: treeDigest(list.map((file) => ({ ...file, executable: false }))), content, minAppVersion: "0.12.0", hostProtocol: null } as StagedContent;
     const store = into ?? (await ContentStore.open({
       root,
@@ -214,6 +215,47 @@ describe("loadInstalledContent", () => {
     await loaded.reload();
     expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([{ kind: "skill", name: "review", dir: expect.stringContaining("review") }]);
     expect(agentProfileStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
+  });
+
+  it.runIf(process.platform === "win32").each(["replacement", "first install"])("reloads committed skills after failed clearance and recovery of a %s", async (scenario) => {
+    const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture(), userSkillFile: async () => null };
+    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const { store, reload } = await loadInstalledContent(deps, TOKEN, root);
+    const installSkill = (version: string, description: string) => install("skill", "review", {
+      "SKILL.md": `---\nname: review\ndescription: ${description}\n---\nReview the change.\n`,
+    }, { kind: "skill", name: "review", description }, store, version);
+    if (scenario === "replacement") await installSkill("1.0.0", "Committed instructions.");
+    await reload();
+    const committed = store.list();
+    const projected = committed.map((entry) => ({ kind: entry.kind, name: entry.name, dir: store.packageDir(entry) }));
+    expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith(projected);
+
+    const ledgerPath = join(root, "ledger.json");
+    const write = featureNamespace.writeAuthorityFileAtomicAtPath;
+    const obstruction = new Error("ledger write obstructed");
+    const refused = vi.fn();
+    const obstructWrites = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (path, bytes) => {
+      if (path === ledgerPath && !JSON.parse(String(bytes)).pendingInstall) {
+        refused();
+        throw obstruction;
+      }
+      await write(path, bytes);
+    });
+    try {
+      await expect(installSkill("2.0.0", "Uncommitted instructions.")).rejects.toBe(obstruction);
+      expect(refused).toHaveBeenCalledTimes(2);
+    } finally {
+      obstructWrites.mockRestore();
+    }
+
+    const journal = JSON.parse(await readFile(ledgerPath, "utf8"));
+    expect(journal.pendingInstall).toEqual({ installId: journal.packages[0].origin.installId, previous: committed[0] ?? null });
+    await reload();
+    expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith(projected);
+    expect((await store.load()).loaded.map(({ entry }) => entry)).toEqual(committed);
+    expect(store.list()).toEqual(committed);
+    expect(store.installed("skill", "review")?.version ?? null).toBe(committed[0]?.version ?? null);
+    expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual(journal);
   });
 
   it("publishes verified agent plugin instructions on reload and removes them on uninstall", async () => {

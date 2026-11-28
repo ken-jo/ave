@@ -298,8 +298,7 @@ export class ContentStore {
         if (previous) this.removeWhenRetired(previous, activated.retired);
         return { action, entry };
       } catch (error) {
-        const selected = this.ledger.get(entry.kind, entry.name);
-        if (process.platform !== "win32" || selected?.origin.installId !== installId) {
+        if (process.platform !== "win32" || !this.ledger.hasRecordedInstall(entry.kind, entry.name, installId)) {
           await undo([["remove the new files", () => this.#files.remove(dir, { recursive: true, force: true })]]);
         }
         throw error;
@@ -378,6 +377,7 @@ export class ContentStore {
       const entry = this.ledger.get(kind, name);
       if (!entry) return null;
       assertNotRequiredByPolicy(policy, kind, name, entry.origin.sourceId, "uninstall");
+      this.ledger.assertNoPendingInstall();
       const loaded = await this.loadOne(entry);
       await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);

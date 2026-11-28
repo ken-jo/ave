@@ -225,17 +225,18 @@ export class ContentLedger {
   }
 
   get(kind: ContentKind, name: string): LedgerEntry | undefined {
-    return this.entries.get(ledgerKey(kind, name));
+    return this.entriesAfterRecovery().get(ledgerKey(kind, name));
   }
 
+  /** Only committed entries are visible, even if persisting recovery fails. */
   list(kind?: ContentKind): LedgerEntry[] {
-    const all = [...this.entries.values()];
+    const all = [...this.entriesAfterRecovery().values()];
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
-  /** The entries boot will load after discarding any interrupted install. */
-  listAfterRecovery(): LedgerEntry[] {
-    return [...this.entriesAfterRecovery().values()];
+  /** A failed install keeps its payload while the on-disk journal still names it. */
+  hasRecordedInstall(kind: ContentKind, name: string, installId: string): boolean {
+    return this.entries.get(ledgerKey(kind, name))?.origin.installId === installId;
   }
 
   get hasPendingInstall(): boolean {
@@ -280,7 +281,7 @@ export class ContentLedger {
     return next;
   }
 
-  private assertNoPendingInstall(): void {
+  assertNoPendingInstall(): void {
     if (this.pendingInstall) throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "permissions");
   }
 
@@ -302,9 +303,8 @@ export class ContentLedger {
     if (!this.pendingReview) return;
     const reopened = await ContentLedger.open(this.path);
     if (reopened.pendingReview) throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
-    const entries = reopened.list();
     this.entries.clear();
-    for (const entry of entries) this.entries.set(ledgerKey(entry.kind, entry.name), entry);
+    for (const [key, entry] of reopened.entries) this.entries.set(key, entry);
     this.pendingReview = false;
     this.pendingInstall = reopened.pendingInstall;
   }
@@ -321,11 +321,10 @@ export class ContentLedger {
   }
 }
 
-export function contentLedgerOrigins(ledgerPath: string, { afterRecovery = false } = {}): OriginReader {
+export function contentLedgerOrigins(ledgerPath: string): OriginReader {
   return async () => {
     const ledger = await openVouchingLedger(ledgerPath);
-    const entries = afterRecovery ? ledger.listAfterRecovery() : ledger.list();
-    return entries
+    return ledger.list()
       .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
       .map((entry) => ({ kind: entry.kind, name: entry.name, sourceId: entry.origin.sourceId!, commit: entry.origin.commit! }));
   };

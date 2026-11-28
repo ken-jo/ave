@@ -39,7 +39,7 @@ function members(type: { prototype: object }, instance: object): string[] {
 }
 
 const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "assertNoPendingInstall", "entriesAfterRecovery"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "entriesAfterRecovery"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getSettingsFilePath"];
@@ -222,7 +222,12 @@ describe("installed content mutation admission", () => {
     expect(existsSync(store.packageDir(failedEntry))).toBe(true);
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
     const path = join(root, "packages", "ledger.json");
-    expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(failedEntry);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+      version: 1,
+      packages: [failedEntry],
+      pendingInstall: { installId: failedEntry.origin.installId, previous: prior ?? null },
+    });
+    expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(prior);
     aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
     const reopened = await ContentStore.open({ root: join(root, "packages"), activation });
     expect(reopened.list()).toEqual(prior ? [prior] : []);
@@ -235,7 +240,7 @@ describe("installed content mutation admission", () => {
   it("classifies every exported store and ledger member", async () => {
     const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "listAfterRecovery", "hasPendingInstall"];
+    const ledgerReads = ["open", "get", "list", "hasRecordedInstall", "hasPendingInstall", "assertNoPendingInstall"];
     const ledgerWrites = ["put", "remove", "finishPendingInstall", "recoverPendingInstall"];
     const ledger = await ContentLedger.open(join(root, "packages", "ledger.json"));
     expect(members(ContentStore, store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
@@ -366,7 +371,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "listAfterRecovery", "hasPendingInstall", "finishPendingInstall", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasRecordedInstall", "hasPendingInstall", "assertNoPendingInstall", "finishPendingInstall", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);
