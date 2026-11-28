@@ -233,6 +233,11 @@ export class ContentLedger {
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
+  /** The entries boot will load after discarding any interrupted install. */
+  listAfterRecovery(): LedgerEntry[] {
+    return [...this.entriesAfterRecovery().values()];
+  }
+
   get hasPendingInstall(): boolean {
     return this.pendingInstall !== undefined;
   }
@@ -260,16 +265,19 @@ export class ContentLedger {
 
   /** Recover before the boot sweep can remove the predecessor's payload. */
   async recoverPendingInstall(): Promise<void> {
+    if (!this.pendingInstall) return;
+    await withInstalledStateMutation(() => this.write(this.entriesAfterRecovery()));
+  }
+
+  private entriesAfterRecovery(): Map<string, LedgerEntry> {
     const pending = this.pendingInstall;
-    if (!pending) return;
-    await withInstalledStateMutation(async () => {
-      const next = new Map(this.entries);
-      const candidate = [...next].find(([, entry]) => entry.origin.installId === pending.installId);
-      if (!candidate) throw new Error("Pending install is missing its replacement");
-      if (pending.previous === null) next.delete(candidate[0]);
-      else next.set(candidate[0], pending.previous);
-      await this.write(next);
-    });
+    if (!pending) return this.entries;
+    const next = new Map(this.entries);
+    const candidate = [...next].find(([, entry]) => entry.origin.installId === pending.installId);
+    if (!candidate) throw new Error("Pending install is missing its replacement");
+    if (pending.previous === null) next.delete(candidate[0]);
+    else next.set(candidate[0], pending.previous);
+    return next;
   }
 
   private assertNoPendingInstall(): void {
@@ -313,10 +321,14 @@ export class ContentLedger {
   }
 }
 
-export function contentLedgerOrigins(ledgerPath: string): OriginReader {
-  return async () => (await openVouchingLedger(ledgerPath)).list()
-    .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
-    .map((entry) => ({ kind: entry.kind, name: entry.name, sourceId: entry.origin.sourceId!, commit: entry.origin.commit! }));
+export function contentLedgerOrigins(ledgerPath: string, { afterRecovery = false } = {}): OriginReader {
+  return async () => {
+    const ledger = await openVouchingLedger(ledgerPath);
+    const entries = afterRecovery ? ledger.listAfterRecovery() : ledger.list();
+    return entries
+      .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
+      .map((entry) => ({ kind: entry.kind, name: entry.name, sourceId: entry.origin.sourceId!, commit: entry.origin.commit! }));
+  };
 }
 
 async function openVouchingLedger(ledgerPath: string): Promise<ContentLedger> {

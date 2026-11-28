@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { feedRevocationsFromSnapshots } from "../steps/revocation-bootstrap.js";
+import { installPayloadDir, type LedgerEntry } from "../../marketplace/content/ledger.js";
+import { InstalledContentService } from "../../marketplace/content/service.js";
+import { ContentStore } from "../../marketplace/content/store.js";
+import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 
 const PIN = "a".repeat(40);
@@ -97,6 +101,46 @@ describe("feedRevocationsFromSnapshots", () => {
     expect(revocationRegistry.evaluate("plugin", "sampleportal", "1.0.0")).toMatchObject({ kind: "block", sourceId: "ave" });
     expect(revocationRegistry.evaluate("plugin", "meeting", "1.0.0")).toEqual({ kind: "allow" });
     expect(events).toContainEqual({ event: "revocations_loaded", ruleCount: 1, unreadableCount: 1 });
+  });
+
+  it.runIf(process.platform === "win32")("blocks a recovered predecessor revoked by its pinned source", async () => {
+    const root = join(home, "packages");
+    const files = [{ path: "SKILL.md", data: Buffer.from("---\nname: meeting\ndescription: Meeting notes\n---\nTake meeting notes.\n"), executable: false }];
+    const { sourceId, commit, installedAt } = origin("acme");
+    const previous: LedgerEntry = {
+      kind: "skill",
+      name: "meeting",
+      version: "1.0.0",
+      origin: { sourceId, sourceOrigin: "custom", commit, packagePath: "skills/meeting", version: "1.0.0", contentSha256: treeDigest(files), installedAt },
+    };
+    const installId = "00000000-0000-4000-8000-000000000001";
+    const candidate: LedgerEntry = {
+      ...previous,
+      version: "2.0.0",
+      origin: { ...previous.origin, sourceId: "other", version: "2.0.0", installId, payloadDir: installPayloadDir("skill", "meeting", installId) },
+    };
+    const dir = join(root, previous.kind, previous.name, previous.version);
+    mkdirSync(dir, { recursive: true });
+    for (const file of files) writeFileSync(join(dir, file.path), file.data);
+    writeFileSync(join(root, "ledger.json"), JSON.stringify({
+      version: 1, packages: [candidate], pendingInstall: { installId, previous },
+    }));
+    writeSource("acme", [{ ...bad("meeting", "acme"), kind: "skill" }]);
+    writeSource("other", []);
+
+    await feedRevocationsFromSnapshots({ appVersion: "0.12.0", home, pluginRegistryPath: join(home, "plugins", "registry.json") });
+    const store = await ContentStore.open({
+      root,
+      activation: { async activate() { throw new Error("Unexpected activation"); }, async deactivate() {}, async approveComponents() {} },
+    });
+    expect((await store.load()).loaded.map(({ entry }) => entry)).toEqual([previous]);
+    const service = new InstalledContentService(store, "test", (kind, name, version) => {
+      const decision = revocationRegistry.evaluate(kind, name, version);
+      return decision.kind === "block" ? decision.reason : null;
+    });
+    await service.reload();
+    expect(service.installedInstructions()).toEqual([]);
+    expect(service.installed().broken).toEqual([{ kind: "skill", name: "meeting", problem: "meeting revoked by acme" }]);
   });
 
   it("reports a pinned source whose snapshot file is gone as unreadable, not as revoking nothing", async () => {
