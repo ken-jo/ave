@@ -187,9 +187,12 @@ its ancestors included, is opened relative to its parent without following a
 link and must be free of reparse points, and the record's bytes are read on
 that same held handle, never reopened by name. The record, its folder, the
 resources folder and the install root above it must be owned and writable
-(write, append, delete, `WRITE_DAC`, `WRITE_OWNER`, delete-child, or a
-generic form of these) only by the user, SYSTEM and Administrators; any other
-writer, an unrestricted DACL or an unreadable entry type refuses the record.
+(write data or add file, append or add subdirectory, write attributes or
+extended attributes, delete, delete-child, `WRITE_DAC`, `WRITE_OWNER`, or a
+generic form of these, explicit or inherited) only by the user, SYSTEM and
+Administrators; any other writer, an unrestricted DACL or an unreadable entry
+type refuses the record. Deny entries grant nothing, and an inherit-only entry
+is judged on the checked objects it reaches.
 Boot then measures the installed payload's boot identity (each file's size and
 the `app.asar` header digest) and requires the record's to match it exactly;
 it hashes no other payload bytes. The full manifest is compared when the record is

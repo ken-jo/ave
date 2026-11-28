@@ -76,14 +76,15 @@ const readRecordNatively: MxcReleaseGateRecordRead = (path, folder = false) =>
   readWindowsDacls([path], { parent: true, content: !folder, access: true })[0];
 
 const TRUSTED_WRITERS: ReadonlySet<string> = new Set(["S-1-5-18", "S-1-5-32-544"]);
-// Write and write-equivalent rights, generic forms included. On the record: its bytes, attributes, name or descriptor.
-// On a folder: removing, renaming or re-owning what it holds.
+// Write and write-equivalent rights, generic forms included: write data or add file, append or add subdirectory, write
+// extended attributes, write attributes, delete, WRITE_DAC, WRITE_OWNER, and on a folder delete-child.
 const RECORD_WRITE_RIGHTS = 0x500d0116;
-const FOLDER_WRITE_RIGHTS = 0x500d0040;
+const FOLDER_WRITE_RIGHTS = 0x500d0156;
 
-/** True unless only the user, SYSTEM and Administrators own it or hold write or write-equivalent rights on it. An
- * unrestricted DACL or an entry type this cannot read counts as another writer; deny and inherit-only entries grant
- * nothing here. LEAD decision 2026-11-28, pending owner correction. */
+/** True unless only the user, SYSTEM and Administrators own it or hold write or write-equivalent rights on it, through an
+ * explicit or an inherited entry. An unrestricted DACL or an entry type this cannot read counts as another writer. Deny
+ * entries grant nothing; an inherit-only entry grants nothing here and is judged on each checked child it reached. LEAD
+ * decision 2026-11-28, pending owner correction. */
 function writableByOthers(dacl: WindowsDacl | null | undefined, user: string, rights: number): boolean {
   if (dacl === null || dacl === undefined || dacl.nullDacl) return true;
   const trusted = (sid: string | null): boolean => sid !== null && (sid === user || TRUSTED_WRITERS.has(sid));

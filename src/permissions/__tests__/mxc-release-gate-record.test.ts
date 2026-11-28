@@ -241,9 +241,28 @@ describe("release-gate record file", () => {
       ["the resources folder grants WRITE_OWNER", "resources", 0x80000],
       ["the install root grants generic all", "install", 0x10000000],
       ["the install root grants delete-child", "install", 0x40],
+      ["the record grants write attributes", "record", 0x100],
+      ["the record grants write extended attributes", "record", 0x10],
+      ["the record folder grants add-file", "folder", 0x2],
+      ["the record folder grants add-subdirectory", "folder", 0x4],
+      ["the resources folder grants write attributes", "resources", 0x100],
+      ["the resources folder grants write extended attributes", "resources", 0x10],
+      ["the install root grants delete", "install", 0x10000],
+      ["the install root grants generic write", "install", 0x40000000],
     ] as const)("refuses when %s to another principal", async (_label, where, mask) => {
       const at = { record, folder: dirname(record), resources, install }[where];
       expect(await load({ [at]: withAce({ type: 0, flags: 0, mask, sid: OTHER }) })).toEqual({ ok: false, reason: "foreign-writer" });
+    });
+
+    it("judges inherited entries like explicit ones and an inherit-only entry on the children it reaches", async () => {
+      const inherited = withAce({ type: 0, flags: 0x10, mask: 0x2, sid: OTHER });
+      expect(await load({ [dirname(record)]: inherited })).toEqual({ ok: false, reason: "foreign-writer" });
+      const propagating = withAce({ type: 0, flags: 0x0b, mask: 0x40000000, sid: OTHER });
+      expect(await load({ [install]: propagating })).toEqual({ ok: true, evidence: EVIDENCE });
+      expect(await load({ [install]: propagating, [resources]: withAce({ type: 0, flags: 0x13, mask: 0x40000000, sid: OTHER }) }))
+        .toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [install]: propagating, [resources]: withAce({ type: 0, flags: 0x10, mask: 0x40000000, sid: OTHER }) }))
+        .toEqual({ ok: false, reason: "foreign-writer" });
     });
 
     it("refuses another owner, an unrestricted DACL and an entry type it cannot read", async () => {
@@ -292,12 +311,20 @@ describe("release-gate record file", () => {
     host.resources = { resourcePath: resourcesPath, isPackaged: true };
     const load = () => loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath }, undefined, PRODUCTION, measured);
     expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
-    for (const [path, rights] of [[record, "W"], [dirname(record), "DC"], [resourcesPath, "WO"], [dirname(resourcesPath), "WDAC"]] as const) {
-      icacls(path, "/grant", `*S-1-5-32-545:(${rights})`);
-      expect(await load()).toEqual({ ok: false, reason: "foreign-writer" });
+    const grants = [
+      [record, "W"], [record, "WA"], [record, "WEA"], [dirname(record), "DC"], [dirname(record), "WD"], [dirname(record), "AD"],
+      [resourcesPath, "WO"], [resourcesPath, "WA"], [dirname(resourcesPath), "WDAC"], [dirname(resourcesPath), "WEA"], [dirname(resourcesPath), "DE"],
+      [dirname(resourcesPath), "(OI)(CI)(IO)(W)"],
+    ] as const;
+    for (const [path, rights] of grants) {
+      icacls(path, "/grant", `*S-1-5-32-545:${rights.startsWith("(") ? rights : `(${rights})`}`);
+      expect(await load(), `${path} ${rights}`).toEqual({ ok: false, reason: "foreign-writer" });
       icacls(path, "/remove:g", "*S-1-5-32-545");
       expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
     }
+    icacls(dirname(resourcesPath), "/grant", "*S-1-5-32-545:(OI)(CI)(IO)(RX)", "/deny", "*S-1-5-32-545:(WD)");
+    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
+    icacls(dirname(resourcesPath), "/remove:g", "*S-1-5-32-545", "/remove:d", "*S-1-5-32-545");
   });
 
   it.runIf(process.platform === "win32")("refuses a linked record leaf natively", async (context) => {
