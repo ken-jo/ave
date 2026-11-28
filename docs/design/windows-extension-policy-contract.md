@@ -209,6 +209,16 @@ image chain and executable hash must be unchanged. The current SDK supplies
 only a PID-derived pin, so its mapping evidence is inconclusive and Step 4
 remains pending.
 
+**Known launch-binding limit.** Ave binds the volume, path and file ID from
+the held image handle and re-checks them when it opens the exact SDK path.
+The path-only MXC SDK resolves the leading `GLOBALROOT` name through the
+caller's `DosDevices` lookup. A medium-integrity process in the same user's
+logon session could shadow that name. Processes at that integrity level in
+the same session share a Windows security boundary. Low-integrity,
+AppContainer and other-account principals cannot shadow it for the caller.
+Closing this hop requires the MXC SDK to support handle-bound launch or
+verify the mapped image before resuming a suspended start.
+
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app

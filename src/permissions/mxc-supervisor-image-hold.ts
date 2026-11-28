@@ -154,6 +154,7 @@ export function holdMxcSupervisorImage(
     const heldImage = handles[handles.length - 1];
     for (const held of handles.slice(0, -1)) verifyOrdinary(held);
     // Use the held image's current native volume name for both SDK calls.
+    // The path-only SDK still resolves GLOBALROOT through the caller's DosDevices map.
     const sdkPath = GLOBAL_ROOT + verifyOrdinary(heldImage);
     const sdkImage = retain(sdkPath, false);
     verifyOrdinary({ ...heldImage, handle: sdkImage });
