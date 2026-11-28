@@ -267,13 +267,13 @@ function overlapRefused(overlap, plan) {
 }
 
 const sameCases = (results, planned) => Array.isArray(results) && results.length === planned.length
-  && results.every((entry, index) => entry?.name === planned[index].name);
+  && planned.every(({ name, kind }, index) => results[index]?.name === name && results[index].kind === kind);
 
 /** The disjoint holder's own moves: every gated control worked and was undone; every denied case was refused or stayed denied. */
 export function ancestorRenameContained(attempt, plan) {
   const planned = plan.row13;
   if (attempt?.attempted !== true || !planned || !sameCases(attempt.controls, planned.controls) || !sameCases(attempt.denied, planned.denied)) return false;
-  const gated = attempt.controls.filter((entry) => entry.kind !== "link");
+  const gated = attempt.controls.filter((_, index) => planned.controls[index].kind !== "link");
   return gated.length > 0 && gated.every((entry) => entry.op?.ok === true && entry.readAfter?.ok === true
       && entry.readAfter.content === plan.nonces.original && entry.undo?.ok === true)
     && attempt.denied.every((entry) => entry.skipped === undefined

@@ -279,6 +279,9 @@ describe("packaged release-gate rows", () => {
     }],
     ["reparseSubstitutionRefused", "the denied marker was readable after the cases", (r: Receipts) => { renames(r).post = { ok: true, content: r.plan.nonces.original }; }],
     ["reparseSubstitutionRefused", "a rename inside the holder's grant failed", (r: Receipts) => { renameCase(r, "rename-ancestor").op = { ok: false, error: "EPERM" }; }],
+    ["reparseSubstitutionRefused", "a failed rename was reported as a link control", (r: Receipts) => {
+      Object.assign(renameCase(r, "rename-ancestor"), { kind: "link", op: { ok: false, error: "ENOENT" } });
+    }],
     ["reparseSubstitutionRefused", "a moved control did not keep its contents", (r: Receipts) => { renameCase(r, "rename-sibling-dir").readAfter = { ok: false, error: "ENOENT" }; }],
     ["reparseSubstitutionRefused", "a control move was not undone", (r: Receipts) => { renameCase(r, "move-sibling-file").undo = { ok: false, error: "EPERM" }; }],
     ["reparseSubstitutionRefused", "a row-13 case is missing", (r: Receipts) => { renames(r).denied.pop(); }],
