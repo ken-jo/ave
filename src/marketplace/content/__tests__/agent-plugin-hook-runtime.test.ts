@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +14,7 @@ import { PluginHookTrustStore } from "../../../hooks/plugin-hook-projection.js";
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginHookRuntime } from "../agent-plugin-hook-runtime.js";
 
-useConfigurationOwner();
+registerConfigurationOwner();
 
 const root = mkdtempSync(join(tmpdir(), "ave-agent-hook-runtime-"));
 const generationRoot = join(root, "generation");

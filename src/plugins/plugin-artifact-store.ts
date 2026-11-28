@@ -1,3 +1,5 @@
+import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { guardAtomicWritePhase } from "../lib/atomic-file.js";
 /** Artifact storage owns atomic extraction, version snapshots and history for separate plugin-kind roots. */
 
 import AdmZip from "adm-zip";
@@ -191,7 +193,6 @@ export class PluginArtifactStore {
     zipBuffer: Buffer,
     commit: (installDir: string, files: string[]) => Promise<T>,
     options: {
-      assertWritable?: () => void;
       /** Run after extraction and before live renames. */
       beforePromote?: (recoveryBackupDir: string) => Promise<void>;
       onCommittedBackupResolved?: (obsoleteDir: string) => Promise<void>;
@@ -212,10 +213,8 @@ export class PluginArtifactStore {
       throw new Error(`artifact slug "${slug}" escapes install root`);
     }
     // A fresh stage has no existing entries or confined grants.
-    options.assertWritable?.();
-    await rm(stageDir, { recursive: true, force: true });
-    options.assertWritable?.();
-    await mkdir(stageDir, { recursive: true });
+    await guardAtomicWritePhase(stageDir, () => rm(stageDir, { recursive: true, force: true }));
+    await guardAtomicWritePhase(stageDir, () => mkdir(stageDir, { recursive: true }));
     const extractedFiles: string[] = [];
 
     try {
@@ -229,12 +228,10 @@ export class PluginArtifactStore {
           throw new Error(`"${safeSlug}" zip entry escapes install root: ${entry.entryName}`);
         }
         if (entry.isDirectory) {
-          options.assertWritable?.();
-          await mkdir(targetPath, { recursive: true });
+          await guardAtomicWritePhase(targetPath, () => mkdir(targetPath, { recursive: true }));
           continue;
         }
-        options.assertWritable?.();
-        await mkdir(dirname(targetPath), { recursive: true });
+        await guardAtomicWritePhase(targetPath, () => mkdir(dirname(targetPath), { recursive: true }));
         const data = entry.getData();
         if (data.byteLength > this.artifactLimits.maxEntryUncompressedBytes) {
           throw new MarketplaceArtifactLimitError(
@@ -249,8 +246,7 @@ export class PluginArtifactStore {
             `marketplace zip ${safeSlug} extracted past ${this.artifactLimits.maxTotalUncompressedBytes} bytes`,
           );
         }
-        options.assertWritable?.();
-        await writeFile(targetPath, data);
+        await guardAtomicWritePhase(targetPath, () => writeFile(targetPath, data));
         extractedFiles.push(safeEntryPath.split("\\").join("/"));
       }
 
@@ -264,13 +260,9 @@ export class PluginArtifactStore {
           throw new Error(`artifact durable commit invoked more than once: ${safeSlug}`);
         }
         durableCommitInvoked = true;
-        options.assertWritable?.();
         await options.beforePromote?.(oldDir);
         try {
-          await retryOnTransientFsLock(() => {
-            options.assertWritable?.();
-            return rename(installDir, oldDir);
-          }, {
+          await retryOnTransientFsLock(() => guardAtomicWritePhase(oldDir, () => rename(installDir, oldDir)), {
             onRetry: (attempt, code) =>
               log.warn({ safeSlug, attempt, code }, "retrying installDir->old swap under fs lock"),
           });
@@ -279,17 +271,15 @@ export class PluginArtifactStore {
           if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw err;
         }
         try {
-          await retryOnTransientFsLock(() => {
-            options.assertWritable?.();
-            return rename(stageDir, installDir);
-          }, {
+          await retryOnTransientFsLock(() => guardAtomicWritePhase(installDir, () => rename(stageDir, installDir)), {
             onRetry: (attempt, code) =>
               log.warn({ safeSlug, attempt, code }, "retrying stage->installDir promotion under fs lock"),
           });
         } catch (renameErr) {
+          if (renameErr instanceof AveHomeConfigurationRefusedWriteError) throw renameErr;
           if (hadOldDir) {
             try {
-              await retryOnTransientFsLock(() => rename(oldDir, installDir));
+              await retryOnTransientFsLock(() => guardAtomicWritePhase(installDir, () => rename(oldDir, installDir)));
             } catch (restoreErr) {
               throw new ArtifactRollbackError(
                 `artifact promotion and directory restore both failed: ${safeSlug}`,
@@ -302,6 +292,8 @@ export class PluginArtifactStore {
         }
         // Move state into the surviving root before removing the failed promoted root.
         const discardPromotedRoot = async (cause: unknown, failedStep: string): Promise<never> => {
+          // Leave the predecessor available for recovery once verified privacy returns.
+          if (cause instanceof AveHomeConfigurationRefusedWriteError) throw cause;
           if (hadOldDir) {
             try {
               await retryOnTransientFsLock(() => carryPluginStateDirs(installDir, oldDir, { onConflict: "reject" }));
@@ -325,7 +317,7 @@ export class PluginArtifactStore {
             await removePluginTreeNowOrAtBoot(
               installDir,
               this.installRoot,
-              (path) => retryOnTransientFsLock(() => rm(path, { recursive: true, force: true })),
+              (path) => retryOnTransientFsLock(() => guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true }))),
             );
           } catch (cleanupErr) {
             throw new ArtifactRollbackError(
@@ -336,7 +328,7 @@ export class PluginArtifactStore {
           }
           if (hadOldDir) {
             try {
-              await retryOnTransientFsLock(() => rename(oldDir, installDir));
+              await retryOnTransientFsLock(() => guardAtomicWritePhase(installDir, () => rename(oldDir, installDir)));
             } catch (restoreErr) {
               throw new ArtifactRollbackError(
                 `${failedStep} and directory restore both failed: ${safeSlug}`,
@@ -453,7 +445,7 @@ export class PluginArtifactStore {
       if (committedPublicationError) throw committedPublicationError;
       return { files, result: coordinated.result, predecessorRetired };
     } catch (err) {
-      if (existsSync(stageDir)) {
+      if (!(err instanceof AveHomeConfigurationRefusedWriteError) && existsSync(stageDir)) {
         try {
           await retryOnTransientFsLock(() => this.removeAbandonedStage(stageDir), {
             onRetry: (attempt, code) =>
@@ -615,7 +607,7 @@ export class PluginArtifactStore {
       const parsed = JSON.parse(raw) as { version?: string };
       const version = parsed.version ?? "unknown";
       const dir = resolve(this.cacheRoot, safeSlug, version);
-      await mkdir(dir, { recursive: true });
+      await guardAtomicWritePhase(dir, () => mkdir(dir, { recursive: true }));
       await writeFileAtomicAtPath(resolve(dir, "plugin.json"), raw);
       if (registryEntry) {
         await writeFileAtomicAtPath(
@@ -629,6 +621,7 @@ export class PluginArtifactStore {
         );
       }
     } catch (err) {
+      if (err instanceof AveHomeConfigurationRefusedWriteError && err.reason === "permissions") throw err;
       log.warn(
         `cacheVersion failed for ${slug}: ${(err as Error).message}`,
       );
@@ -660,7 +653,7 @@ export class PluginArtifactStore {
     try {
       const safeSlug = assertSafeArtifactSlug(slug);
       const dir = resolve(this.cacheRoot, safeSlug);
-      await mkdir(dir, { recursive: true });
+      await guardAtomicWritePhase(dir, () => mkdir(dir, { recursive: true }));
       const entries = await this.readHistory(safeSlug);
       entries.push(entry);
       await writeFileAtomicAtPath(this.historyPath(safeSlug), `${JSON.stringify({ entries }, null, 2)}\n`);
@@ -713,12 +706,12 @@ export class PluginArtifactStore {
   /** Only payload-only predecessors may be deleted immediately; leftover runtime directories require tombstoning. */
   private async removeCommittedBackup(path: string): Promise<void> {
     await assertPayloadOnlyPluginTree(path);
-    await rm(path, { recursive: true, force: true });
+    await guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true }));
   }
 
   /** Extraction stages are payload-only and granted to no confined process. */
   private async removeAbandonedStage(path: string): Promise<void> {
     await assertPayloadOnlyPluginTree(path);
-    await rm(path, { recursive: true, force: true });
+    await guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true }));
   }
 }

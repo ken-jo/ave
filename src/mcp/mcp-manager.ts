@@ -379,7 +379,8 @@ export class McpManager {
           for (const config of legacy) await this.storeServerApiKey(config.id, validatedApiKey(config.apiKey));
           await this.saveConfigs(result.servers);
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
         throw new McpCredentialMigrationError();
       }
     }
@@ -1270,7 +1271,7 @@ export class McpManager {
       );
     }
     const root = join(aveHome(), "mcp", safeId, "sandbox");
-    await mkdir(root, { recursive: true, mode: 0o700 });
+    await guardAtomicWritePhase(root, () => mkdir(root, { recursive: true, mode: 0o700 }));
     return root;
   }
 
@@ -1753,13 +1754,14 @@ export class McpManager {
 
   /** Drop obsolete declaration values during preparation and restore them on rollback. */
   async stageBundledCredentialDrop(packageRef: BundledPackageRef, serverName: string, expectedDeclaration?: string): Promise<() => Promise<void>> {
-    if (!this.bundledSecrets) throw new Error("bundled MCP credential store is unavailable");
+    const secrets = this.bundledSecrets;
+    if (!secrets) throw new Error("bundled MCP credential store is unavailable");
     const key = bundledCredentialKey(packageRef, serverName);
-    const previous = await this.bundledSecrets.getSecret(key);
+    const previous = await secrets.getSecret(key);
     if (previous === null) return async () => undefined;
     if (expectedDeclaration && readBoundBundledCredential(previous)?.declaration === expectedDeclaration) return async () => undefined;
-    await guardAtomicWritePhase(this.configPath, () => this.bundledSecrets!.deleteSecret(key));
-    return () => guardAtomicWritePhase(this.configPath, () => this.bundledSecrets!.setSecret(key, previous));
+    await guardAtomicWritePhase(this.configPath, () => secrets.deleteSecret(key));
+    return () => guardAtomicWritePhase(this.configPath, () => secrets.setSecret(key, previous));
   }
 
   async setApiKey(serverId: string, apiKey: string): Promise<{ connected: boolean; warning?: string }> {
@@ -1858,9 +1860,12 @@ export class McpManager {
       const key = bundledCredentialKey(packageRef, serverName);
       const previous = await this.bundledSecrets.getSecret(key);
       logPermissionEvent("mcp_api_key_clear_requested", { serverId: permissionLogId(bundledConfigId(packageRef, serverName)) });
+      assertAtomicWritePhase(this.configPath);
       try { await this.bundledSecrets.deleteSecret(key); }
       catch (error) {
+        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
         try {
+          assertAtomicWritePhase(this.configPath);
           if (previous === null) await this.bundledSecrets.deleteSecret(key);
           else await this.bundledSecrets.setSecret(key, previous, { requireEncrypted: true });
         } catch (recoveryError) {

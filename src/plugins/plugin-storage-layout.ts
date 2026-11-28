@@ -1,9 +1,11 @@
 // Separates receipt-covered payload, child-writable runtime state, and host-only storage.
 // Install swaps and recovery share these directory identities and mutation queues.
-import { constants, realpathSync, type BigIntStats, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { constants, cpSync, realpathSync, type BigIntStats, type Stats } from "node:fs";
+import { copyFile, cp, link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
+import { assertAtomicWritePhase, guardAtomicWritePhase } from "../lib/atomic-file.js";
+import { isWindowsAveHomeMutationGuarded } from "../shared/ave-home-trust.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { renameDirectory } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -124,7 +126,7 @@ export async function carryPluginStateDirs(
       if (policy.onConflict === "reject") throw new Error(`[plugin-storage-layout] ${target} appeared during the carry`);
       if (!await clearCarryDestination(source, target, fromRoot, toRoot, policy)) continue;
     }
-    await rename(source, target);
+    await guardAtomicWritePhase(target, () => rename(source, target));
     moved = true;
   }
   return moved;
@@ -155,11 +157,11 @@ async function clearCarryDestination(
   policy: Extract<PluginDataCarryPolicy, { onConflict: "resolve" }>,
 ): Promise<boolean> {
   if (await isEmptyDirectory(target)) {
-    await rmdir(target);
+    await guardAtomicWritePhase(target, () => rmdir(target));
     return true;
   }
   if (await isEmptyDirectory(source)) {
-    await rmdir(source);
+    await guardAtomicWritePhase(source, () => rmdir(source));
     return false;
   }
   const sourceIsUnattributed = isSamePluginPath(fromRoot, policy.unattributedRoot);
@@ -232,7 +234,7 @@ export async function carryPluginSocketDirs(
   await withPluginRuntimeDirQueues([fromRoot, toRoot], async () => {
     // Without a surviving live root, recovery has no running socket owner to receive these entries.
     if (policy.onConflict === "keep-destination" && !await pathExists(toRoot)) return;
-    const move = (from: string, to: string): Promise<void> => renameDirectory(from, to, policy.onRetry);
+    const move = (from: string, to: string): Promise<void> => renameDirectory(from, to, policy.onRetry, assertAtomicWritePhase);
     // Validate both roots and names before mutation so linked roots cannot redirect entry moves.
     await assertSocketDirectory(fromRoot);
     await assertSocketDirectory(toRoot);
@@ -287,14 +289,14 @@ export async function carryPluginSocketDirs(
                 await moveUnlessVanished(from, to, move);
               } else {
                 // Rename out of child reach before inspecting or linking.
-                await mkdir(staging, { recursive: true });
+                await guardAtomicWritePhase(staging, () => mkdir(staging, { recursive: true }));
                 const staged = resolve(staging, entry);
                 // A child may unlink its socket between enumeration and move.
                 if (await moveUnlessVanished(from, staged, move)) await placeStagedSocketEntry(staged, to, policy, fromRoot);
               }
             }
-            if (await pathExists(staging)) await rmdir(staging);
-            await rmdir(target);
+            if (await pathExists(staging)) await guardAtomicWritePhase(staging, () => rmdir(staging));
+            await guardAtomicWritePhase(target, () => rmdir(target));
           }
           await move(source, target);
           break;
@@ -356,8 +358,9 @@ async function refuseSocketEntryShape(
 /** Rename into host-only discard before recursive deletion so child writes cannot redirect traversal. */
 async function discardRuntimeEntry(root: string, path: string): Promise<void> {
   const discard = resolve(root, PLUGIN_SOCKET_DISCARD_DIR_NAME);
-  await mkdir(discard, { recursive: true });
-  await moveUnlessVanished(path, resolve(discard, `${randomUUID()}-${basename(path)}`), renameDirectory);
+  await guardAtomicWritePhase(discard, () => mkdir(discard, { recursive: true }));
+  await moveUnlessVanished(path, resolve(discard, `${randomUUID()}-${basename(path)}`),
+    (from, to) => renameDirectory(from, to, undefined, assertAtomicWritePhase));
   await emptyDiscardDirectory(root);
 }
 
@@ -418,13 +421,13 @@ async function placeStagedSocketEntry(
       await discardRuntimeEntry(root, to);
     }
     // Atomic link refuses a name newly bound by a live child; leave staging available for retry.
-    await link(staged, to);
+    await guardAtomicWritePhase(to, () => link(staged, to));
     // Verify the linked entry in case platform behavior followed an unexpected link.
     if (!await socketEntriesMatch(staged, to)) {
       throw new Error(`[plugin-storage-layout] linked socket entry does not match its staged source: ${to}`);
     }
   }
-  await unlink(staged);
+  await guardAtomicWritePhase(staged, () => unlink(staged));
 }
 
 /** Drain interrupted staging into its own root’s sockets/ before removing staging. */
@@ -438,7 +441,7 @@ async function finishStagedSocketEntries(root: string, policy: PluginSocketCarry
   for (const entry of await readdir(staging)) {
     await placeStagedSocketEntry(resolve(staging, entry), resolve(sockets, entry), policy, root);
   }
-  await rmdir(staging);
+  await guardAtomicWritePhase(staging, () => rmdir(staging));
 }
 
 /** Only a vanished source is benign; missing destination parents and other rename failures propagate. */
@@ -484,6 +487,28 @@ async function assertSocketDirectory(path: string): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
+  }
+}
+
+/** Copy guarded Windows payloads one entry at a time so asynchronous enumeration cannot authorize a later write. */
+export async function copyPluginPayload(from: string, to: string, filter: (source: string) => boolean): Promise<void> {
+  if (!isWindowsAveHomeMutationGuarded(to)) {
+    await cp(from, to, { recursive: true, verbatimSymlinks: true, filter });
+    return;
+  }
+  if (!filter(from)) return;
+  const entry = await lstat(from);
+  if (entry.isDirectory()) {
+    await guardAtomicWritePhase(to, () => mkdir(to, { recursive: true }));
+    for (const child of await readdir(from)) {
+      await copyPluginPayload(resolve(from, child), resolve(to, child), filter);
+    }
+  } else if (entry.isSymbolicLink()) {
+    guardAtomicWritePhase(to, () => cpSync(from, to, { verbatimSymlinks: true }));
+  } else if (entry.isFile()) {
+    await guardAtomicWritePhase(to, () => copyFile(from, to));
+  } else {
+    throw new Error("Unsupported plugin payload entry");
   }
 }
 
@@ -601,13 +626,13 @@ export async function migratePluginHostStorage(pluginsRoot: string): Promise<Plu
       await withPluginRuntimeDirQueue(root, async () => {
         const staging = resolve(root, PLUGIN_HOST_STORAGE_MIGRATION_DIR_NAME);
         if (await lstatOrUndefined(staging) !== undefined) await removeOwnedPluginTree(staging);
-        await mkdir(staging, { mode: 0o700 });
+        await guardAtomicWritePhase(staging, () => mkdir(staging, { mode: 0o700 }));
         if (dataEntry.isDirectory()) {
           await copyStorageTree(data, staging, skipped, 1, async () => true);
         } else {
           skipped.push({ path: data, reason: "not a directory; nothing copied" });
         }
-        await renameDirectory(staging, storage);
+        await renameDirectory(staging, storage, undefined, assertAtomicWritePhase);
       });
       migrated.push(root);
       hostStorageMigrationFailures.delete(root);
@@ -726,7 +751,7 @@ async function intoStaging(
   create: () => Promise<void>,
 ): Promise<boolean> {
   try {
-    await create();
+    await guardAtomicWritePhase(target, create);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;

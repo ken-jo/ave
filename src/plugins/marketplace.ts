@@ -1,6 +1,7 @@
-import { assertAveHomeAcceptsInstalls } from "../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import { forgetAveHomeInputSync } from "../shared/ave-home-trust.js";
-import { cp, mkdir, readFile, rename, rm, stat as statAsync } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat as statAsync } from "node:fs/promises";
+import { guardAtomicWritePhase } from "../lib/atomic-file.js";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, posix, resolve } from "node:path";
 import { buildSideloadCopyFilter, rejectSideloadSymlinks } from "./sideload-filter.js";
@@ -31,6 +32,7 @@ import {
   assertPayloadOnlyPluginTree,
   carryPluginStateDirs,
   carryPluginSocketDirs,
+  copyPluginPayload,
   pluginPayloadCopyFilter,
 } from "./plugin-storage-layout.js";
 import { removePluginTreeNowOrAtBoot } from "./installed-entry-fs.js";
@@ -139,13 +141,13 @@ type LocalInstallRollbackSnapshot = {
 
 /** Carry local replacement state through the registered recovery backup so boot can always find it. */
 async function removeTreeNow(path: string): Promise<void> {
-  await rm(path, { recursive: true, force: true });
+  await guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true }));
 }
 
 /** Immediate staging deletion requires payload only, with no confined process granted access. */
 async function removePayloadOnlyTree(path: string): Promise<void> {
   await assertPayloadOnlyPluginTree(path);
-  await rm(path, { recursive: true, force: true });
+  await guardAtomicWritePhase(path, () => rm(path, { recursive: true, force: true }));
 }
 
 function localInstallDataCarrier(snapshot: LocalInstallRollbackSnapshot | null): string | undefined {
@@ -351,7 +353,6 @@ export class PluginMarketplaceService {
     const registry = await readPluginRegistry(this.registryPath);
     const entry = registry.plugins.find((p) => p.id === pluginId);
     if (!entry || entry.pendingUpdate) return;
-    assertAveHomeAcceptsInstalls();
     const manifestAbs = isAbsolute(entry.manifestPath)
       ? entry.manifestPath
       : resolve(dirname(this.registryPath), entry.manifestPath);
@@ -656,7 +657,6 @@ export class PluginMarketplaceService {
         },
         commit: async (manifestPath, manifestAbsPath) => {
           const manifestSha256 = await this.readManifestSha256(manifestAbsPath);
-          assertAveHomeAcceptsInstalls();
           await this.commitGitRegistryEntry(staged, origin, manifestPath, manifestSha256, existingEntry);
         },
       }).catch((err) => this.restoreMarketplaceRegistryEntryAfterFailure(pendingEntry, existingEntry, err));
@@ -832,7 +832,6 @@ export class PluginMarketplaceService {
           if (!preparedReceiptRaw || !preparedManifest) {
             throw new Error(`plugin "${pluginId}" durable commit ran before staged preparation`);
           }
-          assertAveHomeAcceptsInstalls();
           await this.artifactStore.persistPreparedInstallReceipt(pluginId, preparedReceiptRaw);
           receiptCommitted = true;
           const manifestPath = toRegistryRelativeManifestPath(this.registryPath, manifestFile);
@@ -840,7 +839,6 @@ export class PluginMarketplaceService {
           return manifestPath;
         },
         {
-          assertWritable: assertAveHomeAcceptsInstalls,
           beforePromote: opts.beforePromote,
           coordinateCommit: async ({ pluginRoot, files, durableCommit }) => {
             const manifestFile = resolve(pluginRoot, "plugin.json");
@@ -907,8 +905,9 @@ export class PluginMarketplaceService {
       if (err instanceof ArtifactRollbackError) throw err;
       try {
         if (priorReceiptRaw === undefined) {
-          await rm(installReceiptPath(this.cacheRoot, pluginId), { force: true });
-          forgetAveHomeInputSync(installReceiptPath(this.cacheRoot, pluginId));
+          const receiptPath = installReceiptPath(this.cacheRoot, pluginId);
+          await guardAtomicWritePhase(receiptPath, () => rm(receiptPath, { force: true }));
+          forgetAveHomeInputSync(receiptPath);
         } else {
           await restoreInstallReceiptRaw(this.cacheRoot, pluginId, priorReceiptRaw);
         }
@@ -936,7 +935,7 @@ export class PluginMarketplaceService {
     previousEntry: PluginRegistryEntry | null,
     installError: unknown,
   ): Promise<never> {
-    if (isCommittedPluginGenerationPublicationError(installError)) {
+    if (isCommittedPluginGenerationPublicationError(installError) || installError instanceof AveHomeConfigurationRefusedWriteError) {
       throw installError;
     }
     if (!pendingEntry) {
@@ -1086,7 +1085,6 @@ export class PluginMarketplaceService {
 
       const existingRegistry = await readPluginRegistry(this.registryPath);
       const existingEntry = existingRegistry.plugins.find((p) => p.id === pluginId);
-      assertAveHomeAcceptsInstalls();
       const rollbackSnapshot = existingEntry
         ? existingEntry.pendingUpdate
           ? {
@@ -1128,14 +1126,8 @@ export class PluginMarketplaceService {
       };
       try {
         // Validate the complete staged candidate before changing live state or pointers.
-        assertAveHomeAcceptsInstalls();
         await removePayloadOnlyTree(stagingDir);
-        assertAveHomeAcceptsInstalls();
-        await cp(sourcePath, stagingDir, {
-          recursive: true,
-          verbatimSymlinks: true,
-          filter: buildSideloadCopyFilter(sourcePath),
-        });
+        await copyPluginPayload(sourcePath, stagingDir, buildSideloadCopyFilter(sourcePath));
         await rejectSideloadSymlinks(stagingDir);
 
         const validatedManifest = await parsePluginJson(
@@ -1156,7 +1148,6 @@ export class PluginMarketplaceService {
         const durableCommit = (): Promise<string> => {
           if (commitAttempt) return commitAttempt;
           commitAttempt = (async () => {
-            assertAveHomeAcceptsInstalls();
             if (existingEntry) {
               await preparePendingPluginUpdate(this.paths, existingEntry, {
                 kind: "local-dev",
@@ -1173,19 +1164,15 @@ export class PluginMarketplaceService {
             // Carry live socket directories through the backup, never a stage deleted before predecessor retirement.
             await carryPluginSocketDirs(installDir, dataCarrier ?? stagingDir, { onConflict: "reject" });
             // Both generations may retain confinement access here; deletion must use the runtime-safe path.
-            assertAveHomeAcceptsInstalls();
             await removePluginTreeNowOrAtBoot(installDir, this.pluginsRoot, removeTreeNow);
-            assertAveHomeAcceptsInstalls();
-            await rename(stagingDir, installDir);
+            await guardAtomicWritePhase(installDir, () => rename(stagingDir, installDir));
             if (dataCarrier) {
               await retryOnTransientFsLock(
                 () => carryPluginStateDirs(dataCarrier, installDir, { onConflict: "reject" }),
               );
               await carryPluginSocketDirs(dataCarrier, installDir, { onConflict: "reject" });
             }
-            assertAveHomeAcceptsInstalls();
             await this.artifactStore.persistPreparedInstallReceipt(pluginId, localReceiptRaw);
-            assertAveHomeAcceptsInstalls();
             await updatePluginRegistry(this.registryPath, (registry) => {
               const existing = registry.plugins.find((x) => x.id === pluginId);
               if (existing) {
@@ -1237,6 +1224,7 @@ export class PluginMarketplaceService {
         await settleCommittedLocalUpdate(activated);
         return { pluginId, installed: true as const };
       } catch (err) {
+        if (err instanceof AveHomeConfigurationRefusedWriteError) throw err;
         // After commit begins, a fresh-install stage may hold candidate-bound runtime directories and is no longer payload-only.
         await removePluginTreeNowOrAtBoot(stagingDir, this.pluginsRoot, removeTreeNow).catch((cleanupErr) => {
           log.error(`installLocal staging cleanup failed for ${pluginId}: ${errorMessage(cleanupErr)}`);
@@ -1310,14 +1298,10 @@ export class PluginMarketplaceService {
       throw err;
     }
     const backupRoot = resolve(this.pluginsRoot, ".cache", "local-install-rollback");
-    await mkdir(backupRoot, { recursive: true });
+    await guardAtomicWritePhase(backupRoot, () => mkdir(backupRoot, { recursive: true }));
     const backupDir = resolve(backupRoot, `${pluginId}-${process.pid}-${Date.now()}`);
     await removePayloadOnlyTree(backupDir);
-    await cp(installDir, backupDir, {
-      recursive: true,
-      verbatimSymlinks: true,
-      filter: pluginPayloadCopyFilter(installDir),
-    });
+    await copyPluginPayload(installDir, backupDir, pluginPayloadCopyFilter(installDir));
     snapshot.backupDir = backupDir;
     return snapshot;
   }
@@ -1371,12 +1355,8 @@ export class PluginMarketplaceService {
       const restoreStageDir = `${snapshot.installDir}.restore-${process.pid}-${Date.now()}`;
       await removePayloadOnlyTree(restoreStageDir);
       try {
-        await cp(backupDir, restoreStageDir, {
-          recursive: true,
-          verbatimSymlinks: true,
-          filter: pluginPayloadCopyFilter(backupDir),
-        });
-        await retryOnTransientFsLock(() => rename(restoreStageDir, snapshot.installDir), {
+        await copyPluginPayload(backupDir, restoreStageDir, pluginPayloadCopyFilter(backupDir));
+        await retryOnTransientFsLock(() => guardAtomicWritePhase(snapshot.installDir, () => rename(restoreStageDir, snapshot.installDir)), {
           onRetry: (attempt, code) =>
             log.warn({ pluginId, attempt, code }, "retrying local rollback directory restore under fs lock"),
         });
@@ -1393,7 +1373,7 @@ export class PluginMarketplaceService {
     if (snapshot.receiptRaw !== undefined) {
       await restoreInstallReceiptRaw(this.cacheRoot, pluginId, snapshot.receiptRaw);
     } else {
-      await rm(receiptPath, { force: true });
+      await guardAtomicWritePhase(receiptPath, () => rm(receiptPath, { force: true }));
     }
     await updatePluginRegistry(this.registryPath, (registry) => {
       const restoredEntry = this.cloneRegistryEntry(snapshot.registryEntry);
@@ -1423,7 +1403,8 @@ export class PluginMarketplaceService {
     });
     // The fresh candidate may still be confined to this root.
     await removePluginTreeNowOrAtBoot(installDir, this.pluginsRoot, removeTreeNow);
-    await rm(installReceiptPath(this.cacheRoot, pluginId), { force: true });
+    const receiptPath = installReceiptPath(this.cacheRoot, pluginId);
+    await guardAtomicWritePhase(receiptPath, () => rm(receiptPath, { force: true }));
     // A deleted receipt's hash must not vouch for the same bytes restored later.
     forgetAveHomeInputSync(installReceiptPath(this.cacheRoot, pluginId));
     this.clearInstallReceiptValidationForPlugin(pluginId);

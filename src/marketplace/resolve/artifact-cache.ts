@@ -3,7 +3,7 @@
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { mkdir, readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
-import { isMissingPathError } from "../../lib/atomic-file.js";
+import { guardAtomicWritePhase, isMissingPathError } from "../../lib/atomic-file.js";
 import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
@@ -53,7 +53,7 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
     let total = files.reduce((sum, file) => sum + file.size, 0);
     for (const file of files.sort((a, b) => a.used - b.used)) {
       if (total <= maxTotal) break;
-      await rm(file.path, { force: true });
+      await guardAtomicWritePhase(file.path, () => rm(file.path, { force: true }));
       total -= file.size;
     }
   };
@@ -66,17 +66,17 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
       try {
         const info = await stat(path);
         if (!info.isFile() || info.size > options.maxFileBytes) {
-          await rm(path, { force: true });
+          await guardAtomicWritePhase(path, () => rm(path, { force: true }));
           return null;
         }
         const zip = await readFile(path);
         if (sha256Hex(zip) !== sha256.toLowerCase()) {
           options.log.warn(`kept artifact ${sha256} no longer matches its digest; removed`);
-          await rm(path, { force: true });
+          await guardAtomicWritePhase(path, () => rm(path, { force: true }));
           return null;
         }
         const at = now();
-        await utimes(path, at, at).catch(() => undefined);
+        await Promise.resolve().then(() => guardAtomicWritePhase(path, () => utimes(path, at, at))).catch(() => undefined);
         return zip;
       } catch (error) {
         if (!isMissingPathError(error)) options.log.warn(`kept artifact ${sha256} unreadable; downloading: ${errorMessage(error)}`);
@@ -88,11 +88,11 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
       const path = pathOf(sha256);
       if (sha256Hex(zip) !== sha256.toLowerCase()) throw new Error(`artifact ${sha256} kept with bytes of another digest`);
       try {
-        await mkdir(options.dir, { recursive: true });
+        await guardAtomicWritePhase(options.dir, () => mkdir(options.dir, { recursive: true }));
         await writeFileAtomicAtPath(path, zip);
         // Uses are ordered by one clock: the write's own mtime is the file system's.
         const at = now();
-        await utimes(path, at, at);
+        await guardAtomicWritePhase(path, () => utimes(path, at, at));
         await evict();
       } catch (error) {
         options.log.warn(`could not keep artifact ${sha256}: ${errorMessage(error)}`);
@@ -102,7 +102,7 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
 }
 
 export async function clearKeptArtifacts(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true });
+  await guardAtomicWritePhase(dir, () => rm(dir, { recursive: true, force: true }));
 }
 
 export const NO_ARTIFACT_CACHE: ArtifactCache = {

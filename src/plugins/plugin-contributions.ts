@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { guardAtomicWritePhase } from "../lib/atomic-file.js";
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { PluginContributionDeclaration, PluginManifest } from "./types.js";
@@ -300,11 +301,11 @@ export async function materializePluginGenerationRoot(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
-  await mkdir(generationsRoot, { recursive: true, mode: 0o700 });
+  await guardAtomicWritePhase(generationsRoot, () => mkdir(generationsRoot, { recursive: true, mode: 0o700 }));
   const temporaryRoot = resolve(generationsRoot, `.${generationId}.${randomUUID()}.tmp`);
   const temporaryPayload = resolve(temporaryRoot, "payload");
   try {
-    await mkdir(temporaryPayload, { recursive: true, mode: 0o700 });
+    await guardAtomicWritePhase(temporaryPayload, () => mkdir(temporaryPayload, { recursive: true, mode: 0o700 }));
     const pluginRootReal = await realpath(pluginRoot);
     for (const entry of files) {
       const path = (entry as { path?: unknown } | null)?.path;
@@ -321,8 +322,8 @@ export async function materializePluginGenerationRoot(
         throw new Error(`plugin '${pluginId}' retained generation source escapes plugin root: ${relativePath}`);
       }
       const destination = resolve(temporaryPayload, relativePath);
-      await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-      await copyFile(source, destination);
+      await guardAtomicWritePhase(destination, () => mkdir(dirname(destination), { recursive: true, mode: 0o700 }));
+      await guardAtomicWritePhase(destination, () => copyFile(source, destination));
     }
     const verified = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, temporaryPayload);
     if (!verified.ok) throw new Error(`plugin '${pluginId}' retained generation verification failed: ${verified.reason}`);
@@ -330,7 +331,7 @@ export async function materializePluginGenerationRoot(
     const sealed = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, temporaryPayload);
     if (!sealed.ok) throw new Error(`plugin '${pluginId}' retained generation changed while sealing: ${sealed.reason}`);
     try {
-      await rename(temporaryRoot, finalRoot);
+      await guardAtomicWritePhase(finalRoot, () => rename(temporaryRoot, finalRoot));
     } catch (error) {
       if (!(["EEXIST", "ENOTEMPTY"] as Array<string | undefined>).includes((error as NodeJS.ErrnoException).code)) {
         throw error;
@@ -346,7 +347,7 @@ export async function materializePluginGenerationRoot(
     return finalPayload;
   } finally {
     await makeRetainedGenerationRemovable(temporaryRoot).catch(() => undefined);
-    await rm(temporaryRoot, { recursive: true, force: true }).catch(() => undefined);
+    await Promise.resolve().then(() => guardAtomicWritePhase(temporaryRoot, () => rm(temporaryRoot, { recursive: true, force: true }))).catch(() => undefined);
   }
 }
 
@@ -357,12 +358,12 @@ async function sealRetainedGeneration(directory: string): Promise<void> {
       await sealRetainedGeneration(path);
     } else if (entry.isFile()) {
       // Directly executed bundled commands need owner read/execute while write access is removed.
-      await chmod(path, 0o500);
+      await guardAtomicWritePhase(path, () => chmod(path, 0o500));
     } else {
       throw new Error(`retained plugin generation contains unsupported member: ${entry.name}`);
     }
   }
-  await chmod(directory, 0o500);
+  await guardAtomicWritePhase(directory, () => chmod(directory, 0o500));
 }
 
 async function makeRetainedGenerationRemovable(directory: string): Promise<void> {
@@ -374,7 +375,7 @@ async function makeRetainedGenerationRemovable(directory: string): Promise<void>
   if (!info.isDirectory() || info.isSymbolicLink()) {
     throw new Error("retained plugin generation removal target is not a directory");
   }
-  await chmod(directory, 0o700);
+  await guardAtomicWritePhase(directory, () => chmod(directory, 0o700));
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (entry.isDirectory()) await makeRetainedGenerationRemovable(resolve(directory, entry.name));
   }
@@ -392,5 +393,5 @@ export async function removeRetainedPluginGeneration(
   // Retained roots are read-only; runtime directories violate the premise for immediate deletion.
   await assertPayloadOnlyPluginTree(target);
   await makeRetainedGenerationRemovable(target);
-  await rm(target, { recursive: true, force: true });
+  await guardAtomicWritePhase(target, () => rm(target, { recursive: true, force: true }));
 }

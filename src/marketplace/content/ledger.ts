@@ -132,8 +132,8 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
   if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
     || pending.previous === undefined) return fail("invalid pending install");
   const candidates = entries.filter((entry) => entry.origin.installId === pending.installId);
-  if (candidates.length !== 1) return fail("pending install does not identify one replacement");
-  const candidate = candidates[0]!;
+  const [candidate] = candidates;
+  if (!candidate || candidates.length !== 1) return fail("pending install does not identify one replacement");
   let previous: LedgerEntry | null = null;
   if (pending.previous !== null) {
     const predecessor = parse(JSON.stringify({ version: 1, packages: [pending.previous] }), path).entries[0];
@@ -240,9 +240,13 @@ export class ContentLedger {
       this.assertNoPendingInstall();
       const next = new Map(this.entries);
       next.set(ledgerKey(entry.kind, entry.name), entry);
-      if (previous !== undefined && entry.origin.installId === undefined) throw new Error("Pending install requires an install ID");
-      const pending = previous === undefined ? undefined : { installId: entry.origin.installId!, previous };
-      await this.write(next, pending);
+      if (previous === undefined) {
+        await this.write(next);
+        return;
+      }
+      const { installId } = entry.origin;
+      if (installId === undefined) throw new Error("Pending install requires an install ID");
+      await this.write(next, { installId, previous });
     });
   }
 

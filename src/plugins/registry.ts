@@ -490,6 +490,7 @@ async function withRegistryTransaction<T>(
           }
           return { content, mutationResult: result };
         },
+        process.platform === "win32" ? { createTarget: false } : undefined,
       );
       return committed.mutationResult;
     } catch (error) {

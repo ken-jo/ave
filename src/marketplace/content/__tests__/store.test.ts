@@ -331,17 +331,28 @@ describe("content package store", () => {
     const staged = await stage(syncer, (await rows(syncer))[0]!);
     const put = ContentLedger.prototype.put;
     let calls = 0;
-    vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
-      calls += 1;
-      return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
-    });
+    if (process.platform === "win32") {
+      vi.spyOn(ContentLedger.prototype, "recoverPendingInstall").mockRejectedValueOnce(new Error("disk full"));
+    } else {
+      vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
+        calls += 1;
+        return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
+      });
+    }
     failActivation = true;
     try {
       await expect(store.install(staged)).rejects.toThrow("settings write failed");
     } finally {
       vi.restoreAllMocks();
     }
-    expect(calls).toBe(2);
+    if (process.platform === "win32") {
+      expect(installs("skill", "harbor")).toHaveLength(2);
+      const reopened = await openStore();
+      expect(reopened.list()).toEqual([first.entry]);
+      await reopened.sweep();
+    } else {
+      expect(calls).toBe(2);
+    }
     expect(installs("skill", "harbor")).toEqual([first.entry.origin.installId]);
   });
 

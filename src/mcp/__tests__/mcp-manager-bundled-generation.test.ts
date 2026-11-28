@@ -135,10 +135,11 @@ describe("McpManager bundled generation", () => {
       registry, unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"));
     const [projection] = preparePluginMcpGeneration(generation("prepared-generation"), fixtureRoot);
     const trust = new PluginMcpTrustStore();
-    trust.approve(projection!);
+    if (!projection) throw new Error("MCP projection fixture is missing");
+    trust.approve(projection);
     const prepared = await manager.prepareBundledGeneration({
       pluginId: "sampleportal", generationId: "prepared-generation",
-    }, [projection!], trust);
+    }, [projection], trust);
     try {
       expect(prepared.records).toHaveLength(1);
       fixture.restamp();

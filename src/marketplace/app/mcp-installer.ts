@@ -199,7 +199,7 @@ export interface McpInstallerDeps {
   /** Extraction and directory swaps restore the previous artifact on failure. */
   files: {
     installDirFor(name: string): string;
-    extractZipWithCommit<T>(name: string, zipBuffer: Buffer, commit: (installDir: string, files: string[]) => Promise<T>, options?: { assertWritable?: () => void }): Promise<{ result: T }>;
+    extractZipWithCommit<T>(name: string, zipBuffer: Buffer, commit: (installDir: string, files: string[]) => Promise<T>): Promise<{ result: T }>;
   };
   manager: {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
@@ -317,7 +317,9 @@ export class McpInstaller implements McpInstallerPort {
       return await this.register(records, previous, record, zipBuffer);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
-      if (createdDataDir) await rm(dataDir, { recursive: true, force: true });
+      if (createdDataDir && !(error instanceof AveHomeConfigurationRefusedWriteError)) {
+        await guardAtomicWritePhase(dataDir, () => rm(dataDir, { recursive: true, force: true }));
+      }
       throw error;
     }
   }
@@ -353,11 +355,14 @@ export class McpInstaller implements McpInstallerPort {
           await guardAtomicWritePhase(target, () => chmod(target, 0o755));
         }
         return register();
-      }, { assertWritable: assertAveHomeAcceptsInstalls });
+      });
       return result;
     }
     const connectionWarning = await register();
-    if (previous?.hasFiles) await rm(this.deps.files.installDirFor(record.name), { recursive: true, force: true });
+    if (previous?.hasFiles) {
+      const oldFiles = this.deps.files.installDirFor(record.name);
+      await guardAtomicWritePhase(oldFiles, () => rm(oldFiles, { recursive: true, force: true }));
+    }
     return connectionWarning;
   }
 
@@ -428,10 +433,13 @@ export class McpInstaller implements McpInstallerPort {
         await this.deps.manager.addConfig(this.configFor(current));
         throw error;
       }
-      if (current.hasFiles) await rm(this.deps.files.installDirFor(name), { recursive: true, force: true });
+      if (current.hasFiles) {
+        const target = this.deps.files.installDirFor(name);
+        await guardAtomicWritePhase(target, () => rm(target, { recursive: true, force: true }));
+      }
       const dataDir = this.dataDir(name);
       if (options.removeData) {
-        await rm(dataDir, { recursive: true, force: true });
+        await guardAtomicWritePhase(dataDir, () => rm(dataDir, { recursive: true, force: true }));
         return { keptDataDir: null };
       }
       return { keptDataDir: (await exists(dataDir)) ? dataDir : null };

@@ -92,8 +92,8 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
   const dataPlan = asDataPlan(plan);
   const descriptor: PackageDescriptor = await readDescriptorAtVersion(dataPlan, access);
   const rule = CONTENT_RULES[dataPlan.kind];
-  await mkdir(options.workRoot, { recursive: true });
-  const dest = await mkdtemp(join(options.workRoot, "content-"));
+  await guardAtomicWritePhase(options.workRoot, () => mkdir(options.workRoot, { recursive: true }));
+  const dest = await guardAtomicWritePhase(options.workRoot, () => mkdtemp(join(options.workRoot, "content-")));
   try {
     const exported = await access.treeAt(dataPlan.versionCommit).exportPath(
       dataPlan.packagePath,
@@ -291,7 +291,7 @@ export class ContentStore {
       } catch (error) {
         const selected = this.ledger.get(entry.kind, entry.name);
         if (process.platform !== "win32" || selected?.origin.installId !== installId) {
-          await undo([["remove the new files", () => rm(dir, { recursive: true, force: true })]]);
+          await undo([["remove the new files", () => guardAtomicWritePhase(dir, () => rm(dir, { recursive: true, force: true }))]]);
         }
         throw error;
       }
@@ -306,7 +306,7 @@ export class ContentStore {
         // A same-version legacy reinstall leaves nothing to remove twice; a directory a live entry names is never removed.
         const current = this.ledger.get(previous.kind, previous.name);
         if (current && this.packageDir(current) === dir) return;
-        await rm(dir, { recursive: true, force: true });
+        await guardAtomicWritePhase(dir, () => rm(dir, { recursive: true, force: true }));
       }))
       .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files stay until the next start"));
   }
@@ -340,7 +340,7 @@ export class ContentStore {
               : SAFE_VERSION.test(child.name) ? [join(packageRoot, child.name)] : [];
             for (const candidate of candidates) {
               if (named.has(candidate)) continue;
-              await rm(candidate, { recursive: true, force: true });
+              await guardAtomicWritePhase(candidate, () => rm(candidate, { recursive: true, force: true }));
               removed.push(candidate);
             }
           }
@@ -372,7 +372,8 @@ export class ContentStore {
       const loaded = await this.loadOne(entry);
       await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
-      await rm(join(this.options.root, kind, name), { recursive: true, force: true });
+      const target = join(this.options.root, kind, name);
+      await guardAtomicWritePhase(target, () => rm(target, { recursive: true, force: true }));
       return entry;
     });
   }

@@ -1,4 +1,4 @@
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../shared/mcp-error-code.js";
@@ -75,7 +75,7 @@ import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, 
 import { studioExportFiles } from "../../studio/package.js";
 import { BACKGROUND_ATTEMPTS } from "../../lib/transient-fs-lock-retry.js";
 
-useConfigurationOwner();
+registerConfigurationOwner();
 
 const testDir = join(tmpdir(), `ave-mcp-test-${process.pid}`);
 const testConfigPath = join(testDir, "mcp-servers.json");

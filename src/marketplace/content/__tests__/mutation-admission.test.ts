@@ -139,7 +139,8 @@ describe("installed content mutation admission", () => {
     });
     await expect(store.install(candidate, { adopt: true })).rejects.toMatchObject({ reason: "permissions" });
     expect(failedEntry).toBeDefined();
-    expect(existsSync(store.packageDir(failedEntry!))).toBe(true);
+    if (!failedEntry) throw new Error("Interrupted install should be recorded");
+    expect(existsSync(store.packageDir(failedEntry))).toBe(true);
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
     const path = join(root, "packages", "ledger.json");
     expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(failedEntry);
@@ -148,7 +149,7 @@ describe("installed content mutation admission", () => {
     expect(reopened.list()).toEqual(prior ? [prior] : []);
     expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(prior);
     await reopened.sweep();
-    expect(existsSync(store.packageDir(failedEntry!))).toBe(false);
+    expect(existsSync(store.packageDir(failedEntry))).toBe(false);
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
   });
 

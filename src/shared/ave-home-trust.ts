@@ -538,7 +538,8 @@ export function isWindowsAveHomeMutationGuarded(path: string): boolean {
   const segments = homeSegments(active.home, path);
   if (segments === undefined) return false;
   const key = foldKey(segments.join("/"));
-  return TRUSTED_MUTATION_DIRECTORIES.has(foldKey(segments[0]!))
+  const [first] = segments;
+  return (first !== undefined && TRUSTED_MUTATION_DIRECTORIES.has(foldKey(first)))
     || key === "config/.ave-trust-manifest.json" || key === "config/ave-secrets.json"
     || key === "ave-secrets.json" || coveredKey(segments) !== undefined;
 }
