@@ -2165,8 +2165,8 @@ jobs:
         if: needs.build.outputs.docs_only != 'true'
         uses: ./ave/.github/actions/linux-packages
         with:
-          packages: bubblewrap slirp4netns iptables iproute2 openssl python3 curl git
-          commands: bwrap slirp4netns iptables ip
+          packages: bubblewrap slirp4netns iptables iproute2 openssl python3 curl git socat ripgrep
+          commands: bwrap slirp4netns iptables ip socat rg
       - name: Allow unprivileged user namespaces
         if: needs.build.outputs.docs_only != 'true'
         run: |
