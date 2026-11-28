@@ -1,8 +1,9 @@
+import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Project, ts } from "ts-morph";
-import { expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 const SRC = fileURLToPath(new URL("../../", import.meta.url));
 const OWNER = "main/document-engine-installation.ts";
@@ -29,11 +30,30 @@ function isInstallationState(checker: ts.TypeChecker, type: ts.Type | undefined)
 const UNKNOWN_PROPERTY = Symbol("unknown property");
 type PropertyType = ts.Type | typeof UNKNOWN_PROPERTY | undefined;
 
-function objectAssignArguments(checker: ts.TypeChecker, node: ts.CallExpression): readonly ts.Expression[] | undefined {
-  const declaration = checker.getResolvedSignature(node)?.declaration;
-  return declaration && ts.isMethodSignature(declaration)
+function isObjectAssignSignature(declaration: ts.SignatureDeclaration | ts.JSDocSignature | undefined): boolean {
+  return declaration !== undefined && ts.isMethodSignature(declaration)
     && ts.isInterfaceDeclaration(declaration.parent) && declaration.parent.name.text === "ObjectConstructor"
-    && declaration.name && ts.isIdentifier(declaration.name) && declaration.name.text === "assign" ? node.arguments : undefined;
+    && ts.isIdentifier(declaration.name) && declaration.name.text === "assign";
+}
+
+function objectAssignArguments(checker: ts.TypeChecker, node: ts.CallExpression): readonly ts.Expression[] | undefined {
+  if (node.arguments.length === 0) return undefined;
+  if (ts.isIdentifier(node.expression)) {
+    const declaration = checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
+    if (declaration && ts.isFunctionDeclaration(declaration)) return undefined;
+  }
+  // Inspect the callee before resolving overloads and contextually typing the arguments.
+  const signatures = checker.getTypeAtLocation(node.expression).getCallSignatures();
+  if (!signatures.some(signature => isObjectAssignSignature(signature.declaration))) return undefined;
+  return isObjectAssignSignature(checker.getResolvedSignature(node)?.declaration) ? node.arguments : undefined;
+}
+
+function canWritePublicationFields(node: ts.ObjectLiteralExpression): boolean {
+  return node.properties.some(property => {
+    if (ts.isSpreadAssignment(property) || ts.isComputedPropertyName(property.name)) return true;
+    const name = property.name;
+    return (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) && (name.text === "phase" || name.text === "version");
+  });
 }
 
 function propertyType(checker: ts.TypeChecker, value: ts.Expression, name: string, seen = new Set<ts.Node>()): PropertyType {
@@ -102,17 +122,33 @@ function everyValue(type: PropertyType, accepts: (value: string) => boolean): bo
 function findPublicationViolations(checker: ts.TypeChecker, path: string, source: ts.SourceFile) {
   const violations: string[] = [];
   const publications: string[] = [];
+  const ipcChannels = new Map<ts.Expression, boolean>();
   const record = (node: ts.Node): void => {
     violations.push(`${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
   };
-  function visit(node: ts.Node, insidePublisher = false, insideIpcResponse = false): void {
+  function isInsideDocumentEngineIpc(node: ts.Node): boolean {
+    // Resolve channel types only for enclosing calls of a potential partial status.
+    for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+      const firstArgument = ts.isCallExpression(ancestor) ? ancestor.arguments[0] : undefined;
+      if (!firstArgument) continue;
+      let isDocumentEngineChannel = ipcChannels.get(firstArgument);
+      if (isDocumentEngineChannel === undefined) {
+        const channel = checker.getTypeAtLocation(firstArgument);
+        isDocumentEngineChannel = channel.isStringLiteral() && channel.value.startsWith("ave:document-engine:");
+        ipcChannels.set(firstArgument, isDocumentEngineChannel);
+      }
+      if (isDocumentEngineChannel) return true;
+    }
+    return false;
+  }
+  function visit(node: ts.Node, insidePublisher = false): void {
     const guarded = insidePublisher || (path === OWNER && ts.isFunctionDeclaration(node) && node.name?.text === PUBLISHER);
     const assign = ts.isCallExpression(node) ? objectAssignArguments(checker, node) : undefined;
-    if (ts.isObjectLiteralExpression(node) || ts.isCallExpression(node) && assign) {
+    if (ts.isObjectLiteralExpression(node) && canWritePublicationFields(node) || ts.isCallExpression(node) && assign) {
       const type = checker.getTypeAtLocation(node);
-      const ipcFields = insideIpcResponse && ["phase", "version"].some(name => checker.getPropertyOfType(type, name));
       const assignsState = assign?.some(arg => isInstallationState(checker, checker.getTypeAtLocation(arg)));
-      if (ipcFields || assignsState || isInstallationState(checker, type) || isInstallationState(checker, checker.getContextualType(node))) {
+      if (assignsState || isInstallationState(checker, type) || isInstallationState(checker, checker.getContextualType(node))
+        || ["phase", "version"].some(name => checker.getPropertyOfType(type, name)) && isInsideDocumentEngineIpc(node)) {
         const phase = propertyType(checker, node, "phase");
         const version = propertyType(checker, node, "version");
         const buildsReady = !everyValue(phase, value => value !== "ready");
@@ -127,40 +163,54 @@ function findPublicationViolations(checker: ts.TypeChecker, path: string, source
       const resolved = symbol && (symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
       if (resolved?.name === "getDocumentEngineInstallationState") record(node);
     }
-    const firstArgument = ts.isCallExpression(node) ? node.arguments[0] : undefined;
-    const channel = firstArgument ? checker.getTypeAtLocation(firstArgument) : undefined;
-    const documentEngineIpc = channel?.isStringLiteral() === true && channel.value.startsWith("ave:document-engine:");
-    ts.forEachChild(node, child => visit(child, guarded, insideIpcResponse || documentEngineIpc));
+    ts.forEachChild(node, child => visit(child, guarded));
   }
   visit(source);
   return { violations, publications };
 }
 
-it("builds ready status and emits the admitted version only at the publication chokepoint", () => {
-  const project = new Project({
-    tsConfigFilePath: join(SRC, "../tsconfig.json"),
-    skipAddingFilesFromTsConfig: true,
+const SOURCE_AREAS = ["main", "ipc", "ui", "permissions", "tools"] as const;
+
+describe("document engine publication in production source", () => {
+  let checker: ts.TypeChecker;
+  let sources: { path: string; source: ts.SourceFile }[];
+
+  beforeAll(() => {
+    // Keep cross-module type and alias resolution available to every area through one program.
+    const project = new Project({
+      tsConfigFilePath: join(SRC, "../tsconfig.json"),
+      skipAddingFilesFromTsConfig: true,
+    });
+    const files = globSync("**/*.{ts,tsx}", { cwd: SRC, exclude: ["**/__tests__/**"] });
+    sources = files.map(file => ({
+      path: file.replaceAll("\\", "/"),
+      source: project.addSourceFileAtPath(join(SRC, file)).compilerNode,
+    }));
+    checker = project.getTypeChecker().compilerObject;
   });
-  const files = globSync("**/*.{ts,tsx}", { cwd: SRC, exclude: ["**/__tests__/**"] });
-  const sources = files.map(file => ({
-    path: file.replaceAll("\\", "/"), source: project.addSourceFileAtPath(join(SRC, file)),
-  }));
-  const checker = project.getTypeChecker().compilerObject;
-  const results = sources.map(({ path, source }) => findPublicationViolations(checker, path, source.compilerNode));
-  expect(results.flatMap(result => result.violations)).toEqual([]);
-  expect(results.flatMap(result => result.publications)).toEqual([OWNER]);
-}, 30_000);
+
+  it.each([...SOURCE_AREAS, "other"])("builds ready status and emits the admitted version only at the publication chokepoint (%s)",
+    area => {
+      const results = sources
+        .filter(({ path }) => area === "other"
+          ? !SOURCE_AREAS.some(prefix => path.startsWith(`${prefix}/`))
+          : path.startsWith(`${area}/`))
+        .map(({ path, source }) => findPublicationViolations(checker, path, source));
+      expect(results.flatMap(result => result.violations)).toEqual([]);
+      expect(results.flatMap(result => result.publications)).toEqual(area === "main" ? [OWNER] : []);
+    }, 30_000);
+});
 
 const MUTATION_TYPES = `
-import type { DocumentEngineInstallationState } from "../shared/document-engine.js";
-import type { DocumentEngineStatusResult } from "../shared/document-engine-api.js";
+import type { DocumentEngineInstallationState } from "/shared/document-engine.js";
+import type { DocumentEngineStatusResult } from "/shared/document-engine-api.js";
 declare const state: DocumentEngineInstallationState;
 `;
 
 const ABSENT = '{ phase: "absent", version: "", downloadBytes: 1, downloadedBytes: 0, installedBytes: 1 }';
 const ALIASED_PATCH = 'const fields = { phase: "ready", version: "24.2" }; export const alias: object = fields;';
 
-it.each([
+const MUTATIONS = [
   ["a new module with a literal ready phase", "main/forged-installation.ts",
     'export const forge = (): DocumentEngineInstallationState => ({ ...state, phase: "ready" });'],
   ["an IPC response with a shorthand phase", IPC,
@@ -201,14 +251,29 @@ it.each([
     `import { alias } from "./patch.js";
     declare function emit(value: DocumentEngineInstallationState): void;
     emit({ ${ABSENT.slice(1, -1)}, ...alias });`],
-])("rejects %s", (_description, path, mutation) => {
-  const project = new Project({ useInMemoryFileSystem: true, compilerOptions: { strict: true, target: ts.ScriptTarget.ES2022 } });
-  for (const file of ["shared/document-engine.ts", "shared/document-engine-api.ts"]) {
-    project.createSourceFile(`/${file}`, readFileSync(join(SRC, file), "utf8"));
-  }
-  project.createSourceFile("/main/patch.ts", ALIASED_PATCH);
-  const imports = path === IPC ? MUTATION_TYPES.replaceAll("../shared/", "../../shared/") : MUTATION_TYPES;
-  const source = project.createSourceFile(`/${path}`, imports + mutation);
-  expect(project.getPreEmitDiagnostics().map(diagnostic => diagnostic.getMessageText())).toEqual([]);
-  expect(findPublicationViolations(project.getTypeChecker().compilerObject, path, source.compilerNode).violations).not.toHaveLength(0);
+];
+
+describe("document engine publication mutations", () => {
+  let checker: ts.TypeChecker;
+  let sources: { path: string; source: ts.SourceFile }[];
+
+  beforeAll(() => {
+    const project = new Project({ useInMemoryFileSystem: true, compilerOptions: { strict: true, target: ts.ScriptTarget.ES2022 } });
+    for (const file of ["shared/document-engine.ts", "shared/document-engine-api.ts"]) {
+      project.createSourceFile(`/${file}`, readFileSync(join(SRC, file), "utf8"));
+    }
+    sources = MUTATIONS.map(([, path, mutation], index) => {
+      const root = `/case-${index}`;
+      project.createSourceFile(`${root}/main/patch.ts`, ALIASED_PATCH);
+      return { path, source: project.createSourceFile(`${root}/${path}`, MUTATION_TYPES + mutation).compilerNode };
+    });
+    expect(project.getPreEmitDiagnostics().map(diagnostic => diagnostic.getMessageText())).toEqual([]);
+    checker = project.getTypeChecker().compilerObject;
+  });
+
+  it.each(MUTATIONS.map(([description], index) => [description, index] as const))("rejects %s", (_description, index) => {
+    const fixture = sources[index];
+    assert(fixture);
+    expect(findPublicationViolations(checker, fixture.path, fixture.source).violations).not.toHaveLength(0);
+  });
 });
