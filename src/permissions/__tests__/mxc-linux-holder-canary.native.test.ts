@@ -122,7 +122,12 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
 // Review #758 P3-6: the bridge check needs the host listener's answer; a port that only accepts is no bridge.
 describe.runIf(process.platform !== "win32")("the holder canary's bridge check", () => {
   async function check(answer: string | undefined): Promise<number | null> {
-    const server = createServer(socket => { if (answer !== undefined) socket.end(answer); });
+    // The script reads one line and exits with the rest unread, so the kernel may reset the connection: that is the
+    // check's own end, never a test error.
+    const server = createServer(socket => {
+      socket.on("error", () => {});
+      if (answer !== undefined) socket.end(answer);
+    });
     await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
     const port = (server.address() as { port: number }).port;
     try {
