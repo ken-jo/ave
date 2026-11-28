@@ -3465,6 +3465,7 @@ export const en = {
   "homePrivacy.rootRepaired": "Ave's data folder is now limited to your account.",
   "homePrivacy.runtimeReset": "Python runtime reset (folder was open). Connect to the network and restart Ave.",
   "homePrivacy.contentPendingTitle": "Review your Ave folder",
+  "homePrivacy.permissionsUnverifiedNotice": "Home permissions unverified. Restart Ave. See Settings > Permissions.",
   "homePrivacy.contentPending": "Some items in your Ave folder were changed outside Ave or cannot be vouched for. They are not loaded, and extensions run confined. Review them in Settings > Permissions.",
   "homePrivacy.contentRefused": "Ave could not verify that only your account can change its folder, so extensions, MCP servers, skills and memory there are not loaded. Fix the folder permissions in Settings > Permissions, then restart Ave.",
   "homePrivacy.configurationRecovery": "Ave's configuration folder is incomplete, so its configuration is not read or changed. Move it aside and restart Ave to start fresh (Settings > Permissions shows the folder).",

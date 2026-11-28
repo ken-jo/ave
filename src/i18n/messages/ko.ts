@@ -3467,6 +3467,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "homePrivacy.rootRepaired": "Ave 데이터 폴더를 현재 계정만 쓰도록 제한했습니다.",
   "homePrivacy.runtimeReset": "권한이 열려 있던 Python 런타임을 초기화했습니다. 네트워크에 연결한 뒤 Ave를 다시 시작하세요.",
   "homePrivacy.contentPendingTitle": "Ave 폴더를 검토하세요",
+  "homePrivacy.permissionsUnverifiedNotice": "홈 폴더 권한을 확인하지 못했습니다. Ave를 다시 시작하거나 설정 > 권한을 확인하세요.",
   "homePrivacy.contentPending": "Ave 폴더의 일부 항목이 Ave 밖에서 바뀌었거나 Ave가 보증할 수 없습니다. 이 항목은 불러오지 않으며 확장은 격리된 상태로 실행됩니다. 설정 > 권한에서 검토하세요.",
   "homePrivacy.contentRefused": "Ave 폴더를 현재 계정만 바꿀 수 있는지 확인하지 못해 그 안의 확장, MCP 서버, 스킬, 메모리를 불러오지 않습니다. 설정 > 권한에서 폴더 권한을 고친 뒤 Ave를 다시 시작하세요.",
   "homePrivacy.configurationRecovery": "Ave 설정 폴더가 완전하지 않아 설정을 읽거나 바꾸지 않습니다. 폴더를 다른 곳으로 옮기고 Ave를 다시 시작하면 새로 시작합니다(설정 > 권한에 폴더가 표시됩니다).",
