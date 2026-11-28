@@ -87,7 +87,7 @@ runs:
         # The downloader's partial directory is private to its system account.
         # Only completed archives belong in the cache.
         path: ${{ steps.prepare.outputs.archives }}/*.deb
-        key: linux-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
+        key: linux-packages-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
 
     # Never refresh package indexes on a healthy cache hit. A failed unpack or
     # configuration can leave dependencies pending; the next step repairs them.
@@ -100,10 +100,11 @@ runs:
       run: |
         shopt -s nullglob
         archives=("$ARCHIVES"/*.deb)
-        if [ "${#archives[@]}" -gt 0 ] && sudo dpkg -i "${archives[@]}"; then
+        if [ "${#archives[@]}" -gt 0 ] && sudo dpkg -i "${archives[@]}" &&
+          audit=$(sudo dpkg --audit) && [ -z "$audit" ] && sudo apt-get check; then
           echo "installed=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::notice::Cached archives could not be installed; resolving packages again"
+          echo "::notice::Cached archives did not produce a healthy installation; repairing with APT"
         fi
 
     - name: Download missing packages and install archives
@@ -113,10 +114,17 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         ARCHIVES: ${{ steps.prepare.outputs.archives }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         find "$ARCHIVES" -maxdepth 1 -type f -name '*.deb' -delete
         read -r -a packages <<< "$PACKAGES"
         sudo apt-get update
+        if [ "$CACHE_HIT" = true ]; then
+          # Let APT resolve and configure pending packages before requesting the pins.
+          sudo apt-get install -y --no-install-recommends --fix-broken
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          exit 0
+        fi
         sudo apt-get install -y --no-install-recommends --fix-broken --download-only \
           -o "Dir::Cache::archives=$ARCHIVES" "${packages[@]}"
         shopt -s nullglob
@@ -132,7 +140,7 @@ runs:
       continue-on-error: true
       with:
         path: ${{ steps.prepare.outputs.archives }}/*.deb
-        key: linux-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
+        key: linux-packages-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
 
     - name: Verify installed package pins
       shell: bash

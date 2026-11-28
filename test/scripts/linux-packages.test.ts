@@ -15,12 +15,13 @@ const ACTION = parse(readFileSync(new URL("../../.github/actions/linux-packages/
 const PACKAGE_COMMANDS = String.raw`
 export PATH="/usr/bin:/bin:$PATH"
 dpkg-query() {
-  local version
+  local version status='install ok installed'
   read -r version < installed-version || return 1
+  if [ -f pending-dependency ]; then status='install ok unpacked'; fi
   case "$2" in
-    '-f=$''{Status} $''{Version}') printf 'install ok installed %s' "$version" ;;
+    '-f=$''{Status} $''{Version}') printf '%s %s' "$status" "$version" ;;
     '-f=$''{Version}') printf '%s' "$version" ;;
-    '-f=$''{Status}') printf 'install ok installed' ;;
+    '-f=$''{Status}') printf '%s' "$status" ;;
     *) return 2 ;;
   esac
 }
@@ -29,8 +30,26 @@ sudo() {
   case "$*" in
     '-n true') test "$SUDO_AVAILABLE" = yes ;;
     'apt-get update') ;;
-    'apt-get install '*) touch "$ARCHIVES/package.deb" ;;
-    'dpkg -i '*) printf '%s\n' "$INSTALL_VERSION" > installed-version ;;
+    'apt-get install -y --no-install-recommends --fix-broken') rm -f pending-dependency ;;
+    'apt-get install '*)
+      if [ -f pending-dependency ]; then
+        echo 'Unmet dependencies: office-core depends on office-dependency' >&2
+        return 100
+      fi
+      if [[ "$*" == *--download-only* ]]; then
+        touch "$ARCHIVES/package.deb"
+      else
+        printf '%s\n' "$INSTALL_VERSION" > installed-version
+      fi ;;
+    'dpkg -i '*)
+      printf '%s\n' "$INSTALL_VERSION" > installed-version
+      if [ "$CACHE_MISSING_DEPENDENCY" = yes ]; then
+        touch pending-dependency
+        echo 'dpkg: dependency problems prevent configuration of office-core' >&2
+        return 1
+      fi ;;
+    'dpkg --audit') if [ -f pending-dependency ]; then echo 'office-core is unpacked'; fi ;;
+    'apt-get check') test ! -f pending-dependency ;;
     *) return 2 ;;
   esac
 }
@@ -43,6 +62,7 @@ type Scenario = {
   beforeVerifyVersion?: string;
   sudoAvailable?: boolean;
   cacheHit?: boolean;
+  cacheMissingDependency?: boolean;
 };
 
 function runAction({
@@ -52,6 +72,7 @@ function runAction({
   beforeVerifyVersion,
   sudoAvailable = true,
   cacheHit = false,
+  cacheMissingDependency = false,
 }: Scenario) {
   const root = mkdtempSync(join(tmpdir(), "linux-packages-"));
   const output = join(root, "output");
@@ -65,6 +86,8 @@ function runAction({
     ImageVersion: "fixture",
     SUDO_AVAILABLE: sudoAvailable ? "yes" : "no",
     INSTALL_VERSION: installVersion,
+    CACHE_HIT: cacheHit ? "true" : "false",
+    CACHE_MISSING_DEPENDENCY: cacheMissingDependency ? "yes" : "no",
   };
 
   try {
@@ -148,6 +171,19 @@ describe("Linux package version pins", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Requested packages already present");
     expect(result.sudoCalls).toBe("");
+  });
+
+  it("repairs the package database when cached archives are missing a dependency", () => {
+    const result = runAction({ cacheHit: true, cacheMissingDependency: true });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("dependency problems prevent configuration");
+    expect(result.sudoCalls.trimEnd().split("\n")).toEqual([
+      "-n true",
+      expect.stringMatching(/^dpkg -i /),
+      "apt-get update",
+      "apt-get install -y --no-install-recommends --fix-broken",
+      `apt-get install -y --no-install-recommends ${PACKAGE}=${PIN}`,
+    ]);
   });
 
   it("rejects a changed version after the already-installed skip", () => {
