@@ -40,7 +40,7 @@ import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
+import { revocationRegistry, type RevocationRule } from "../../plugins/revocation/revocation-registry.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
 
@@ -179,6 +179,29 @@ describe("loadInstalledContent", () => {
   it("lists nothing and applies nothing for an empty store", async () => {
     const { service } = await loadInstalledContent({ settingsService: { get: () => ({ language: "en" }) }, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed()).toEqual({ fonts: [], routineTemplates: [], broken: [] });
+  });
+
+  it.each(["initial load", "feed-triggered reload"])("excludes content revoked by another source on %s", async (phase) => {
+    const { revocationSink } = await import("../domains/git-marketplace.js");
+    const rule: RevocationRule = { kind: "skill", name: "review", sourceId: "other-source", versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
+    const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
+    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const { entry } = await install("skill", "review", { "SKILL.md": "---\nname: review\ndescription: Reviews.\n---\nReview the change.\n" }, { kind: "skill", name: "review", description: "Reviews." });
+    expect(entry.origin.sourceId).toBe("acme");
+
+    revocationRegistry.replace(phase === "initial load" ? [rule] : []);
+    try {
+      const loaded = await loadInstalledContent(deps, TOKEN, root);
+      if (phase === "feed-triggered reload") {
+        expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([{ kind: "skill", name: "review", dir: loaded.store.packageDir(entry) }]);
+        await revocationSink(async () => loaded, vi.fn()).apply({ rules: [rule], unreadable: [] });
+      }
+
+      expect(loaded.service.installed().broken).toEqual([{ kind: "skill", name: "review", problem: "revoked by other-source: Withdrawn" }]);
+      expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
+    } finally {
+      revocationRegistry.resetForTesting();
+    }
   });
 
   it("vouches for its installed agent plugins only when none failed to load", async () => {

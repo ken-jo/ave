@@ -125,7 +125,7 @@ describe("createContentActivation", () => {
     expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
   });
 
-  it("checks the selected generation's source and version before activating settings", async () => {
+  it("blocks settings activation for a revoked version across sources", async () => {
     const activation = createContentActivation(deps);
     const selected = entry("messaging-connection", "harbor-chat");
     const beforePublish = vi.fn(async () => {});
@@ -133,11 +133,14 @@ describe("createContentActivation", () => {
     try {
       await expect(activation.activate({ kind: "messaging-connection", connection }, selected, null, false, undefined, [], beforePublish))
         .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+      const otherSource = { ...selected, origin: { ...selected.origin, sourceId: "elsewhere" } };
+      await expect(activation.activate({ kind: "messaging-connection", connection }, otherSource, null, false, undefined, [], beforePublish))
+        .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
       expect(beforePublish).not.toHaveBeenCalled();
       expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
 
-      const otherSource = { ...selected, origin: { ...selected.origin, sourceId: "elsewhere" } };
-      await activation.activate({ kind: "messaging-connection", connection }, otherSource, null, false, undefined, [], beforePublish);
+      const newer = { ...otherSource, version: "2.0.0" };
+      await activation.activate({ kind: "messaging-connection", connection }, newer, null, false, undefined, [], beforePublish);
       expect(beforePublish).toHaveBeenCalledOnce();
       expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([connection]);
     } finally {
