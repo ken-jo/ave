@@ -37,6 +37,14 @@ import { loadInstalledContent, registerMarketplaceContentHandlers } from "../dom
 const TOKEN = "t0123456789abcdef0123456789abcdef";
 /** No installed package here has an MCP server: the runtime only registers its lease source. */
 const LEASE_ONLY_MCP = { registerGenerationLeaseSource: () => undefined, registerBundledCredentialSource: () => undefined };
+function agentPluginStoreFixture() {
+  const setInstalledAgentPlugins = vi.fn();
+  return {
+    setInstalledAgentPlugins,
+    prepareInstalledAgentPlugins: (packages: unknown) => () => setInstalledAgentPlugins(packages),
+  };
+}
+
 const content = { fonts: [], routineTemplates: [], broken: [] };
 const port = {
   installed: () => content,
@@ -140,6 +148,14 @@ describe("loadInstalledContent", () => {
     expect(getLocale()).toBe("ko");
   });
 
+  it.runIf(process.platform === "win32")("requires projection preparation from a present store", async () => {
+    const skillStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn() };
+    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    await expect(loadInstalledContent(deps, TOKEN, root)).rejects.toThrow(/prepareInstalledAgentPlugins/);
+    expect(skillStore.setInstalledPackages).not.toHaveBeenCalled();
+    expect(skillStore.setInstalledAgentPlugins).not.toHaveBeenCalled();
+  });
+
   it("lists nothing and applies nothing for an empty store", async () => {
     const { service } = await loadInstalledContent({ settingsService: { get: () => ({ language: "en" }) }, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed()).toEqual({ fonts: [], routineTemplates: [], broken: [] });
@@ -175,8 +191,8 @@ describe("loadInstalledContent", () => {
   });
 
   it("hands installed skills and agents to their stores, and reload applies an install made after load", async () => {
-    const skillStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn(), userSkillFile: async () => null };
-    const agentProfileStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn() };
+    const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture(), userSkillFile: async () => null };
+    const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, agentProfileStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const loaded = await loadInstalledContent(deps, TOKEN, root);
     expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
@@ -191,9 +207,9 @@ describe("loadInstalledContent", () => {
   });
 
   it("publishes verified agent plugin instructions on reload and removes them on uninstall", async () => {
-    const skillStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn() };
-    const agentProfileStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn() };
-    const personaPromptStore = { setInstalledAgentPlugins: vi.fn() };
+    const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
+    const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
+    const personaPromptStore = agentPluginStoreFixture();
     const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const loaded = await loadInstalledContent(deps, TOKEN, root);
     const files = {

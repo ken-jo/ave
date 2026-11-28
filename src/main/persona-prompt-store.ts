@@ -78,6 +78,10 @@ export class PersonaPromptStore {
 
   // Replace package personas from the installed content store's verified bytes.
   setInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): void {
+    this.prepareInstalledAgentPlugins(packages)();
+  }
+
+  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
     const next = new Map<string, PersonaPrompt>();
     const nextTemplates = new Map<string, AgentPluginTemplatePrompt>();
     for (const { name: packageName, version, content } of packages) {
@@ -112,8 +116,10 @@ export class PersonaPromptStore {
         }
       }
     }
-    this.agentPluginPersonas = next;
-    this.agentPluginTemplates = nextTemplates;
+    return () => {
+      this.agentPluginPersonas = next;
+      this.agentPluginTemplates = nextTemplates;
+    };
   }
 
   // Prepare prompt replacement for one receipt-covered extension generation.

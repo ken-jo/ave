@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
-import { InstalledContentService } from "../../marketplace/content/service.js";
+import { InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
 import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
 import { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
 import { ContentStore, type ContentActivation } from "../../marketplace/content/store.js";
@@ -180,15 +180,31 @@ export async function removeAgentPluginData(settings: Pick<IpcDeps["settingsServ
   if (failures.length > 0) throw new AggregateError(failures.map((result) => result.reason), "agent plugin data removal failed");
 }
 
+function prepareAgentPluginProjections(deps: IpcDeps, agentPlugins: readonly InstalledAgentPlugin[]): () => void {
+  const skills = deps.skillStore?.prepareInstalledAgentPlugins(agentPlugins);
+  const profiles = deps.agentProfileStore?.prepareInstalledAgentPlugins(agentPlugins);
+  const prompts = deps.personaPromptStore?.prepareInstalledAgentPlugins(agentPlugins);
+  return () => {
+    skills?.();
+    profiles?.();
+    prompts?.();
+  };
+}
+
 async function applyInMain(deps: IpcDeps, service: InstalledContentService, view: InstalledContentView, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
   for (const broken of view.broken) log.warn(broken, "installed content package not applied");
   const instructions = service.installedInstructions();
+  const agentPlugins = service.installedAgentPlugins();
+  const publishAgentPlugins = process.platform === "win32"
+    ? prepareAgentPluginProjections(deps, agentPlugins)
+    : () => {
+      deps.skillStore?.setInstalledAgentPlugins(agentPlugins);
+      deps.agentProfileStore?.setInstalledAgentPlugins(agentPlugins);
+      deps.personaPromptStore?.setInstalledAgentPlugins(agentPlugins);
+    };
   deps.skillStore?.setInstalledPackages(instructions.filter((item) => item.kind === "skill"));
   deps.agentProfileStore?.setInstalledPackages(instructions.filter((item) => item.kind === "agent"));
-  const agentPlugins = service.installedAgentPlugins();
-  deps.skillStore?.setInstalledAgentPlugins(agentPlugins);
-  deps.agentProfileStore?.setInstalledAgentPlugins(agentPlugins);
-  deps.personaPromptStore?.setInstalledAgentPlugins(agentPlugins);
+  publishAgentPlugins();
   // Publish the installed set even without servers to retire stale sign-ins; failed loads cannot vouch for completeness.
   deps.mcpManager.registerBundledCredentialSource("agent-plugin", {
     installedPackages: async () => (view.broken.length === 0
