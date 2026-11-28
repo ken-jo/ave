@@ -101,7 +101,7 @@ fails. Its schema 2 receipt must match the earlier release identity, slot name,
 and digests. The slot must be a plain private directory in the namespace.
 The status carries `legacyPayload` and the card offers "Uninstall engine".
 
-Ave admits the app it finds once per app identity, off the main thread and
+Ave admits the app and extension once per installation identity, off the main thread and
 without blocking status reads (`verifying-installation`):
 
 - macOS requires the [publisher signature](../../src/main/document-engine-signature.ts):
@@ -117,11 +117,13 @@ without blocking status reads (`verifying-installation`):
 
 The admission is bound to the app's identity (device, inode, mode, owner, group,
 size, mtime and ctime of its root and executables). On Linux the identity includes
-the device, inode, mode, owner and group of every checked ancestor directory,
-along with every symbolic link hop and the resolved targets. An update or
-replacement triggers a fresh admission. A change found at launch invalidates
-the old admission in the same process. A failed admission stays failed until the app,
-Ave's slot or the lifecycle changes. No minimum LibreOffice version is enforced.
+the device, inode, mode, owner and group of every checked ancestor directory
+on the app and private slot routes, along with every symbolic link hop and the
+resolved targets. The extension identity comes from the descriptor used to hash
+its bytes before the version probe. An update or replacement triggers a fresh
+admission. A change found at launch invalidates the old admission in the same
+process. A failed admission stays failed until its inputs or the lifecycle change.
+No minimum app version is enforced.
 A concurrent update by the root-run package manager is a benign correctness race,
 with a narrow window remaining after the final identity check.
 
@@ -130,7 +132,10 @@ action downloads only that file over HTTPS from its fixed GitHub release origin
 through the host's network guard, checks its length and SHA-256 against the
 [release pin](../../src/main/document-engine-release-pins.ts), and stores it in
 a slot of the private `openFeatureNamespace("document-engine")` namespace.
-A schema 3 receipt records only that slot. Uninstall ends engine sessions and
+A schema 3 receipt records only that slot. Ready publication checks the admission
+anchors and the identity of the receipt that selects the slot. Install reads the
+committed receipt and matches it to the staged file; status uses the receipt
+descriptor it read. Uninstall ends engine sessions and
 removes only Ave's slot; the app stays the user's. A slot and schema 2 receipt
 left by an earlier Ave that installed its own LibreOffice copy are reported as
 absent and removed by the next install or uninstall. Installation channels are

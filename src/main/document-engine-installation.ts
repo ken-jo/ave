@@ -46,6 +46,7 @@ interface InstalledApp { readonly root: string; readonly executable: string; rea
 
 /** Schema 3 records only Ave's own part: the slot holding the pinned extension. Schema 2 was the Ave-installed engine. */
 interface InstallationReceipt { schema: 2 | 3; slot: string }
+interface ReadInstallationReceipt extends InstallationReceipt { readonly identity: PathIdentity }
 interface Admission { readonly promise: Promise<VerifiedDocumentEngineInstallation>; settled: boolean }
 interface DownloadPin { url: string; bytes: number; sha256?: string }
 interface PathIdentity {
@@ -242,7 +243,7 @@ function isLegacyLinuxReceipt(receipt: Record<string, unknown>): boolean {
 }
 
 /** Receipt validation is independent of whether this Linux boot can use the engine. */
-async function readReceipt(): Promise<InstallationReceipt | null> {
+async function readReceipt(): Promise<ReadInstallationReceipt | null> {
   if (!await assertNamespace()) return null;
   const path = join(namespace.dir, "installation.json");
   let handle;
@@ -257,23 +258,24 @@ async function readReceipt(): Promise<InstallationReceipt | null> {
     const buffer = Buffer.alloc(4_097);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     const after = await handle.stat({ bigint: true });
-    if (BigInt(bytesRead) !== info.size || after.size !== info.size || after.mtimeNs !== info.mtimeNs || after.ctimeNs !== info.ctimeNs) {
+    if (BigInt(bytesRead) !== info.size || statIdentity(info) !== statIdentity(after)) {
       throw new Error("Receipt changed during read");
     }
     const raw: unknown = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid receipt");
     const receipt = raw as Record<string, unknown>;
+    const identity = { path, stat: info };
     // Linux schema 2 is the old x64 payload. Its full identity is required, even on a boot offering the new engine.
     if (process.platform === "linux" && receipt.schema === 2) {
       if (!isLegacyLinuxReceipt(receipt)) throw new Error("Invalid legacy receipt identity");
-      return { schema: 2, slot: receipt.slot as string };
+      return { schema: 2, slot: receipt.slot as string, identity };
     }
     if (process.platform !== "linux" && unsupportedReason() !== undefined) {
       throw new Error("Receipt on an unsupported platform");
     }
     if ((receipt.schema !== 2 && receipt.schema !== 3) || typeof receipt.slot !== "string" || !/^slot-[a-f0-9-]{36}$/.test(receipt.slot)
       || receipt.schema === 3 && Object.keys(receipt).length !== 2) throw new Error("Invalid receipt identity");
-    return { schema: receipt.schema, slot: receipt.slot };
+    return { schema: receipt.schema, slot: receipt.slot, identity };
   } catch (error) { throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt is invalid", { cause: error }); }
   finally { await handle.close(); }
 }
@@ -303,8 +305,22 @@ function stateFor(phase: Exclude<DocumentEngineInstallationState["phase"], "read
   return { phase, version: "", downloadBytes: bytes, downloadedBytes: 0, installedBytes: bytes };
 }
 
-function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, publish: (state: DocumentEngineInstallationState) => T): T {
+function assertCurrentReceipt(receipt: ReadInstallationReceipt): void {
+  try { assertIdentities([receipt.identity]); }
+  catch (error) {
+    throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt changed after verification", { cause: error });
+  }
+}
+
+function matchesCommittedReceipt(stat: BigIntStats | undefined, identity: AtomicFileIdentity): boolean {
+  return stat?.isFile() === true && stat.dev === identity.dev && stat.ino === identity.ino
+    && stat.birthtimeNs === identity.birthtimeNs;
+}
+
+function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
+  publish: (state: DocumentEngineInstallationState) => T): T {
   admission.assertCurrent();
+  assertCurrentReceipt(receipt);
   const bytes = DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes;
   return publish({ phase: "ready", version: admission.version, downloadBytes: bytes, downloadedBytes: bytes, installedBytes: bytes });
 }
@@ -428,6 +444,7 @@ export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal)
   }
   if (generation !== lifecycleGeneration || installing || uninstalling) return null;
   installation.assertCurrent();
+  assertCurrentReceipt(receipt);
   return installation;
 }
 
@@ -452,7 +469,7 @@ export async function readDocumentEngineInstallationState<T>(publish: (state: Do
       unsupported = unsupportedReason();
       if (unsupported === undefined) {
         if ("phase" in result) return publish(result);
-        return publishDocumentEngineState(result, publish);
+        return publishDocumentEngineState(result.installation, result.receipt, publish);
       }
     } catch (error) {
       unsupported = unsupportedReason();
@@ -463,7 +480,9 @@ export async function readDocumentEngineInstallationState<T>(publish: (state: Do
     ...await linuxRemovalOptions() });
 }
 
-async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState | VerifiedDocumentEngineInstallation> {
+async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState | {
+  installation: VerifiedDocumentEngineInstallation; receipt: ReadInstallationReceipt;
+}> {
   if (transientState?.root === namespace.dir && transientState.state.phase !== "absent") {
     return { ...transientState.state };
   }
@@ -478,7 +497,7 @@ async function readSupportedInstallationState(): Promise<DocumentEngineInstallat
   assertEngineSupported();
   const admission = await admissionFor(app, receipt);
   if (!admission.settled) return stateFor("verifying-installation");
-  return admission.promise;
+  return { installation: await admission.promise, receipt };
 }
 
 function assertDownloadOrigin(url: URL): void {
@@ -607,13 +626,18 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
     };
     assertCanCommit();
     const receiptPath = join(namespace.dir, "installation.json");
-    await writeFileAtomicAtPathIf(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, () => {
-      assertCanCommit();
-      return true;
-    }, identity => { committedReceipt = identity; });
     let readyPublished = false;
     try {
-      publishDocumentEngineState(installation, ready => {
+      await writeFileAtomicAtPathIf(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, () => {
+        assertCanCommit();
+        return true;
+      }, identity => { committedReceipt = identity; });
+      const selected = await readReceipt();
+      if (!committedReceipt || selected?.schema !== receipt.schema || selected.slot !== receipt.slot
+        || !matchesCommittedReceipt(selected.identity.stat, committedReceipt)) {
+        throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt changed after commit");
+      }
+      publishDocumentEngineState(installation, selected, ready => {
         readyPublished = true;
         transientState = undefined;
         onProgress(ready);
@@ -622,8 +646,7 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
       if (!readyPublished && committedReceipt) {
         try {
           const current = lstatSync(receiptPath, { bigint: true, throwIfNoEntry: false });
-          if (current?.isFile() && current.dev === committedReceipt.dev && current.ino === committedReceipt.ino
-            && current.birthtimeNs === committedReceipt.birthtimeNs) unlinkSync(receiptPath);
+          if (matchesCommittedReceipt(current, committedReceipt)) unlinkSync(receiptPath);
           committedReceipt = undefined;
         } catch (rollbackError) {
           throw new DocumentEngineInstallError("integrity-failed", "Document engine receipt rollback failed", {

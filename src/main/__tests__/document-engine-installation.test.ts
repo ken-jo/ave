@@ -2,7 +2,7 @@
 // and installs, verifies and removes only its own part, the pinned HWP import extension. The cases set the platform to
 // macOS, the only one offered; discovery checks execute permission with access(X_OK), which a Windows host also answers,
 // and the cases also run with no-follow opens absent, as on a Windows host.
-import { chmodSync, renameSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -566,6 +566,60 @@ describe("Linux document engine admission", () => {
       await expect(installer.installDocumentEngine(publish, signal)).resolves.toBeUndefined();
       expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready", version: "24.2.7.3" });
     }
+  });
+
+  it.each(["removed", "replaced", "rewritten"])("refuses install publication when its committed receipt is %s", async (change) => {
+    await linuxApp();
+    const namespace = join(home, "document-engine");
+    const receipt = join(namespace, "installation.json");
+    const replacement = join(home, "replacement.json");
+    const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
+    const phases: string[] = [];
+    const otherReceipt = JSON.stringify({ schema: 3, slot: LEGACY_SLOT });
+    setAtomicWriteGuard(path => path === receipt ? {
+      committed() {
+        if (change === "removed") unlinkSync(receipt);
+        else if (change === "rewritten") writeFileSync(receipt, otherReceipt);
+        else {
+          // A different inode selecting the very same slot must still invalidate this publication.
+          writeFileSync(replacement, readFileSync(receipt));
+          renameSync(replacement, receipt);
+        }
+      },
+      failed() {},
+    } : undefined);
+    try {
+      await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+        .rejects.toMatchObject({ code: "integrity-failed" });
+      expect.soft(phases).not.toContain("ready");
+      expect(await readdir(namespace)).toEqual(change === "replaced" ? ["installation.json"] : []);
+    } finally {
+      setAtomicWriteGuard(undefined);
+    }
+  });
+
+  it("refuses status publication when the receipt is replaced after its descriptor was read", async () => {
+    await linuxApp();
+    await installer.installDocumentEngine(() => {}, new AbortController().signal);
+    const receipt = join(home, "document-engine", "installation.json");
+    const replacement = join(home, "replacement.json");
+    await writeFile(replacement, await readFile(receipt));
+    const { promises: fs } = await import("node:fs");
+    const open = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === receipt) {
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+          await close();
+          await rename(replacement, receipt);
+        });
+      }
+      return handle;
+    });
+    const publish = vi.fn();
+    await expect.soft(installer.readDocumentEngineInstallationState(publish)).rejects.toMatchObject({ code: "integrity-failed" });
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it.each([true, false])("admits a system-owned Linux installation only if its path is protected (%s)", async (protectedPath) => {
