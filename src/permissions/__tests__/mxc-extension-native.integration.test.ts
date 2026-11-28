@@ -1,10 +1,10 @@
 // Native enforcement of the extension container request the host builds: the production request builder and supervisor
 // environment, run through the installed SDK. An unconfined run of the same script is the working control.
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
@@ -17,10 +17,10 @@ import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { admitMxcExtensionFilesystem } from "../asrt-sandbox.js";
 import { buildMxcConfinedChildRequest } from "../mxc-confined-child-request.js";
 import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
-import { mxcSupervisorEnvironment, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "../mxc-extension-process.js";
-import { mxcRequestDigest } from "../mxc-extension-protocol.js";
+import { MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { mxcSupervisorEnvironment, spawnMxcExtensionProcess } from "../mxc-extension-process.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import { establishMxcRuntimeRoot } from "../mxc-runtime-root.js";
+import { establishMxcRuntimeRoot, mxcStagingParent } from "../mxc-runtime-root.js";
 import { rankMxcRowsBySpelling } from "../mxc-windows.js";
 import * as sandboxCapability from "../sandbox-capability.js";
 
@@ -160,7 +160,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
   });
 
   it.for(["worker", "mcp-server", "hook", "plugin-child"] as const)(
-    "starts a %s with the three exact denies and only its staging write grant", { timeout: 120_000 }, async (role, context) => {
+    "refuses a %s before native start when its writable staging root contains a floor deny", { timeout: 120_000 }, async (role, context) => {
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
@@ -170,72 +170,33 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const systemRoot = windowsSystemRoot();
       const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
       const entry = join(cwd, "entry.cjs");
-      writeFileSync(entry, `
-const { mkdirSync, writeFileSync } = require("node:fs");
-const { dirname, join } = require("node:path");
-const root = dirname(process.env.HOME);
-writeFileSync(join(root, "ordinary.txt"), "keep");
-writeFileSync(join(root, ".ave", "ordinary.txt"), "keep");
-for (const leaf of [".agents", ".ave/commands", ".ave/hooks"]) {
-  try { mkdirSync(join(root, leaf)); } catch { continue; }
-  throw new Error("Created a protected entry: " + leaf);
-}
-`);
+      writeFileSync(entry, "");
       const args = [entry];
       const baseEnv = { SYSTEMROOT: systemRoot, PATH: join(systemRoot, "System32") };
       const plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
         fallback: { version: "", ready: false } });
       const getPlan = vi.spyOn(sandboxCapability, "getExtensionBackendPlan").mockReturnValue(plan);
       const unregister = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
-      let release: (() => Promise<void>) | undefined;
-      const start = vi.mocked(spawnMxcExtensionProcess);
-      start.mockImplementationOnce(async (request, options) => {
-        options.beforeSpawn();
-        const home = request.environment?.HOME;
-        if (home === undefined) throw new Error("The admitted holder request has no HOME");
-        const staging = dirname(home);
-        const carrier = join(staging, ".ave");
-        const protectedPaths = [join(staging, ".agents"), join(carrier, "commands"), join(carrier, "hooks")];
-        expect(request.filesystem?.readwritePaths).toEqual([staging]);
-        expect(request.filesystem?.deniedPaths).toEqual(expect.arrayContaining(protectedPaths));
-        expect(readdirSync(carrier)).toEqual([]);
-        const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
-        expect(result).toMatchObject({ exitCode: 0 });
-        expect(readFileSync(join(staging, "ordinary.txt"), "utf8").trim()).toBe("keep");
-        expect(readFileSync(join(carrier, "ordinary.txt"), "utf8").trim()).toBe("keep");
-        expect(protectedPaths.some(existsSync)).toBe(false);
-        const owned: OwnedMxcExtensionProcess = {
-          id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
-          completion: new Promise(() => {}),
-          diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
-          startEvidence: { requestDigest: mxcRequestDigest(request), evidence: {
-            installedPayloadVerified: true, baseContainerReady: true, exactRequestAccepted: true,
-            uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true,
-          } },
-          fenceInput: vi.fn(),
-          dispose: async () => {},
-        };
-        options.onOwned?.(owned);
-        return owned;
-      });
+      const nativeStart = vi.mocked(spawnMxcExtensionProcess);
+      nativeStart.mockRejectedValueOnce(new Error("Unexpected native start"));
       try {
-        if (role === "plugin-child") {
-          const intent = { pluginId: "example", cwd, command, args, envelope: { read: [cwd], write: [] }, baseEnv, floorPierces: [] };
-          const launch = await prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "data") });
-          const child = await spawnMxcPluginChild(launch, intent);
-          release = async () => { child.link.terminate("fixture complete"); await child.waitForExit(); };
-        } else {
-          const holder = await spawnMxcBundledHolder({
+        const intent = { pluginId: "example", cwd, command, args, envelope: { read: [cwd], write: [] }, baseEnv, floorPierces: [] };
+        const launch = role === "plugin-child"
+          ? prepareMxcPluginChildLaunch({ ...intent, pluginDataDir: join(root, "data") }).then((prepared) => spawnMxcPluginChild(prepared, intent))
+          : spawnMxcBundledHolder({
             label: role, command, args, baseEnv, holderEnv: {}, allowRead: [cwd], ownedReadRoots: [cwd], allowWrite: [],
             egressOwner: { kind: "worker", role, pluginId: role === "worker" ? "example" : undefined },
             ...(role === "worker" ? { workerTransport: "stdio-control-v1" } : {}),
           });
-          release = holder.release;
-        }
-        expect(start).toHaveBeenCalledOnce();
+        const failure = await launch.catch((error: unknown) => error);
+        assert(failure instanceof MxcWritableDenyAncestorError, String(failure));
+        expect(failure.code).toBe("writable-deny-ancestor");
+        expect(dirname(failure.grant)).toBe(mxcStagingParent());
+        expect(failure.denied).toBe(join(failure.grant, ".vscode"));
+        expect(nativeStart).not.toHaveBeenCalled();
+        expect(existsSync(failure.grant)).toBe(false);
       } finally {
-        await release?.();
-        start.mockReset();
+        nativeStart.mockReset();
         getPlan.mockRestore();
         unregister();
         rmSync(root, { recursive: true, force: true });
