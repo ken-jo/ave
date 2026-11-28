@@ -2,10 +2,10 @@
 // The spawn refusal distinguishes admitted artifacts from provenance refusals.
 import AdmZip from "adm-zip";
 import { existsSync, mkdtempSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupAfterClosing } from "../../__tests__/support/fixture-cleanup.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import {
@@ -31,7 +31,7 @@ import { PluginArtifactStore } from "../plugin-artifact-store.js";
 import { installReceiptPath, verifyInstallReceipt } from "../plugin-install-receipt.js";
 import { ProcessEntryUnconfinedError } from "../process-entry.js";
 import { readPluginRegistry } from "../registry.js";
-import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
   activateAndCommitPreparedPluginForTest,
   makeTestPluginPaths,
@@ -65,48 +65,52 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
   let serverRoot: string;
   let server: GitHttpServer;
   let git: TestGitRunner;
-  let testDir: string;
-  let repo: FixtureRepo;
-  let repoName: string;
-  let counter = 0;
+  let catalogRelease: Awaited<ReturnType<typeof publish>>;
+  const repos: FixtureRepo[] = [];
+  const dirs = createTmpDirTracker();
+  const repositoryWork: Promise<unknown>[] = [];
+  const zip = processZip();
   let priorDev: string | undefined;
 
   beforeAll(async () => {
-    serverRoot = mkdtempSync(join(tmpdir(), "ave-process-admission-served-"));
-    server = await startGitHttpServer({ root: serverRoot });
-    git = await createTestGitRunner();
-  });
-
-  afterAll(async () => {
-    await cleanupAfterClosing([() => server.close()], [
-      () => git.cleanup(),
-      () => cleanupTmpDir(serverRoot),
-    ]);
-  });
-
-  beforeEach(async () => {
     setIsPackaged(false);
     priorDev = process.env.AVE_DEV;
     process.env.AVE_DEV = "1";
-    testDir = mkdtempSync(join(tmpdir(), "ave-process-admission-"));
-    counter += 1;
-    repoName = `process-market-${counter}`;
-    repo = createFixtureRepo(serverRoot, repoName);
+    serverRoot = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-admission-served-")));
+    server = await startGitHttpServer({ root: serverRoot });
+    server.file(RELEASE_PATH, zip);
+    git = await createTestGitRunner();
+    // Both catalog admission cases use the same published source and separate install roots.
+    catalogRelease = await trackRepositoryWork(publish("custom"));
   });
 
-  afterEach(async () => {
-    server.file(RELEASE_PATH, null);
-    await removeFixtureRepo(repo);
-    await rm(testDir, { recursive: true, force: true });
-    if (priorDev === undefined) delete process.env.AVE_DEV;
-    else process.env.AVE_DEV = priorDev;
-    _resetForTest();
+  afterAll(async () => {
+    // Vitest's deadline does not cancel an in-flight fetch or release a Git child cwd.
+    try {
+      await Promise.allSettled(repositoryWork);
+      await cleanupAfterClosing([() => server?.close()], [
+        () => git?.cleanup(),
+        ...repos.map((repo) => () => removeFixtureRepo(repo)),
+        () => dirs.cleanup(),
+      ]);
+    } finally {
+      if (priorDev === undefined) delete process.env.AVE_DEV;
+      else process.env.AVE_DEV = priorDev;
+      _resetForTest();
+    }
   });
+
+  function trackRepositoryWork<T>(work: Promise<T>): Promise<T> {
+    repositoryWork.push(work);
+    return work;
+  }
 
   /** Serve the same descriptor through catalog and direct sources; staging uses the real artifact ladder. */
-  async function publish(origin: "custom" | "direct" = "custom") {
-    const zip = processZip();
-    server.file(RELEASE_PATH, zip);
+  async function publish(origin: "custom" | "direct") {
+    const repoName = `process-market-${origin}`;
+    const repo = createFixtureRepo(serverRoot, repoName);
+    repos.push(repo);
+    const sourceDir = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-source-")));
     const described = `${JSON.stringify({
       schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5",
       platforms: ["darwin", "linux"],
@@ -118,7 +122,7 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
     }, "publish alpha");
     const policy = policySource({});
     const gate = new NetworkGate({ policy, allowLoopback: true, transport: createPinnedFetch() });
-    const marketplaces = join(testDir, "marketplaces");
+    const marketplaces = join(sourceDir, "marketplaces");
     await mkdir(marketplaces, { recursive: true });
     const registry = await SourceRegistry.open({ root: marketplaces, policy, official: UNREACHABLE_OFFICIAL });
     await registry.add({ id: "acme", origin, url: server.url(repoName), auth: { kind: "none" } });
@@ -132,38 +136,42 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
       installationId: INSTALLATION,
     });
     const plan = planPluginInstall(row!);
-    const workRoot = join(testDir, "ladder-work");
-    await mkdir(workRoot, { recursive: true });
-    const stage = (forPlan: PluginInstallPlan) => syncer.withRepository("acme", ({ repo: bare, remote, source }) =>
-      runPluginLadder(forPlan, {
-        ...gitAccess(bare, remote, source.origin === "direct"),
-        repo: bare,
-        remote,
-        sourceUrl: source.url,
-        gate,
-        catalog: { id: "acme", label: "acme", url: source.url, acknowledged: new Set() },
-        sourceToken: null,
-        tokenMissing: false,
-        zip: new PluginArtifactStore({ installRoot: join(testDir, "ladder-store"), cacheRoot: join(testDir, "ladder-store", ".cache") }),
-        limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS,
-        workRoot,
-        artifacts: NO_ARTIFACT_CACHE,
+    const stage = (installDir: string, forPlan: PluginInstallPlan) => {
+      const workRoot = join(installDir, "ladder-work");
+      return trackRepositoryWork(syncer.withRepository("acme", async ({ repo: bare, remote, source }) => {
+        await mkdir(workRoot, { recursive: true });
+        return runPluginLadder(forPlan, {
+          ...gitAccess(bare, remote, source.origin === "direct"),
+          repo: bare,
+          remote,
+          sourceUrl: source.url,
+          gate,
+          catalog: { id: "acme", label: "acme", url: source.url, acknowledged: new Set() },
+          sourceToken: null,
+          tokenMissing: false,
+          zip: new PluginArtifactStore({ installRoot: join(installDir, "ladder-store"), cacheRoot: join(installDir, "ladder-store", ".cache") }),
+          limits: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS,
+          workRoot,
+          artifacts: NO_ARTIFACT_CACHE,
+        });
       }));
-    return { plan, stage, zip };
+    };
+    return { plan, stage };
   }
 
-  function installer() {
-    const pluginsDir = join(testDir, "plugins");
+  function installer(release: Awaited<ReturnType<typeof publish>>) {
+    const rootDir = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-admission-")));
+    const pluginsDir = join(rootDir, "plugins");
     const cacheRoot = join(pluginsDir, ".cache");
     const registryPath = join(pluginsDir, "registry.json");
-    const service = new TestPluginMarketplaceService(makeTestPluginPaths({ rootDir: testDir, cacheRoot }));
-    const runtime = () => makeTestPluginRuntime({ rootDir: testDir, pluginsRoot: pluginsDir, registryPath }, { installReceiptCacheRoot: cacheRoot });
-    return { pluginsDir, cacheRoot, registryPath, service, runtime };
+    const service = new TestPluginMarketplaceService(makeTestPluginPaths({ rootDir, cacheRoot }));
+    const runtime = () => makeTestPluginRuntime({ rootDir, pluginsRoot: pluginsDir, registryPath }, { installReceiptCacheRoot: cacheRoot });
+    const stage = (plan: PluginInstallPlan) => release.stage(rootDir, plan);
+    return { plan: release.plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime };
   }
 
   it("installs it with a receipt at the release rung, and boot admits it through the provenance gate", async () => {
-    const { plan, stage, zip } = await publish();
-    const { pluginsDir, cacheRoot, registryPath, service, runtime } = installer();
+    const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = installer(catalogRelease);
     await mkdir(pluginsDir, { recursive: true });
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
 
@@ -182,26 +190,32 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
     });
   });
 
-  it("refuses it from a direct source that serves its own descriptor with the same pinned release", async () => {
-    const { plan, stage } = await publish("direct");
-    expect(plan).toMatchObject({ sourceOrigin: "direct", packagePath: "" });
-    const { pluginsDir, cacheRoot, registryPath, service, runtime } = installer();
-    await mkdir(pluginsDir, { recursive: true });
-    await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
-    const live = runtime();
+  describe("direct source", () => {
+    let directRelease: Awaited<ReturnType<typeof publish>>;
 
-    await expect(service.installGitPlugin(plan, {
-      stage,
-      activatePreparedArtifact: (prepared) => live.activatePreparedArtifact(prepared),
-    })).rejects.toMatchObject({ code: "process-entry-requires-pinned-artifact" });
-    expect((await readPluginRegistry(registryPath)).plugins).toEqual([]);
-    expect(existsSync(installReceiptPath(cacheRoot, "alpha"))).toBe(false);
-    expect(existsSync(join(pluginsDir, "alpha", "plugin.json"))).toBe(false);
+    beforeAll(async () => {
+      directRelease = await trackRepositoryWork(publish("direct"));
+    });
+
+    it("refuses a source that serves its own descriptor with the same pinned release", async () => {
+      const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = installer(directRelease);
+      expect(plan).toMatchObject({ sourceOrigin: "direct", packagePath: "" });
+      await mkdir(pluginsDir, { recursive: true });
+      await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
+      const live = runtime();
+
+      await expect(service.installGitPlugin(plan, {
+        stage,
+        activatePreparedArtifact: (prepared) => live.activatePreparedArtifact(prepared),
+      })).rejects.toMatchObject({ code: "process-entry-requires-pinned-artifact" });
+      expect((await readPluginRegistry(registryPath)).plugins).toEqual([]);
+      expect(existsSync(installReceiptPath(cacheRoot, "alpha"))).toBe(false);
+      expect(existsSync(join(pluginsDir, "alpha", "plugin.json"))).toBe(false);
+    });
   });
 
   it("reaches the factory through the runtime's own prepared activation, and is refused only for confinement", async () => {
-    const { plan, stage } = await publish();
-    const { pluginsDir, cacheRoot, registryPath, service, runtime } = installer();
+    const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = installer(catalogRelease);
     await mkdir(pluginsDir, { recursive: true });
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
     const live = runtime();
