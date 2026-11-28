@@ -1,6 +1,6 @@
 /** Serialize local holders and acquire the sibling cross-process lock. */
 import lockfile from "proper-lockfile";
-import { realpath } from "node:fs";
+import { mkdir as createLockDirectory, realpath, rmdir, rmdirSync, stat, utimes } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { errorMessage } from "../shared/error-message.js";
@@ -79,6 +79,53 @@ export class FileLockReleaseError<T> extends Error {
   }
 }
 
+function admittedLockFilesystem(admit: () => void) {
+  type Callback = (error: NodeJS.ErrnoException | null) => void;
+  let ownedDirectory = false;
+  let acquired = false;
+  let refusal: { error: unknown } | undefined;
+  const mutate = (operation: () => void, done: Callback) => {
+    try {
+      if (refusal) throw refusal.error;
+      admit();
+    } catch (error) {
+      if (!acquired) refusal = { error };
+      done(error as NodeJS.ErrnoException);
+      return;
+    }
+    operation();
+  };
+  return {
+    fs: {
+      stat,
+      mkdir(path: string, done: Callback) {
+        mutate(() => createLockDirectory(path, (error) => {
+          if (!error) ownedDirectory = true;
+          done(error);
+        }), done);
+      },
+      utimes(path: string, atime: Date, mtime: Date, done: Callback) {
+        mutate(() => utimes(path, atime, mtime, done), done);
+      },
+      rmdir(path: string, done: Callback) {
+        const remove = () => rmdir(path, (error) => {
+          if (!error || error.code === "ENOENT") ownedDirectory = false;
+          done(error);
+        });
+        // Release and failed-probe cleanup may remove only the lock directory this caller created.
+        if (ownedDirectory) remove();
+        else mutate(remove, done);
+      },
+      rmdirSync(path: string) {
+        // Process-exit cleanup is release of this caller's lock.
+        if (ownedDirectory) rmdirSync(path);
+      },
+    },
+    acquired: () => { acquired = true; },
+    refusedWith: () => refusal,
+  };
+}
+
 /**
  * Queue through release so a stale-looking local holder cannot be replaced and release its successor.
  * Callers must use a single spelling per file. The queue converges lexical forms, parent symlinks, junctions and
@@ -123,7 +170,9 @@ async function withCrossProcessFileLock<T>(
   let releasing = false;
   let compromised: { readonly error: unknown } | undefined;
   opts.beforeCoordination?.();
+  const authority = opts.beforeCoordination && admittedLockFilesystem(opts.beforeCoordination);
   const release = await lockfile.lock(targetPath, {
+    ...(authority ? { fs: authority.fs } : {}),
     stale,
     retries: {
       retries,
@@ -135,7 +184,8 @@ async function withCrossProcessFileLock<T>(
     onCompromised: (error) => {
       if (!releasing) compromised = { error };
     },
-  });
+  }).catch((error: unknown) => { throw authority?.refusedWith()?.error ?? error; });
+  authority?.acquired();
   const releaseLock = async (): Promise<void> => {
     releasing = true;
     if (compromised !== undefined) throw compromised.error;
@@ -146,6 +196,7 @@ async function withCrossProcessFileLock<T>(
   try {
     // Opening an unlocked target in append mode can block replacement on Windows.
     if (opts.createTarget !== false) {
+      opts.beforeCoordination?.();
       const handle = await open(targetPath, "a", 0o600);
       await handle.close();
     }
