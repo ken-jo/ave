@@ -136,41 +136,68 @@ export async function otherListenerControl(port, nonce) {
 
 // One process enumerates continuously so a sample gap is a loop iteration, not a process start. Each query is timed on
 // its own and each line is numbered.
-const SAMPLER = "$n=0;$c={[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()};while($true){$a=&$c;$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);$b=&$c;"
+const SAMPLER_MS = 30000;
+const SAMPLER = "$ErrorActionPreference='Stop';$inputPipe=[Console]::OpenStandardInput();$stop=$inputPipe.ReadAsync([byte[]]::new(1),0,1);"
+  + "$n=0;$c={[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()};while(!$stop.IsCompleted){$a=&$c;$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);$b=&$c;"
   + "$u=@(Get-NetUDPEndpoint -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);$d=&$c;"
-  + "[Console]::Out.WriteLine(([pscustomobject]@{seq=$n;tcpFrom=$a;tcpTo=$b;udpFrom=$b;udpTo=$d;tcp=$t;udp=$u}|ConvertTo-Json -Compress -Depth 3));[Console]::Out.Flush();$n++}";
+  + "[Console]::Out.WriteLine(([pscustomobject]@{seq=$n;tcpFrom=$a;tcpTo=$b;udpFrom=$b;udpTo=$d;tcp=$t;udp=$u}|ConvertTo-Json -Compress -Depth 3));[Console]::Out.Flush();$n++};if($stop.GetAwaiter().GetResult() -ne 0){exit 2};exit 0";
 
 /** Samples every listening TCP socket and bound UDP endpoint, with its owner, until stopped. */
 export function startListenerSampler(spawnShell = (script) => spawn(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-  ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })) {
+  ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] })) {
   const samples = [];
   const child = spawnShell(SAMPLER);
-  let pending = "";
+  let pending = "", stderr = "", error, closed = false, stopping = false, stopPromise;
+  const recordError = (message) => { error ??= message; };
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
+    if (error) return;
     pending += chunk;
     for (let end = pending.indexOf("\n"); end !== -1; end = pending.indexOf("\n")) {
       const line = pending.slice(0, end).trim(); pending = pending.slice(end + 1);
       if (line) samples.push(listenerSample(line));
     }
-    if (pending.length > 16 << 20) samples.push({ at: null, ok: false, entries: [], error: "Sample exceeds bound" });
+    if (pending.length > 16 << 20) recordError("Sample exceeds bound");
   });
-  let stopping = false;
+  child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
+  for (const source of ["stdin", "stdout", "stderr"]) {
+    child[source]?.on("error", (failure) => recordError(`${source}: ${failure.message}`));
+  }
+  child.on("error", (failure) => recordError(failure.message));
   const exited = new Promise((resolve) => {
-    const end = () => { if (!stopping) samples.push({ seq: null, tcp: null, udp: null, ok: false, entries: [], error: "Sampler exited" }); resolve(); };
-    child.once("error", end); child.once("close", end);
+    child.once("close", (code, signal) => {
+      closed = true;
+      if (!stopping) recordError("Sampler exited before the stop request");
+      if (pending.trim()) recordError("Incomplete listener sample");
+      resolve({ code, signal, transportClean: error === undefined });
+    });
   });
   const startedAfter = (mark) => samples.some((sample) => sample.ok && sample.tcp.from > mark && sample.udp.from > mark);
+  const stop = async (after) => {
+    if (after !== undefined) await until(() => startedAfter(after) || closed || error, SAMPLER_MS);
+    if (!closed) {
+      stopping = true;
+      child.stdin.end();
+      if (!(await until(() => closed, SAMPLER_MS))) {
+        recordError("Sampler stop deadline exceeded");
+        child.kill();
+        if (!(await until(() => closed, SAMPLER_MS))) {
+          return { samples, exit: { code: null, signal: null, transportClean: false }, diagnostics: { error, stderr } };
+        }
+      }
+    }
+    const exit = await exited;
+    return { samples, exit, diagnostics: { error, stderr } };
+  };
   return {
-    samples,
     // The first enumeration also starts the query provider; the second is a steady one.
-    async first() { if (!(await until(() => samples.length > 1, 30000))) throw new Error("Listener sampler produced no steady sample"); },
-    /** With `after`, first waits for a sample whose queries both started after that mark. */
-    async stop(after) {
-      if (after !== undefined) await until(() => startedAfter(after) || samples.some((sample) => sample.error === "Sampler exited"), 30000);
-      if (!stopping) { stopping = true; child.kill(); }
-      await exited; return samples;
+    async first() {
+      if (!(await until(() => samples.length > 1 || closed || error, SAMPLER_MS)) || closed || error) {
+        throw new Error(error ?? "Listener sampler produced no steady sample");
+      }
     },
+    /** With `after`, first waits for a sample whose queries both started after that mark. */
+    stop(after) { return stopPromise ??= stop(after); },
   };
 }
 

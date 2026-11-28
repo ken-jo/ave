@@ -203,7 +203,10 @@ async function main(result) {
           if (sampler) {
             // The end mark follows verified death of every retained identity; the sampler stops only after a later sample.
             const calibrated = await calibration, end = Date.now();
-            workerPorts = { marks: { start, end }, calibration: calibrated, samples: await sampler.stop(end), mainPid: run.child.pid, mainPorts: [owned.proxyPort],
+            const sampling = await sampler.stop(end);
+            workerPorts = { marks: { start, end }, calibration: calibrated, samples: sampling.samples, mainPid: run.child.pid, mainPorts: [owned.proxyPort],
+              samplerExit: sampling.exit, samplerDiagnostics: sampling.diagnostics,
+              pluginExit: accounting.exit, pluginDiagnostics: accounting.childDiagnostics, processDeathVerified: accounting.processDeathVerified,
               workers: accounting.processObservations.filter((record) => record.role !== "main").map(({ role, pid, createdAt, signaled }) => ({ role, pid, createdAt, signaled })),
               unverified: accounting.unverifiedProcesses, streamsPassed: streams.passed === true };
           }

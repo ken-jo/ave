@@ -239,8 +239,9 @@ function forgedLabels({ plan: { lan, ports, nonces }, holder, peer, controls, ar
 // consecutive snapshots of a protocol stays below the calibration dwell, which a host TCP listener and UDP endpoint
 // held for that dwell prove. A worker endpoint living shorter than that span can still be missed.
 function noWorkerPort({ workerPorts }) {
-  const { samples, calibration, workers, unverified, mainPid, mainPorts, marks, streamsPassed } = workerPorts;
-  if (streamsPassed !== true || !Array.isArray(unverified) || unverified.length > 0) return false;
+  const { samples, calibration, workers, unverified, mainPid, mainPorts, marks, streamsPassed, pluginExit, samplerExit, processDeathVerified } = workerPorts;
+  if (streamsPassed !== true || !cleanDiagnosticExit(pluginExit) || !cleanDiagnosticExit(samplerExit) || processDeathVerified !== true
+    || !Array.isArray(unverified) || unverified.length > 0) return false;
   if (!["supervisor", "container"].every((role) => workers.some((worker) => worker.role === role))
     || !workers.every((worker) => Number.isInteger(worker.pid) && typeof worker.createdAt === "string" && worker.createdAt.length > 0 && worker.signaled === true)) return false;
   if (samples.length < 2 || !samples.every((sample, index) => sample.ok === true && sample.seq === samples[0].seq + index)) return false;

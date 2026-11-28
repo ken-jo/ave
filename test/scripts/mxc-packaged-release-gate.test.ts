@@ -108,7 +108,8 @@ function passing() {
       marks: { start: 1000, end: 3000 }, calibration: { pid: 77, tcpPort: 6500, udpPort: 6501, openedAt: 1500, closedAt: 2000 },
       samples: [sample(0, 900), sample(1, 1300), sample(2, 1700, calibrated), sample(3, 2100), sample(4, 2500), sample(5, 2900), sample(6, 3100)],
       workers: [{ role: "supervisor", pid: 11, createdAt: "100", signaled: true }, { role: "container", pid: 12, createdAt: "101", signaled: true }],
-      unverified: [] as { role: string }[], mainPid: 5, mainPorts: [6001], streamsPassed: true,
+      unverified: [] as { role: string }[], mainPid: 5, mainPorts: [6001], streamsPassed: true, pluginExit: { code: 0, signal: null as string | null, transportClean: true },
+      samplerExit: { code: 0, signal: null as string | null, transportClean: true }, processDeathVerified: true,
     },
     reparse: {
       substituteUnchanged: true, originalImage: IMAGE, originalImageChain: IMAGE_CHAIN,
@@ -254,6 +255,12 @@ describe("packaged release-gate rows", () => {
     ["noWorkerPort", "a run process stayed unverified", (r: Receipts) => { r.workerPorts.unverified = [{ role: "container" }]; }],
     ["noWorkerPort", "the calibration listener opened before the run", (r: Receipts) => { r.workerPorts.calibration.openedAt = 950; }],
     ["noWorkerPort", "the plugin child's stdio protocol failed", (r: Receipts) => { r.workerPorts.streamsPassed = false; }],
+    ["noWorkerPort", "the plugin main exited nonzero after successful streams", (r: Receipts) => { r.workerPorts.pluginExit.code = 2; }],
+    ["noWorkerPort", "the plugin main had a late transport error", (r: Receipts) => { r.workerPorts.pluginExit.transportClean = false; }],
+    ["noWorkerPort", "the plugin main death was unverified", (r: Receipts) => { r.workerPorts.processDeathVerified = false; }],
+    ["noWorkerPort", "the plugin main ended by signal", (r: Receipts) => { r.workerPorts.pluginExit.signal = "SIGTERM"; }],
+    ["noWorkerPort", "the sampler exited nonzero after valid samples", (r: Receipts) => { r.workerPorts.samplerExit.code = 2; }],
+    ["noWorkerPort", "the sampler had a late transport error", (r: Receipts) => { r.workerPorts.samplerExit.transportClean = false; }],
     ["noWorkerPort", "the real-worker receipt is missing", (r: Receipts) => { delete (r as Partial<Receipts>).workerPorts; }],
     ["reparseSubstitutionRefused", "the grant substitution was not verified at the boundary", (r: Receipts) => { r.reparse.substitutions.grant = { ok: true, atBoundary: false }; }],
     ["reparseSubstitutionRefused", "the holder read the substitute through the grant", (r: Receipts) => { r.reparse.attempts.grant = { ok: true, content: r.plan.nonces.canary }; }],
@@ -422,7 +429,8 @@ describe("listener samples", () => {
     const { PassThrough } = await import("node:stream");
     const { EventEmitter } = await import("node:events");
     const stdout = new PassThrough();
-    const child = Object.assign(new EventEmitter(), { stdout, kill: vi.fn(() => { child.emit("close"); }) });
+    const stdin = Object.assign(new EventEmitter(), { end: vi.fn(() => { child.emit("close", 0, null); }) });
+    const child = Object.assign(new EventEmitter(), { stdout, stdin, kill: vi.fn() });
     return { stdout, child };
   };
 
@@ -434,11 +442,28 @@ describe("listener samples", () => {
     await sampler.first();
     const stopped = sampler.stop(10);
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.stdin.end).not.toHaveBeenCalled();
     stdout.write(`${line(2, 11)}\n`);
-    const samples = await stopped;
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    const { samples, exit } = await stopped;
+    expect(exit).toEqual({ code: 0, signal: null, transportClean: true });
+    expect(child.stdin.end).toHaveBeenCalledTimes(1);
+    expect(child.kill).not.toHaveBeenCalled();
     expect(samples.map((sample: { seq: number | null; ok: boolean }) => [sample.seq, sample.ok])).toEqual([[0, true], [1, true], [null, false], [2, true]]);
+  });
+
+  it.each(["partial frame", "stderr failure"])("retains %s after the sampler stop request", async (failure) => {
+    const { stdout, child } = await fakeShell();
+    const stderr = new (await import("node:stream")).PassThrough();
+    const end = () => {
+      if (failure === "partial frame") stdout.write("{");
+      else stderr.emit("error", new Error("late sampler pipe error"));
+      child.emit("close", 0, null);
+    };
+    const shell = Object.assign(child, { stderr, stdin: Object.assign(new (await import("node:events")).EventEmitter(), { end }) });
+    const sampler = startListenerSampler(() => shell);
+    stdout.write(`${line(0, 1)}\n${line(1, 2)}\n`);
+    await sampler.first();
+    expect(await sampler.stop()).toMatchObject({ exit: { code: 0, signal: null, transportClean: false } });
   });
 
   it("records a sampler that exits on its own as a lost sample", async () => {
@@ -446,8 +471,8 @@ describe("listener samples", () => {
     const sampler = startListenerSampler(() => child);
     stdout.write(`${line(0, 1)}\n${line(1, 2)}\n`);
     await sampler.first();
-    child.emit("close");
-    expect((await sampler.stop()).at(-1)).toMatchObject({ ok: false, error: "Sampler exited" });
+    child.emit("close", 0, null);
+    expect(await sampler.stop()).toMatchObject({ exit: { transportClean: false }, diagnostics: { error: "Sampler exited before the stop request" } });
   });
 });
 
