@@ -26,29 +26,42 @@ export function fixtureAnchor(records, kind, suffix = "") {
   return records.find((record) => record.role === (kind === "grandchild" ? "container" : "supervisor") + suffix);
 }
 
-const holderSuffix = (frame) => (frame.holder === "b" ? "-b" : "");
+export function holderProcessRole(kind, holder) {
+  return holder === undefined || holder === "a" ? kind : `${kind}-${holder}`;
+}
 
 const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
 
-/** Every holder whose supervisor started or whose native creation began, judged independently: each needs its own
- * retained supervisor, and a container pin, a recorded reason it has none, or a certified refusal with no native
- * process reported. */
+/** Match the lifecycle of each holder to its own process objects. A certified refusal can account for an
+ * attempted container only when the same holder reported no created process. */
 export function unaccountedHolderRoles(frames, records, unverified) {
   const missing = [];
-  const has = (role) => records.some((record) => record.role === role);
-  const ofHolder = (suffix, test) => frames.some((frame) => holderSuffix(frame) === suffix && test(frame));
-  const neverCreated = (suffix) => ofHolder(suffix, (frame) => frame.event === "creation-refused"
-    && frame.errorName === CERTIFIED_REFUSAL && typeof frame.launch?.nativeCode === "string")
-    && !ofHolder(suffix, (frame) => frame.event === "lifecycle" && frame.type === "native-created");
+  const requirePin = (kind, holder, pid) => {
+    const role = holderProcessRole(kind, holder);
+    const matches = (entry) => entry.role === role && (pid === undefined || entry.pid === pid);
+    if (records.some(matches) || unverified.some(matches) || missing.some(matches)) return;
+    const reason = kind === "supervisor" ? "Supervisor process object was not independently duplicated"
+      : "Native creation reached without a pinned container identity";
+    missing.push({ role, ...(pid !== undefined && { pid }), reason });
+  };
+  const related = (holder, test) => frames.some((frame) => holderProcessRole("container", frame.holder) === holderProcessRole("container", holder) && test(frame));
   for (const frame of frames) {
-    if (frame.event !== "lifecycle") continue;
-    const suffix = holderSuffix(frame);
-    if (frame.type === "supervisor-started" && !has(`supervisor${suffix}`) && !missing.some((entry) => entry.role === `supervisor${suffix}`)) {
-      missing.push({ role: `supervisor${suffix}`, pid: frame.pid, reason: "Supervisor process object was not independently duplicated" });
+    const { holder } = frame;
+    if (frame.event === "supervisor-pinned" || (frame.event === "lifecycle" && frame.type === "supervisor-started")) {
+      requirePin("supervisor", holder, frame.pid);
     }
-    if (frame.type === "creating" && !has(`container${suffix}`) && !neverCreated(suffix) && !unverified.some((entry) => entry.role === `container${suffix}`)
-      && !missing.some((entry) => entry.role === `container${suffix}`)) {
-      missing.push({ role: `container${suffix}`, reason: "Native creation reached without a pinned container identity" });
+    if (frame.event === "container-pinned" || (frame.event === "lifecycle" && frame.type === "native-created")) {
+      requirePin("container", holder, frame.pid ?? frame.id);
+    }
+    if (frame.event === "lifecycle" && (frame.type === "creating" || frame.type === "spawning")) {
+      const hasTerminalEvidence = related(holder, (entry) => entry.event === "container-pinned"
+        || (entry.event === "lifecycle" && entry.type === "native-created")
+        || (entry.event === "creation-refused" && entry.errorName === CERTIFIED_REFUSAL && typeof entry.launch?.nativeCode === "string"));
+      if (!hasTerminalEvidence) requirePin("container", holder);
+    }
+    if (frame.event === "overlap-result" && frame.created === true) {
+      requirePin("supervisor", "overlap");
+      requirePin("container", "overlap", frame.pid);
     }
   }
   return missing;

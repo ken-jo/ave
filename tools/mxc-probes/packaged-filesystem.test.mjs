@@ -42,7 +42,15 @@ test("copies and measures a real archive as bytes before restoring entry loading
     await require("@electron/asar").createPackage(input, archive);
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
     delete env.ELECTRON_NO_ASAR;
-    const child = spawnSync(require("electron"), ["--input-type=module", "-e", `
+    const runArchiveScript = (script) => {
+      const child = spawnSync(require("electron"), ["--input-type=module", "-e", script,
+        root, new URL("./packaged-filesystem.mjs", import.meta.url).href, new URL("./packaged-protocol.mjs", import.meta.url).href], {
+        env, encoding: "utf8", timeout: 30_000,
+      });
+      assert.equal(child.error, undefined);
+      assert.equal(child.status, 0, child.stderr || child.stdout);
+    };
+    runArchiveScript(`
       import assert from 'node:assert/strict';
       import { createRequire } from 'node:module';
       import { lstat, readFile } from 'node:fs/promises';
@@ -50,7 +58,6 @@ test("copies and measures a real archive as bytes before restoring entry loading
       const root = process.argv[1];
       const { assertOrdinaryTree, copyPackagedTree, withOrdinaryFilesystem } = await import(process.argv[2]);
       const { retainedTreeSize, finalizePackagedObservation } = await import(process.argv[3]);
-      const { PACKAGED_OBSERVATIONS } = await import(process.argv[3].replace('packaged-protocol.mjs', 'packaged-release-gate.mjs'));
       const original = path.join(root, 'app', 'resources', 'app.asar');
       assert.equal((await lstat(original)).isDirectory(), true, 'real archive shim must be active');
       const previous = process.noAsar;
@@ -74,19 +81,26 @@ test("copies and measures a real archive as bytes before restoring entry loading
       assert.equal(result.retainedTempRemovalSafe, true);
       assert.equal(result.tempSizeBytes, await retainedTreeSize(copied));
       assert.equal(process.noAsar, previous);
-      // Exercise the real recursive removal under ordinary filesystem semantics.
+    `);
+    // The archive reader has exited, just as the diagnostic main must exit before the controller removes its copy.
+    runArchiveScript(`
+      import assert from 'node:assert/strict';
+      import { createRequire } from 'node:module';
+      import { lstat } from 'node:fs/promises';
+      import path from 'node:path';
+      const root = process.argv[1];
+      const copied = path.join(root, 'copy');
+      const { finalizePackagedObservation } = await import(process.argv[3]);
+      const { PACKAGED_OBSERVATIONS } = await import(process.argv[3].replace('packaged-protocol.mjs', 'packaged-release-gate.mjs'));
+      const previous = process.noAsar;
       const removed = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
         processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, copied, true);
-      assert.equal(removed.tempRemoved, true);
+      assert.equal(removed.tempRemoved, true, JSON.stringify(removed.finalizationErrors));
+      await assert.rejects(lstat(copied), { code: 'ENOENT' });
       assert.equal(process.noAsar, previous);
-      assert.equal(require(path.join(original, 'entry.cjs')), 'loaded-from-archive');
-      console.log(JSON.stringify({ archiveCopiedAsFile: true, entryLoaded: true, sourceIntact: true, rawSizeVerified: true, rawRemovalVerified: true }));
-    `, root, new URL("./packaged-filesystem.mjs", import.meta.url).href, new URL("./packaged-protocol.mjs", import.meta.url).href], {
-      env, encoding: "utf8", timeout: 30_000,
-    });
-    assert.equal(child.error, undefined);
-    assert.equal(child.status, 0, child.stderr || child.stdout);
-    assert.deepEqual(JSON.parse(child.stdout.trim()), { archiveCopiedAsFile: true, entryLoaded: true, sourceIntact: true, rawSizeVerified: true, rawRemovalVerified: true });
+      const require = createRequire(import.meta.url);
+      assert.equal(require(path.join(root, 'app', 'resources', 'app.asar', 'entry.cjs')), 'loaded-from-archive');
+    `);
     assert.ok((await readFile(archive)).length > 0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

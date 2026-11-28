@@ -162,7 +162,7 @@ test("row 13 counts the observed access denial only for the held original image 
   const result = { event: "substitution-result" };
   const processIdentity = { pid: 42, createdAt: "123456", role: "container", signaled: true };
   const mappedImage = { pid: 42, createdAt: processIdentity.createdAt, identity: imageChain.at(-1).identity, creatorBound: true, status: 0 };
-  const attempt = { created: true, imagePath: image, imageIdentity: imageChain.at(-1).identity, mappedImage,
+  const attempt = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true, created: true, imagePath: image, imageIdentity: imageChain.at(-1).identity, mappedImage,
     processObservations: [processIdentity], replied: true, supervisorDied: true, containerDied: true, unverified: [],
     boundaryEvents: [creating, held, boundary, spawning, created, result] };
   const verdict = (value) => substitutionOutcome("executable", boundary, value, {}, image);
@@ -229,7 +229,7 @@ test("an early hold refusal followed by a swap is ineligible for row 13", () => 
 test("an early image policy refusal accounts for a supervisor but no native process", () => {
   const refusal = { event: "creation-refused", errorName: "MxcImagePathUnverifiedError", refusalCode: "image-path-unverified" };
   const frames = [{ event: "lifecycle", type: "supervisor-started", pid: 19 }, refusal];
-  const records = [{ role: "supervisor" }];
+  const records = [{ role: "supervisor", pid: 19 }];
   assert.deepEqual(unaccountedHolderRoles(frames, records, []), []);
   assert.equal(unaccountedHolderRoles([...frames, { event: "lifecycle", type: "creating" }], records, []).length, 1);
 });

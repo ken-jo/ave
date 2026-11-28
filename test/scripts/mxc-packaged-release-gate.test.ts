@@ -68,7 +68,7 @@ function passing() {
     attestation: { candidate: manifest(), candidateAfter: manifest(), copyBefore: manifest(), copyAfter: manifest() },
     standardUser: true,
     diagnosticMain: { exit: { code: 0, signal: null as string | null, transportClean: true } },
-    cleanup: { processDeathVerified: true, serversClosed: true, leasesClosed: true,
+    cleanup: { processDeathVerified: true, holdersLiveBeforeDispose: true, serversClosed: true, leasesClosed: true,
       fixtures: { grant: true, cwd: true, deny: true, denyProbe: true, executable: true, ancestorRename: true } as Record<string, boolean>,
       roles: { supervisor: true, container: true, "supervisor-b": true, "container-b": true } as Record<string, boolean> },
     holder: {
@@ -173,6 +173,7 @@ describe("packaged release-gate rows", () => {
     ["the copy changed during the rows", (r: Receipts) => { r.attestation.copyAfter = { "app.asar": "b".repeat(64) }; }],
     ["process cleanup was not verified", (r: Receipts) => { r.cleanup.processDeathVerified = false; }],
     ["the diagnostic main exited nonzero after successful results and disposal", (r: Receipts) => { r.diagnosticMain.exit.code = 2; }],
+    ["a release-gate holder died before disposal was requested", (r: Receipts) => { r.cleanup.holdersLiveBeforeDispose = false; }],
     ["the diagnostic main exited zero with a late transport error", (r: Receipts) => { r.diagnosticMain.exit.transportClean = false; }],
     ["a host server stayed open", (r: Receipts) => { r.cleanup.serversClosed = false; }],
     ["the grant was not restored to its own folder and contents", (r: Receipts) => { r.cleanup.fixtures.grant = false; }],
@@ -568,12 +569,12 @@ describe("two-holder process anchoring", () => {
       { event: "lifecycle", holder: "a", type: "supervisor-started", pid: 20 }, { event: "lifecycle", holder: "a", type: "creating" },
       { event: "lifecycle", holder: "b", type: "supervisor-started", pid: 40 }, { event: "lifecycle", holder: "b", type: "creating" },
     ];
-    expect(unaccountedHolderRoles(frames, [{ role: "supervisor" }, { role: "container" }], [])).toEqual([
+    expect(unaccountedHolderRoles(frames, [{ role: "supervisor", pid: 20 }, { role: "container" }], [])).toEqual([
       { role: "supervisor-b", pid: 40, reason: "Supervisor process object was not independently duplicated" },
       { role: "container-b", reason: "Native creation reached without a pinned container identity" },
     ]);
-    expect(unaccountedHolderRoles(frames, [{ role: "supervisor" }, { role: "supervisor-b" }, { role: "container" }, { role: "container-b" }], [])).toEqual([]);
-    expect(unaccountedHolderRoles(frames, [{ role: "supervisor" }, { role: "supervisor-b" }, { role: "container" }], [{ role: "container-b" }])).toEqual([]);
+    expect(unaccountedHolderRoles(frames, [{ role: "supervisor", pid: 20 }, { role: "supervisor-b", pid: 40 }, { role: "container" }, { role: "container-b" }], [])).toEqual([]);
+    expect(unaccountedHolderRoles(frames, [{ role: "supervisor", pid: 20 }, { role: "supervisor-b", pid: 40 }, { role: "container" }], [{ role: "container-b" }])).toEqual([]);
     const single = [{ event: "lifecycle", type: "supervisor-started", pid: 20 }, { event: "lifecycle", type: "creating" }];
     expect(unaccountedHolderRoles(single, [], [])).toEqual([
       { role: "supervisor", pid: 20, reason: "Supervisor process object was not independently duplicated" },
@@ -584,15 +585,15 @@ describe("two-holder process anchoring", () => {
   it("accounts for a container that a certified native refusal never created", () => {
     const refused = [{ event: "lifecycle", type: "supervisor-started", pid: 20 }, { event: "lifecycle", type: "creating" }, { event: "lifecycle", type: "spawning" },
       { event: "creation-refused", errorName: "MxcLaunchRejectedError", launch: LAUNCH }];
-    expect(unaccountedHolderRoles(refused, [{ role: "supervisor" }], [])).toEqual([]);
+    expect(unaccountedHolderRoles(refused, [{ role: "supervisor", pid: 20 }], [])).toEqual([]);
     const missing = [{ role: "container", reason: "Native creation reached without a pinned container identity" }];
-    expect(unaccountedHolderRoles([...refused, { event: "lifecycle", type: "native-created", id: 30 }], [{ role: "supervisor" }], [])).toEqual(missing);
+    expect(unaccountedHolderRoles([...refused, { event: "lifecycle", type: "native-created", id: 30 }], [{ role: "supervisor", pid: 20 }], [])).toEqual([{ ...missing[0], pid: 30 }]);
     expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, errorName: "MxcSupervisorLostError" } : frame),
-      [{ role: "supervisor" }], [])).toEqual(missing);
-    expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, holder: "b" } : frame), [{ role: "supervisor" }], [])).toEqual(missing);
+      [{ role: "supervisor", pid: 20 }], [])).toEqual(missing);
+    expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, holder: "b" } : frame), [{ role: "supervisor", pid: 20 }], [])).toEqual(missing);
     expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, errorName: "MxcProcessContractError" } : frame),
-      [{ role: "supervisor" }], [])).toEqual(missing);
+      [{ role: "supervisor", pid: 20 }], [])).toEqual(missing);
     expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { event: frame.event, errorName: "MxcLaunchRejectedError" } : frame),
-      [{ role: "supervisor" }], [])).toEqual(missing);
+      [{ role: "supervisor", pid: 20 }], [])).toEqual(missing);
   });
 });

@@ -75,7 +75,7 @@ function firstLine(stream: NodeJS.ReadableStream): Promise<unknown> {
 }
 
 // Pins each holder's supervisor and transferred container from the main's own handles.
-function pinningLifecycle(context: ReleaseGateContext, holder?: Holder, imageObserver?: {
+function pinningLifecycle(context: ReleaseGateContext, holder?: Holder | "overlap", imageObserver?: {
   onCreating(event: Extract<MxcProcessLifecycleEvent, { type: "creating" }>): void;
   onContainerPinned(handle: unknown, pid: number): object | undefined;
 }) {
@@ -125,14 +125,17 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
  */
 async function overlapAttempt(context: ReleaseGateContext, request: ContainerRequest): Promise<object> {
   const lifecycle: string[] = [];
+  const pin = pinningLifecycle(context, "overlap");
+  let owned: OwnedMxcExtensionProcess | undefined;
   try {
-    const owned = await spawnMxcExtensionProcessForDiagnostics(request, {
-      onLifecycle: (event) => { lifecycle.push(event.type); context.emit({ event: "lifecycle", holder: "overlap", ...event }); },
+    owned = await spawnMxcExtensionProcessForDiagnostics(request, {
+      onLifecycle: (event) => { lifecycle.push(event.type); pin(event); },
     });
+    owned.stdout.resume(); owned.stderr.resume();
     await owned.dispose();
-    return { attempted: true, created: true, lifecycle };
+    return { attempted: true, created: true, pid: owned.id, lifecycle };
   } catch (error) {
-    return { attempted: true, created: lifecycle.includes("native-created"), lifecycle,
+    return { attempted: true, created: owned !== undefined || lifecycle.includes("native-created"), pid: owned?.id, lifecycle,
       errorName: error instanceof Error ? error.name : "Error",
       ...(error instanceof MxcWritableDenyAncestorError ? { refusalCode: error.code, denied: error.denied, grant: error.grant } : {}) };
   }
@@ -173,7 +176,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     };
     const leaseA = await lease("a"), leaseB = await lease("b");
     const request = (holder: Holder | "overlap", proxyUrl: string): ContainerRequest => {
-      const directory = holder === "b" ? path.join(runDirectory, "b") : runDirectory;
+      const directory = holder === "a" ? runDirectory : path.join(runDirectory, holder);
       // An overlap start that got through runs only the inert reply mode, never holder A's attempts.
       const mode = holder === "b" ? "release-gate-peer" : holder === "overlap" ? "substitution" : "release-gate";
       const args = [path.join(directory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
@@ -191,6 +194,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     emit({ event: "main-ready", pid: process.pid });
     await command("begin");
     const overlap = await overlapAttempt(context, request("overlap", leaseA.url));
+    emit({ event: "overlap-result", ...overlap });
     owned.push(await spawnMxcExtensionProcessForDiagnostics(request("a", leaseA.url), { onLifecycle: pinningLifecycle(context, "a") }));
     owned.push(await spawnMxcExtensionProcessForDiagnostics(request("b", leaseB.url), { onLifecycle: pinningLifecycle(context, "b") }));
     const [holderA, holderB] = owned as [OwnedMxcExtensionProcess, OwnedMxcExtensionProcess];

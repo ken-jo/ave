@@ -6,7 +6,7 @@ import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
-import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { fixtureAnchor, holderProcessRole, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
@@ -48,18 +48,23 @@ async function main(result) {
   result.runtime = { original, sha256: createHash("sha256").update(await readFile(original)).digest("hex"), node: process.versions.node, arch: process.arch, windowsRelease: release(), sessionId, elevated, standardUser: !elevated };
   let cleanupVerified = true;
   const processes = [];
-  const accountExecutablePins = (run) => {
-    if (run.mode !== "substitution") return;
+  const accountPins = (run) => {
     const owner = run.records.find((record) => record.role === "main");
-    for (const pin of run.frames.filter((frame) => frame.event === "container-pinned")) {
-      const matches = (record) => record.role === "container" && record.pid === pin.pid && record.createdAt === pin.createdAt;
+    for (const pin of run.frames) {
+      if (pin.event !== "container-pinned" && pin.event !== "supervisor-pinned") continue;
+      const kind = pin.event === "container-pinned" ? "container" : "supervisor";
+      const role = holderProcessRole(kind, pin.holder);
+      const matches = (record) => record.role === role && record.pid === pin.pid && record.createdAt === pin.createdAt;
       if (run.records.some(matches) || run.unverifiedProcesses.some(matches)) continue;
       try {
-        if (!owner) throw new Error("No independently pinned main for container transfer");
+        if (!owner) throw new Error("No independently pinned main for process transfer");
+        if ((kind === "supervisor" || run.mode !== "substitution") && imageKey(pin.imagePath) !== imageKey(run.executable)) {
+          throw new Error("Measured process image mismatch");
+        }
         const record = duplicateObservedContainer(native, owner.handle, pin, BigInt(owner.createdAt));
-        run.records.push({ ...record, mappedImage: pin.mappedImage });
+        run.records.push({ ...record, role, ...(pin.mappedImage && { mappedImage: pin.mappedImage }) });
       } catch (error) {
-        run.unverifiedProcesses.push({ role: "container", pid: pin.pid, createdAt: pin.createdAt, reason: error.message });
+        run.unverifiedProcesses.push({ role, pid: pin.pid, createdAt: pin.createdAt, reason: error.message });
       }
     }
   };
@@ -100,7 +105,7 @@ async function main(result) {
       run.send({ action: "begin" });
       // The diagnostic main pins this process synchronously in the public spawn
       // callback and retains it even if startup rejection made it exit already.
-      const supervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned", true);
+      const supervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined), true);
       const supervisorHandle = native.duplicateProcessHandle(handle, supervisor.handle);
       try {
         const record = addRecord(run, "supervisor", supervisor.pid, supervisorHandle);
@@ -152,7 +157,7 @@ async function main(result) {
     };
     const finishRun = async (run) => {
       await run.waitFor((frame) => frame.event === "case-complete", true);
-      accountExecutablePins(run);
+      accountPins(run);
       run.send({ action: "release" });
       const exit = await run.finish();
       const until = Date.now() + budgets.windowsAclHostStartupMs;
@@ -235,7 +240,10 @@ async function main(result) {
           const exit = await run.finish(), until = Date.now() + budgets.windowsAclHostStartupMs;
           while (Date.now() < until && run.records.some((record) => native.wait(record.handle, 0) === 258)) await pause(Math.min(budgets.processGroupPollMs, 50));
           const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
-          accounting = { exit, ...run.completionDiagnostics(exit), processObservations, survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled), processDeathVerified: processObservations.every((record) => record.signaled) };
+          const unverifiedProcesses = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
+          accounting = { exit, ...run.completionDiagnostics(exit), processObservations, unverifiedProcesses,
+            survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled),
+            processDeathVerified: processObservations.every((record) => record.signaled) && unverifiedProcesses.length === 0 };
         } else accounting = await finishRun(run);
         const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
         return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
@@ -263,7 +271,7 @@ async function main(result) {
       const name = `substitution-${substitute ? "boundary" : "control"}`;
       const run = await launch(name, "substitution", (directory) => writeProbeJson(directory, "substitution.json", { substitute }));
       const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
-      accountExecutablePins(run);
+      accountPins(run);
       if (outcome.created === true && typeof outcome.replied === "boolean") {
         run.send({ action: "dispose" });
         await run.waitFor((frame) => frame.event === "disposed", true);
@@ -349,18 +357,13 @@ async function main(result) {
         const run = await launch(name, "release-gate", async (directory) => {
           await writeProbeJson(directory, "plan.json", plan);
           const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
+          const overlapDirectory = path.join(directory, "overlap"); await mkdir(overlapDirectory); await fixtureFiles(overlapDirectory);
           for (const target of [directory, peerDirectory]) await copyFile(new URL("./packaged-release-gate-holder.mjs", import.meta.url), path.join(target, "packaged-release-gate-holder.mjs"));
         });
         gateRun = run;
-        const peerSupervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");
-        const peerHandle = native.duplicateProcessHandle(run.records.find((record) => record.role === "main").handle, peerSupervisor.handle);
-        try {
-          const record = addRecord(run, "supervisor-b", peerSupervisor.pid, peerHandle);
-          if (record.createdAt !== peerSupervisor.createdAt || imageKey(record.imagePath) !== imageKey(peerSupervisor.imagePath)) throw new Error("Duplicated supervisor identity mismatch");
-        } catch (error) {
-          if (run.records.at(-1)?.handle === peerHandle) run.records.pop();
-          native.close(peerHandle); throw error;
-        }
+        await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");
+        accountPins(run);
+        if (!run.records.some((record) => record.role === "supervisor-b")) throw new Error("Cannot independently pin peer supervisor");
         const holders = await run.waitFor((frame) => frame.event === "release-gate-holders");
         if (!(await pinFixtures(run, false)) || !(await pinFixtures(run, false, true, path.join(run.directory, "b"), "-b"))) throw new Error("Cannot independently pin release-gate holders");
         const stamped = (await journal(run, "grant-control.json", true)).controls;
@@ -375,6 +378,8 @@ async function main(result) {
         const results = await run.waitFor((frame) => frame.event === "release-gate-results");
         const peerRecords = run.records.filter((record) => record.role.endsWith("-b"));
         const peerLiveDuringAttempt = peerRecords.length === 2 && peerRecords.every((record) => native.wait(record.handle, 0) === 258);
+        const holdersLiveBeforeDispose = peerLiveDuringAttempt && ["supervisor", "container"].every((role) =>
+          run.records.some((record) => record.role === role && native.wait(record.handle, 0) === 258));
         run.send({ action: "dispose" });
         const disposed = await run.waitFor((frame) => frame.event === "disposed");
         const accounting = await finishRun(run);
@@ -393,7 +398,7 @@ async function main(result) {
             candidateAfter: await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch),
             copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
           cleanup: { processDeathVerified: accounting.processDeathVerified && [executable.control, executable.boundary].every((entry) => entry?.processDeathVerified === true),
-            serversClosed, fixtures, leasesClosed: disposed.leasesClosed === true, roles },
+            holdersLiveBeforeDispose, serversClosed, fixtures, leasesClosed: disposed.leasesClosed === true, roles },
           audit: { asks: results.asks, violations: results.violations },
           workerPorts,
           reparse: { substituteUnchanged, originalImage: original, originalImageChain,
@@ -435,8 +440,14 @@ async function main(result) {
     result.processCleanup = [];
     result.unverifiedProcesses = [];
     for (const run of processes) {
-      accountExecutablePins(run);
-      if (run.child.exitCode === null && run.child.signalCode === null) { run.child.kill(); try { await run.finish(); } catch { cleanupVerified = false; } }
+      accountPins(run);
+      if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill();
+      try {
+        const exit = await run.finish();
+        cleanupVerified &&= exit.transportClean === true;
+      }
+      catch { cleanupVerified = false; }
+      accountPins(run);
       if (!run.records.some((record) => record.role === "main")) run.unverifiedProcesses.push({ role: "main", pid: run.child.pid, reason: "Main identity challenge did not complete" });
       run.unverifiedProcesses.push(...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses));
       result.unverifiedProcesses.push(...run.unverifiedProcesses.map((record) => ({ runDirectory: run.directory, ...record })));

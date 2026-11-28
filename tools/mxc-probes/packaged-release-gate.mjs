@@ -316,7 +316,7 @@ export function releaseGateRows(receipts) {
   const attested = [attestation.candidateAfter, attestation.copyBefore, attestation.copyAfter].every((manifest) => manifest !== null && typeof manifest === "object"
     && Object.keys(manifest).length > 0 && sameMxcReleasePayload(manifest, attestation.candidate));
   const cleaned = cleanDiagnosticExit(diagnosticMain?.exit)
-    && cleanup.processDeathVerified === true && cleanup.serversClosed === true
+    && cleanup.processDeathVerified === true && cleanup.holdersLiveBeforeDispose === true && cleanup.serversClosed === true
     && RELEASE_GATE_FIXTURES.every((fixture) => cleanup.fixtures?.[fixture] === true) && cleanup.leasesClosed === true && RELEASE_GATE_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);
   return MXC_RELEASE_GATE_FIELDS.map((field) => {
     let measured = false;

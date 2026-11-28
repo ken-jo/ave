@@ -50,7 +50,7 @@ describe("separate exact-object cleanup authority (unit only)", () => {
 
 describe("pending native cancellation evidence", () => {
   const frame = { pending: true, name: "MxcProcessContractError" };
-  const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
+  const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
     processObservations: [{ role: "main", signaled: true }, { role: "supervisor", signaled: true }, { role: "container", signaled: true }] };
   it("can pass from a retained signaled container object without live fixture journals", () => {
     expect(cancellationObservation(frame, accounting).passed).toBe(true);
@@ -63,7 +63,8 @@ describe("pending native cancellation evidence", () => {
   it("refuses missing objects, timing misses and an unclean observer exit", () => {
     expect(cancellationObservation(frame, { ...accounting, processObservations: [] }).passed).toBe(false);
     expect(cancellationObservation({ ...frame, pending: false }, accounting).passed).toBe(false);
-    expect(cancellationObservation(frame, { ...accounting, exit: { code: 0, signal: "SIGTERM" } }).passed).toBe(false);
+    expect(cancellationObservation(frame, { ...accounting, exit: { ...accounting.exit, signal: "SIGTERM" } }).passed).toBe(false);
+    expect(cancellationObservation(frame, { ...accounting, exit: { ...accounting.exit, transportClean: false } }).passed).toBe(false);
   });
 });
 

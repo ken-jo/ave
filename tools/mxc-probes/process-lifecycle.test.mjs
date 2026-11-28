@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { finishProcess, pinRuntimeProcesses, ProcessIdentityError } from "./process-lifecycle.mjs";
+import { finalizePackagedObservation } from "./packaged-protocol.mjs";
+import { finishProcess, pinRuntimeProcesses, ProcessIdentityError, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 function record(result) {
   const calls = [];
@@ -29,6 +30,37 @@ test("terminal success retains output and disposes the owned process", async () 
   assert.deepEqual(await finishProcess(child, (promise) => promise), {
     exitCode: 0, timedOut: false, stdout: "output", stderr: "",
   });
+});
+
+test("a failed overlap disposal cannot borrow holder A's death evidence", async () => {
+  const frames = [
+    { event: "lifecycle", holder: "overlap", type: "supervisor-started", pid: 101 },
+    { event: "lifecycle", holder: "overlap", type: "creating" },
+    { event: "lifecycle", holder: "overlap", type: "native-created", id: 102 },
+    { event: "overlap-result", created: true, errorName: "MxcProcessCleanupError" },
+    { event: "lifecycle", holder: "a", type: "supervisor-started", pid: 201 },
+    { event: "lifecycle", holder: "a", type: "native-created", id: 202 },
+  ];
+  const holderA = [{ role: "supervisor", pid: 201, signaled: true }, { role: "container", pid: 202, signaled: true }];
+  const unverifiedProcesses = unaccountedHolderRoles(frames, holderA, []);
+  assert.deepEqual(unverifiedProcesses.map(({ role, pid }) => ({ role, pid })), [
+    { role: "supervisor-overlap", pid: 101 }, { role: "container-overlap", pid: 102 },
+  ]);
+  const result = await finalizePackagedObservation({
+    spawned: true, observations: [], unverifiedProcesses,
+    processCleanup: holderA.map(({ role, pid }) => ({ role, pid, cleanupDeathVerified: true })),
+  }, "probe-fixture", false, { remove: async () => assert.fail("Removal is unsafe"), write: async () => {}, measure: async () => 0 });
+  assert.equal(result.retainedTempRemovalSafe, false);
+  const mislabeled = [...holderA, { role: "supervisor-overlap", pid: 201 }, { role: "container-overlap", pid: 202 }];
+  assert.equal(unaccountedHolderRoles(frames, mislabeled, []).length, 2);
+  const independent = [...holderA, { role: "supervisor-overlap", pid: 101 }, { role: "container-overlap", pid: 102 }];
+  assert.deepEqual(unaccountedHolderRoles(frames, independent, []), []);
+});
+
+test("a native-created record must match the actual PID even without a creating frame", () => {
+  const frames = [{ event: "lifecycle", type: "native-created", id: 31 }];
+  assert.deepEqual(unaccountedHolderRoles(frames, [{ role: "container", pid: 32 }], []).map(({ role, pid }) => ({ role, pid })),
+    [{ role: "container", pid: 31 }]);
 });
 
 function fixture(identities) {
