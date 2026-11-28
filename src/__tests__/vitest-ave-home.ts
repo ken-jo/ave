@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { getBuiltinModule } from "node:process";
 import { afterAll, afterEach, aroundAll, beforeEach, expect, vi } from "vitest";
-import { cleanupAfterClosing } from "./support/fixture-cleanup.js";
+import { cleanupAfterClosing, srtWinCopyCleanupError } from "./support/fixture-cleanup.js";
 import { installWindowsNativeTripwire } from "./support/windows-native-tripwire.js";
 
 const srtWinCopyDisposers = vi.hoisted(() => new Map<string, () => void>());
@@ -15,23 +15,16 @@ vi.mock("../permissions/srt-win-copy-owner.js", () => ({
 
 async function disposeSrtWinCopies(): Promise<void> {
   if (srtWinCopyDisposers.size === 0) return;
-  const { lstatSync, readdirSync } = getBuiltinModule("node:fs");
+  const { lstatSync } = getBuiltinModule("node:fs");
   try {
     await cleanupAfterClosing([], [...srtWinCopyDisposers].map(([directory, dispose]) => () => {
       try {
         dispose();
+        if (lstatSync(directory, { throwIfNoEntry: false }) === undefined) return;
       } catch (error) {
-        const failure = error as NodeJS.ErrnoException;
-        const bin = join(directory, "bin");
-        if (failure.code !== "ENOTEMPTY" || failure.path !== bin) throw error;
-        // A delete-pending executable and an unexpected directory entry need different investigations.
-        let entries: string[] | undefined;
-        try {
-          if (lstatSync(bin, { throwIfNoEntry: false })?.isDirectory()) entries = readdirSync(bin);
-        } catch { /* The directory may have disappeared. */ }
-        throw new Error(`[sandbox-copy-cleanup] code=${failure.code} syscall=${failure.syscall} imageListed=${entries?.includes("srt-win.exe")} entryCount=${entries?.length}`, { cause: error });
+        throw srtWinCopyCleanupError(directory, error);
       }
-      expect(lstatSync(directory, { throwIfNoEntry: false }), directory).toBeUndefined();
+      throw new Error("[sandbox-copy-cleanup] private helper directory survived disposal");
     }));
   } finally {
     srtWinCopyDisposers.clear();

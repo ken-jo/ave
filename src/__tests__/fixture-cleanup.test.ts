@@ -1,10 +1,33 @@
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { afterQueuedCallbacks, deferred } from "./support/deferred.js";
-import { cleanupAfterClosing } from "./support/fixture-cleanup.js";
+import { cleanupAfterClosing, srtWinCopyCleanupError } from "./support/fixture-cleanup.js";
 import { cleanupTmpDir } from "./support/tmp-dir-teardown.js";
+
+it("bounds helper cleanup observations and omits private paths and the raw error", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ave-copy-cleanup-"));
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const failure = Object.assign(new Error(`ENOTEMPTY: rmdir '${bin}'`), {
+    path: bin, code: "ENOTEMPTY", syscall: "rmdir",
+  });
+  try {
+    writeFileSync(join(bin, "srt-win.exe"), "");
+    expect(srtWinCopyCleanupError(root, failure).message).toContain("imageListed=true entryCount=1 entryCountCapped=false");
+    for (let entry = 0; entry < 20; entry += 1) writeFileSync(join(bin, `private-entry-${entry}`), "");
+    const diagnostic = srtWinCopyCleanupError(root, failure);
+    expect(diagnostic).toMatchObject({ code: "ENOTEMPTY", syscall: "rmdir" });
+    expect(diagnostic.message).toContain("entryCount=16 entryCountCapped=true");
+    expect(diagnostic.message).not.toContain(root);
+    expect(diagnostic.message).not.toContain("private-entry");
+    expect(diagnostic).not.toHaveProperty("path");
+    expect(diagnostic).not.toHaveProperty("cause");
+  } finally {
+    await cleanupTmpDir(root);
+  }
+});
 
 it("removes fixture directories only after every close settles and surfaces a close error", async () => {
   const root = mkdtempSync(join(tmpdir(), "ave-fixture-cleanup-"));
