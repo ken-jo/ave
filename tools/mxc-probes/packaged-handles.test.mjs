@@ -4,10 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
 import { observeMappedImage } from "./packaged-observer.mjs";
-import { releasePackagedPins } from "./packaged-processes.mjs";
+import { finishPackagedMain, releasePackagedPins } from "./packaged-processes.mjs";
 import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
 
 test("a live mapping match requires independent creator-object proof to qualify", () => {
@@ -36,6 +36,58 @@ test("a live mapping match requires independent creator-object proof to qualify"
   assert.throws(() => observeMappedImage(native, leaf, "different-object-at-pid", 42, 10n, "creator"), /live process/);
   assert.throws(() => observeMappedImage(native, leaf, "pin", 42, 13n, "creator"), /live process/);
   assert.deepEqual(closed, Array(6).fill("query"));
+});
+
+test("a failed native close is reported after attempting the other released pins", async () => {
+  const closed = [];
+  await assert.rejects(releasePackagedPins(async () => {}, ["supervisor", "container"], (handle) => {
+    closed.push(handle);
+    return handle !== "supervisor";
+  }), /Cannot close 1 packaged probe pin/);
+  assert.deepEqual(closed, ["supervisor", "container"]);
+});
+
+for (const cleanupFailed of [false, true]) {
+  test(`diagnostic main waits for release, cleanup and output before exit (${cleanupFailed ? "failed" : "clean"})`, async () => {
+    const calls = [];
+    const output = new Writable({
+      write(chunk, _encoding, callback) {
+        setImmediate(() => {
+          const line = String(chunk).trim();
+          if (line) calls.push(JSON.parse(line).event);
+          callback();
+        });
+      },
+    });
+    const { promise: acknowledged, resolve: acknowledge } = Promise.withResolvers();
+    const finishing = finishPackagedMain(async () => {
+      output.write('{"event":"result"}\n');
+      try {
+        await releasePackagedPins(() => acknowledged, ["pin"], () => {
+          calls.push("close-pin");
+          return !cleanupFailed;
+        });
+      } catch {
+        output.write('{"event":"cleanup-failure"}\n');
+      }
+      calls.push("close-proxy");
+      return cleanupFailed ? 2 : 0;
+    }, output, (code) => calls.push(code));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, ["result"]);
+    acknowledge();
+    await finishing;
+    assert.deepEqual(calls, cleanupFailed
+      ? ["result", "close-pin", "close-proxy", "cleanup-failure", 2]
+      : ["result", "close-pin", "close-proxy", 0]);
+  });
+}
+
+test("an output failure keeps a completed diagnostic main nonzero", async () => {
+  const output = new Writable({ write(_chunk, _encoding, callback) { callback(new Error("Broken output")); } });
+  const exits = [];
+  await finishPackagedMain(async () => 0, output, (code) => exits.push(code));
+  assert.deepEqual(exits, [2]);
 });
 
 function releaseControl() {

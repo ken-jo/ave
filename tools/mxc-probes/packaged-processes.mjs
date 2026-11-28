@@ -28,5 +28,21 @@ export async function releasePackagedPins(command, handles, close) {
   catch (cause) {
     throw new Error("Harness handle-lifetime contract failed: controller disconnected before explicit release", { cause });
   }
-  for (const handle of handles) close(handle);
+  const errors = [];
+  for (const handle of handles) {
+    try {
+      if (close(handle) === false) throw new Error("Native handle close failed");
+    } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, `Cannot close ${errors.length} packaged probe pin(s)`);
+}
+
+// The entry owns its exit status once the case and its cleanup settle. The
+// write callback is a barrier for all frames queued before it, including failures.
+export async function finishPackagedMain(run, output, exit) {
+  let outputFailed = false;
+  output.on("error", () => { outputFailed = true; });
+  const code = await run();
+  const flushError = await new Promise((resolve) => output.write("", resolve));
+  exit(outputFailed || flushError ? 2 : code);
 }

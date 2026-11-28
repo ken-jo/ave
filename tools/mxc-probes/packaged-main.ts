@@ -1,6 +1,7 @@
 import "../../src/main/bare-program-lookup.js";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import type { Socket } from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
@@ -19,7 +20,7 @@ import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
 // @ts-expect-error native observer is bundled only into the explicit verification entry
 import { openPackagedObserver } from "./packaged-observer.mjs";
 // @ts-expect-error standalone probe argument parser is bundled with this entry
-import { packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
+import { finishPackagedMain, packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
 import { runExecutableSubstitution, runReleaseGateHolders } from "./packaged-release-gate-main.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 
@@ -42,6 +43,11 @@ async function run(): Promise<void> {
   const queued: string[] = [];
   let controlsClosed = false;
   const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
+  const failControl = (error: Error): void => {
+    emit({ event: "failure", name: error.name, message: error.message });
+    process.exitCode = 2;
+    controls.close();
+  };
   const command = (action: string): Promise<void> => {
     if (controlsClosed) return Promise.reject(new Error("Probe controller disconnected"));
     const index = queued.indexOf(action);
@@ -49,13 +55,17 @@ async function run(): Promise<void> {
     return new Promise((resolve, reject) => waiting.set(action, { resolve, reject }));
   };
   controls.on("line", (line) => {
-    if (line.length > 65536) throw new Error("Probe control frame exceeds bound");
-    const frame = JSON.parse(line);
-    if (frame.action === "owner-challenge") { emit({ event: "owner-confirmed", nonce: frame.nonce, pid: process.pid }); return; }
-    if (!["begin", "run", "release", "dispose"].includes(frame.action)) throw new Error("Unknown packaged probe command");
-    const resolve = waiting.get(frame.action);
-    if (resolve) { waiting.delete(frame.action); resolve.resolve(); } else queued.push(frame.action);
+    if (controlsClosed) return;
+    try {
+      if (line.length > 65536) throw new Error("Probe control frame exceeds bound");
+      const frame = JSON.parse(line);
+      if (frame?.action === "owner-challenge") { emit({ event: "owner-confirmed", nonce: frame.nonce, pid: process.pid }); return; }
+      if (!["begin", "run", "release", "dispose"].includes(frame?.action)) throw new Error("Unknown packaged probe command");
+      const waiter = waiting.get(frame.action);
+      if (waiter) { waiting.delete(frame.action); waiter.resolve(); } else queued.push(frame.action);
+    } catch (error) { failControl(error instanceof Error ? error : new Error(String(error))); }
   });
+  controls.on("error", failControl);
   controls.once("close", () => { controlsClosed = true; for (const waiter of waiting.values()) waiter.reject(new Error("Probe controller disconnected")); waiting.clear(); });
   if (mode === "release-gate" || mode === "substitution") {
     const retained: unknown[] = [];
@@ -72,22 +82,19 @@ async function run(): Promise<void> {
     return;
   }
   const proxy = createServer((_request, response) => { response.writeHead(403); response.end(); });
-  proxy.on("connect", (_request, socket) => socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"));
-  await new Promise<void>((resolve, reject) => { proxy.once("error", reject); proxy.listen(0, "127.0.0.1", resolve); });
-  const address = proxy.address();
-  if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
-  const policy = buildProbeFilesystem(process.execPath, runDirectory, process.env.SYSTEMROOT);
-  const args = [path.join(runDirectory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs),
-    ...(mode.startsWith("plugin") ? [path.join(resources, "app.asar", "dist", "src", "main", "plugin-child-main.js")] : [])];
-  // Plugin rows quote exactly as the production planner must, so the adapter's intent check runs natively.
-  const request: ContainerRequest = {
-    command: mode.startsWith("plugin") ? windowsCommandLine(process.execPath, args) : [process.execPath, ...args].map(windowsQuote).join(" "),
-    containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: policy.enumeratePaths } } },
-    workingDirectory: runDirectory, environment: safeEnvironment(runDirectory), inheritDefaultEnvironment: false,
-    filesystem: policy.filesystem,
-    network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: `http://127.0.0.1:${address.port}` } },
-    ui: { disable: false, clipboard: "none", allowInputInjection: false },
+  const failProxy = (error: Error): void => {
+    emit({ event: "failure", name: error.name, message: error.message });
+    process.exitCode = 2;
   };
+  const connections = new Set<Socket>();
+  proxy.on("connection", (socket) => {
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  proxy.on("connect", (_request, socket) => {
+    socket.on("error", failProxy);
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+  });
   const controller = new AbortController();
   const events: MxcProcessLifecycleEvent[] = [];
   const onLifecycle = (event: MxcProcessLifecycleEvent): void => {
@@ -113,8 +120,28 @@ async function run(): Promise<void> {
     if (mode === "cancel" && event.type === "spawning") controller.abort();
   };
   let activeProcess: Awaited<ReturnType<typeof spawnMxcExtensionProcessForDiagnostics>> | undefined;
+  let advertised = false;
   try {
+    const listening = once(proxy, "listening");
+    proxy.listen(0, "127.0.0.1");
+    await listening;
+    proxy.on("error", failProxy);
+    const address = proxy.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
+    const policy = buildProbeFilesystem(process.execPath, runDirectory, process.env.SYSTEMROOT);
+    const args = [path.join(runDirectory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs),
+      ...(mode.startsWith("plugin") ? [path.join(resources, "app.asar", "dist", "src", "main", "plugin-child-main.js")] : [])];
+    // Plugin rows quote exactly as the production planner must, so the adapter's intent check runs natively.
+    const request: ContainerRequest = {
+      command: mode.startsWith("plugin") ? windowsCommandLine(process.execPath, args) : [process.execPath, ...args].map(windowsQuote).join(" "),
+      containment: { type: "processcontainer", config: { filesystem: { enumeratePaths: policy.enumeratePaths } } },
+      workingDirectory: runDirectory, environment: safeEnvironment(runDirectory), inheritDefaultEnvironment: false,
+      filesystem: policy.filesystem,
+      network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: `http://127.0.0.1:${address.port}` } },
+      ui: { disable: false, clipboard: "none", allowInputInjection: false },
+    };
     emit({ event: "main-ready", pid: process.pid });
+    advertised = true;
     // Inside the try so a refused intent still closes the controls and the loopback proxy in `finally`.
     if (mode.startsWith("plugin")) assertLaunchMatchesIntent(request, { command: process.execPath, args, cwd: runDirectory });
     await command("begin");
@@ -123,6 +150,7 @@ async function run(): Promise<void> {
     emit({ event: "owned", mainPid: process.pid, id: owned.id, diagnostics: owned.diagnostics, filesystemPolicy: policy, proxyPort: address.port });
     if (mode === "cancel") {
       await owned.dispose(); emit({ event: "cancel", error: "Cancellation completed after readiness", pending: false });
+      process.exitCode = 2;
     } else if (mode === "plugin" || mode === "plugin-overflow") {
       await command("run");
       emit({ event: "plugin-streams", ...await probePluginStreams(owned, runDirectory, mode === "plugin-overflow") });
@@ -152,9 +180,12 @@ async function run(): Promise<void> {
     }
   } catch (error) {
     const failure = error instanceof Error ? { name: error.name, message: error.message } : { name: "Error", message: String(error) };
-    if (mode === "cancel") {
-      const stopped = events.findLast((event) => event.type === "stopped");
-      emit({ event: "cancel", ...failure, pending: stopped?.type === "stopped" && stopped.spawnPendingAtCancellation });
+    const stopped = events.findLast((event) => event.type === "stopped");
+    if (mode === "cancel" && failure.name === "MxcProcessContractError" && failure.message === "Extension start was cancelled"
+        && stopped?.type === "stopped" && stopped.spawnPendingAtCancellation) {
+      emit({ event: "cancel", ...failure, pending: true });
+    } else if (mode === "cancel" && advertised) {
+      emit({ event: "cancel", ...failure, pending: false }); process.exitCode = 2;
     } else { emit({ event: "failure", ...failure }); process.exitCode = 2; }
   } finally {
     if (activeProcess) {
@@ -163,16 +194,29 @@ async function run(): Promise<void> {
     }
     // Retain exact supervisor process objects until the external observer has
     // duplicated them, even when verification or cancellation made them exit.
-    emit({ event: "case-complete", controlsClosed });
-    try { await releasePackagedPins(command, [...supervisorHandles, ...containerHandles], inspector.close); }
-    catch (error) {
-      emit({ event: "failure", name: "HarnessHandleLifetimeError", message: String(error instanceof Error ? error.message : error),
-        controlsClosed, inputEnded: process.stdin.readableEnded, inputDestroyed: process.stdin.destroyed,
-        cancelled: controller.signal.aborted, pinsRetainedUntilProcessExit: true });
-      process.exitCode = 2;
+    if (advertised) {
+      emit({ event: "case-complete", controlsClosed });
+      try { await releasePackagedPins(command, [...supervisorHandles, ...containerHandles], inspector.close); }
+      catch (error) {
+        emit({ event: "failure", name: "HarnessHandleLifetimeError", message: String(error instanceof Error ? error.message : error),
+          controlsClosed, inputEnded: process.stdin.readableEnded, inputDestroyed: process.stdin.destroyed,
+          cancelled: controller.signal.aborted });
+        process.exitCode = 2;
+      }
     }
     controls.close(); process.stdin.destroy();
-    proxy.closeAllConnections(); await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    if (proxy.listening) {
+      const closed = new Promise<void>((resolve, reject) => proxy.close((error) => error ? reject(error) : resolve()));
+      for (const socket of connections) socket.destroy();
+      await closed;
+    }
   }
 }
-void run().catch((error: unknown) => { emit({ event: "failure", name: error instanceof Error ? error.name : "Error", message: String(error) }); process.exitCode = 2; });
+void finishPackagedMain(async () => {
+  try { await run(); }
+  catch (error) {
+    emit({ event: "failure", name: error instanceof Error ? error.name : "Error", message: String(error instanceof Error ? error.message : error) });
+    process.exitCode = 2;
+  }
+  return process.exitCode ?? 0;
+}, process.stdout, process.exit);
