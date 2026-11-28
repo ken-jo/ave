@@ -10,7 +10,7 @@ import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mx
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
-import { holdMxcSupervisorImage, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
+import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 export interface MxcSupervisorRuntime {
   readonly ownerHandle: string;
@@ -166,7 +166,7 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules,
-    holdExecutable: command => holdMxcSupervisorImage(kernel, command, machineInstallRoot(ffi, system, process.execPath), readImageDacl),
+    holdExecutable: command => holdMxcSupervisorImage(kernel, command, machineInstallRoot(ffi, system, process.execPath), readImageDacl, mxcBootDrive(kernel)),
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");

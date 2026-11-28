@@ -1,7 +1,6 @@
 // The packaged main's release-gate holders: two UI-enabled containers, each behind its own production egress lease
 // and relay, plus a synchronous image replacement access check at the native creation boundary.
 import diagnostics from "node:diagnostics_channel";
-import { lstatSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
@@ -35,7 +34,8 @@ interface Inspector {
   duplicateProcessHandle(source: unknown, value: unknown): unknown;
   pid(handle: unknown): number;
   wait(handle: unknown, timeout: number): number;
-  probeImageReplacementAccess(image: string): { deleteStatus: number; writeAttributesStatus: number };
+  measureImageChain(image: string): readonly { path: string; identity: string }[];
+  probeImageReplacementAccess(image: string): readonly { path: string; identity: string; statuses: Record<string, number> }[];
 }
 export interface ReleaseGateContext {
   readonly runDirectory: string;
@@ -195,10 +195,8 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
   if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
   const executable = process.execPath;
   function observeHeldImage(): void {
-    const image = lstatSync(executable, { bigint: true });
-    if (!image.isFile() || image.isSymbolicLink()) throw new Error("Held image is not an ordinary file");
-    emit({ event: "image-held", imagePath: executable, fileIdentity: `${image.dev}:${image.ino}` });
-    if (plan.substitute) emit({ event: "image-boundary-attempt", ...inspector.probeImageReplacementAccess(executable) });
+    emit({ event: "image-held", imageChain: inspector.measureImageChain(executable) });
+    if (plan.substitute) emit({ event: "image-boundary-attempt", entries: inspector.probeImageReplacementAccess(executable) });
   }
   const args = [path.join(runDirectory, "fixture.mjs"), "substitution", token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
   const request = holderRequest(runDirectory, executable, args, runDirectory, runDirectory, `http://127.0.0.1:${address.port}`);

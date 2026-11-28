@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createMxcNativeProcess } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { describe, expect, it, vi } from "vitest";
 import { MxcNativeProcess, SEATBELT_CLEANUP_WARNINGS } from "../mxc-native-process.js";
 import { MxcCapabilityUnavailableError, MxcNativeCallStackError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "../mxc-extension-errors.js";
@@ -176,6 +176,17 @@ describe("bounded supervisor frames", () => {
   it.each(["creating", "spawning", "spawn-authorized"] as const)("authenticates the native creation receipt %s", (type) => {
     const frame: MxcStreamFrame = { version: 1, generation: GENERATION, sequence: 0, type };
     expect([...new MxcFrameDecoder(GENERATION, KEY, "supervisor").read(encode(frame))]).toEqual([frame]);
+  });
+
+  it("requires native identities in a Windows extension creation receipt", () => {
+    const base = { version: 1, generation: GENERATION, sequence: 0, type: "creating" } as const;
+    const frame = { ...base, imageChain: MXC_FIXTURE_IMAGE_CHAIN };
+    const encodeExtension = (value: MxcStreamFrame) => encodeMxcFrame(value, KEY, "supervisor", "windows-extension");
+    const decoder = new MxcFrameDecoder(GENERATION, KEY, "supervisor", "windows-extension");
+    expect([...decoder.read(encodeExtension(frame))]).toEqual([frame]);
+    expect(() => encodeExtension(base)).toThrow(MxcProcessContractError);
+    expect(() => encodeExtension({ ...base, imageChain: [frame.imageChain[0], { ...frame.imageChain[1], identity: "bad" }] }))
+      .toThrow(MxcProcessContractError);
   });
 
   it("authenticates the retained process handle and its acknowledgement", () => {

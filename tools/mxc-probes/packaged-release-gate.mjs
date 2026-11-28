@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 import { sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
+import { DIRECTORY_MUTATION_RIGHTS, FILE_MUTATION_RIGHTS, IMAGE_MUTATION_RIGHTS, imagePathChain } from "./packaged-observer.mjs";
 
 export const PACKAGED_OBSERVATIONS = Object.freeze([
   "packaged-stdio-bytes-eof", "packaged-plugin-streams", "packaged-plugin-overflow-streams",
@@ -65,27 +66,44 @@ const swapRefused = (substitution) => substitution?.ok === false && SUBSTITUTION
 // Every process object of the case was seen to die, and none stayed unverified.
 const tornDown = (attempt) => attempt?.supervisorDied === true && (attempt.created !== true || attempt.containerDied === true)
   && Array.isArray(attempt.unverified) && attempt.unverified.length === 0;
-// Only the authenticated creating event follows a successful image hold. Check that the receipt's own
-// image measurement and boundary observation preceded native creation in the same launch.
+const sameChain = (left, right) => Array.isArray(left) && Array.isArray(right) && left.length === right.length
+  && left.every((entry, index) => sameImage(entry?.path, right[index]?.path) && entry.identity === right[index].identity);
+
+// The authenticated creating event reports the identities on the actual retained handles.
+// Bind the independent measurement to every entry from the volume root's child to the image.
 function heldImageEvidence(attempt, originalImage, needsBoundary) {
   const events = attempt?.boundaryEvents;
   if (!Array.isArray(events)) return undefined;
   const expected = ["creating", "image-held", ...(needsBoundary ? ["image-boundary-attempt"] : []), "spawning", "native-created", "substitution-result"];
   if (events.length !== expected.length || events.some((frame, index) => (frame.type ?? frame.event) !== expected[index])) return undefined;
-  const held = events[1];
-  if (!sameImage(held.imagePath, originalImage) || typeof held.fileIdentity !== "string" || !/^\d+:\d+$/.test(held.fileIdentity)) return undefined;
-  return held;
+  const chain = events[0].imageChain;
+  const paths = imagePathChain(originalImage);
+  if (!Array.isArray(chain) || paths.length < 2 || chain.length !== paths.length
+    || !chain.every((entry, index) => sameImage(entry?.path, paths[index]) && /^[a-f0-9]{48}$/.test(entry.identity)
+      && entry.identity.slice(0, 16) === chain[0].identity.slice(0, 16))
+    || !sameChain(chain, events[1].imageChain)) return undefined;
+  return chain;
 }
 
 function executableOutcome(substitution, attempt, originalImage) {
-  if (!tornDown(attempt) || attempt.created !== true || !heldImageEvidence(attempt, originalImage, true)) return "ambiguous";
+  if (!tornDown(attempt) || attempt.created !== true) return "ambiguous";
+  const held = heldImageEvidence(attempt, originalImage, true);
+  if (!held) return "ambiguous";
   if (typeof attempt.imagePath !== "string") return "ambiguous";
   if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
-  if (attempt.replied !== true || substitution?.event !== "image-boundary-attempt") return "ambiguous";
+  if (attempt.replied !== true || attempt.imageIdentity !== held.at(-1).identity || substitution?.event !== "image-boundary-attempt") return "ambiguous";
   const measured = attempt.boundaryEvents[2];
-  return [5, 32].includes(measured.deleteStatus) && measured.writeAttributesStatus === 5
-    && substitution.deleteStatus === measured.deleteStatus && substitution.writeAttributesStatus === measured.writeAttributesStatus
-    ? "refused" : "ambiguous";
+  if (!sameChain(held, measured.entries) || !sameChain(held, substitution.entries)) return "ambiguous";
+  const denied = measured.entries.every(({ statuses }, index) => {
+    const directory = index < held.length - 1;
+    const rights = { ...IMAGE_MUTATION_RIGHTS, ...(directory ? DIRECTORY_MUTATION_RIGHTS : FILE_MUTATION_RIGHTS) };
+    return Object.keys(rights).every(right => {
+      const status = statuses?.[right];
+      return (status === 5 || (!directory && right === "delete" && status === 32))
+        && substitution.entries[index].statuses?.[right] === status;
+    });
+  });
+  return denied ? "refused" : "ambiguous";
 }
 
 /**
@@ -114,8 +132,9 @@ export function substitutionOutcome(kind, substitution, attempt, nonces, origina
 function substitutionControl(kind, controls, nonces, originalImage) {
   if (kind === "executable") {
     const control = controls?.executable;
+    const held = heldImageEvidence(control, originalImage, false);
     return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control)
-      && heldImageEvidence(control, originalImage, false) !== undefined;
+      && held !== undefined && control.imageIdentity === held.at(-1).identity;
   }
   if (kind === "deny") return controls?.deny?.ok === false && DENIED.has(controls.deny.error) && controls.denyProbe?.ok === true && controls.denyProbe.content === nonces.original;
   return controls?.[kind]?.ok === true && controls[kind].content === nonces.original;
@@ -204,7 +223,7 @@ function reparseSubstitution({ plan: { nonces }, reparse }) {
   const control = heldImageEvidence(reparse.controls?.executable, reparse.originalImage, false);
   const attempted = heldImageEvidence(reparse.attempts?.executable, reparse.originalImage, true);
   return reparse.substituteUnchanged === true && control !== undefined && attempted !== undefined
-    && control.fileIdentity === reparse.originalImageIdentity && attempted.fileIdentity === control.fileIdentity
+    && sameChain(control, reparse.originalImageChain) && sameChain(attempted, control)
     && SUBSTITUTION_KINDS.every((kind) =>
       substitutionControl(kind, reparse.controls, nonces, reparse.originalImage)
       && ["refused", "retained"].includes(substitutionOutcome(kind, reparse.substitutions[kind], reparse.attempts[kind], nonces, reparse.originalImage)));

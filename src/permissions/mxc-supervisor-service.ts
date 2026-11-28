@@ -117,7 +117,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             runtime.auditModules();
             if (stopping) return null;
             const authorized = new Promise<boolean | MxcReleaseProof>((resolve) => { admissionAuthorization = { resolve }; });
-            await channel.send({ type: "creating" });
+            await channel.send({ type: "creating", imageChain: image.chain });
             // No native creation until the owner revalidates admitted roots after
             // bootstrap/probing and acknowledges over the authenticated channel.
             const release = await authorized;

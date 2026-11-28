@@ -70,35 +70,55 @@ test("a completed cancellation still requires independently observed container d
 });
 
 test("row 13 counts the observed access denial only for the held original image and ordered lifecycle", () => {
-  const image = "C:\\Ave\\ave.exe";
-  const creating = { event: "lifecycle", type: "creating" };
-  const held = { event: "image-held", imagePath: image, fileIdentity: "42:17" };
-  const boundary = { event: "image-boundary-attempt", deleteStatus: 32, writeAttributesStatus: 5 };
+  const image = "C:\\Program Files\\Ave\\ave.exe";
+  const imageChain = ["C:\\Program Files", "C:\\Program Files\\Ave", image]
+    .map((path, index) => ({ path, identity: "0".repeat(47) + (index + 1) }));
+  const creating = { event: "lifecycle", type: "creating", imageChain };
+  const held = { event: "image-held", imageChain };
+  const common = { delete: 5, writeAttributes: 5, writeDac: 5, writeOwner: 5, writeExtendedAttributes: 5 };
+  const entries = [
+    ...imageChain.slice(0, -1).map(entry => ({ ...entry, statuses: { ...common, addFile: 5, addDirectory: 5, deleteChild: 5 } })),
+    { ...imageChain.at(-1), statuses: { ...common, delete: 32, writeData: 5, appendData: 5 } },
+  ];
+  const boundary = { event: "image-boundary-attempt", entries };
   const spawning = { event: "lifecycle", type: "spawning" };
   const created = { event: "lifecycle", type: "native-created" };
   const result = { event: "substitution-result" };
-  const attempt = { created: true, imagePath: image, replied: true, supervisorDied: true, containerDied: true, unverified: [],
+  const attempt = { created: true, imagePath: image, imageIdentity: imageChain.at(-1).identity, replied: true, supervisorDied: true, containerDied: true, unverified: [],
     boundaryEvents: [creating, held, boundary, spawning, created, result] };
   const verdict = (value) => substitutionOutcome("executable", boundary, value, {}, image);
   assert.equal(verdict(attempt), "refused");
   assert.equal(verdict({ ...attempt, supervisorDied: false }), "ambiguous");
   assert.equal(verdict({ ...attempt, unverified: [{ role: "container" }] }), "ambiguous");
   assert.equal(verdict({ ...attempt, boundaryEvents: [creating, boundary, held, spawning, created, result] }), "ambiguous");
-  assert.equal(verdict({ ...attempt, boundaryEvents: [creating, held, { ...boundary, writeAttributesStatus: 0 }, spawning, created, result] }), "ambiguous");
-  assert.equal(verdict({ ...attempt, imagePath: "C:\\Ave\\other.exe" }), "substituted");
+  const withBoundary = (changed) => ({ ...attempt, boundaryEvents: [creating, held, changed, spawning, created, result] });
+  const wrongIdentity = { ...entries[0], identity: "0".repeat(47) + "9" };
+  assert.equal(verdict(withBoundary({ ...boundary, entries: [wrongIdentity, ...entries.slice(1)] })), "ambiguous");
+  const writableDirectory = { ...entries[0], statuses: { ...entries[0].statuses, addFile: 0 } };
+  assert.equal(verdict(withBoundary({ ...boundary, entries: [writableDirectory, ...entries.slice(1)] })), "ambiguous");
+  assert.equal(verdict({ ...attempt, imagePath: "C:\\Program Files\\Ave\\other.exe" }), "substituted");
+  assert.equal(verdict({ ...attempt, imageIdentity: wrongIdentity.identity }), "ambiguous");
 
   const allowed = { ok: true, content: "original" };
   const denied = { ok: false, error: "EPERM" };
   const swap = { ok: false, error: "EPERM" };
   const receipts = { plan: { nonces: { original: "original" } }, attestation: {}, cleanup: {},
-    reparse: { substituteUnchanged: true, originalImage: image, originalImageIdentity: held.fileIdentity,
+    reparse: { substituteUnchanged: true, originalImage: image, originalImageChain: imageChain,
       controls: { grant: allowed, cwd: allowed, deny: denied, denyProbe: allowed,
         executable: { ...attempt, boundaryEvents: [creating, held, spawning, created, result] } },
       substitutions: { grant: swap, cwd: swap, deny: swap, executable: boundary },
       attempts: { deny: { replacement: denied }, executable: attempt } } };
   const measured = () => releaseGateRows(receipts).at(-1).measured;
   assert.equal(measured(), true);
-  receipts.reparse.originalImageIdentity = "42:18";
+  // Denials on the executable can hold even when an ancestor is writable.
+  const imageOnly = { ...boundary, entries: entries.slice(-1) };
+  receipts.reparse.substitutions.executable = imageOnly;
+  receipts.reparse.attempts.executable = withBoundary(imageOnly);
+  assert.equal(substitutionOutcome("executable", imageOnly, withBoundary(imageOnly), {}, image), "ambiguous");
+  assert.equal(measured(), false);
+  receipts.reparse.substitutions.executable = boundary;
+  receipts.reparse.attempts.executable = attempt;
+  receipts.reparse.originalImageChain = [wrongIdentity, ...imageChain.slice(1)];
   assert.equal(measured(), false);
 });
 

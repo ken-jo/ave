@@ -70,11 +70,11 @@ async function main(result) {
   const original = path.resolve(executable);
   const originalEntry = await lstat(original, { bigint: true });
   if (!originalEntry.isFile() || originalEntry.isSymbolicLink()) throw new Error("Verification requires an ordinary installed executable");
-  const originalImageIdentity = `${originalEntry.dev}:${originalEntry.ino}`;
   const native = openPackagedObserver(original);
   const sessionId = native.session(), elevated = native.elevated();
   if (elevated) return { ...result, verdict: "unavailable", elevated, standardUser: false, reason: "Use a standard-user non-elevated session" };
   if (sessionId === 0) return { ...result, verdict: "unavailable", reason: "Interactive desktop session required" };
+  const originalImageChain = native.measureImageChain(original);
   const candidate = await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch);
   const budgets = await loadBudgets();
   const root = await mkdtemp(path.join(tmpdir(), "ave-mxc-packaged-"));
@@ -304,12 +304,14 @@ async function main(result) {
       const boundaryEvents = run.frames.filter((frame) => frame.event === "lifecycle" && ["creating", "spawning", "native-created"].includes(frame.type)
         || ["image-held", "image-boundary-attempt", "substitution-result"].includes(frame.event));
       const after = await lstat(original, { bigint: true });
+      const afterChain = native.measureImageChain(original);
       return { created: outcome.created === true, imagePath: container?.imagePath, replied: outcome.replied === true,
+        imageIdentity: container?.imagePath && native.measureImageChain(container.imagePath).at(-1)?.identity,
         substitution: boundaryEvents.find((frame) => frame.event === "image-boundary-attempt"), boundaryEvents,
         errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch,
         supervisorDied: died("supervisor"), containerDied: died("container"), unverified: accounting.unverifiedProcesses,
         processDeathVerified: accounting.processDeathVerified, processObservations: accounting.processObservations,
-        fixturesRestored: after.isFile() && `${after.dev}:${after.ino}` === originalImageIdentity
+        fixturesRestored: after.isFile() && JSON.stringify(afterChain) === JSON.stringify(originalImageChain)
           && createHash("sha256").update(await readFile(original)).digest("hex") === result.runtime.sha256 };
     };
     const executable = {};
@@ -406,7 +408,7 @@ async function main(result) {
             serversClosed, fixtures, leasesClosed: disposed.leasesClosed === true, roles },
           audit: { asks: results.asks, violations: results.violations },
           workerPorts,
-          reparse: { substituteUnchanged, originalImage: original, originalImageIdentity,
+          reparse: { substituteUnchanged, originalImage: original, originalImageChain,
             substitutions: { ...substitutions, executable: executable.boundary?.substitution },
             controls: { ...stamped, executable: executable.control },
             attempts: { grant: reparse?.grant, cwd: reparse?.cwd, deny: reparse?.deny, executable: executable.boundary } },

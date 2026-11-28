@@ -4,6 +4,23 @@ import path from "node:path";
 import { handleSnapshot, inspectOwnerHandleCandidates, PackagedImageQueryError } from "./packaged-protocol.mjs";
 import { verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 
+export function imagePathChain(image) {
+  image = path.win32.normalize(image);
+  const root = path.win32.parse(image).root;
+  const chain = [];
+  for (let entry = image; entry !== root; entry = path.win32.dirname(entry)) {
+    if (path.win32.dirname(entry) === entry) throw new Error("Image path has no volume root");
+    chain.unshift(entry);
+  }
+  return chain;
+}
+
+export const IMAGE_MUTATION_RIGHTS = Object.freeze({
+  delete: 0x10000, writeDac: 0x40000, writeOwner: 0x80000, writeExtendedAttributes: 0x10, writeAttributes: 0x100,
+});
+export const DIRECTORY_MUTATION_RIGHTS = Object.freeze({ addFile: 0x2, addDirectory: 0x4, deleteChild: 0x40 });
+export const FILE_MUTATION_RIGHTS = Object.freeze({ writeData: 0x2, appendData: 0x4 });
+
 // This observer has no lifetime job: otherwise killing the measured main could
 // be masked by an outer job rather than exercising the supervisor's EOF path.
 export function openPackagedObserver(executable, suppliedPins) {
@@ -30,16 +47,44 @@ export function openPackagedObserver(executable, suppliedPins) {
   const open = kernel.func("void * __stdcall OpenProcess(uint32_t, bool, uint32_t)");
   const getPid = kernel.func("uint32_t __stdcall GetProcessId(void *)");
   const openImage = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
-  const checkImageAccess = (image, rights) => {
+  const fileInfo = kernel.func("bool __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+  const invalid = handle => !handle || handle === -1 || handle === -1n;
+  const checkImageAccess = (entry, rights) => {
     // Ask for access to the existing object and immediately close any successful handle.
-    const handle = openImage(image, rights, 7, null, 3, 0x00200000, null);
-    if (handle === -1 || handle === -1n) return lastError();
+    const handle = openImage(entry, rights, 7, null, 3, 0x02200000, null);
+    if (invalid(handle)) return lastError();
     if (!close(handle)) throw new Error("Cannot close image access-check handle");
     return 0;
   };
+  const measure = (entry, directory) => {
+    const handle = openImage(entry, 0x80, 7, null, 3, 0x02200000, null);
+    if (invalid(handle)) throw new Error("Cannot read image path identity");
+    try {
+      const attributes = Buffer.alloc(8), identity = Buffer.alloc(24);
+      if (!fileInfo(handle, 9, attributes, attributes.length) || (attributes.readUInt32LE() & 0x400)
+        || Boolean(attributes.readUInt32LE() & 0x10) !== directory || !fileInfo(handle, 18, identity, identity.length)) {
+        throw new Error("Cannot identify ordinary image path entry");
+      }
+      return { path: entry, identity: identity.toString("hex") };
+    } finally { if (!close(handle)) throw new Error("Cannot close image identity handle"); }
+  };
   const api = {
+    measureImageChain(image) {
+      const chain = imagePathChain(image);
+      return chain.map((entry, index) => measure(entry, index < chain.length - 1));
+    },
     probeImageReplacementAccess(image) {
-      return { deleteStatus: checkImageAccess(image, 0x00010000), writeAttributesStatus: checkImageAccess(image, 0x00000100) };
+      const chain = imagePathChain(image);
+      return chain.map((entry, index) => {
+        const directory = index < chain.length - 1;
+        const before = measure(entry, directory);
+        const rights = directory ? { ...IMAGE_MUTATION_RIGHTS, ...DIRECTORY_MUTATION_RIGHTS }
+          : { ...IMAGE_MUTATION_RIGHTS, ...FILE_MUTATION_RIGHTS };
+        const statuses = Object.fromEntries(Object.entries(rights).map(([name, mask]) => [name, checkImageAccess(entry, mask)]));
+        const after = measure(entry, directory);
+        if (before.identity !== after.identity) throw new Error("Image path entry changed during access checks");
+        return { ...before, statuses };
+      });
     },
     handleValue(handle) {
       const value = typeof handle === "bigint" || typeof handle === "number" ? BigInt(handle) : BigInt(ffi.address(handle));

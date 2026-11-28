@@ -20,11 +20,13 @@ import { createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.j
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
+import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
 interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
   | { type: "native-created"; id: number; processHandle: string; supervisorPid: number }
-  | { type: "creating" | "spawning" } | { type: "stopped"; spawnPendingAtCancellation: boolean };
+  | { type: "creating"; imageChain: readonly MxcHeldImageEntry[] }
+  | { type: "spawning" } | { type: "stopped"; spawnPendingAtCancellation: boolean };
 type LifecycleObserver = (event: MxcProcessLifecycleEvent) => void;
 
 function notifyLifecycle(observer: LifecycleObserver | undefined, event: MxcProcessLifecycleEvent): void {
@@ -138,9 +140,10 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     for await (const frame of this.channel.frames()) {
       if (this.result || this.stopped || this.failureReceipt) throw new MxcProcessContractError("Supervisor sent data after termination");
       if (frame.type === "creating") {
+        if (!frame.imageChain) throw new MxcProcessContractError("Missing supervisor image chain");
         if (this.creationRequested || this.id) throw new MxcProcessContractError("Duplicate supervisor creation receipt");
         this.creationRequested = true;
-        this.observe({ type: "creating" });
+        this.observe({ type: "creating", imageChain: frame.imageChain });
         if (this.stopping || this.failure) continue;
         try {
           await this.channel.send({ type: "spawn-authorized", ...(this.release ? { releasePath: this.release.path, releaseDigest: this.release.digest } : {}) }, () => {

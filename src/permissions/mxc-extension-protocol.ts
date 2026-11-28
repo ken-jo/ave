@@ -4,6 +4,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { MxcProcessContractError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
 export const MXC_FRAME_MAX_BYTES = 64 * 1024;
 
@@ -33,7 +34,8 @@ export function mxcRequestDigest(request: ContainerRequest): string {
 }
 
 type StreamFrame = { type: "stdin" | "stdout" | "stderr"; data: string };
-type ControlFrame = { type: "stdin-end" | "stop" | "creating" | "spawning" };
+type ControlFrame = { type: "stdin-end" | "stop" | "spawning" };
+type CreatingFrame = { type: "creating"; imageChain?: readonly MxcHeldImageEntry[] };
 type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: string; releaseDigest?: string };
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
@@ -55,7 +57,7 @@ type FailureFrame = { type: "error"; message: string } & (
   | { code: "start-refused"; sdkCode?: string }
   | { code: "launch-rejected"; launch: MxcLaunchRejection }
 );
-export type MxcStreamFrame = (StreamFrame | ControlFrame | WindowsExtensionReleaseFrame | StoppedFrame | NativeCreatedFrame | NativeObservedFrame | StartFrame | ReadyFrame | ShellStartFrame | ShellCwdVerifiedFrame | ShellReadyFrame | ExitFrame | FailureFrame) & {
+export type MxcStreamFrame = (StreamFrame | ControlFrame | CreatingFrame | WindowsExtensionReleaseFrame | StoppedFrame | NativeCreatedFrame | NativeObservedFrame | StartFrame | ReadyFrame | ShellStartFrame | ShellCwdVerifiedFrame | ShellReadyFrame | ExitFrame | FailureFrame) & {
   version: 1;
   generation: string;
   sequence: number;
@@ -76,7 +78,16 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
         || Buffer.byteLength(frame.data, "base64") > MXC_STREAM_CHUNK_BYTES) fail();
       fields = ["data"];
       break;
-    case "stdin-end": case "stop": case "creating": case "spawning": fields = []; break;
+    case "stdin-end": case "stop": case "spawning": fields = []; break;
+    case "creating":
+      fields = [];
+      if (protocol !== "windows-extension") break;
+      if (!Array.isArray(frame.imageChain) || frame.imageChain.length < 2
+        || frame.imageChain.some(entry => !entry || typeof entry !== "object" || Object.keys(entry).length !== 2
+          || typeof entry.path !== "string" || !/^[a-z]:\\/iu.test(entry.path) || entry.path.includes("\0")
+          || typeof entry.identity !== "string" || !/^[a-f0-9]{48}$/u.test(entry.identity))) fail();
+      fields = ["imageChain"];
+      break;
     case "spawn-authorized":
       fields = [];
       if (protocol !== "windows-extension") break;

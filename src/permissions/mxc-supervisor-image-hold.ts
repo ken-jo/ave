@@ -6,10 +6,43 @@ import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 
 export interface MxcHeldSupervisorImage {
   command: string;
+  chain: readonly MxcHeldImageEntry[];
   release(): void;
 }
 
+export interface MxcHeldImageEntry {
+  path: string;
+  identity: string;
+}
+
 const VOLUME_PATH = /^\\\\\?\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\\/iu;
+const SYSTEM_DEVICE_MAP = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
+
+/** Find the boot-defined drive alias and prove it names the kernel's system root. */
+export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
+  const systemDirectory = Buffer.alloc(32768 * 2);
+  const units = kernel.func("uint32_t __stdcall GetSystemWindowsDirectoryW(void *, uint32_t)")(systemDirectory, systemDirectory.length / 2);
+  if (!units || units >= systemDirectory.length / 2) throw new MxcImagePathUnverifiedError();
+  const directory = systemDirectory.toString("utf16le", 0, units * 2);
+  if (!/^[a-z]:\\/iu.test(directory)) throw new MxcImagePathUnverifiedError();
+  const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+  const query = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+  const identify = (path: string): Buffer => {
+    const handle = open(path, 0x80, 7, null, 3, 0x02200000, null);
+    if (!handle || handle === -1 || handle === -1n) throw new MxcImagePathUnverifiedError();
+    try {
+      const id = Buffer.alloc(24);
+      if (!query(handle, 18, id, id.length)) throw new MxcImagePathUnverifiedError();
+      return id;
+    } finally { close(handle); }
+  };
+  const boot = identify("\\\\?\\GLOBALROOT\\SystemRoot");
+  if (!identify(SYSTEM_DEVICE_MAP + directory).equals(boot) || !identify(directory).equals(boot)) {
+    throw new MxcImagePathUnverifiedError();
+  }
+  return directory.slice(0, 3);
+}
 
 /** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
 export function holdMxcSupervisorImage(
@@ -17,6 +50,7 @@ export function holdMxcSupervisorImage(
   command: string,
   installRoot: string,
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
+  bootDrive: string,
 ): MxcHeldSupervisorImage {
   const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
   const image = match?.[1] ?? match?.[2];
@@ -28,6 +62,9 @@ export function holdMxcSupervisorImage(
     throw new MxcImagePathUnverifiedError();
   }
   const root = image.slice(0, 3);
+  if (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase()) {
+    throw new MxcImagePathUnverifiedError();
+  }
   const components = image.slice(root.length).split("\\");
   if (components.some(part => !part || /[<>:"/|?*]/u.test(part) || /[. ]$/u.test(part) || [...part].some(character => character < " "))) {
     throw new MxcImagePathUnverifiedError();
@@ -40,7 +77,7 @@ export function holdMxcSupervisorImage(
   const driveType = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
   if (driveType(root) !== 3) throw new MxcImagePathUnverifiedError();
 
-  const handles: { handle: number | bigint; entry: string; directory: boolean }[] = [];
+  const handles: { handle: number | bigint; entry: string; directory: boolean; identity: Buffer }[] = [];
   const opened: (number | bigint)[] = [];
   const release = (): void => {
     for (const handle of opened.splice(0).reverse()) close(handle);
@@ -61,18 +98,18 @@ export function holdMxcSupervisorImage(
     let entry = root;
     const info = Buffer.alloc(8);
     const name = Buffer.alloc(32768 * 2);
-    const ordinaryVolumePath = (handle: number | bigint, directory: boolean): string => {
+    const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = 1): string => {
       if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
       const flags = info.readUInt32LE();
       if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
-      const units = finalPath(handle, name, name.length / 2, 1); // normalized, VOLUME_NAME_GUID
+      const units = finalPath(handle, name, name.length / 2, volumeName);
       if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
       return name.toString("utf16le", 0, units * 2);
     };
     // The install spelling comes from the per-machine known folder. Open it
     // through the system's DOS device map independently of the caller's map.
-    const verifiedRoot = retain(`\\\\?\\GLOBALROOT\\GLOBAL??\\${installRoot}`, true);
-    const verifiedRootPath = ordinaryVolumePath(verifiedRoot, true);
+    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + installRoot, true);
+    const verifiedRootPath = ordinaryPath(verifiedRoot, true);
     const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
     if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== installRoot.slice(3).toLowerCase()) {
       throw new MxcImagePathUnverifiedError();
@@ -80,7 +117,7 @@ export function holdMxcSupervisorImage(
     const verifiedRootId = fileIdentity(verifiedRoot);
     const assertOrdinary = (held: typeof handles[number]): void => {
       const expected = volume + held.entry.slice(3);
-      if (ordinaryVolumePath(held.handle, held.directory).toLowerCase() !== expected.toLowerCase()) {
+      if (ordinaryPath(held.handle, held.directory).toLowerCase() !== expected.toLowerCase()) {
         throw new MxcImagePathUnverifiedError();
       }
     };
@@ -88,10 +125,10 @@ export function holdMxcSupervisorImage(
       entry = winPath.join(entry, component);
       const directory = index < components.length - 1;
       const handle = retain(entry, directory);
-      const held = { handle, entry, directory };
+      const identity = fileIdentity(handle);
+      const held = { handle, entry, directory, identity };
       handles.push(held);
       assertOrdinary(held);
-      const identity = fileIdentity(handle);
       if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
         || (entry.toLowerCase() === installRoot.toLowerCase() && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
@@ -105,11 +142,18 @@ export function holdMxcSupervisorImage(
     }
     for (const held of handles) assertOrdinary(held);
     const heldImage = handles[handles.length - 1];
-    const sdkPath = ordinaryVolumePath(heldImage.handle, false);
+    // The native creation API accepts the normalized extended DOS spelling.
+    // Use only the boot-defined alias, which non-administrators cannot remap.
+    const sdkPath = ordinaryPath(heldImage.handle, false, 0); // VOLUME_NAME_DOS
+    if (sdkPath.toLowerCase() !== (`\\\\?\\${heldImage.entry}`).toLowerCase()) throw new MxcImagePathUnverifiedError();
     const sdkImage = retain(sdkPath, false);
-    if (ordinaryVolumePath(sdkImage, false).toLowerCase() !== sdkPath.toLowerCase()
-      || !fileIdentity(sdkImage).equals(fileIdentity(heldImage.handle))) throw new MxcImagePathUnverifiedError();
-    return { command: `"${sdkPath}"${command.slice(match[0].length)}`, release };
+    if (ordinaryPath(sdkImage, false).toLowerCase() !== (volume + heldImage.entry.slice(3)).toLowerCase()
+      || !fileIdentity(sdkImage).equals(heldImage.identity)) throw new MxcImagePathUnverifiedError();
+    return {
+      command: `"${sdkPath}"${command.slice(match[0].length)}`,
+      chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),
+      release,
+    };
   } catch (error) {
     release();
     throw error;

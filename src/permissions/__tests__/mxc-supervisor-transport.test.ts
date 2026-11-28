@@ -6,7 +6,7 @@ import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-s
 import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
-import { createMxcExtensionRequest, createMxcNativeProcess } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { _spawnMxcExtensionProcessForTest, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
@@ -21,7 +21,7 @@ import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
 import { holdWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
@@ -34,7 +34,7 @@ function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));
   const spawn = vi.fn(async () => fixture.native as unknown as MxcProcess);
-  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(command => ({ command, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
+  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
   const bootstrap = vi.fn(async () => runtime);
   let child!: ChildProcess;
   let liveness!: PassThrough;
@@ -71,7 +71,7 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
-  it.runIf(process.platform === "win32").each(["protected spelling", "remapped drive", "substituted directory", "different install identity"])(
+  it.runIf(process.platform === "win32").each(["protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive"])(
     "binds SDK creation to the native image path (%s)", async (scenario) => {
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-volume-binding-")));
       const image = join(root, "image.exe");
@@ -112,7 +112,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           return call;
         } } as unknown as Ffi.LibraryHandle;
         f.runtime.holdExecutable = command => holdMxcSupervisorImage(binding, command, root,
-          () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }));
+          () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }),
+          scenario === "unverified drive" ? "" : win32.parse(root).root);
         if (scenario !== "protected spelling") {
           await expect(f.launch()).rejects.toMatchObject({ code: "image-path-unverified" });
           await expect(f.service).rejects.toMatchObject({ code: "image-path-unverified" });
@@ -123,7 +124,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           try {
             await owned.promise;
             expect(f.probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-              command: expect.stringMatching(/^"\\\\\?\\Volume\{[0-9a-f-]+\}\\.*\\image\.exe" --fixture "with spaces"$/iu),
+              command: expect.stringMatching(/^"\\\\\?\\[a-z]:\\.*\\image\.exe" --fixture "with spaces"$/iu),
             }));
             expect(f.spawn.mock.calls).toEqual(f.probe.mock.calls);
           } finally { await child.dispose(); }
@@ -158,8 +159,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
             [owner[0], dacl[0], descriptor[0]] = [addresses.owner, addresses.dacl, addresses.descriptor];
             return 0;
           },
-          IsValidAcl: () => true,
-          GetSecurityDescriptorLength: () => 52,
+          IsValidAcl() { return true; },
+          GetSecurityDescriptorLength() { return 52; },
           GetAclInformation(_acl, info: Buffer) {
             info.writeUInt32LE(1, 0);
             info.writeUInt32LE(24, 4);
@@ -167,12 +168,16 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           },
           GetAce(_acl, _index, output: unknown[]) { output[0] = addresses.ace; return true; },
           ConvertSidToStringSidW(_sid, output: unknown[]) { output[0] = 1n; return true; },
-          LocalFree: () => null,
+          LocalFree() { return null; },
         };
-        const library = { func: (signature: string) => bindings[/__stdcall (\w+)/u.exec(signature)![1]] } as unknown as Ffi.LibraryHandle;
+        const library = { func: (signature: string) => {
+          const name = /__stdcall (\w+)/u.exec(signature)?.[1];
+          if (!name || !Object.hasOwn(bindings, name)) throw new Error("Missing ACL test binding");
+          return bindings[name];
+        } } as unknown as Ffi.LibraryHandle;
         const ffi = { address: (pointer: bigint) => pointer, decode: Object.assign(decode, { string16: () => "S-1-5-18" }) };
         const readDacl = createMxcImageDaclReader(ffi as unknown as typeof Ffi, library, library);
-        f.runtime.holdExecutable = command => holdMxcSupervisorImage(kernel, command, root, readDacl);
+        f.runtime.holdExecutable = command => holdMxcSupervisorImage(kernel, command, root, readDacl, win32.parse(root).root);
         const events: string[] = [];
         await expect(f.launch(undefined, event => events.push(event.type))).rejects.toMatchObject({ code: "install-acl-weak" });
         await expect(f.service).rejects.toBeInstanceOf(MxcInstallAclWeakError);
@@ -194,7 +199,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       writeFileSync(image, "image fixture");
       const { default: ffi } = await import("koffi");
       const close = holdMxcSupervisorImage(ffi.load("kernel32.dll"), `"${image}" --fixture`, root,
-        () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }));
+        () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }), win32.parse(root).root);
       try {
         expect(readFileSync(image, "utf8")).toBe("image fixture");
         expect(() => renameSync(image, renamed)).toThrow();
@@ -242,10 +247,15 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         if (!ancestorCase || dacl === undefined) return dacl;
         return { ...dacl, owner: "S-1-5-18", aces: dacl.aces.filter(ace => ace.sid === sid && (ace.mask & 0x102) === 0x102) };
       });
-      expect(() => {
-        const release = holdMxcSupervisorImage(kernel, `"${image}" --fixture`, installRoot, readDacl);
-        release.release();
-      }).toThrow(expect.objectContaining({ code }));
+      const request = { ...createMxcExtensionRequest(), command: `"${image}" --fixture` };
+      const f = transportFixture(request);
+      f.runtime.holdExecutable = command => holdMxcSupervisorImage(kernel, command, installRoot, readDacl, win32.parse(root).root);
+      const lifecycle: string[] = [];
+      await expect(f.launch(undefined, event => lifecycle.push(event.type))).rejects.toMatchObject({ code });
+      await expect(f.service).rejects.toMatchObject({ code });
+      expect(lifecycle).toEqual(["supervisor-started"]);
+      expect(f.probe).not.toHaveBeenCalled();
+      expect(f.spawn).not.toHaveBeenCalled();
       if (scenario === "writable image" || ancestorCase) {
         expect(readDacl.mock.results.every(result => result.value !== undefined)).toBe(true);
         expect(readDacl).toHaveBeenCalledTimes(ancestorCase ? 2 : 1);
@@ -354,7 +364,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const entered = deferred<void>();
     const pending = deferred<MxcProcess>();
     const close = vi.fn();
-    f.runtime.holdExecutable = vi.fn(command => ({ command, release: close }));
+    f.runtime.holdExecutable = vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: close }));
     f.spawn.mockImplementation(() => { entered.resolve(); return pending.promise; });
     const ownerCheck = vi.fn(() => {
       expect(f.runtime.holdExecutable).toHaveBeenCalledOnce();
@@ -747,7 +757,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating" }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
     await f.service;
   });
 
@@ -947,7 +957,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const f = transportFixture();
     const events: MxcProcessLifecycleEvent[] = [];
     const owned = await f.launch(undefined, (event) => events.push(event));
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating" }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }]);
     expect(f.probe).toHaveBeenCalledOnce();
     expect(f.spawn.mock.calls[0]).toHaveLength(1);
     await owned.dispose();
@@ -1000,7 +1010,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await new Promise<void>((resolve) => setImmediate(resolve));
     arrive(f.fixture.native as unknown as MxcProcess);
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating" }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
     expect(duplicated).toBe(true);
@@ -1116,7 +1126,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
                 requestDigest: mxcRequestDigest(createMxcExtensionRequest()), startEvidence: { installedPayloadVerified: true, baseContainerReady: true,
                   exactRequestAccepted: true, uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true } });
               else if (type === "native-created") await channel.send({ type, id: 42, processHandle: "161803" });
-              else await channel.send({ type: type as "creating" | "spawning" });
+              else if (type === "creating") await channel.send({ type, imageChain: IMAGE_CHAIN });
+              else await channel.send({ type: "spawning" });
             }
             await channel.end();
           })().catch(() => {}).finally(() => { events.destroy(); child.emit("close", 1, null); });
