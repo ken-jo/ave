@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir } from "node:fs/promises";
 import { existsSync, promises as fileSystem } from "node:fs";
+import lockfile from "proper-lockfile";
 
 const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false }));
 vi.mock("node:process", async original => {
@@ -157,6 +158,25 @@ it.runIf(process.platform === "win32").each([false, true])("refuses writes after
     expect(await readFile(configPath)).toEqual(before);
   } finally {
     getSecret.mockImplementation(async (key) => storedSecrets.get(key) ?? null);
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("refuses MCP coordination before creating anything under a drifted root", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-coordination-")));
+  const root = join(fixture.home, "mcp");
+  const path = join(root, "servers.json");
+  const existed = existsSync(root);
+  const coordination = vi.spyOn(lockfile, "lock");
+  try {
+    const manager = await makeManager(undefined, path);
+    fixture.restamp();
+    await expect(manager.addConfig({ id: "notes", transport: "http", url: "https://notes.example.test/mcp" }))
+      .rejects.toMatchObject({ reason: "permissions" });
+    expect(existsSync(root)).toBe(existed);
+    expect(coordination).not.toHaveBeenCalled();
+  } finally {
+    coordination.mockRestore();
     fixture.close();
   }
 });

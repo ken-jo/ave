@@ -27,11 +27,10 @@ import { McpOAuthError, McpOAuthSession, tryMcpOAuthCredentialKey, type McpOAuth
 import { ToolRegistry, type PreparedMcpRegistryReplacement } from "../tools/registry.js";
 import type { Tool } from "../tools/base.js";
 import type { McpInputRequestResolver } from "./mcp-client.js";
-import { withFileLock } from "../lib/with-file-lock.js";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
-import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
 import { t } from "../i18n/index.js";
 import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
@@ -217,7 +216,7 @@ export class McpManager {
 
   private withConfigFileLock<T>(fn: () => Promise<T>): Promise<T> {
     // Lock a stable sibling sentinel so Windows atomic config replacement is not disturbed.
-    return withFileLock(this.configLockPath, fn, process.platform === "win32" ? { createTarget: false } : undefined);
+    return withAveHomeAuthorityLock(this.configLockPath, fn);
   }
 
   constructor(
