@@ -244,3 +244,21 @@ describe("Linux holder resident set", () => {
     expect(readLinuxResidentSet(10, true, launcher, reader(over))).toBe(reason);
   });
 });
+
+// Review #764 P3-6: the filter helper's capture and Ave's call check walk the same words by the same arities. A drift
+// fails closed, but it would refuse every holder start; both tables are read from their sources and must be equal.
+describe("bwrap option arities", () => {
+  it("are the same in the filter helper's capture (Rust) and Ave's call check (TypeScript)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const ts = readFileSync("src/permissions/mxc-linux-holder-launch.ts", "utf8");
+    const rust = readFileSync("native/linux-shell-seccomp/src/main.rs", "utf8");
+    const tsBlock = /const OPTION_ARITY: Readonly<Record<string, number>> = \{([^}]*)\};/u.exec(ts)?.[1];
+    const rustBlock = /const OPTION_ARITY: \[\(&str, usize\); (\d+)\] = \[([^\]]*)\];/u.exec(rust);
+    if (tsBlock === undefined || rustBlock === null) throw new Error("an OPTION_ARITY table was not found where it is expected");
+    const tsTable = Object.fromEntries([...tsBlock.matchAll(/"(--[a-z-]+)": (\d+)/gu)].map(([, name, arity]) => [name, Number(arity)]));
+    const rustTable = Object.fromEntries([...(rustBlock[2] ?? "").matchAll(/\("(--[a-z-]+)", (\d+)\)/gu)].map(([, name, arity]) => [name, Number(arity)]));
+    expect(Object.keys(rustTable)).toHaveLength(Number(rustBlock[1]));
+    expect(Object.keys(tsTable).length).toBeGreaterThan(0);
+    expect(rustTable).toEqual(tsTable);
+  });
+});
