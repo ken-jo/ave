@@ -35,11 +35,33 @@ import type { ProcessRunStateProbe } from "../../permissions/windows-process-sta
 import type { AsrtSandboxInitialization } from "../../permissions/asrt-sandbox.js";
 import { isWindowsBackgroundFeatureReleaseEnabled } from "../../permissions/windows-background-features.js";
 import { isWindowsAccountBackendAbsent } from "../../permissions/windows-confinement-evidence.js";
+import { getMxcReleaseGateState, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 
 const log = createLogger("ave");
 
 // This start could not prove the container runtime root private: no container, and no sandbox HOME, until a restart.
 let runtimeRootFailure: string | undefined;
+let unregisterBootReleaseGate: (() => void) | undefined;
+
+/** Registers this install's release-gate record, before anything reads it; an already registered record is kept. */
+async function registerPackagedMxcReleaseGate(): Promise<void> {
+  if (getMxcReleaseGateState() !== undefined) return;
+  const { loadPackagedMxcReleaseGateRecord } = await import("../../permissions/mxc-release-gate-record.js");
+  const record = loadPackagedMxcReleaseGateRecord();
+  if (!record.ok) {
+    const fields = { mxcReleaseGateState: "unavailable", mxcReleaseGateReason: record.reason };
+    if (record.reason === "missing" || record.reason === "not-packaged") log.info(fields, "boot: no release-gate record (%s)", record.reason);
+    else log.warn(fields, "boot: release-gate record refused (%s); extension containers stay unavailable", record.reason);
+    return;
+  }
+  unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence);
+  log.info({ mxcReleaseGateState: getMxcReleaseGateState()?.state }, "boot: release-gate record registered");
+}
+
+export function __resetBootMxcReleaseGateForTest(): void {
+  unregisterBootReleaseGate?.();
+  unregisterBootReleaseGate = undefined;
+}
 
 export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSignal): Promise<void> {
   startupSignal?.throwIfAborted();
@@ -63,6 +85,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       markSandboxHomesUnavailable();
     }
     void sweepWindowsSandboxHomes();
+    await registerPackagedMxcReleaseGate();
   }
   setAveHomePrivacyRefusalReporter((message) => {
     log.warn(message);
@@ -830,18 +853,22 @@ async function detectWindowsBootInputs(
   } else {
     log.info({ mxcHostState: mxc.state }, "boot: MXC host prerequisites satisfied");
   }
+  const hostMxc: WindowsSandboxPlanInputs["mxc"] = runtimeRootFailure !== undefined ? { state: "unavailable", reason: "runtime-root-unproved" }
+    : mxc.state === "available" ? (isLauncherCurrent() ? { state: "checking" } : { state: "unavailable", reason: "launcher-mismatch" }) : { state: "unavailable", reason: mxc.reason,
+      ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
+        ? { containerBackendAbsent: true } : {}) };
+  // Only this installation's release-gate record (contract fields 8-13) certifies extension containers. Neither shell
+  // startup nor a holder's own start evidence (fields 1-5, known only after a start) does, and a host whose container
+  // prerequisites fail keeps its own reason so each start asks instead of being refused.
+  const releaseGate = getMxcReleaseGateState();
   return {
     shellRequested,
     workerRequested,
     launcherIdentity,
     isLauncherCurrent,
-    mxc: runtimeRootFailure !== undefined ? { state: "unavailable", reason: "runtime-root-unproved" }
-      : mxc.state === "available" ? (isLauncherCurrent() ? { state: "checking" } : { state: "unavailable", reason: "launcher-mismatch" }) : { state: "unavailable", reason: mxc.reason,
-        ...(mxc.containerBackendAbsent === true && mxc.baseContainerApiPresent === false
-          ? { containerBackendAbsent: true } : {}) },
-    // Pinned until this installation carries a release-gate record (contract fields 8-13, gathered on the packaged build).
-    // Neither shell startup nor a holder's own start evidence (fields 1-5, known only after a start) certifies that gate.
-    extensionMxc: { state: "unavailable", reason: "native-validation-required" },
+    mxc: hostMxc,
+    extensionMxc: releaseGate === undefined ? { state: "unavailable", reason: "native-validation-required" }
+      : hostMxc.state === "unavailable" ? { state: "unavailable", reason: hostMxc.reason } : releaseGate,
     windowsBuild: mxc.windowsBuild,
     srtWinReady: accountProbeSucceeded && dependencies.accountBackendAbsent !== true,
     ...(accountBackendAbsent ? { accountBackendAbsent: true } : {}),

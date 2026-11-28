@@ -56,6 +56,11 @@ export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGate
   };
 }
 
+/** Undefined while nothing is registered; otherwise the registered record's install-wide readiness. */
+export function getMxcReleaseGateState(): Exclude<WindowsExtensionMxcState, { readonly state: "checking" }> | undefined {
+  return releaseGateEvidence === undefined ? undefined : classifyMxcReleaseGate(releaseGateEvidence);
+}
+
 export function hasMxcReleaseGateEvidence(): boolean {
   return releaseGateEvidence !== undefined && classifyMxcReleaseGate(releaseGateEvidence).state === "available";
 }

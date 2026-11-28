@@ -33,6 +33,7 @@ const h = vi.hoisted(() => ({
   runtimeActive: vi.fn(),
   detectMxc: vi.fn(),
   startProbe: vi.fn(),
+  loadRecord: vi.fn(),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   homesCalls: [] as string[],
@@ -80,6 +81,8 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   resolveHostWxcExecPath: h.verifyLauncher,
 }));
 
+vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxcReleaseGateRecord: h.loadRecord }));
+
 vi.mock("@anthropic-ai/sandbox-runtime", () => ({
   resolveSrtWin: ({ path }: { path: string }) => ({ exe: path, prependArgs: [] }),
   checkWindowsDependenciesAsync: h.accountDependencies,
@@ -121,7 +124,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
   };
 });
 
-import { initSandboxGate } from "../steps/sandbox-init.js";
+import { __resetBootMxcReleaseGateForTest, initSandboxGate } from "../steps/sandbox-init.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { createMemoryMapRuntime } from "../../ipc/domains/memory-map-runtime-win32.js";
@@ -131,7 +134,7 @@ import { assertLocalEmbeddingRuntime } from "../../main/memory-map/local-runtime
 import { SessionRepository } from "../../memory/session-repository.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
 import { SessionSearchIndex } from "../../memory/session-search-index.js";
-import { registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
+import { hasMxcReleaseGateEvidence, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { detectMxcPrerequisites, pinnedWxcExecSha256 } from "../../permissions/mxc-windows.js";
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from "../../permissions/windows-background-features.js";
 import { invalidateWindowsBackendEvidence } from "../../permissions/windows-confinement-evidence.js";
@@ -204,6 +207,7 @@ beforeEach(() => {
   h.detectMxc.mockReset();
   h.startProbe.mockReset();
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
+  h.loadRecord.mockReset().mockReturnValue({ ok: false, reason: "missing" });
   h.homesCalls.length = 0;
   h.establishHomesError = undefined;
   h.homesParentError = undefined;
@@ -215,6 +219,7 @@ beforeEach(() => {
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {
+  __resetBootMxcReleaseGateForTest();
   setSandboxStatusChangeListener(undefined);
   _resetAveHomePrivacyForTest();
   vi.unstubAllEnvs();
@@ -1655,5 +1660,70 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     expect(getWindowsSandboxSubstrate()).toBeNull();
+  });
+});
+
+describe("release-gate record at boot", () => {
+  const record = (evidence = RELEASE_EVIDENCE) => ({ ok: true, evidence });
+
+  it("registers a valid record and selects extension containers on a host with container prerequisites", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(false, true));
+    expect(h.loadRecord).toHaveBeenCalledOnce();
+    expect(hasMxcReleaseGateEvidence()).toBe(true);
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready", reason: "ready" },
+    }));
+  });
+
+  it.each([
+    ["missing", "info"],
+    ["not-packaged", "info"],
+    ["malformed", "warn"],
+    ["build-mismatch", "warn"],
+  ] as const)("keeps extension containers unavailable with a %s record", async (reason, level) => {
+    h.loadRecord.mockReturnValue({ ok: false, reason });
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(false, true));
+    expect(hasMxcReleaseGateEvidence()).toBe(false);
+    expect(h.logger[level]).toHaveBeenCalledWith({ mxcReleaseGateState: "unavailable", mxcReleaseGateReason: reason }, expect.any(String), reason);
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "native-validation-required" },
+    }));
+  });
+
+  it("keeps the host's own reason, so each start asks, when the host has no container backend", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(NO_CONTAINER);
+    await initSandboxGate(harness.context(false, true));
+    expect(hasMxcReleaseGateEvidence()).toBe(true);
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "container-unavailable" },
+    }));
+  });
+
+  it("names the unobserved field of a registered record", async () => {
+    h.loadRecord.mockReturnValue(record({ ...RELEASE_EVIDENCE, directEgressRefused: false }));
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(false, true));
+    expect(hasMxcReleaseGateEvidence()).toBe(false);
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "none", extensionPlan: { readiness: "unavailable", reason: "endpoint-isolation-unverified" },
+    }));
+  });
+
+  it("keeps an already registered record and does not read the file again", async () => {
+    const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
+    try {
+      h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      await initSandboxGate(harness.context(false, true));
+      expect(h.loadRecord).not.toHaveBeenCalled();
+    } finally { unregister(); }
   });
 });
