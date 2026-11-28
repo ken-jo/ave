@@ -154,9 +154,11 @@ it.each(["linux", "darwin"] as const)("waits for the %s dependency probe before 
     expect(sandboxGateEvents()).toEqual([]);
   } finally {
     dependencies.resolve({ errors: ["missing sandbox dependency"], warnings: [] });
+    // Snapshot the gate when work queued immediately after dependency settlement runs.
+    const atNextWork = Promise.resolve().then(sandboxGateEvents);
     await boot;
+    expect(await atNextWork).toEqual([expect.objectContaining({ platform, outcome: "degrade" })]);
   }
-  expect(sandboxGateEvents()).toEqual([expect.objectContaining({ platform, outcome: "degrade" })]);
 });
 
 describe("initSandboxGate — Linux ASRT runtime probe failures", () => {
