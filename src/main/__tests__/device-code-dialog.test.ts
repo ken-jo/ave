@@ -1,9 +1,18 @@
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseWindow } from "electron";
+import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { setLocale } from "../../i18n/index.js";
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
+import { runMcpAdmittedTurn } from "../../mcp/mcp-start-admission.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { configureHostResources } from "../host-resources.js";
 
 const state = vi.hoisted(() => ({
   windows: [] as unknown[], clipboard: vi.fn(async () => undefined), external: vi.fn(async () => undefined),
@@ -59,6 +68,7 @@ vi.mock("../e2e-window-presentation.js", () => ({
 }));
 
 const { buildDeviceCodeDialogHtml, createDeviceCodePresentation } = await import("../device-code-dialog.js");
+useConfigurationOwner();
 
 const prompt = () => ({ userCode: "ABCD-EFGH", verificationUri: "https://auth.example.test/verify",
   verificationUriComplete: "https://auth.example.test/verify?user_code=ABCD-EFGH", expiresAt: Date.now() + 60_000 });
@@ -180,6 +190,35 @@ describe("device sign-in dialog", () => {
     navigate(action("copy-code"));
     await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
   });
+
+  it.runIf(process.platform === "win32").each(["copy-code", "copy-uri", "open-uri", "open-complete"])(
+    "refuses %s after the visible dialog's home permissions change",
+    async (name) => {
+      configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+      const root = mkdtempSync(join(tmpdir(), "device-dialog-drift-"));
+      let fixture: ReturnType<typeof bootWindowsHomeDriftFixture> | undefined;
+      try {
+        fixture = bootWindowsHomeDriftFixture(root);
+        const controller = new AbortController();
+        const admitHome = bindAveHomeAuthority(fixture.home, fixture.home);
+        const admit = vi.fn(() => runMcpAdmittedTurn(() => undefined, admitHome));
+        await createDeviceCodePresentation(parent).show(prompt(), controller, admit);
+        expect(window().show).toHaveBeenCalledOnce();
+        fixture.restamp();
+
+        navigate(action(name));
+
+        expect(state.clipboard).not.toHaveBeenCalled();
+        expect(state.external).not.toHaveBeenCalled();
+        expect(window().destroy).toHaveBeenCalledOnce();
+        expect(controller.signal.reason).toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
+        expect(controller.signal.reason).toBe(admit.mock.results.at(-1)?.value);
+      } finally {
+        fixture?.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("rejects child frames, mismatched initiators, foreign action tokens and replaced documents", async () => {
     const close = await createDeviceCodePresentation(parent).show(prompt(), new AbortController());

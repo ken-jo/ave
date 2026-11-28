@@ -105,16 +105,17 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       isolatedSession.setPermissionCheckHandler(() => false);
       isolatedSession.setDevicePermissionHandler(() => false);
       isolatedSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "file://*/*"] }, (_details, callback) => callback({ cancel: true }));
-      const window = presentRequiredApproval(() => {
+      const runPresentationTurn = <T>(effect: () => T): T => {
         admitPresentation?.();
-        return new BrowserWindow({
+        return effect();
+      };
+      const window = presentRequiredApproval(() => runPresentationTurn(() => new BrowserWindow({
           parent, modal: !isBackgroundE2eRuntime(), show: false, width: 600, height: 470,
           minWidth: 460, minHeight: 430, resizable: true, minimizable: false, maximizable: false,
           title: t("deviceCode.title"), autoHideMenuBar: true,
           webPreferences: { session: isolatedSession, sandbox: true, contextIsolation: true,
             nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false },
-        });
-      });
+      })));
       window.setMenu(null);
       markAsAuthOwned(window.webContents);
       let finished = false;
@@ -126,6 +127,14 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         if (!window.isDestroyed()) window.destroy();
       };
       const cancel = (): void => { controller.abort(); close(); };
+      const startPresentationAction = (effect: () => Promise<void>): void => {
+        try {
+          void runPresentationTurn(effect).catch(cancel);
+        } catch (error) {
+          controller.abort(error);
+          close();
+        }
+      };
       controller.signal.addEventListener("abort", close, { once: true });
       parent.once("closed", cancel);
       window.once("closed", () => { if (!finished) cancel(); });
@@ -142,26 +151,17 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         if (finished || contents.isDestroyed() || contents.getURL() !== documentUrl || !event.isMainFrame ||
           event.frame !== contents.mainFrame || event.initiator !== contents.mainFrame) return;
         if (event.url === actions.cancel) cancel();
-        else if (event.url === actions.copyCode) void clipboard.writeText(prompt.userCode).catch(cancel);
-        else if (event.url === actions.copyUri) void clipboard.writeText(uri).catch(cancel);
-        else if (event.url === actions.openUri || (completeUri !== undefined && event.url === actions.openComplete)) {
-          const target = event.url === actions.openUri ? uri : completeUri;
-          if (target === undefined) throw new Error("Device verification link is unavailable");
-          try {
-            admitPresentation?.();
-          } catch (error) {
-            controller.abort(error);
-            close();
-            return;
-          }
-          void shell.openExternal(target).catch(() => { cancel(); });
+        else if (event.url === actions.copyCode) startPresentationAction(() => clipboard.writeText(prompt.userCode));
+        else if (event.url === actions.copyUri) startPresentationAction(() => clipboard.writeText(uri));
+        else if (event.url === actions.openUri) startPresentationAction(() => shell.openExternal(uri));
+        else if (completeUri !== undefined && event.url === actions.openComplete) {
+          startPresentationAction(() => shell.openExternal(completeUri));
         }
       });
       try {
         await window.loadURL(documentUrl);
         if (controller.signal.aborted || finished) throw new Error("Device sign-in canceled");
-        admitPresentation?.();
-        showWindowForRuntime(window);
+        runPresentationTurn(() => showWindowForRuntime(window));
         return close;
       } catch (error) {
         controller.abort(error);
