@@ -2,6 +2,7 @@ import type { SecretEncryption } from "../data/secret-document-store.js";
 // Default-off outbound polling starts only from the owner’s stored connection; it opens no listener or webhook and shares no other route family.
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import {
   createTailnetControllerReceiptStore,
   type TailnetControllerReceiptStore,
@@ -731,6 +732,7 @@ export async function maybeStartTelegramConnectionBridge(
   const client = options.createBotApiClient
     ? options.createBotApiClient(options.botToken)
     : defaultBotApiClient(options.botToken, options.networkFetch);
+  const admitStart = bindAveHomeAuthority();
   const plan: TelegramActivationPlan = {
     botToken: options.botToken,
     botFingerprint: options.botFingerprint,
@@ -744,6 +746,7 @@ export async function maybeStartTelegramConnectionBridge(
     }),
     verifier: createTelegramPollingVerifier(),
     startIngress: (gateway, onCallbackQuery) => {
+      admitStart();
       const poll = startTelegramPollingIngress({
         client,
         gateway,
