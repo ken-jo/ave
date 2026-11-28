@@ -258,6 +258,69 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it.each([
+    ["the grant root is the parent", "D:\\work\\private", undefined],
+    ["an ancestor is inside the grant", "D:\\work\\nested\\private", undefined],
+    ["case and trailing separators differ", "d:\\WORK\\Private\\", undefined],
+    ["the deny uses a short name", "D:\\WORK~1\\private", "D:\\WORK~1"],
+  ] as const)("refuses a denied path under its own write grant when %s", async (_case, deny, alias) => {
+    if (alias !== undefined) state.junctions.set(alias, "D:\\work");
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [deny], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({
+      name: "MxcWritableDenyAncestorError", code: "writable-deny-ancestor",
+    });
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it("refuses the required protected name underneath an otherwise empty write grant", async () => {
+    const deny = "D:\\work\\.agents";
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({ code: "writable-deny-ancestor" });
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["read-only coverage", "D:\\read\\private", ["D:\\read"]],
+    ["a disjoint write grant with a shared prefix", "D:\\work-other\\private", ["D:\\work-other"]],
+  ] as const)("allows an emitted deny with %s", async (_case, deny, coveringRead) => {
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows", ...coveringRead], allowWrite: ["D:\\work"],
+      denyRead: [deny], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const holder = await spawnMxcConfinedChild(spec());
+    expect(state.spawn.mock.calls[0]?.[0].filesystem.deniedPaths).toContain(deny);
+    await holder.release();
+  });
+
+  it.each(["writer", "reader"] as const)("refuses a second holder that overlaps a denied subtree (%s first)", async first => {
+    const readerRoot = "D:\\reader";
+    const reader = { ...spec(), cwd: readerRoot, home: win32.join(readerRoot, "home"), temp: win32.join(readerRoot, "temp"),
+      allowWrite: [readerRoot], filesystemOwnership: { readRoots: [], writeRoots: [readerRoot], hostStorageRoots: [] } };
+    const launchReader = () => {
+      state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+        allowRead: ["C:\\runtime", "C:\\Windows", "D:\\work"], allowWrite: [readerRoot],
+        denyRead: ["D:\\work\\private"], denyWrite: [], protectedFloor: [],
+      }), assertStillValid: state.validate });
+      return spawnMxcConfinedChild(reader);
+    };
+    const launchWriter = () => spawnMxcConfinedChild(spec());
+    const [start, overlap] = first === "writer" ? [launchWriter, launchReader] : [launchReader, launchWriter];
+    const holder = await start();
+    try {
+      await expect(overlap()).rejects.toThrow(/Container path lies inside another live holder's writable root/);
+      expect(state.spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      await holder.release();
+    }
+  });
+
   it("withdraws the pending receiver gate when the install evidence changes", async () => {
     const revoke = vi.fn();
     state.spawn.mockImplementationOnce(async (request, options) => {
@@ -801,8 +864,7 @@ describe("co-holder nesting and executable identity", () => {
     const parent = await spawnMxcConfinedChild({ ...spec(), home: "D:\\parent-stage\\home", temp: "D:\\parent-stage\\temp",
       allowWrite: ["D:\\work", "D:\\parent-stage"],
       filesystemOwnership: { readRoots: [], writeRoots: ["D:\\work", "D:\\parent-stage"], hostStorageRoots: [] } });
-    // Production ranking always places floor denies (e.g. the .git control) below a writable root; the parent could
-    // swap that denied subpath, so sharing the parent's exact root is refused as soon as such a deny exists.
+    // The protected Git control is ranked read-only. Even so, a different holder cannot write above that dependency.
     state.admit.mockReturnValueOnce({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work", "D:\\child"],
       denyRead: [], denyWrite: ["D:\\work\\.git"], protectedFloor: [] }), assertStillValid: state.validate });
     await expect(spawnMxcConfinedChild({ ...siblingChild(parent), allowWrite: ["D:\\work", "D:\\child"],

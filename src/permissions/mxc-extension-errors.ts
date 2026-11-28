@@ -7,6 +7,14 @@ export class MxcProcessContractError extends Error {
   }
 }
 
+export class MxcWritableDenyAncestorError extends MxcProcessContractError {
+  readonly code = "writable-deny-ancestor";
+  constructor() {
+    super("Container denied path lies beneath a writable grant");
+    this.name = "MxcWritableDenyAncestorError";
+  }
+}
+
 export class MxcProcessCleanupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

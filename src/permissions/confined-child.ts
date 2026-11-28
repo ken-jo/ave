@@ -52,6 +52,7 @@ import {
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
   MxcProcessContractError,
+  MxcWritableDenyAncestorError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
@@ -348,6 +349,22 @@ function assertNoCoHolderNesting(self: LiveHolderFootprint): void {
   }
 }
 
+function assertNoWritableDenyAncestor(
+  grants: MxcFilesystemGrants,
+  targets: ReadonlyMap<string, string | undefined>,
+): void {
+  const forms = (path: string): readonly string[] => {
+    const target = targets.get(path);
+    if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
+    return [path, target];
+  };
+  const writes = grants.readwrite.flatMap(forms);
+  // A path deny protects the name. A writable ancestor can move the object away from that name.
+  if (grants.denied.flatMap(forms).some(deny => writes.some(write => strictlyUnder(deny, write)))) {
+    throw new MxcWritableDenyAncestorError();
+  }
+}
+
 function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite">, ownership: MxcExtensionFilesystemOwnership): void {
   const paths = holderPaths();
   // A macOS grant is ranked in its resolved form, and a captured root may be spelled through a link.
@@ -515,8 +532,12 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         denyWrite: getDefaultSensitiveWriteDenyEntries(),
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
       }, spec.filesystemOwnership, spec.stagingRoot);
-      admitted = windows;
       grants = rankMxcFilesystem(windows.model);
+      const ranked = grants;
+      admitted = { assertStillValid: () => {
+        windows.assertStillValid();
+        assertNoWritableDenyAncestor(ranked, windowsHolderPaths.targets([...ranked.readwrite, ...ranked.denied]));
+      } };
     }
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
     // The plugin runtime emits this notice once its child has started.
@@ -539,6 +560,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       assertCwd(lookup);
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
+    if (!posixHolder) assertNoWritableDenyAncestor(grants, footprintPaths);
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {
       const target = footprintPaths.get(path);
       if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
