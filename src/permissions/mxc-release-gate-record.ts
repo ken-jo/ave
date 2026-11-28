@@ -75,19 +75,24 @@ export type MxcReleaseGateRecordRead = (path: string, folder?: boolean) => Windo
 const readRecordNatively: MxcReleaseGateRecordRead = (path, folder = false) =>
   readWindowsDacls([path], { parent: true, content: !folder, access: true })[0];
 
-const TRUSTED_WRITERS: ReadonlySet<string> = new Set(["S-1-5-18", "S-1-5-32-544"]);
+// The per-machine install's own writers: SYSTEM, Administrators and TrustedInstaller. A standard user, the installing
+// user included, cannot write the payload under Program Files, so the record may not be weaker.
+const TRUSTED_WRITERS: ReadonlySet<string> = new Set([
+  "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+]);
 // Write and write-equivalent rights, generic forms included: write data or add file, append or add subdirectory, write
 // extended attributes, write attributes, delete, WRITE_DAC, WRITE_OWNER, and on a folder delete-child.
 const RECORD_WRITE_RIGHTS = 0x500d0116;
 const FOLDER_WRITE_RIGHTS = 0x500d0156;
 
-/** True unless only the user, SYSTEM and Administrators own it or hold write or write-equivalent rights on it, through an
- * explicit or an inherited entry. An unrestricted DACL or an entry type this cannot read counts as another writer. Deny
- * entries grant nothing; an inherit-only entry grants nothing here and is judged on each checked child it reached. LEAD
- * decision 2026-11-28, pending owner correction. */
-function writableByOthers(dacl: WindowsDacl | null | undefined, user: string, rights: number): boolean {
+/** True unless it is owned by SYSTEM, Administrators or TrustedInstaller and only they hold write or write-equivalent
+ * rights on it, through an explicit or an inherited entry. An unrestricted DACL or an entry type this cannot read counts
+ * as another writer. Deny entries grant nothing; an inherit-only entry (CREATOR OWNER's included) grants nothing here and
+ * is judged on each checked child it reached. LEAD decision 2026-11-28, pending owner correction. */
+export function mxcReleaseGateWritableByOthers(dacl: WindowsDacl | null | undefined, folder: boolean): boolean {
   if (dacl === null || dacl === undefined || dacl.nullDacl) return true;
-  const trusted = (sid: string | null): boolean => sid !== null && (sid === user || TRUSTED_WRITERS.has(sid));
+  const rights = folder ? FOLDER_WRITE_RIGHTS : RECORD_WRITE_RIGHTS;
+  const trusted = (sid: string | null): boolean => sid !== null && TRUSTED_WRITERS.has(sid);
   if (!trusted(dacl.owner)) return true;
   return dacl.aces.some(ace => {
     if (ace.type === 1 || ace.type === 6) return false;
@@ -109,8 +114,7 @@ function installWritableByOthers(resourcesPath: string, record: WindowsDaclFacts
   return folder === undefined || admitWindowsReparse(folder, "evidence") !== true || folder.directory !== true
     || folder.currentUserSid !== record.currentUserSid
     || !sameObject(folder, record.ancestors.at(-2)) || !sameObject(folder.ancestors.at(-1), record.ancestors.at(-3))
-    || writableByOthers(folder.dacl, folder.currentUserSid, FOLDER_WRITE_RIGHTS)
-    || writableByOthers(folder.parent, folder.currentUserSid, FOLDER_WRITE_RIGHTS);
+    || mxcReleaseGateWritableByOthers(folder.dacl, true) || mxcReleaseGateWritableByOthers(folder.parent, true);
 }
 
 // On a Windows host UNC, device-namespace and relative forms never reach the native read; it refuses a drive letter
@@ -138,8 +142,7 @@ function readPinnedRecord(path: string, read: MxcReleaseGateRecordRead): RecordT
   if (facts.exists !== true) return { ok: false, reason: "missing" };
   const hex = facts.contentHex;
   if (facts.directory || typeof hex !== "string" || hex.length > 2 * MAX_RECORD_BYTES) return UNREADABLE;
-  if (writableByOthers(facts.dacl, facts.currentUserSid, RECORD_WRITE_RIGHTS)
-      || writableByOthers(facts.parent, facts.currentUserSid, FOLDER_WRITE_RIGHTS)) return { ok: false, reason: "foreign-writer" };
+  if (mxcReleaseGateWritableByOthers(facts.dacl, false) || mxcReleaseGateWritableByOthers(facts.parent, true)) return { ok: false, reason: "foreign-writer" };
   return { ok: true, text: Buffer.from(hex, "hex").toString("utf8"), facts };
 }
 

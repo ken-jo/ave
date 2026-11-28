@@ -189,10 +189,14 @@ that same held handle, never reopened by name. The record, its folder, the
 resources folder and the install root above it must be owned and writable
 (write data or add file, append or add subdirectory, write attributes or
 extended attributes, delete, delete-child, `WRITE_DAC`, `WRITE_OWNER`, or a
-generic form of these, explicit or inherited) only by the user, SYSTEM and
-Administrators; any other writer, an unrestricted DACL or an unreadable entry
-type refuses the record. Deny entries grant nothing, and an inherit-only entry
-is judged on the checked objects it reaches.
+generic form of these, explicit or inherited) only by SYSTEM, Administrators
+and TrustedInstaller, the principals that can write the installed payload.
+The installing user, Users, Authenticated Users, Everyone, INTERACTIVE or any
+other writer, an unrestricted DACL or an unreadable entry type refuses the
+record. Deny entries grant nothing, and an inherit-only entry, CREATOR
+OWNER's included, is judged on the checked objects it reaches. A drive-root
+install's install root is the drive root, whose default ACL lets users add
+folders, so it is refused.
 Boot then measures the installed payload's boot identity (each file's size and
 the `app.asar` header digest) and requires the record's to match it exactly;
 it hashes no other payload bytes. The full manifest is compared when the record is
@@ -204,13 +208,19 @@ change to an unpacked file passes the boot identity; under the trust model
 below the install directory is the boundary, and the full comparisons catch it.
 
 Record trust model (LEAD decision 2026-11-28, pending owner correction): the
-record is trusted exactly as far as the install directory. Ave is a per-user
-install, so any principal that can write the record can also replace
-`app.asar` or the launcher beside it; authenticating the record alone would
-move no boundary. The payload manifest binds the record to the build it was
-measured on; it does not authenticate the record against tampering by the same
-user, which is out of scope as for every installed file. The ACL refusal above
-keeps other principals out of that boundary. The record is not signed; signing
+record is trusted exactly as far as the install directory. The Windows
+installer is per-machine (`nsis.perMachine`, under Program Files): the installed
+folders are owned by Administrators, and only SYSTEM, Administrators and
+TrustedInstaller can write them, while users read and execute. The rule is that
+the record's ACL is no weaker than the app payload's: any principal that can
+write the record can then also replace `app.asar` or the launcher beside it, so
+authenticating the record alone would move no boundary. The payload manifest
+binds the record to the build it was measured on; it does not authenticate the
+record against those writers, who are out of scope as for every installed file.
+The ACL refusal above keeps every other principal, the installing user included,
+out of that boundary. A per-user install mode, if one is added, would apply the
+same rule with the user and SYSTEM as its writers; it is not implemented, and a
+per-user install's record is refused. The record is not signed; signing
 it to authenticate the release evidence is an owner option for later.
 
 A missing, unreadable, linked, foreign-writable, oversized, malformed,

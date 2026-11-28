@@ -21,6 +21,7 @@ vi.mock("../../main/host-resources.js", async original => ({
 import {
   loadPackagedMxcReleaseGateRecord,
   mxcReleaseGateRecordPath,
+  mxcReleaseGateWritableByOthers,
   parseMxcReleaseGateRecord,
   readMxcReleaseGateRecord,
 } from "../mxc-release-gate-record.js";
@@ -43,8 +44,22 @@ const PRODUCTION = { identity: LAUNCHED, env: {}, testRunner: false };
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
 
 const USER = "S-1-5-21-1000-1000-1000-1001";
-const OWNED = { identity: { volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001" }, owner: USER,
-  protected: true, nullDacl: false, aces: [{ type: 0, flags: 0, mask: 0x1f01ff, sid: USER }] };
+const ADMINISTRATORS = "S-1-5-32-544";
+const USERS = "S-1-5-32-545";
+const TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+const inheritedAce = (mask: number, sid: string, flags = 0x10) => ({ type: 0, flags, mask, sid });
+/** What the per-machine installer leaves on an installed folder, read from a Program Files install: owner Administrators;
+ * inherited full control for TrustedInstaller, SYSTEM and Administrators; read and execute for Users and app packages;
+ * inherit-only generic entries for children, CREATOR OWNER's included. */
+const OWNED = { identity: { volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001" }, owner: ADMINISTRATORS,
+  protected: false, nullDacl: false, aces: [
+    inheritedAce(0x1f01ff, TRUSTED_INSTALLER), inheritedAce(0x10000000, TRUSTED_INSTALLER, 0x1a),
+    inheritedAce(0x1f01ff, "S-1-5-18"), inheritedAce(0x10000000, "S-1-5-18", 0x1b),
+    inheritedAce(0x1f01ff, ADMINISTRATORS), inheritedAce(0x10000000, ADMINISTRATORS, 0x1b),
+    inheritedAce(0x1200a9, USERS), inheritedAce(0xa0000000, USERS, 0x1b), inheritedAce(0x10000000, "S-1-3-0", 0x1b),
+    inheritedAce(0x1200a9, "S-1-15-2-1"), inheritedAce(0xa0000000, "S-1-15-2-1", 0x1b),
+    inheritedAce(0x1200a9, "S-1-15-2-2"), inheritedAce(0xa0000000, "S-1-15-2-2", 0x1b),
+  ] };
 
 /** Facts the native read would report: the path's identity, its and its parent's descriptors (owner-only unless named in
  * `dacls`) and, for the record, the bytes read on its handle, with an optional reparse tag on one named component and an
@@ -76,13 +91,31 @@ function icacls(path: string, ...args: string[]): void {
   if (result.status !== 0) throw new Error(`icacls ${args.join(" ")} failed: ${result.stdout}${result.stderr}`);
 }
 
-/** Replaces the test folder's inherited entries with full control for the user, SYSTEM and Administrators only, as a
- * per-user install folder has. */
-function protectOwnerOnly(path: string): void {
+/** Gives the test folder and everything under it the per-machine installed entries (the user keeps no write), and
+ * returns the step that hands it back to the user. A standard user cannot give the folder to Administrators, so it
+ * stays the user's: the owner is judged apart. CREATOR OWNER is left out: on children the user owns it would become the
+ * user's own write entry. */
+function installedLayout(path: string): () => void {
   const user = readWindowsDacls([path], { access: true })[0]?.currentUserSid;
   if (user === undefined) throw new Error("no current user");
-  icacls(path, "/inheritance:r", "/grant:r", `*${user}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F");
+  icacls(path, "/inheritance:r", "/grant:r", `*${TRUSTED_INSTALLER}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", `*${ADMINISTRATORS}:(OI)(CI)F`,
+    `*${USERS}:(OI)(CI)RX`);
+  return () => icacls(path, "/grant", `*${user}:(OI)(CI)F`);
 }
+
+/** The four descriptors boot judges, read natively, each judged as if Administrators owned it. */
+function judgeNatively(record: string, resourcesPath: string) {
+  const [file] = readWindowsDacls([record], { parent: true, access: true });
+  const [folder] = readWindowsDacls([resourcesPath], { parent: true, access: true });
+  const asAdministrators = (dacl: WindowsDacl | null | undefined) => (dacl ? { ...dacl, owner: ADMINISTRATORS } : dacl);
+  return {
+    record: mxcReleaseGateWritableByOthers(asAdministrators(file?.dacl), false),
+    folder: mxcReleaseGateWritableByOthers(asAdministrators(file?.parent), true),
+    resources: mxcReleaseGateWritableByOthers(asAdministrators(folder?.dacl), true),
+    install: mxcReleaseGateWritableByOthers(asAdministrators(folder?.parent), true),
+  };
+}
+const NONE_WRITABLE = { record: false, folder: false, resources: false, install: false };
 
 describe("release-gate record parsing", () => {
   it("accepts a record bound to this build and returns its evidence", () => {
@@ -199,6 +232,40 @@ describe("release-gate record file", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it.runIf(process.platform === "win32")("judges a drive-root install's root as its install root: refused under the real drive-root ACL, read under the installed one", async () => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const drive = `${process.env.SystemDrive ?? "C:"}\\`;
+    const [root] = readWindowsDacls([drive], { access: true });
+    expect(root?.dacl).toBeTruthy();
+    expect(mxcReleaseGateWritableByOthers(root?.dacl, true)).toBe(true);
+    const resources = join(dir, "resources");
+    writeRecord(resources, text(RECORD));
+    const resourcesPath = "C:\\resources";
+    const local = (path: string) => path.replace("C:\\", `${dir}\\`);
+    host.resources = { resourcePath: resourcesPath, isPackaged: true };
+    const load = (dacls: Record<string, WindowsDacl>) => {
+      const base = fakeRead({ dacls });
+      return loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath },
+        (path: string, folder?: boolean) => base(local(path), folder), PRODUCTION, measured);
+    };
+    expect(await load({})).toEqual({ ok: true, evidence: EVIDENCE });
+    expect(await load({ [dir]: root?.dacl as WindowsDacl })).toEqual({ ok: false, reason: "foreign-writer" });
+  });
+
+  it.runIf(process.platform === "win32")("accepts the real Program Files folder natively, under its 8.3 spelling too", (context) => {
+    const programFiles = process.env.ProgramFiles;
+    if (programFiles === undefined) return context.skip();
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const short = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command",
+      "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:ProgramFiles).ShortPath"], { encoding: "utf8", windowsHide: true }).stdout.trim();
+    const [long, alias] = readWindowsDacls([programFiles, short], { access: true });
+    expect(mxcReleaseGateWritableByOthers(long?.dacl, true)).toBe(false);
+    if (short === "" || short.toLowerCase() === programFiles.toLowerCase()) return context.skip();
+    expect(alias?.fileId).toBe(long?.fileId);
+    expect(mxcReleaseGateWritableByOthers(alias?.dacl, true)).toBe(false);
+  });
+
   it.runIf(process.platform === "win32")("reads a drive-root install", () => {
     const record = writeRecord(join(dir, "resources"), text(RECORD));
     const read = vi.fn((_path: string) => fakeRead()(record));
@@ -206,9 +273,9 @@ describe("release-gate record file", () => {
     expect(read).toHaveBeenCalledWith("C:\\resources\\mxc-release-gate\\x64.json");
   });
 
-  describe("writers other than the user, SYSTEM and Administrators", () => {
-    const OTHER = "S-1-5-32-545";
-    const withAce = (ace: { type: number; flags: number; mask: number; sid: string | null }, owner = USER) => ({ ...OWNED, owner, aces: [...OWNED.aces, ace] });
+  describe("writers other than SYSTEM, Administrators and TrustedInstaller", () => {
+    const OTHER = USERS;
+    const withAce = (ace: { type: number; flags: number; mask: number; sid: string | null }, owner = ADMINISTRATORS) => ({ ...OWNED, owner, aces: [...OWNED.aces, ace] });
     let install: string;
     let resources: string;
     let record: string;
@@ -223,12 +290,20 @@ describe("release-gate record file", () => {
       record = writeRecord(resources, text(RECORD));
     });
 
-    it("accepts an install only the user, SYSTEM and Administrators can write, with foreign read and denied or inherit-only entries", async () => {
+    it("accepts the per-machine installed layout, with foreign read, deny and inherit-only entries, CREATOR OWNER's included", async () => {
       expect(await load({})).toEqual({ ok: true, evidence: EVIDENCE });
-      const trusted = { ...OWNED, owner: "S-1-5-32-544", aces: [...OWNED.aces, { type: 0, flags: 0, mask: 0x1f01ff, sid: "S-1-5-18" },
-        { type: 0, flags: 0, mask: 0x1f01ff, sid: "S-1-5-32-544" }, { type: 0, flags: 0, mask: 0x1200a9, sid: OTHER },
-        { type: 1, flags: 0, mask: 0x1f01ff, sid: OTHER }, { type: 0, flags: 0x0b, mask: 0x1f01ff, sid: OTHER }] };
-      expect(await load({ [record]: trusted, [dirname(record)]: trusted, [resources]: trusted, [install]: trusted })).toEqual({ ok: true, evidence: EVIDENCE });
+      const installed = { ...OWNED, owner: TRUSTED_INSTALLER, aces: [...OWNED.aces, { type: 1, flags: 0, mask: 0x1f01ff, sid: OTHER },
+        { type: 0, flags: 0x0b, mask: 0x1f01ff, sid: USER }] };
+      expect(await load({ [record]: installed, [dirname(record)]: installed, [resources]: installed, [install]: installed })).toEqual({ ok: true, evidence: EVIDENCE });
+    });
+
+    it("refuses a record the installing user can write or owns while the payload folders stay the installer's", async () => {
+      expect(await load({ [record]: withAce(inheritedAce(0x1f01ff, USER, 0)) })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [record]: withAce(inheritedAce(0x2, USER, 0)) })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [record]: { ...OWNED, owner: USER } })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [dirname(record)]: withAce(inheritedAce(0x2, USER, 0)) })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [install]: { ...OWNED, owner: USER } })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [record]: withAce(inheritedAce(0x10000000, "S-1-3-0", 0x10)) })).toEqual({ ok: false, reason: "foreign-writer" });
     });
 
     it.each([
@@ -285,14 +360,14 @@ describe("release-gate record file", () => {
 
   it.runIf(process.platform === "win32")("refuses a linked resources root and a junction at the record folder, natively, though the leaf ID matches", async () => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
-    protectOwnerOnly(dir);
     const packaged = (resourcesPath: string) => {
       host.resources = { resourcePath: resourcesPath, isPackaged: true };
       return loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath }, undefined, PRODUCTION, measured);
     };
     const real = join(dir, "real");
     const record = writeRecord(real, text(RECORD));
-    expect(await packaged(real)).toEqual({ ok: true, evidence: EVIDENCE });
+    // The test folder is the standard user's own, so the unlinked record passes every reparse check and fails only at its writers.
+    expect(await packaged(real)).toEqual({ ok: false, reason: "foreign-writer" });
     const linkedRoot = join(dir, "linked");
     symlinkSync(real, linkedRoot, "junction");
     expect(statSync(join(linkedRoot, "mxc-release-gate", "x64.json"), { bigint: true }).ino).toBe(statSync(record, { bigint: true }).ino);
@@ -303,29 +378,51 @@ describe("release-gate record file", () => {
     expect(await packaged(root)).toEqual({ ok: false, reason: "unreadable" });
   });
 
-  it.runIf(process.platform === "win32")("refuses a record whose real ACL lets another principal write it, its folder or the install root", async () => {
+  it.runIf(process.platform === "win32")("judges every write right natively on the installed layout, and refuses the standard user's own install", async () => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
-    protectOwnerOnly(dir);
     const resourcesPath = join(dir, "Ave", "resources");
     const record = writeRecord(resourcesPath, text(RECORD));
     host.resources = { resourcePath: resourcesPath, isPackaged: true };
     const load = () => loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath }, undefined, PRODUCTION, measured);
-    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
-    const grants = [
-      [record, "W"], [record, "WA"], [record, "WEA"], [dirname(record), "DC"], [dirname(record), "WD"], [dirname(record), "AD"],
-      [resourcesPath, "WO"], [resourcesPath, "WA"], [dirname(resourcesPath), "WDAC"], [dirname(resourcesPath), "WEA"], [dirname(resourcesPath), "DE"],
-      [dirname(resourcesPath), "(OI)(CI)(IO)(W)"],
-    ] as const;
-    for (const [path, rights] of grants) {
-      icacls(path, "/grant", `*S-1-5-32-545:${rights.startsWith("(") ? rights : `(${rights})`}`);
-      expect(await load(), `${path} ${rights}`).toEqual({ ok: false, reason: "foreign-writer" });
-      icacls(path, "/remove:g", "*S-1-5-32-545");
-      expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
+    expect(await load()).toEqual({ ok: false, reason: "foreign-writer" });
+    const restore = installedLayout(dir);
+    try {
+      expect(await load()).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(mxcReleaseGateWritableByOthers(readWindowsDacls([record], { access: true })[0]?.dacl, false)).toBe(true);
+      expect(judgeNatively(record, resourcesPath)).toEqual(NONE_WRITABLE);
+      const install = dirname(resourcesPath);
+      const grants = [
+        [record, "W", ["record"]], [record, "WA", ["record"]], [record, "WEA", ["record"]],
+        [dirname(record), "DC", ["folder"]], [dirname(record), "WD", ["folder"]], [dirname(record), "AD", ["folder"]],
+        [resourcesPath, "WO", ["resources"]], [resourcesPath, "WA", ["resources"]],
+        [install, "WDAC", ["install"]], [install, "WEA", ["install"]], [install, "DE", ["install"]],
+        [install, "(OI)(CI)(IO)(W)", ["record", "folder", "resources"]],
+      ] as const;
+      for (const [path, rights, writable] of grants) {
+        icacls(path, "/grant", `*${USERS}:${rights.startsWith("(") ? rights : `(${rights})`}`);
+        expect(judgeNatively(record, resourcesPath), `${path} ${rights}`)
+          .toEqual({ ...NONE_WRITABLE, ...Object.fromEntries(writable.map(where => [where, true])) });
+        icacls(path, "/remove:g", `*${USERS}`);
+        expect(judgeNatively(record, resourcesPath)).toEqual(NONE_WRITABLE);
+      }
+      icacls(install, "/deny", `*${USERS}:(WD)`);
+      expect(judgeNatively(record, resourcesPath)).toEqual(NONE_WRITABLE);
+      icacls(install, "/remove:d", `*${USERS}`);
+    } finally {
+      restore();
     }
-    icacls(dirname(resourcesPath), "/grant", "*S-1-5-32-545:(OI)(CI)(IO)(RX)", "/deny", "*S-1-5-32-545:(WD)");
-    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
-    icacls(dirname(resourcesPath), "/remove:g", "*S-1-5-32-545", "/remove:d", "*S-1-5-32-545");
   });
+
+  it.runIf(process.platform === "win32" && existsSync(join(process.env.ProgramFiles ?? "", "Ave", "resources", "app.asar")))(
+    "accepts the installed payload's own descriptors from a per-machine install on this host", () => {
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const resourcesPath = join(process.env.ProgramFiles ?? "", "Ave", "resources");
+      const [asar] = readWindowsDacls([join(resourcesPath, "app.asar")], { parent: true, access: true });
+      const [folder] = readWindowsDacls([resourcesPath], { parent: true, access: true });
+      expect(mxcReleaseGateWritableByOthers(asar?.dacl, false)).toBe(false);
+      expect(mxcReleaseGateWritableByOthers(folder?.dacl, true)).toBe(false);
+      expect(mxcReleaseGateWritableByOthers(folder?.parent, true)).toBe(false);
+    });
 
   it.runIf(process.platform === "win32")("refuses a linked record leaf natively", async (context) => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
