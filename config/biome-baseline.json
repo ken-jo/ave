@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "biomeVersion": "2.6.8",
+  "biomeVersion": "2.6.9",
   "entries": [
     {
       "file": "scripts/bench-hook-matchers.ts",
@@ -55,11 +55,6 @@
     {
       "file": "scripts/hooks/pre-push-source-policy.mjs",
       "category": "lint/complexity/useOptionalChain",
-      "count": 1
-    },
-    {
-      "file": "scripts/hooks/run-local-checks.mjs",
-      "category": "lint/correctness/noUnusedImports",
       "count": 1
     },
     {
@@ -190,22 +185,17 @@
     {
       "file": "src/__tests__/ipc-bridge-permissions.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 14
+      "count": 12
     },
     {
       "file": "src/__tests__/ipc-bridge-runtime-handlers.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 12
+      "count": 10
     },
     {
       "file": "src/__tests__/ipc-feedback.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 8
-    },
-    {
-      "file": "src/__tests__/ipc-feedback.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
     },
     {
       "file": "src/__tests__/main-exec-mode.test.ts",
@@ -225,7 +215,7 @@
     {
       "file": "src/__tests__/packaging-discipline-source.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 11
+      "count": 8
     },
     {
       "file": "src/__tests__/packaging-discipline-source.test.ts",
@@ -235,7 +225,7 @@
     {
       "file": "src/__tests__/packaging-discipline-source.test.ts",
       "category": "lint/suspicious/noTemplateCurlyInString",
-      "count": 109
+      "count": 108
     },
     {
       "file": "src/__tests__/preload-shape.test.ts",
@@ -278,14 +268,9 @@
       "count": 1
     },
     {
-      "file": "src/__tests__/support/fixture-acl-reset.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
       "file": "src/__tests__/support/fixture-owner.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 9
+      "count": 7
     },
     {
       "file": "src/__tests__/support/fixture-owner.ts",
@@ -306,11 +291,6 @@
       "file": "src/__tests__/support/native-executable.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
-    },
-    {
-      "file": "src/__tests__/support/permission-decision-cost.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/__tests__/support/plugin-validation/validation-child-link.ts",
@@ -365,7 +345,7 @@
     {
       "file": "src/__tests__/tool-group-metadata.test.ts",
       "category": "lint/complexity/useArrowFunction",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/__tests__/vitest-global-setup.test.ts",
@@ -590,7 +570,7 @@
     {
       "file": "src/api/a2a-remote-client.ts",
       "category": "lint/suspicious/noImplicitAnyLet",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/api/a2a-remote-store.ts",
@@ -688,51 +668,6 @@
       "count": 3
     },
     {
-      "file": "src/audit/__tests__/audit-home-isolation.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/audit/__tests__/audit-home-isolation.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "src/audit/__tests__/audit-logger-format.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "src/audit/__tests__/audit-logger-permission-chain.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 6
-    },
-    {
-      "file": "src/audit/__tests__/audit-logger-permission-chain.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 5
-    },
-    {
-      "file": "src/audit/__tests__/audit-logger-permission-chain.test.ts",
-      "category": "lint/suspicious/noUselessEscapeInString",
-      "count": 1
-    },
-    {
-      "file": "src/audit/__tests__/audit-rotation.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/audit/__tests__/audit-search.test.ts",
-      "category": "lint/complexity/useLiteralKeys",
-      "count": 2
-    },
-    {
-      "file": "src/audit/__tests__/audit-search.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 3
-    },
-    {
       "file": "src/audit/__tests__/diagnostics-bundle.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
@@ -740,7 +675,7 @@
     {
       "file": "src/audit/__tests__/diagnostics-bundle.test.ts",
       "category": "lint/style/useTemplate",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/audit/__tests__/dlp-diagnostic-property.test.ts",
@@ -763,93 +698,13 @@
       "count": 8
     },
     {
-      "file": "src/audit/__tests__/hmac-chain.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 7
-    },
-    {
       "file": "src/audit/__tests__/host-secret-store.test.ts",
       "category": "lint/style/useTemplate",
       "count": 3
     },
     {
-      "file": "src/audit/__tests__/permission-audit-proof.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 3
-    },
-    {
-      "file": "src/audit/__tests__/rationale-audit-adapter.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/audit/__tests__/rationale-audit-adapter.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/audit/__tests__/sandbox-gate-telemetry.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/audit/audit-logger.ts",
-      "category": "lint/correctness/noUnsafeFinally",
-      "count": 2
-    },
-    {
-      "file": "src/audit/audit-logger.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/audit/audit-logger.ts",
-      "category": "lint/style/useTemplate",
-      "count": 5
-    },
-    {
-      "file": "src/audit/audit-logger.ts",
-      "category": "lint/suspicious/noGlobalIsNan",
-      "count": 2
-    },
-    {
-      "file": "src/audit/diagnostics-bundle.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
       "file": "src/audit/dlp-filter.ts",
       "category": "lint/style/useTemplate",
-      "count": 11
-    },
-    {
-      "file": "src/audit/hmac-chain.ts",
-      "category": "lint/complexity/noUselessEscapeInRegex",
-      "count": 2
-    },
-    {
-      "file": "src/audit/permission-audit-proof.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 7
-    },
-    {
-      "file": "src/audit/rationale-audit-adapter.ts",
-      "category": "lint/correctness/noUnsafeFinally",
-      "count": 2
-    },
-    {
-      "file": "src/audit/rationale-audit-adapter.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 3
-    },
-    {
-      "file": "src/audit/rationale-audit-adapter.ts",
-      "category": "lint/style/useTemplate",
-      "count": 2
-    },
-    {
-      "file": "src/boot/__tests__/bootstrap-integration.test.ts",
-      "category": "lint/complexity/noStaticOnlyClass",
       "count": 1
     },
     {
@@ -903,11 +758,6 @@
       "count": 3
     },
     {
-      "file": "src/boot/steps/__tests__/audit-notification.test.ts",
-      "category": "lint/complexity/noStaticOnlyClass",
-      "count": 1
-    },
-    {
       "file": "src/boot/steps/__tests__/conversation-rationale-wiring.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 8
@@ -936,11 +786,6 @@
       "file": "src/boot/steps/__tests__/desktop-network-fetch-lease.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 4
-    },
-    {
-      "file": "src/boot/steps/__tests__/judge-provider-wiring.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 11
     },
     {
       "file": "src/boot/steps/__tests__/judge-wiring.test.ts",
@@ -975,17 +820,12 @@
     {
       "file": "src/boot/steps/__tests__/plugin-runtime-hostapi-wiring.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 12
+      "count": 6
     },
     {
       "file": "src/boot/steps/__tests__/plugin-runtime-live-main-window.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 7
-    },
-    {
-      "file": "src/boot/steps/__tests__/plugin-runtime.test.ts",
-      "category": "lint/correctness/noUnusedVariables",
-      "count": 2
     },
     {
       "file": "src/boot/steps/__tests__/plugin-runtime.test.ts",
@@ -1001,11 +841,6 @@
       "file": "src/boot/steps/__tests__/plugin-tool-executor-wiring.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 7
-    },
-    {
-      "file": "src/boot/steps/__tests__/reviewer-subscription-wiring.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/boot/steps/__tests__/reviewer-wiring.test.ts",
@@ -1050,11 +885,6 @@
     {
       "file": "src/boot/steps/plugin-runtime.ts",
       "category": "lint/style/useConst",
-      "count": 1
-    },
-    {
-      "file": "src/boot/steps/plugin-runtime.ts",
-      "category": "lint/style/useImportType",
       "count": 1
     },
     {
@@ -1201,11 +1031,6 @@
       "file": "src/core/model-catalog/__tests__/document.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
-    },
-    {
-      "file": "src/core/model-catalog/__tests__/fixtures/refresh-process.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/core/model-catalog/__tests__/refresh.test.ts",
@@ -1379,13 +1204,8 @@
     },
     {
       "file": "src/engine/__tests__/a2a-agent-message-bus.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/engine/__tests__/a2a-agent-message-bus.test.ts",
       "category": "lint/style/useTemplate",
-      "count": 9
+      "count": 8
     },
     {
       "file": "src/engine/__tests__/a2a-agent-message-query-loop.test.ts",
@@ -1399,18 +1219,13 @@
     },
     {
       "file": "src/engine/__tests__/a2a-subagent-message-bus.test.ts",
-      "category": "lint/correctness/noUnsafeOptionalChaining",
-      "count": 1
-    },
-    {
-      "file": "src/engine/__tests__/a2a-subagent-message-bus.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
     },
     {
       "file": "src/engine/__tests__/a2a-subagent-message-bus.test.ts",
       "category": "lint/style/useTemplate",
-      "count": 13
+      "count": 12
     },
     {
       "file": "src/engine/__tests__/a2a-subagent-message-codec.test.ts",
@@ -1436,11 +1251,6 @@
       "file": "src/engine/__tests__/checkpoint-view-mode.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 4
-    },
-    {
-      "file": "src/engine/__tests__/compaction-model-routing.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/engine/__tests__/conversation-activity-coordinator.test.ts",
@@ -1610,7 +1420,7 @@
     {
       "file": "src/engine/__tests__/conversation-loop-turn-summary.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 47
+      "count": 44
     },
     {
       "file": "src/engine/__tests__/conversation-turn-registry.test.ts",
@@ -1718,11 +1528,6 @@
       "count": 2
     },
     {
-      "file": "src/engine/__tests__/usage-stats.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 15
-    },
-    {
       "file": "src/engine/__tests__/user-owned-surface-cleanup.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 6
@@ -1744,11 +1549,6 @@
     },
     {
       "file": "src/engine/a2a-agent-message-bus.ts",
-      "category": "lint/style/useTemplate",
-      "count": 8
-    },
-    {
-      "file": "src/engine/a2a-agent-message-bus.ts",
       "category": "lint/suspicious/noImplicitAnyLet",
       "count": 4
     },
@@ -1765,11 +1565,6 @@
     {
       "file": "src/engine/a2a-subagent-message-bus.ts",
       "category": "lint/style/useImportType",
-      "count": 1
-    },
-    {
-      "file": "src/engine/a2a-subagent-message-bus.ts",
-      "category": "lint/style/useTemplate",
       "count": 1
     },
     {
@@ -1990,7 +1785,7 @@
     {
       "file": "src/engine/llm/vercel/fallback-chain.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/engine/llm/vercel/prompt-cache.ts",
@@ -2105,7 +1900,7 @@
     {
       "file": "src/engine/turn/__tests__/rationale-real-stack.integration.test.ts",
       "category": "lint/style/useTemplate",
-      "count": 8
+      "count": 6
     },
     {
       "file": "src/engine/turn/__tests__/rationale-round.test.ts",
@@ -2140,7 +1935,7 @@
     {
       "file": "src/engine/turn/__tests__/turn-journal.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/engine/turn/__tests__/turn-journal.test.ts",
@@ -2160,7 +1955,7 @@
     {
       "file": "src/engine/turn/query-loop.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 4
+      "count": 3
     },
     {
       "file": "src/engine/turn/rationale-conversation-orchestration.ts",
@@ -2249,18 +2044,13 @@
     },
     {
       "file": "src/hooks/__tests__/post-turn-hook-chain.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 7
-    },
-    {
-      "file": "src/hooks/__tests__/post-turn-hook-chain.test.ts",
       "category": "lint/suspicious/noTemplateCurlyInString",
       "count": 1
     },
     {
       "file": "src/hooks/__tests__/script-hook-runner-mxc.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 10
+      "count": 7
     },
     {
       "file": "src/hooks/hook-config.ts",
@@ -2305,7 +2095,7 @@
     {
       "file": "src/hooks/plugin-hook-projection.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/hooks/script-hook-manager.ts",
@@ -2315,7 +2105,7 @@
     {
       "file": "src/hooks/script-hook-runner.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/hooks/script-hook-runner.ts",
@@ -2415,7 +2205,7 @@
     {
       "file": "src/ipc/__tests__/window-domain.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 13
+      "count": 12
     },
     {
       "file": "src/ipc/__tests__/window-domain.test.ts",
@@ -2480,7 +2270,7 @@
     {
       "file": "src/ipc/domains/__tests__/chat-fork-tool-pair.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 5
+      "count": 4
     },
     {
       "file": "src/ipc/domains/__tests__/chat-groups.test.ts",
@@ -2500,7 +2290,7 @@
     {
       "file": "src/ipc/domains/__tests__/chat-import.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 5
+      "count": 4
     },
     {
       "file": "src/ipc/domains/__tests__/chat-import.test.ts",
@@ -2515,7 +2305,7 @@
     {
       "file": "src/ipc/domains/__tests__/chat-row-addressing.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 5
+      "count": 4
     },
     {
       "file": "src/ipc/domains/__tests__/chat-verbatim.test.ts",
@@ -2525,7 +2315,7 @@
     {
       "file": "src/ipc/domains/__tests__/chat-verbatim.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 21
+      "count": 20
     },
     {
       "file": "src/ipc/domains/__tests__/chat-write-diff.test.ts",
@@ -2534,11 +2324,6 @@
     },
     {
       "file": "src/ipc/domains/__tests__/dev-preflight-status.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/ipc/domains/__tests__/diagnostics.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
     },
@@ -2585,7 +2370,7 @@
     {
       "file": "src/ipc/domains/__tests__/mcp-get-prompt.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/ipc/domains/__tests__/onboarding-proposals.test.ts",
@@ -2651,11 +2436,6 @@
       "file": "src/ipc/domains/__tests__/settings-api-key-broadcast.test.ts",
       "category": "lint/correctness/useHookAtTopLevel",
       "count": 1
-    },
-    {
-      "file": "src/ipc/domains/__tests__/settings-api-key-broadcast.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/ipc/domains/__tests__/settings-documents.test.ts",
@@ -2760,12 +2540,12 @@
     {
       "file": "src/ipc/domains/__tests__/work-board-steer-stop.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/ipc/domains/__tests__/workspace-folder-view.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 5
+      "count": 3
     },
     {
       "file": "src/ipc/domains/__tests__/workspace-folder-view.test.ts",
@@ -2775,7 +2555,7 @@
     {
       "file": "src/ipc/domains/__tests__/workspace-preview.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 19
+      "count": 11
     },
     {
       "file": "src/ipc/domains/__tests__/workspace-root-lifecycle-authority.test.ts",
@@ -2798,11 +2578,6 @@
       "count": 1
     },
     {
-      "file": "src/ipc/domains/audit.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
       "file": "src/ipc/domains/chat.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
@@ -2820,11 +2595,6 @@
     {
       "file": "src/ipc/domains/marketplace-content.ts",
       "category": "lint/style/useImportType",
-      "count": 1
-    },
-    {
-      "file": "src/ipc/domains/permissions.ts",
-      "category": "lint/correctness/noUnusedImports",
       "count": 1
     },
     {
@@ -2906,11 +2676,6 @@
       "file": "src/ipc/handlers/chat.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
-    },
-    {
-      "file": "src/ipc/handlers/chat.ts",
-      "category": "lint/style/useImportType",
-      "count": 1
     },
     {
       "file": "src/ipc/handlers/file-mention-context.ts",
@@ -3290,17 +3055,12 @@
     {
       "file": "src/main/__tests__/desktop-packaging.test.ts",
       "category": "lint/suspicious/noTemplateCurlyInString",
-      "count": 8
+      "count": 1
     },
     {
       "file": "src/main/__tests__/document-engine-installation.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 28
-    },
-    {
-      "file": "src/main/__tests__/document-engine-signature.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 4
+      "count": 7
     },
     {
       "file": "src/main/__tests__/document-observation.test.ts",
@@ -3723,11 +3483,6 @@
       "count": 6
     },
     {
-      "file": "src/main/__tests__/windows-acl-host.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 43
-    },
-    {
       "file": "src/main/__tests__/work-board-store.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -3783,11 +3538,6 @@
       "count": 1
     },
     {
-      "file": "src/main/audit-service.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
       "file": "src/main/auth-window-content.ts",
       "category": "lint/suspicious/noAssignInExpressions",
       "count": 1
@@ -3826,11 +3576,6 @@
       "file": "src/main/browser/__tests__/browser-tab-registry.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 55
-    },
-    {
-      "file": "src/main/browser/__tests__/browser-tools-source.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/main/browser/__tests__/browser-upload-file-identity.test.ts",
@@ -4113,16 +3858,6 @@
       "count": 1
     },
     {
-      "file": "src/main/document-engine-signature.ts",
-      "category": "lint/correctness/noVoidTypeReturn",
-      "count": 3
-    },
-    {
-      "file": "src/main/document-engine-signature.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 10
-    },
-    {
       "file": "src/main/document-engine-system-command.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
@@ -4163,11 +3898,6 @@
       "count": 1
     },
     {
-      "file": "src/main/local-api-server.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
       "file": "src/main/native-executable-format.ts",
       "category": "lint/complexity/useOptionalChain",
       "count": 6
@@ -4201,11 +3931,6 @@
       "file": "src/main/process-group-reaper.ts",
       "category": "lint/suspicious/noTemplateCurlyInString",
       "count": 1
-    },
-    {
-      "file": "src/main/python-runtime.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/main/remote-a2a-action-controller.ts",
@@ -4850,7 +4575,7 @@
     {
       "file": "src/marketplace/content/agent-plugin-hook-runtime.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/marketplace/content/agent-plugin-hook-runtime.ts",
@@ -5800,7 +5525,7 @@
     {
       "file": "src/permissions/__tests__/agent-action-approver.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 6
+      "count": 5
     },
     {
       "file": "src/permissions/__tests__/allowed-directories-nfd-root.test.ts",
@@ -5814,18 +5539,13 @@
     },
     {
       "file": "src/permissions/__tests__/approval-gate.test.ts",
-      "category": "lint/correctness/noUnusedImports",
-      "count": 2
-    },
-    {
-      "file": "src/permissions/__tests__/approval-gate.test.ts",
       "category": "lint/correctness/noUnusedVariables",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/permissions/__tests__/approval-gate.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 15
+      "count": 14
     },
     {
       "file": "src/permissions/__tests__/approval-rule-basis-gate.test.ts",
@@ -5843,66 +5563,6 @@
       "count": 12
     },
     {
-      "file": "src/permissions/__tests__/asrt-deny-absent-native.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-deny-absent-native.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 5
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-deny-absent.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-deny-absent.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 7
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-exit-release.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-linux-runtime-probe.test.ts",
-      "category": "lint/complexity/noUselessEscapeInRegex",
-      "count": 3
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-linux-runtime-probe.test.ts",
-      "category": "lint/correctness/noUnsafeOptionalChaining",
-      "count": 2
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-linux-runtime-probe.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-linux-runtime-probe.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 18
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-profile-compaction.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-protected-write-roots.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 10
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-protected-write-roots.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
       "file": "src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts",
       "category": "lint/correctness/useHookAtTopLevel",
       "count": 1
@@ -5911,61 +5571,6 @@
       "file": "src/permissions/__tests__/asrt-sandbox-mxc-proxy.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-sandbox-root-dir-row.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-sandbox-root-dir-row.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-sandbox.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-sandbox.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 28
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-sandbox.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 2
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-stamp-targets.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 3
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-stamp-targets.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 22
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-stamp-targets.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 8
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-windows-grant-paths.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-windows-grant-paths.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 10
-    },
-    {
-      "file": "src/permissions/__tests__/asrt-windows-support.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/permissions/__tests__/ave-home-confinement.test.ts",
@@ -6015,7 +5620,7 @@
     {
       "file": "src/permissions/__tests__/egress-deny-monitor.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 11
+      "count": 10
     },
     {
       "file": "src/permissions/__tests__/egress-deny-native.test.ts",
@@ -6030,7 +5635,7 @@
     {
       "file": "src/permissions/__tests__/egress-grant-class-routing.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/permissions/__tests__/egress-grant-class-routing.test.ts",
@@ -6233,11 +5838,6 @@
       "count": 1
     },
     {
-      "file": "src/permissions/__tests__/mxc-egress-lease.test.ts",
-      "category": "lint/style/useImportType",
-      "count": 1
-    },
-    {
       "file": "src/permissions/__tests__/mxc-extension-admission-token.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
@@ -6403,11 +6003,6 @@
       "count": 9
     },
     {
-      "file": "src/permissions/__tests__/permission-slash-audit.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 8
-    },
-    {
       "file": "src/permissions/__tests__/permission-slash-reviewer.test.ts",
       "category": "lint/correctness/useHookAtTopLevel",
       "count": 1
@@ -6455,7 +6050,7 @@
     {
       "file": "src/permissions/__tests__/policy-store-windows.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 18
+      "count": 17
     },
     {
       "file": "src/permissions/__tests__/policy-store-windows.test.ts",
@@ -6599,11 +6194,6 @@
     },
     {
       "file": "src/permissions/__tests__/reviewer-substrate-capability.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "src/permissions/__tests__/risk-shadow-log.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
     },
@@ -6803,11 +6393,6 @@
       "count": 1
     },
     {
-      "file": "src/permissions/__tests__/srt-win-integrity.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 12
-    },
-    {
       "file": "src/permissions/__tests__/terminal-egress-observation.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -6853,16 +6438,6 @@
       "count": 3
     },
     {
-      "file": "src/permissions/__tests__/windows-acl-grant-holder.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 8
-    },
-    {
-      "file": "src/permissions/__tests__/windows-acl-grant-holder.test.ts",
-      "category": "lint/style/useImportType",
-      "count": 2
-    },
-    {
       "file": "src/permissions/__tests__/windows-process-start-time.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -6881,16 +6456,6 @@
       "file": "src/permissions/__tests__/windows-sandbox-logic.test.ts",
       "category": "lint/suspicious/noPrototypeBuiltins",
       "count": 2
-    },
-    {
-      "file": "src/permissions/__tests__/windows-stamp-targets.test.ts",
-      "category": "lint/correctness/useHookAtTopLevel",
-      "count": 3
-    },
-    {
-      "file": "src/permissions/__tests__/windows-stamp-targets.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 5
     },
     {
       "file": "src/permissions/__tests__/worker-socket-registration.test.ts",
@@ -6964,11 +6529,6 @@
     },
     {
       "file": "src/permissions/approval-gate.ts",
-      "category": "lint/style/useImportType",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/approval-gate.ts",
       "category": "lint/style/useTemplate",
       "count": 1
     },
@@ -6989,11 +6549,6 @@
     },
     {
       "file": "src/permissions/asrt-sandbox.ts",
-      "category": "lint/complexity/noUselessLoneBlockStatements",
-      "count": 1
-    },
-    {
-      "file": "src/permissions/asrt-sandbox.ts",
       "category": "lint/complexity/noUselessUndefinedInitialization",
       "count": 2
     },
@@ -7010,22 +6565,17 @@
     {
       "file": "src/permissions/asrt-sandbox.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 11
+      "count": 8
     },
     {
       "file": "src/permissions/asrt-sandbox.ts",
       "category": "lint/style/useTemplate",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/permissions/confined-child.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
-    },
-    {
-      "file": "src/permissions/egress-approval.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/permissions/egress-approval.ts",
@@ -7035,7 +6585,7 @@
     {
       "file": "src/permissions/egress-ask.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/permissions/egress-deny-monitor.ts",
@@ -7055,7 +6605,7 @@
     {
       "file": "src/permissions/host-shell-execution-plan.ts",
       "category": "lint/style/useTemplate",
-      "count": 6
+      "count": 4
     },
     {
       "file": "src/permissions/judge/__tests__/builtin-llm-judge.test.ts",
@@ -7070,12 +6620,12 @@
     {
       "file": "src/permissions/judge/__tests__/judge-dispatch.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 6
+      "count": 4
     },
     {
       "file": "src/permissions/judge/__tests__/judge-engine.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 7
+      "count": 4
     },
     {
       "file": "src/permissions/judge/__tests__/judge-settings.test.ts",
@@ -7121,11 +6671,6 @@
       "file": "src/permissions/mxc-extension-request.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 12
-    },
-    {
-      "file": "src/permissions/mxc-extension-supervisor.ts",
-      "category": "lint/correctness/noVoidTypeReturn",
-      "count": 1
     },
     {
       "file": "src/permissions/mxc-filesystem-ownership.ts",
@@ -7455,7 +7000,7 @@
     {
       "file": "src/permissions/sensitive-paths.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 11
+      "count": 9
     },
     {
       "file": "src/permissions/sensitive-paths.ts",
@@ -7550,7 +7095,7 @@
     {
       "file": "src/plugins/__tests__/configschema-architect-followups.test.ts",
       "category": "lint/suspicious/noExplicitAny",
-      "count": 12
+      "count": 10
     },
     {
       "file": "src/plugins/__tests__/install-local.test.ts",
@@ -7900,7 +7445,7 @@
     {
       "file": "src/plugins/isolation/__tests__/invocation-context.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 10
+      "count": 9
     },
     {
       "file": "src/plugins/isolation/__tests__/mxc-plugin-child.test.ts",
@@ -7940,7 +7485,7 @@
     {
       "file": "src/plugins/isolation/__tests__/plugin-child-transport.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 23
+      "count": 22
     },
     {
       "file": "src/plugins/isolation/__tests__/plugin-child-transport.test.ts",
@@ -8191,11 +7736,6 @@
       "file": "src/plugins/runtime/__tests__/sandbox-withdrawal.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 4
-    },
-    {
-      "file": "src/plugins/runtime/__tests__/srt-win-factory-budget.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/plugins/runtime/index.ts",
@@ -8468,11 +8008,6 @@
       "count": 18
     },
     {
-      "file": "src/shared/__tests__/compaction-model.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
       "file": "src/shared/__tests__/context-budget.test.ts",
       "category": "lint/correctness/noComponentHookFactories",
       "count": 1
@@ -8610,7 +8145,7 @@
     {
       "file": "src/shared/__tests__/tool-result-trim.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 10
+      "count": 7
     },
     {
       "file": "src/shared/__tests__/verified-executable.test.ts",
@@ -8730,7 +8265,7 @@
     {
       "file": "src/shared/ave-home.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 61
+      "count": 60
     },
     {
       "file": "src/shared/ave-home.ts",
@@ -8895,7 +8430,7 @@
     {
       "file": "src/shared/shell-filesystem-path.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
+      "count": 1
     },
     {
       "file": "src/shared/shell-literal-bodies.ts",
@@ -8910,7 +8445,7 @@
     {
       "file": "src/shared/shell-native-path.ts",
       "category": "lint/style/useTemplate",
-      "count": 9
+      "count": 4
     },
     {
       "file": "src/shared/shell-option-value.ts",
@@ -9145,7 +8680,7 @@
     {
       "file": "src/styles.css",
       "category": "lint/style/noDescendingSpecificity",
-      "count": 7
+      "count": 2
     },
     {
       "file": "src/telemetry/client.ts",
@@ -9273,11 +8808,6 @@
       "count": 3
     },
     {
-      "file": "src/tools/__tests__/executor-audit-chain.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
       "file": "src/tools/__tests__/executor-automatic-pause.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -9310,16 +8840,11 @@
     {
       "file": "src/tools/__tests__/executor-plugin-operation-governance.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 4
+      "count": 1
     },
     {
       "file": "src/tools/__tests__/executor-plugin-operation-governance.test.ts",
       "category": "lint/suspicious/noPrototypeBuiltins",
-      "count": 1
-    },
-    {
-      "file": "src/tools/__tests__/executor-rationale-resume.test.ts",
-      "category": "lint/style/useImportType",
       "count": 1
     },
     {
@@ -9379,23 +8904,13 @@
     },
     {
       "file": "src/tools/__tests__/executor-windows-partial-shell.test.ts",
-      "category": "lint/correctness/noUnsafeOptionalChaining",
-      "count": 1
-    },
-    {
-      "file": "src/tools/__tests__/executor-windows-partial-shell.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 9
-    },
-    {
-      "file": "src/tools/__tests__/executor.test.ts",
-      "category": "lint/correctness/noUnusedVariables",
-      "count": 1
+      "count": 7
     },
     {
       "file": "src/tools/__tests__/executor.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 15
+      "count": 11
     },
     {
       "file": "src/tools/__tests__/file-tools.test.ts",
@@ -9416,11 +8931,6 @@
       "file": "src/tools/__tests__/guarded-file-transfer.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
-    },
-    {
-      "file": "src/tools/__tests__/host-script-policy.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/tools/__tests__/host-shell-cwd-spawn.test.ts",
@@ -9570,16 +9080,11 @@
     {
       "file": "src/tools/__tests__/session-read-shell.test.ts",
       "category": "lint/style/useTemplate",
-      "count": 17
+      "count": 16
     },
     {
       "file": "src/tools/__tests__/session-read-shell.test.ts",
       "category": "lint/suspicious/noShadowRestrictedNames",
-      "count": 1
-    },
-    {
-      "file": "src/tools/__tests__/shell-asrt-unavailable-metadata.test.ts",
-      "category": "lint/style/useTemplate",
       "count": 1
     },
     {
@@ -9848,11 +9353,6 @@
       "count": 4
     },
     {
-      "file": "src/tools/__tests__/write-diff-cache.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
       "file": "src/tools/__tests__/xlsx-edit-approval.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
@@ -9861,11 +9361,6 @@
       "file": "src/tools/__tests__/xlsx-edit-journal.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 12
-    },
-    {
-      "file": "src/tools/__tests__/xlsx-edit-sandbox.integration.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/tools/__tests__/xlsx-edit-skill.test.ts",
@@ -9914,11 +9409,6 @@
     },
     {
       "file": "src/tools/browser-tools.ts",
-      "category": "lint/complexity/useOptionalChain",
-      "count": 1
-    },
-    {
-      "file": "src/tools/browser-tools.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
     },
@@ -9951,11 +9441,6 @@
       "file": "src/tools/file-tools.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
-    },
-    {
-      "file": "src/tools/grep-search.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/tools/grep-search.ts",
@@ -10001,11 +9486,6 @@
       "file": "src/tools/image-preparation.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
-    },
-    {
-      "file": "src/tools/invocation-authorization.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/tools/invocation-authorization.ts",
@@ -10064,11 +9544,6 @@
     },
     {
       "file": "src/tools/pipeline/__tests__/rationale-host-coordinator.test.ts",
-      "category": "lint/correctness/noUnusedImports",
-      "count": 1
-    },
-    {
-      "file": "src/tools/pipeline/__tests__/rationale-host-coordinator.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 15
     },
@@ -10084,13 +9559,8 @@
     },
     {
       "file": "src/tools/pipeline/__tests__/rationale-invocation-journal.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/tools/pipeline/__tests__/rationale-invocation-journal.test.ts",
       "category": "lint/style/useTemplate",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/tools/pipeline/__tests__/rationale-pr1-contract.test.ts",
@@ -10111,11 +9581,6 @@
       "file": "src/tools/pipeline/__tests__/risk-classification-producer.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
-    },
-    {
-      "file": "src/tools/pipeline/__tests__/workload-broker-audit.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
     },
     {
       "file": "src/tools/pipeline/approval-memory-skip.ts",
@@ -10190,11 +9655,6 @@
     {
       "file": "src/tools/pipeline/rationale-ticket-store.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/tools/pipeline/user-owned-surface.ts",
-      "category": "lint/complexity/noExtraBooleanCast",
       "count": 1
     },
     {
@@ -10320,7 +9780,7 @@
     {
       "file": "src/tools/shell-tools.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 13
+      "count": 12
     },
     {
       "file": "src/tools/shell-tools.ts",
@@ -10433,11 +9893,6 @@
       "count": 6
     },
     {
-      "file": "src/ui/renderer/__tests__/AppNotificationToast.test.tsx",
-      "category": "lint/suspicious/useIterableCallbackReturn",
-      "count": 2
-    },
-    {
       "file": "src/ui/renderer/__tests__/AppPluginAuth.test.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -10505,12 +9960,12 @@
     {
       "file": "src/ui/renderer/__tests__/ChatView.test.tsx",
       "category": "lint/correctness/noUnusedVariables",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/ui/renderer/__tests__/ChatView.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 61
+      "count": 49
     },
     {
       "file": "src/ui/renderer/__tests__/CompactedToolResult.test.tsx",
@@ -10530,16 +9985,6 @@
     {
       "file": "src/ui/renderer/__tests__/ErrorBoundary.test.tsx",
       "category": "lint/correctness/noComponentHookFactories",
-      "count": 2
-    },
-    {
-      "file": "src/ui/renderer/__tests__/FileEditDiff.test.tsx",
-      "category": "lint/correctness/noUnusedImports",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/__tests__/FileEditDiff.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
       "count": 2
     },
     {
@@ -10583,11 +10028,6 @@
       "count": 14
     },
     {
-      "file": "src/ui/renderer/__tests__/appearance-tab.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 4
-    },
-    {
       "file": "src/ui/renderer/__tests__/chat-entry-revision.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -10628,11 +10068,6 @@
       "count": 8
     },
     {
-      "file": "src/ui/renderer/__tests__/settings-search.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
       "file": "src/ui/renderer/__tests__/settings-section-anchors.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -10645,11 +10080,6 @@
     {
       "file": "src/ui/renderer/__tests__/theme-provider.test.tsx",
       "category": "lint/correctness/noComponentHookFactories",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/__tests__/theme-provider.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
       "count": 1
     },
     {
@@ -10671,11 +10101,6 @@
       "file": "src/ui/renderer/components/AttachmentChip.tsx",
       "category": "lint/a11y/noNoninteractiveTabindex",
       "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/AttachmentChip.tsx",
-      "category": "lint/a11y/noRedundantAlt",
-      "count": 2
     },
     {
       "file": "src/ui/renderer/components/AttachmentChip.tsx",
@@ -10808,11 +10233,6 @@
       "count": 2
     },
     {
-      "file": "src/ui/renderer/components/CustomTitleBar.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
-    },
-    {
       "file": "src/ui/renderer/components/DevComponentLabels.tsx",
       "category": "lint/complexity/useOptionalChain",
       "count": 2
@@ -10835,7 +10255,7 @@
     {
       "file": "src/ui/renderer/components/FileEditDiff.tsx",
       "category": "lint/suspicious/noArrayIndexKey",
-      "count": 6
+      "count": 4
     },
     {
       "file": "src/ui/renderer/components/InlineSlashMenu.tsx",
@@ -10851,11 +10271,6 @@
       "file": "src/ui/renderer/components/InputActionBar.tsx",
       "category": "lint/a11y/useFocusableInteractive",
       "count": 2
-    },
-    {
-      "file": "src/ui/renderer/components/InputActionBar.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
     },
     {
       "file": "src/ui/renderer/components/LatestTurnSummary.tsx",
@@ -10945,11 +10360,6 @@
     {
       "file": "src/ui/renderer/components/OverlayCardRegion.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/PageShell.tsx",
-      "category": "lint/style/useImportType",
       "count": 1
     },
     {
@@ -11350,7 +10760,7 @@
     {
       "file": "src/ui/renderer/components/__tests__/ChatSidePanel-agent-browser.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 26
+      "count": 21
     },
     {
       "file": "src/ui/renderer/components/__tests__/ChatSidePanel-terminal-visibility.test.tsx",
@@ -11405,16 +10815,6 @@
     {
       "file": "src/ui/renderer/components/__tests__/CustomTitleBar.test.tsx",
       "category": "lint/a11y/useButtonType",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/__tests__/CustomTitleBar.test.tsx",
-      "category": "lint/correctness/noComponentHookFactories",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/__tests__/CustomTitleBar.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
       "count": 1
     },
     {
@@ -11535,7 +10935,7 @@
     {
       "file": "src/ui/renderer/components/__tests__/PtyTerminalView.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 46
+      "count": 42
     },
     {
       "file": "src/ui/renderer/components/__tests__/ReasoningSlider.test.tsx",
@@ -11648,16 +11048,6 @@
       "count": 1
     },
     {
-      "file": "src/ui/renderer/components/__tests__/ToolApprovalContent-session-scope.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/__tests__/ToolApprovalContent-user-owned-surface.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
       "file": "src/ui/renderer/components/__tests__/ToolGroupCard-live-output.test.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
@@ -11708,11 +11098,6 @@
       "count": 1
     },
     {
-      "file": "src/ui/renderer/components/__tests__/WorkApprovalsBadge.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 3
-    },
-    {
       "file": "src/ui/renderer/components/__tests__/WorkBoardLiveCard.test.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
@@ -11756,11 +11141,6 @@
       "file": "src/ui/renderer/components/__tests__/chat-side-panel-observation.test.tsx",
       "category": "lint/suspicious/useIterableCallbackReturn",
       "count": 3
-    },
-    {
-      "file": "src/ui/renderer/components/__tests__/command-actions-shortcut.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 6
     },
     {
       "file": "src/ui/renderer/components/__tests__/inline-slash-menu.test.tsx",
@@ -11898,32 +11278,12 @@
       "count": 2
     },
     {
-      "file": "src/ui/renderer/components/permissions/AuditPanel.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 4
-    },
-    {
-      "file": "src/ui/renderer/components/permissions/EgressDenialsList.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "src/ui/renderer/components/permissions/EgressDenialsList.tsx",
-      "category": "lint/suspicious/noArrayIndexKey",
-      "count": 1
-    },
-    {
       "file": "src/ui/renderer/components/permissions/EgressGrantsList.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 4
     },
     {
       "file": "src/ui/renderer/components/permissions/EgressHostApprovalCard.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/permissions/PermissionJudgeContent.tsx",
       "category": "lint/correctness/useExhaustiveDependencies",
       "count": 1
     },
@@ -12065,7 +11425,7 @@
     {
       "file": "src/ui/renderer/components/sidebar/ProjectTree.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 10
+      "count": 9
     },
     {
       "file": "src/ui/renderer/components/sidebar/ProjectTree.tsx",
@@ -12146,11 +11506,6 @@
       "file": "src/ui/renderer/context/__tests__/I18nSettingsProvider.test.tsx",
       "category": "lint/correctness/noComponentHookFactories",
       "count": 3
-    },
-    {
-      "file": "src/ui/renderer/context/__tests__/I18nSettingsProvider.test.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
     },
     {
       "file": "src/ui/renderer/dialogs/AgentPluginPromptArgsDialog.tsx",
@@ -12255,7 +11610,7 @@
     {
       "file": "src/ui/renderer/hooks/__tests__/use-settings-orchestration.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 10
+      "count": 1
     },
     {
       "file": "src/ui/renderer/hooks/__tests__/use-settings.test.ts",
@@ -12269,13 +11624,8 @@
     },
     {
       "file": "src/ui/renderer/hooks/__tests__/use-status-bar.test.ts",
-      "category": "lint/correctness/noUnusedImports",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/hooks/__tests__/use-status-bar.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 6
+      "count": 1
     },
     {
       "file": "src/ui/renderer/hooks/browser-preview-scheduler.ts",
@@ -12434,11 +11784,6 @@
     },
     {
       "file": "src/ui/renderer/hooks/use-settings-orchestration.ts",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 4
-    },
-    {
-      "file": "src/ui/renderer/hooks/use-settings-orchestration.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
     },
@@ -12450,7 +11795,7 @@
     {
       "file": "src/ui/renderer/hooks/use-side-chat.ts",
       "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 127
+      "count": 122
     },
     {
       "file": "src/ui/renderer/hooks/use-side-chat.ts",
@@ -12665,7 +12010,7 @@
     {
       "file": "src/ui/renderer/tabs/AppearanceTab.tsx",
       "category": "lint/a11y/noLabelWithoutControl",
-      "count": 4
+      "count": 3
     },
     {
       "file": "src/ui/renderer/tabs/AppearanceTab.tsx",
@@ -12675,26 +12020,6 @@
     {
       "file": "src/ui/renderer/tabs/AppearanceTab.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "src/ui/renderer/tabs/AuditTab.tsx",
-      "category": "lint/a11y/useButtonType",
-      "count": 2
-    },
-    {
-      "file": "src/ui/renderer/tabs/AuditTab.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 3
-    },
-    {
-      "file": "src/ui/renderer/tabs/AuditTab.tsx",
-      "category": "lint/suspicious/noArrayIndexKey",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/tabs/DiagnosticsSection.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
       "count": 2
     },
     {
@@ -12710,7 +12035,7 @@
     {
       "file": "src/ui/renderer/tabs/LlmTab.tsx",
       "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 6
+      "count": 5
     },
     {
       "file": "src/ui/renderer/tabs/LlmTab.tsx",
@@ -12740,7 +12065,7 @@
     {
       "file": "src/ui/renderer/tabs/McpTab.tsx",
       "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 5
+      "count": 4
     },
     {
       "file": "src/ui/renderer/tabs/MessagingConnectionsSection.tsx",
@@ -12795,7 +12120,7 @@
     {
       "file": "src/ui/renderer/tabs/PluginConfigTab.tsx",
       "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 7
+      "count": 6
     },
     {
       "file": "src/ui/renderer/tabs/PluginConfigTab.tsx",
@@ -12804,16 +12129,6 @@
     },
     {
       "file": "src/ui/renderer/tabs/PricingOverridesSection.tsx",
-      "category": "lint/suspicious/noArrayIndexKey",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/tabs/PrivacyTab.tsx",
-      "category": "lint/a11y/noSvgWithoutTitle",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/tabs/PrivacyTab.tsx",
       "category": "lint/suspicious/noArrayIndexKey",
       "count": 1
     },
@@ -12859,11 +12174,6 @@
     },
     {
       "file": "src/ui/renderer/tabs/TelegramConnectionContent.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/tabs/TelegramConnectionContent.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
     },
@@ -12875,7 +12185,7 @@
     {
       "file": "src/ui/renderer/tabs/__tests__/AppearanceTab.font-escape.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 3
+      "count": 1
     },
     {
       "file": "src/ui/renderer/tabs/__tests__/DocumentSettingsContent.test.tsx",
@@ -12905,16 +12215,11 @@
     {
       "file": "src/ui/renderer/tabs/__tests__/PermissionsTab.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 25
+      "count": 21
     },
     {
       "file": "src/ui/renderer/tabs/__tests__/StartupTab.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/tabs/__tests__/StartupTab.test.tsx",
-      "category": "lint/style/useImportType",
       "count": 1
     },
     {
@@ -13250,7 +12555,7 @@
     {
       "file": "test/e2e/ui/browser-actions-native.spec.ts",
       "category": "lint/correctness/noEmptyPattern",
-      "count": 12
+      "count": 2
     },
     {
       "file": "test/e2e/ui/browser-actions-native/main.ts",
@@ -13280,12 +12585,12 @@
     {
       "file": "test/e2e/ui/browser-observation.spec.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 6
+      "count": 5
     },
     {
       "file": "test/e2e/ui/browser-workspace-native.spec.ts",
       "category": "lint/correctness/noEmptyPattern",
-      "count": 6
+      "count": 4
     },
     {
       "file": "test/e2e/ui/browser-workspace-native.spec.ts",
@@ -13300,7 +12605,7 @@
     {
       "file": "test/e2e/ui/chat-columns.spec.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 17
+      "count": 16
     },
     {
       "file": "test/e2e/ui/chat-contrast.spec.ts",
@@ -13386,16 +12691,6 @@
       "file": "test/e2e/ui/document-engine-preview.spec.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
-    },
-    {
-      "file": "test/e2e/ui/file-edit-diff.spec.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 4
-    },
-    {
-      "file": "test/e2e/ui/file-edit-diff.spec.ts",
-      "category": "lint/style/useExponentiationOperator",
-      "count": 1
     },
     {
       "file": "test/e2e/ui/fixtures.ts",
@@ -13495,7 +12790,7 @@
     {
       "file": "test/e2e/ui/overlay-narrow-split.spec.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 28
+      "count": 23
     },
     {
       "file": "test/e2e/ui/overlay-narrow-split.spec.ts",
@@ -13683,11 +12978,6 @@
       "count": 3
     },
     {
-      "file": "test/e2e/ui/usage-dashboard-token-cost.spec.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
       "file": "test/e2e/ui/workspace-drag-drop.spec.ts",
       "category": "lint/style/useImportType",
       "count": 1
@@ -13710,7 +13000,7 @@
     {
       "file": "test/e2e/ui/workspace-rail-redesign.spec.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 6
+      "count": 4
     },
     {
       "file": "test/e2e/ui/workspace-rail-redesign.spec.ts",
@@ -13758,11 +13048,6 @@
       "count": 6
     },
     {
-      "file": "test/e2e/window/content-size.spec.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 1
-    },
-    {
       "file": "test/e2e/window/initial-size.spec.ts",
       "category": "lint/style/useImportType",
       "count": 1
@@ -13795,7 +13080,7 @@
     {
       "file": "test/renderer/allow-sentence-card.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 3
+      "count": 2
     },
     {
       "file": "test/renderer/app-smoke.test.tsx",
@@ -13830,11 +13115,6 @@
     {
       "file": "test/renderer/assistant-card-contrast.test.tsx",
       "category": "lint/suspicious/noImplicitAnyLet",
-      "count": 1
-    },
-    {
-      "file": "test/renderer/audit-tab.test.tsx",
-      "category": "lint/correctness/noUnusedImports",
       "count": 1
     },
     {
@@ -13940,7 +13220,7 @@
     {
       "file": "test/renderer/sidebar-projects.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 75
+      "count": 72
     },
     {
       "file": "test/renderer/subscription-runtime-composer.test.tsx",
@@ -13960,7 +13240,7 @@
     {
       "file": "test/renderer/tile-scoped-surfaces.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 332
+      "count": 331
     },
     {
       "file": "test/renderer/usage-dashboard.test.tsx",
@@ -13988,26 +13268,6 @@
       "count": 1
     },
     {
-      "file": "test/scripts/asrt-mount-ownership-races.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 23
-    },
-    {
-      "file": "test/scripts/asrt-patched-symbols.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 15
-    },
-    {
-      "file": "test/scripts/asrt-patched-symbols.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 13
-    },
-    {
-      "file": "test/scripts/asrt-patched-symbols.test.ts",
-      "category": "lint/suspicious/noTemplateCurlyInString",
-      "count": 2
-    },
-    {
       "file": "test/scripts/ave-home-guard-bundle.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
@@ -14033,14 +13293,9 @@
       "count": 1
     },
     {
-      "file": "test/scripts/headless-launch-options.test.mjs",
-      "category": "lint/style/useTemplate",
-      "count": 3
-    },
-    {
       "file": "test/scripts/install-windows-git.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 9
+      "count": 7
     },
     {
       "file": "test/scripts/install-windows-git.test.ts",
@@ -14084,27 +13339,12 @@
     },
     {
       "file": "test/scripts/pre-push-argv-budget.test.ts",
-      "category": "lint/complexity/noCommaOperator",
-      "count": 1
-    },
-    {
-      "file": "test/scripts/pre-push-argv-budget.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 2
-    },
-    {
-      "file": "test/scripts/pre-push-argv-budget.test.ts",
-      "category": "lint/suspicious/noAssignInExpressions",
       "count": 1
     },
     {
       "file": "test/scripts/pre-push-argv-budget.test.ts",
       "category": "lint/suspicious/useIterableCallbackReturn",
-      "count": 1
-    },
-    {
-      "file": "test/scripts/pre-push-classification.test.ts",
-      "category": "lint/suspicious/noTemplateCurlyInString",
       "count": 1
     },
     {
@@ -14115,12 +13355,12 @@
     {
       "file": "test/scripts/pre-push-markdown-policy.test.ts",
       "category": "lint/complexity/noAdjacentSpacesInRegex",
-      "count": 4
+      "count": 2
     },
     {
       "file": "test/scripts/pre-push-markdown-policy.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 3
+      "count": 2
     },
     {
       "file": "test/scripts/pre-push-markdown-policy.test.ts",
@@ -14136,11 +13376,6 @@
       "file": "test/scripts/pre-push-ref-updates.test.ts",
       "category": "lint/style/useTemplate",
       "count": 4
-    },
-    {
-      "file": "test/scripts/pre-push-related-tests.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 3
     },
     {
       "file": "test/scripts/pre-push-source-policy.test.ts",
@@ -14150,7 +13385,7 @@
     {
       "file": "test/scripts/pre-push-source-policy.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 18
+      "count": 15
     },
     {
       "file": "test/scripts/pre-push-source-policy.test.ts",
@@ -14160,7 +13395,7 @@
     {
       "file": "test/scripts/pre-push-source-policy.test.ts",
       "category": "lint/suspicious/noTemplateCurlyInString",
-      "count": 30
+      "count": 26
     },
     {
       "file": "test/scripts/preview-document-bundle.test.ts",
@@ -14215,7 +13450,7 @@
     {
       "file": "test/scripts/smoke-windows-nsis-installer.test.ts",
       "category": "lint/correctness/noUnsafeFinally",
-      "count": 2
+      "count": 1
     },
     {
       "file": "test/scripts/smoke-windows-nsis-installer.test.ts",
