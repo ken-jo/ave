@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mjs";
+import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mts";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
 import { releaseGateRows, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
