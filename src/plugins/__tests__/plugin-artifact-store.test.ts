@@ -21,6 +21,7 @@ vi.mock("../../lib/transient-fs-lock-retry.js", async (importOriginal) => {
 const renameFault = vi.hoisted(() => ({
   /** Runs once, right after a rename into exactly this path succeeds. */
   afterRenameInto: undefined as { to: string; run: () => Promise<void> } | undefined,
+  failStageMkdir: false,
   /** Fails the first rename whose destination matches. */
   failRename: undefined as ((to: string) => boolean) | undefined,
 }));
@@ -28,6 +29,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      const result = await actual.mkdir(...args);
+      if (renameFault.failStageMkdir && String(args[0]).includes(".stage-")) {
+        throw new Error("Stage creation failed");
+      }
+      return result;
+    },
     rename: async (from: Parameters<typeof actual.rename>[0], to: Parameters<typeof actual.rename>[1]) => {
       if (renameFault.failRename?.(String(to))) {
         renameFault.failRename = undefined;
@@ -59,6 +67,21 @@ import {
   readPluginDataFixture,
   seedPluginDataFixture,
 } from "./test-helpers.js";
+
+it("leaves a partially created stage alone when stage creation fails", async () => {
+  const tmp = makeTmpDir();
+  try {
+    const store = makeStore(tmp);
+    renameFault.failStageMkdir = true;
+    await expect(store.extractZip("acme", new AdmZip().toBuffer())).rejects.toThrow("Stage creation failed");
+    expect(await readdir(resolve(store.installDirFor("acme"), ".."))).toEqual([
+      expect.stringMatching(/^\.acme\.stage-/),
+    ]);
+  } finally {
+    renameFault.failStageMkdir = false;
+    await cleanupTmpDir(tmp);
+  }
+});
 
 describe("PluginArtifactStore — history journal", () => {
   it("appendHistory + readHistory round-trip preserves order", async () => {

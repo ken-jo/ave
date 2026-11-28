@@ -214,11 +214,11 @@ export class PluginArtifactStore {
     // A fresh stage has no existing entries or confined grants.
     options.assertWritable?.();
     await rm(stageDir, { recursive: true, force: true });
+    options.assertWritable?.();
+    await mkdir(stageDir, { recursive: true });
     const extractedFiles: string[] = [];
 
     try {
-      options.assertWritable?.();
-      await mkdir(stageDir, { recursive: true });
       const entries = this.parseAndPreflightZip(safeSlug, zipBuffer);
       let extractedUncompressedBytes = 0;
       for (const entry of entries) {
