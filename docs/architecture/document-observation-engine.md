@@ -115,12 +115,15 @@ without blocking status reads (`verifying-installation`):
   executables must remain in the installation's `program` directory. Ave
   checks the paths again before launching a document-engine process.
 
-The admission is bound to the app's identity (device, inode, size, mtime and
-ctime of its root and executables). On Linux the identity includes every
-symbolic link hop and the resolved targets. An update or replacement triggers
-a fresh admission. A change found at launch invalidates the old admission in
-the same process. A failed admission stays failed until the app,
+The admission is bound to the app's identity (device, inode, mode, owner, group,
+size, mtime and ctime of its root and executables). On Linux the identity includes
+the device, inode, mode, owner and group of every checked ancestor directory,
+along with every symbolic link hop and the resolved targets. An update or
+replacement triggers a fresh admission. A change found at launch invalidates
+the old admission in the same process. A failed admission stays failed until the app,
 Ave's slot or the lifecycle changes. No minimum LibreOffice version is enforced.
+A concurrent update by the root-run package manager is a benign correctness race,
+with a narrow window remaining after the final identity check.
 
 Ave's own part is the pinned HWP import extension, H2Orestart. The install
 action downloads only that file over HTTPS from its fixed GitHub release origin
