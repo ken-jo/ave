@@ -13,6 +13,7 @@ const ACTION = parse(readFileSync(new URL("../../.github/actions/linux-packages/
 };
 
 const PACKAGE_COMMANDS = String.raw`
+export PATH="/usr/bin:/bin:$PATH"
 dpkg-query() {
   local version
   read -r version < installed-version || return 1
@@ -75,6 +76,7 @@ function runAction({
     let archives = "";
     let installedFromCache = false;
     let stdout = "";
+    let stderr = "";
     let status = 0;
     for (const step of ACTION.runs.steps) {
       if (!step.run) continue;
@@ -89,10 +91,12 @@ function runAction({
         cwd: root,
         encoding: "utf8",
         env: { ...env, ARCHIVES: archives },
+        windowsHide: true,
       });
       expect(result.error).toBeUndefined();
       expect(result.signal).toBeNull();
       stdout += result.stdout;
+      stderr += result.stderr;
       status = result.status ?? -1;
       if (status !== 0) break;
 
@@ -103,7 +107,7 @@ function runAction({
         writeFileSync(join(root, archives, "package.deb"), "");
       }
     }
-    return { status, stdout, sudoCalls: readFileSync(sudoCalls, "utf8") };
+    return { status, stdout, stderr, sudoCalls: readFileSync(sudoCalls, "utf8") };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -123,7 +127,7 @@ describe("Linux package version pins", () => {
     { path: "downloaded", cacheHit: false },
   ])("rejects a mismatched installed version after the $path install", ({ cacheHit }) => {
     const result = runAction({ cacheHit, installVersion: OTHER_VERSION });
-    expect(result.sudoCalls).toContain("dpkg -i ");
+    expect(result.sudoCalls, result.stderr).toContain("dpkg -i ");
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(PIN);
     expect(result.stdout).toContain(OTHER_VERSION);
@@ -134,7 +138,7 @@ describe("Linux package version pins", () => {
     { path: "downloaded", cacheHit: false },
   ])("accepts the exact pin after the $path install", ({ cacheHit }) => {
     const result = runAction({ cacheHit, installedVersion: OTHER_VERSION });
-    expect(result.status).toBe(0);
+    expect(result.status, result.stderr).toBe(0);
     expect(result.sudoCalls).toContain("dpkg -i ");
     expect(result.sudoCalls.includes("apt-get update")).toBe(!cacheHit);
   });
@@ -155,7 +159,7 @@ describe("Linux package version pins", () => {
 
   it("installs an unpinned package without restricting its version", () => {
     const result = runAction({ packages: PACKAGE, installVersion: OTHER_VERSION });
-    expect(result.status).toBe(0);
+    expect(result.status, result.stderr).toBe(0);
     expect(result.sudoCalls).toContain("dpkg -i ");
   });
 });
