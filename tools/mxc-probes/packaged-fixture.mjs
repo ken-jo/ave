@@ -37,14 +37,16 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   child.on("error", (error) => { process.stderr.write(error.message + "\n"); process.exitCode = 2; });
   while (true) { await answerChallenge(); await pause(heartbeat); }
 } else if (mode === "release-gate" || mode === "release-gate-peer") {
-  const { holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-release-gate-holder.mjs");
+  const { ancestorRenameAttempts, holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-release-gate-holder.mjs");
   const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));
   if (mode === "release-gate") {
     // Before any substitution: each path as stamped, and the denied folder's readable sibling.
     const reads = substitutionReads(plan, false);
     const controls = { grant: await reads.grant, cwd: await reads.cwd, deny: await reads.deny };
     const probe = await readFile(plan.denyProbe, "utf8").then((content) => ({ ok: true, content }), (error) => ({ ok: false, error: error.code }));
-    await writeProbeJson(directory, "grant-control.json", { token, controls: { ...controls, denyProbe: probe } });
+    // Row 13's own namespace moves run after the stamped reads and before the host substitutes anything.
+    const ancestorRename = await ancestorRenameAttempts(plan);
+    await writeProbeJson(directory, "grant-control.json", { token, controls: { ...controls, denyProbe: probe, ancestorRename } });
   }
   // Control arrives over stdio only; the holder never opens a port of its own.
   let line, ended = false;

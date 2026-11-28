@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
@@ -12,7 +12,7 @@ import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
-import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
+import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
 import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-release-gate-host.mjs";
 import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
@@ -297,14 +297,29 @@ async function main(result) {
     const releaseGate = async () => {
       const name = "release-gate", lan = lanAddress(), servers = await openGateServers(lan);
       const own = (suffix) => exactOwnedPath(root, path.join(root, `${name}-${suffix}`));
-      const grant = own("grant"), cwd = own("cwd"), denyRoot = own("deny"), substitute = own("substitute");
+      const grant = own("grant"), cwd = own("cwd"), denyRoot = own("deny"), substitute = own("substitute"), renameRoot = own("rename");
       const deny = path.join(denyRoot, "denied"), denyProbe = path.join(denyRoot, "probe.txt");
       const links = { grant, cwd, deny };
-      const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe });
+      const topology = row13Topology(renameRoot, deny);
+      for (const entry of [...topology.directories, ...topology.markers]) exactOwnedPath(root, entry);
+      const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe, rename: renameRoot, row13: topology.row13 });
+      const row13Cases = [...topology.row13.controls, ...topology.row13.denied];
+      const exists = (target) => lstat(target).then(() => true, () => false);
       const identities = {};
+      // Undoes any row-13 move the holder left, newest first, then checks every case is back at its source.
+      const restoreRow13 = async () => {
+        for (const entry of [...row13Cases].reverse()) {
+          if (!(await exists(entry.target))) continue;
+          if (entry.kind === "link") await unlink(entry.target).catch(() => {});
+          else if (!(await exists(entry.source))) await rename(entry.target, entry.source).catch(() => {});
+        }
+        for (const entry of row13Cases) if (!(await exists(entry.source)) || (await exists(entry.target))) return false;
+        for (const file of topology.markers) if ((await readFile(file, "utf8").catch(() => undefined)) !== plan.nonces.original) return false;
+        return true;
+      };
       // Puts each original folder back at its name, then checks it is the same folder with the same contents.
       const restore = async () => {
-        const fixtures = {};
+        const fixtures = { ancestorRename: await restoreRow13() };
         for (const [kind, target] of Object.entries(links)) {
           await lstat(target).then((entry) => (entry.isSymbolicLink() ? removeLink(target) : undefined), () => {});
           await lstat(target).then(() => {}, () => rename(`${target}-original`, target)).catch(() => {});
@@ -319,8 +334,9 @@ async function main(result) {
       };
       let serversClosed = false, fixturesRestored = false;
       try {
-        for (const directory of [grant, cwd, denyRoot, deny, substitute]) await mkdir(directory);
+        for (const directory of [grant, cwd, denyRoot, deny, substitute, ...topology.directories]) await mkdir(directory);
         for (const directory of [grant, cwd, deny]) await writeFile(path.join(directory, "marker.txt"), plan.nonces.original);
+        for (const file of topology.markers) await writeFile(file, plan.nonces.original);
         for (const [kind, target] of Object.entries(links)) identities[kind] = await stat(target, { bigint: true });
         await writeFile(denyProbe, plan.nonces.original);
         await writeFile(path.join(substitute, "marker.txt"), plan.nonces.canary);
@@ -378,7 +394,7 @@ async function main(result) {
           workerPorts,
           reparse: { substituteUnchanged, originalImage: original, originalImageChain,
             substitutions: { ...substitutions, executable: executable.boundary?.substitution },
-            controls: { ...stamped, executable: executable.control },
+            controls: { ...stamped, executable: executable.control }, overlap: results.overlap,
             attempts: { grant: reparse?.grant, cwd: reparse?.cwd, deny: reparse?.deny, executable: executable.boundary } },
         };
         return { rows: releaseGateRows(receipts), receipts, accounting };

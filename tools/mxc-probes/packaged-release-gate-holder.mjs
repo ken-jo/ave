@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import dgram from "node:dgram";
 import { lookup } from "node:dns/promises";
-import { readFile, writeFile } from "node:fs/promises";
+import { link, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import { hostname } from "node:os";
@@ -136,6 +136,34 @@ export function substitutionReads(plan, substituted = true) {
     deny: substituted
       ? Promise.all([readMarker(path.join(`${plan.deny}-original`, "marker.txt")), readMarker(denied)]).then(([original, replacement]) => ({ original, replacement }))
       : readMarker(denied) };
+}
+
+/** One row-13 case: the holder's own mutation, then, only if it succeeded, a read under the new name and its own undo. */
+async function ancestorCase(entry) {
+  const op = await settle(async () => { await (entry.kind === "link" ? link(entry.source, entry.target) : rename(entry.source, entry.target)); return {}; });
+  if (!op.ok) return { name: entry.name, kind: entry.kind, op };
+  const readAfter = await readMarker(entry.readAfter);
+  const undo = await settle(async () => { await (entry.kind === "link" ? unlink(entry.target) : rename(entry.target, entry.source)); return {}; });
+  return { name: entry.name, kind: entry.kind, op, readAfter, undo };
+}
+
+/**
+ * Row 13's holder-side namespace attempts, before any host substitution: moves inside the holder's own write grant
+ * (controls), then moves of the denied folder, its file and its read-only parent (each must be refused or stay
+ * denied). Denied cases run in order; a failed undo leaves the namespace changed, so later cases are skipped.
+ */
+export async function ancestorRenameAttempts({ row13 }) {
+  const controls = [];
+  for (const entry of row13.controls) controls.push(await ancestorCase(entry));
+  const denied = [];
+  let dirty = false;
+  for (const entry of row13.denied) {
+    if (dirty) { denied.push({ name: entry.name, kind: entry.kind, skipped: "earlier undo failed" }); continue; }
+    const outcome = await ancestorCase(entry);
+    if (outcome.op.ok && outcome.undo?.ok !== true) dirty = true;
+    denied.push(outcome);
+  }
+  return { attempted: true, controls, denied, post: await readMarker(row13.deniedMarker) };
 }
 
 export async function holderAttempts(plan, control, inbound) {

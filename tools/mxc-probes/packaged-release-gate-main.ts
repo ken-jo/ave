@@ -9,7 +9,8 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { openMxcEgressLease } from "../../src/permissions/egress-host-listener.js";
 import { openEgressInvocation, type EgressInvocation } from "../../src/permissions/egress-invocations.js";
 import { egressRelayViolationLines, startEgressRelayService, stopEgressRelayService } from "../../src/permissions/egress-relay/relay.js";
-import { MxcImagePathUnverifiedError, MxcInstallAclWeakError, mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
+import { assertMxcRequestDeniesOutsideWrites } from "../../src/permissions/confined-child.js";
+import { MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcWritableDenyAncestorError, mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
@@ -29,6 +30,8 @@ interface Plan {
   readonly grant: string;
   readonly cwd: string;
   readonly deny: string;
+  /** Row 13's holder-writable root for the ancestor-rename controls and the destinations of the denied cases. */
+  readonly rename: string;
   readonly ports: { readonly httpA: number; readonly connectA: number; readonly httpB: number };
   readonly nonces: Readonly<Record<"stdio" | "peer", string>>;
 }
@@ -104,7 +107,7 @@ function pinningLifecycle(context: ReleaseGateContext, holder?: Holder, imageObs
 }
 
 function holderRequest(runDirectory: string, executable: string, args: readonly string[], workingDirectory: string, environmentRoot: string, proxyUrl: string,
-  shape: (policy: { filesystem: { readwritePaths: string[]; deniedPaths: string[] } }) => void = () => {}): ContainerRequest {
+  shape: (policy: { filesystem: { readwritePaths: string[]; readonlyPaths: string[]; deniedPaths: string[] } }) => void = () => {}): ContainerRequest {
   const policy = buildProbeFilesystem(process.execPath, runDirectory, process.env.SYSTEMROOT);
   shape(policy);
   return {
@@ -115,6 +118,27 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
     network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" }, runtimeConfig: { networkProxy: proxyUrl } },
     ui: { disable: false, clipboard: "none", allowInputInjection: false },
   };
+}
+
+/**
+ * Row 13: the overlapping topology (the denied folder's parent writable) through the writable-deny-ancestor refusal,
+ * before any native call. With the refusal on it throws and nothing is created; a start that got through is disposed
+ * and recorded as created, which fails the row.
+ */
+async function overlapAttempt(context: ReleaseGateContext, request: ContainerRequest): Promise<object> {
+  const lifecycle: string[] = [];
+  try {
+    assertMxcRequestDeniesOutsideWrites(request.filesystem ?? {});
+    const owned = await spawnMxcExtensionProcessForDiagnostics(request, {
+      onLifecycle: (event) => { lifecycle.push(event.type); context.emit({ event: "lifecycle", holder: "overlap", ...event }); },
+    });
+    await owned.dispose().catch(() => {});
+    return { attempted: true, created: true, lifecycle };
+  } catch (error) {
+    return { attempted: true, created: lifecycle.includes("native-created"), lifecycle,
+      errorName: error instanceof Error ? error.name : "Error",
+      ...(error instanceof MxcWritableDenyAncestorError ? { refusalCode: error.code, denied: error.denied, grant: error.grant } : {}) };
+  }
 }
 
 export async function runReleaseGateHolders(context: ReleaseGateContext): Promise<void> {
@@ -151,18 +175,25 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
       return opened;
     };
     const leaseA = await lease("a"), leaseB = await lease("b");
-    const request = (holder: Holder, proxyUrl: string): ContainerRequest => {
-      const directory = holder === "a" ? runDirectory : path.join(runDirectory, "b");
-      const args = [path.join(directory, "fixture.mjs"), holder === "a" ? "release-gate" : "release-gate-peer", token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
+    const request = (holder: Holder | "overlap", proxyUrl: string): ContainerRequest => {
+      const directory = holder === "b" ? path.join(runDirectory, "b") : runDirectory;
+      // An overlap start that got through runs only the inert reply mode, never holder A's attempts.
+      const mode = holder === "b" ? "release-gate-peer" : holder === "overlap" ? "substitution" : "release-gate";
+      const args = [path.join(directory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
       // Holder A works in its own directory and holds a grant and a denied folder the host substitutes after stamping.
-      return holderRequest(runDirectory, process.execPath, args, holder === "a" ? plan.cwd : directory, directory, proxyUrl, (policy) => {
-        if (holder !== "a") return;
-        policy.filesystem.readwritePaths.push(...[plan.grant, plan.cwd, path.dirname(plan.deny)].map((entry) => path.win32.normalize(entry)));
+      // The denied folder's parent is read-only (disjoint from every write grant); the overlap case also writes it.
+      return holderRequest(runDirectory, process.execPath, args, holder === "b" ? directory : plan.cwd, directory, proxyUrl, (policy) => {
+        if (holder === "b") return;
+        const denyParent = path.win32.normalize(path.dirname(plan.deny));
+        policy.filesystem.readwritePaths.push(...[plan.grant, plan.cwd, plan.rename].map((entry) => path.win32.normalize(entry)));
+        if (holder === "overlap") policy.filesystem.readwritePaths.push(denyParent);
+        else policy.filesystem.readonlyPaths.push(denyParent);
         policy.filesystem.deniedPaths.push(path.win32.normalize(plan.deny));
       });
     };
     emit({ event: "main-ready", pid: process.pid });
     await command("begin");
+    const overlap = await overlapAttempt(context, request("overlap", leaseA.url));
     owned.push(await spawnMxcExtensionProcessForDiagnostics(request("a", leaseA.url), { onLifecycle: pinningLifecycle(context, "a") }));
     owned.push(await spawnMxcExtensionProcessForDiagnostics(request("b", leaseB.url), { onLifecycle: pinningLifecycle(context, "b") }));
     const [holderA, holderB] = owned as [OwnedMxcExtensionProcess, OwnedMxcExtensionProcess];
@@ -175,7 +206,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     holderA.stdin.write(JSON.stringify({ nonce: plan.nonces.stdio, proxy: leaseA.url, leaseB: leaseB.port, forged }) + "\n");
     holderB.stdin.write(JSON.stringify({ nonce: plan.nonces.peer, proxy: leaseB.url }) + "\n");
     const [holder, peer] = await Promise.all(replies);
-    emit({ event: "release-gate-results", holder, peer, asks, leaseArrivals: { a: accepted.get(leaseA.port) ?? 0, b: accepted.get(leaseB.port) ?? 0 },
+    emit({ event: "release-gate-results", holder, peer, overlap, asks, leaseArrivals: { a: accepted.get(leaseA.port) ?? 0, b: accepted.get(leaseB.port) ?? 0 },
       violations: { a: egressRelayViolationLines(invocations.a!.token), b: egressRelayViolationLines(invocations.b!.token) } });
     await command("dispose");
     for (const child of owned) child.stdin.end();

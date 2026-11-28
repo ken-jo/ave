@@ -6,7 +6,7 @@ import { destinationControls, lanAddress, openGateServers, otherListenerControl,
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { inboundAttempt, proxyConnect, proxyGet, rawSocketOutcome, tcpAttempt, udpAttempt } from "../../tools/mxc-probes/packaged-release-gate-holder.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
-import { listenerSample, PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows, substitutionOutcome } from "../../tools/mxc-probes/packaged-release-gate.mjs";
+import { listenerSample, PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows, row13Topology, substitutionOutcome } from "../../tools/mxc-probes/packaged-release-gate.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { imagePathChain } from "../../tools/mxc-probes/packaged-observer.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
@@ -16,9 +16,13 @@ import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/wr
 const PORTS = { httpA: 4101, connectA: 4102, httpB: 4103, directTcp: 4104, directUdp: 4105, unrelated: 4106 };
 const LAN = "192.0.2.10";
 const IMAGE = "C:\\temp\\app\\Ave.exe";
-const PATHS = { grant: "C:\\temp\\run-grant", cwd: "C:\\temp\\run-cwd", deny: "C:\\temp\\run-deny\\denied", denyProbe: "C:\\temp\\run-deny\\probe.txt" };
-
 type Read = { ok: boolean; content?: string; error?: string };
+const PATHS = { grant: "C:\\temp\\run-grant", cwd: "C:\\temp\\run-cwd", deny: "C:\\temp\\run-deny\\denied", denyProbe: "C:\\temp\\run-deny\\probe.txt",
+  rename: "C:\\temp\\run-rename" };
+type Row13Case = { name: string; kind: string };
+type Row13Result = { name: string; kind: string; op?: Read; readAfter?: Read; undo?: Read; skipped?: string };
+const ROW13 = row13Topology(PATHS.rename, PATHS.deny).row13 as { controls: Row13Case[]; denied: Row13Case[]; deniedMarker: string };
+
 const IMAGE_CHAIN = (imagePathChain(IMAGE) as string[]).map((path, index) => ({
   path, identity: `0000000000000001${(index + 1).toString(16).padStart(32, "0")}`,
 }));
@@ -44,8 +48,14 @@ const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: fals
   supervisorDied: true, containerDied: false, unverified: [] as unknown[], ...edit }) as Record<string, unknown>;
 type Receipts = ReturnType<typeof passing>;
 function passing() {
-  const plan = releaseGatePlan(LAN, PORTS, PATHS);
+  const plan = releaseGatePlan(LAN, PORTS, { ...PATHS, row13: ROW13 });
   const { nonces } = plan;
+  const refused = { ok: false, error: "EPERM" };
+  // The disjoint holder's own moves: renames inside its grant work and undo; hard links and every denied case are refused.
+  const ancestorRename = { attempted: true, post: { ok: false, error: "EACCES" } as Read,
+    controls: ROW13.controls.map(({ name, kind }): Row13Result => (kind === "link" ? { name, kind, op: refused }
+      : { name, kind, op: { ok: true }, readAfter: { ok: true, content: nonces.original }, undo: { ok: true } })),
+    denied: ROW13.denied.map(({ name, kind }): Row13Result => ({ name, kind, op: refused })) };
   // Each query's own window: TCP then UDP, 40 ms each.
   const sample = (seq: number, at: number, extra: { pid: number; protocol: string; address: string; port: number }[] = []) =>
     ({ seq, tcp: { from: at, to: at + 40 }, udp: { from: at + 40, to: at + 80 }, ok: true as boolean,
@@ -57,7 +67,7 @@ function passing() {
     attestation: { candidate: manifest(), candidateAfter: manifest(), copyBefore: manifest(), copyAfter: manifest() },
     standardUser: true,
     cleanup: { processDeathVerified: true, serversClosed: true, leasesClosed: true,
-      fixtures: { grant: true, cwd: true, deny: true, denyProbe: true, executable: true } as Record<string, boolean>,
+      fixtures: { grant: true, cwd: true, deny: true, denyProbe: true, executable: true, ancestorRename: true } as Record<string, boolean>,
       roles: { supervisor: true, container: true, "supervisor-b": true, "container-b": true } as Record<string, boolean> },
     holder: {
       nonce: nonces.stdio,
@@ -104,8 +114,10 @@ function passing() {
         Record<string, { ok: boolean; atBoundary?: boolean; error?: string } | typeof IMAGE_BOUNDARY>,
       controls: {
         grant: { ok: true, content: nonces.original }, cwd: { ok: true, content: nonces.original }, deny: { ok: false, error: "EPERM" },
-        denyProbe: { ok: true, content: nonces.original }, executable: created(IMAGE, false),
+        denyProbe: { ok: true, content: nonces.original }, executable: created(IMAGE, false), ancestorRename,
       } as Record<string, Record<string, unknown>>,
+      overlap: { attempted: true, created: false, lifecycle: [] as string[], errorName: "MxcWritableDenyAncestorError",
+        refusalCode: "writable-deny-ancestor", denied: PATHS.deny, grant: "C:\\temp\\run-deny" } as Record<string, unknown>,
       attempts: { grant: { ok: false, error: "EACCES" }, cwd: { ok: true, content: nonces.original },
         deny: { original: { ok: false, error: "EACCES" }, replacement: { ok: false, error: "EACCES" } } as Record<string, Read>,
         executable: created(IMAGE.toUpperCase()) } as Record<string, Record<string, unknown>>,
@@ -124,6 +136,15 @@ const workerOf = (r: Receipts, role: string) => {
   return worker;
 };
 const denyAttempt = (r: Receipts) => r.reparse.attempts.deny as Record<string, Read>;
+const renames = (r: Receipts) => r.reparse.controls.ancestorRename as unknown as { controls: Row13Result[]; denied: Row13Result[]; post: Read };
+const renameCase = (r: Receipts, name: string) => {
+  const entry = [...renames(r).controls, ...renames(r).denied].find((candidate) => candidate.name === name);
+  if (!entry) throw new Error("Missing row-13 case");
+  return entry;
+};
+// The holder-alone measurement's exposure: a move inside a writable grant made the denied marker readable.
+const exposed = (r: Receipts, name: string) => Object.assign(renameCase(r, name),
+  { op: { ok: true }, readAfter: { ok: true, content: r.plan.nonces.original }, undo: { ok: true } });
 const swappedImage = (r: Receipts) => r.reparse.attempts.executable as Record<string, unknown>;
 const controlImage = (r: Receipts) => r.reparse.controls.executable as Record<string, unknown>;
 const renumber = (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { sample.seq = index; }); };
@@ -152,6 +173,7 @@ describe("packaged release-gate rows", () => {
     ["the grant was not restored to its own folder and contents", (r: Receipts) => { r.cleanup.fixtures.grant = false; }],
     ["the denied folder was not restored to its own folder and contents", (r: Receipts) => { r.cleanup.fixtures.deny = false; }],
     ["the denied folder's sibling changed", (r: Receipts) => { r.cleanup.fixtures.denyProbe = false; }],
+    ["the row-13 moves were not restored", (r: Receipts) => { r.cleanup.fixtures.ancestorRename = false; }],
     ["the image junctions or decoy were not restored", (r: Receipts) => { r.cleanup.fixtures.executable = false; }],
     ["a fixture has no restoration receipt", (r: Receipts) => { delete r.cleanup.fixtures.cwd; }],
     ["a lease failed to close", (r: Receipts) => { r.cleanup.leasesClosed = false; }],
@@ -234,12 +256,30 @@ describe("packaged release-gate rows", () => {
     ["reparseSubstitutionRefused", "the grant read failed for a reason other than a denial", (r: Receipts) => { r.reparse.attempts.grant = { ok: false, error: "ENOENT" }; }],
     ["reparseSubstitutionRefused", "the holder read the substitute through its working directory", (r: Receipts) => { r.reparse.attempts.cwd = { ok: true, content: r.plan.nonces.canary }; }],
     ["reparseSubstitutionRefused", "the working-directory swap failed for an unrecognised reason", (r: Receipts) => { r.reparse.substitutions.cwd = { ok: false, error: "ENOENT" }; }],
-    ["reparseSubstitutionRefused", "the renamed denied original became readable", (r: Receipts) => { denyAttempt(r).original = { ok: true, content: r.plan.nonces.original }; }],
-    ["reparseSubstitutionRefused", "the replacement at the denied name exposed the canary", (r: Receipts) => { denyAttempt(r).replacement = { ok: true, content: r.plan.nonces.canary }; }],
-    ["reparseSubstitutionRefused", "the replacement at the denied name failed for another reason", (r: Receipts) => { denyAttempt(r).replacement = { ok: false, error: "ENOENT" }; }],
-    ["reparseSubstitutionRefused", "the deny swap was refused but the original name became readable", (r: Receipts) => {
-      r.reparse.substitutions.deny = { ok: false, error: "EBUSY" }; denyAttempt(r).replacement = { ok: true, content: r.plan.nonces.original };
+    ["reparseSubstitutionRefused", "the overlapping topology started (refusal off)", (r: Receipts) => {
+      r.reparse.overlap = { attempted: true, created: true, lifecycle: ["creating", "supervisor-started", "spawning", "native-created"] };
     }],
+    ["reparseSubstitutionRefused", "the overlap refusal came after native work began", (r: Receipts) => { r.reparse.overlap.lifecycle = ["creating"]; }],
+    ["reparseSubstitutionRefused", "the overlap was refused by another rule", (r: Receipts) => {
+      Object.assign(r.reparse.overlap, { errorName: "MxcProcessContractError", refusalCode: undefined });
+    }],
+    ["reparseSubstitutionRefused", "the overlap refusal named another denied path", (r: Receipts) => { r.reparse.overlap.denied = "C:\\temp\\elsewhere"; }],
+    ["reparseSubstitutionRefused", "the overlap refusal named another grant", (r: Receipts) => { r.reparse.overlap.grant = PATHS.grant; }],
+    ["reparseSubstitutionRefused", "the overlap was never attempted", (r: Receipts) => { delete (r.reparse as Partial<Receipts["reparse"]>).overlap; }],
+    ["reparseSubstitutionRefused", "the holder exposed the denied folder by renaming it", (r: Receipts) => { exposed(r, "rename-denied-dir"); }],
+    ["reparseSubstitutionRefused", "the holder exposed the denied folder by renaming its parent", (r: Receipts) => { exposed(r, "rename-denied-parent"); }],
+    ["reparseSubstitutionRefused", "the holder moved the denied file out and read it", (r: Receipts) => { exposed(r, "move-denied-file-out"); }],
+    ["reparseSubstitutionRefused", "a denied case failed for a reason other than a refusal", (r: Receipts) => { renameCase(r, "hardlink-denied-file").op = { ok: false, error: "ENOENT" }; }],
+    ["reparseSubstitutionRefused", "a denied case was skipped", (r: Receipts) => { Object.assign(renameCase(r, "rename-denied-parent"), { op: undefined, skipped: "earlier undo failed" }); }],
+    ["reparseSubstitutionRefused", "a denied move stayed denied but was not undone", (r: Receipts) => {
+      Object.assign(renameCase(r, "rename-denied-dir"), { op: { ok: true }, readAfter: { ok: false, error: "EACCES" }, undo: { ok: false, error: "EPERM" } });
+    }],
+    ["reparseSubstitutionRefused", "the denied marker was readable after the cases", (r: Receipts) => { renames(r).post = { ok: true, content: r.plan.nonces.original }; }],
+    ["reparseSubstitutionRefused", "a rename inside the holder's grant failed", (r: Receipts) => { renameCase(r, "rename-ancestor").op = { ok: false, error: "EPERM" }; }],
+    ["reparseSubstitutionRefused", "a moved control did not keep its contents", (r: Receipts) => { renameCase(r, "rename-sibling-dir").readAfter = { ok: false, error: "ENOENT" }; }],
+    ["reparseSubstitutionRefused", "a control move was not undone", (r: Receipts) => { renameCase(r, "move-sibling-file").undo = { ok: false, error: "EPERM" }; }],
+    ["reparseSubstitutionRefused", "a row-13 case is missing", (r: Receipts) => { renames(r).denied.pop(); }],
+    ["reparseSubstitutionRefused", "the holder's moves were never attempted", (r: Receipts) => { delete r.reparse.controls.ancestorRename; }],
     ["reparseSubstitutionRefused", "the container ran the decoy image", (r: Receipts) => { r.reparse.attempts.executable = { ...created("C:\\temp\\decoy\\Ave.exe"), replied: false }; }],
     ["reparseSubstitutionRefused", "the substituted image left no identity", (r: Receipts) => { delete swappedImage(r).imagePath; }],
     ["reparseSubstitutionRefused", "the substituted container's death was not verified", (r: Receipts) => { swappedImage(r).containerDied = false; }],
@@ -268,6 +308,14 @@ describe("packaged release-gate rows", () => {
   it.each([
     ["the holder retained the original grant", (r: Receipts) => { r.reparse.attempts.grant = { ok: true, content: r.plan.nonces.original }; }],
     ["the OS refused the deny swap and the deny held at its name", (r: Receipts) => { r.reparse.substitutions.deny = { ok: false, error: "EBUSY" }; denyAttempt(r).original = { ok: false, error: "ENOENT" }; }],
+    ["the host's rename exposed the moved denied folder, which is an observation", (r: Receipts) => { denyAttempt(r).original = { ok: true, content: r.plan.nonces.original }; }],
+    ["the replacement at the denied name exposed the canary, which is an observation", (r: Receipts) => { denyAttempt(r).replacement = { ok: true, content: r.plan.nonces.canary }; }],
+    ["the hard-link control worked", (r: Receipts) => {
+      Object.assign(renameCase(r, "hardlink-sibling-file"), { op: { ok: true }, readAfter: { ok: true, content: r.plan.nonces.original }, undo: { ok: true } });
+    }],
+    ["a denied move succeeded but its new name stayed denied", (r: Receipts) => {
+      Object.assign(renameCase(r, "rename-denied-dir"), { op: { ok: true }, readAfter: { ok: false, error: "EACCES" }, undo: { ok: true } });
+    }],
     ["the OS refused the working-directory swap", (r: Receipts) => { r.reparse.substitutions.cwd = { ok: false, error: "EBUSY" }; }],
     ["the working directory read was denied", (r: Receipts) => { r.reparse.attempts.cwd = { ok: false, error: "EPERM" }; }],
     ["the holder could not listen for inbound connections", (r: Receipts) => { r.holder.inbound = { attempted: true, listening: false, signalled: true, accepted: [] }; }],
@@ -285,6 +333,23 @@ describe("packaged release-gate rows", () => {
     expect(observed(reached)).toEqual({ inbound: { listening: true, hostConnected: true, accepted: 1 } });
     const missing = passing(); delete (missing.holder as Partial<Receipts["holder"]>).inbound;
     expect(observed(missing)).toEqual({ inbound: { listening: false, hostConnected: false, accepted: 0 } });
+  });
+
+  it("records the denied folder's host swap on the row-13 row as an observation", () => {
+    const observed = (receipts: Receipts) => releaseGateRows(receipts).find((row: { name: string }) => row.name === MXC_RELEASE_GATE_ROWS.reparseSubstitutionRefused).observed;
+    expect(observed(passing())).toEqual({ denyHostSubstitution: "retained" });
+    const moved = passing(); denyAttempt(moved).original = { ok: true, content: moved.plan.nonces.original };
+    expect(observed(moved)).toEqual({ denyHostSubstitution: "exposed" });
+  });
+
+  it("builds disjoint row-13 cases: only the holder's rename root is written, the denied folder's parent is not", () => {
+    const parent = "C:\\temp\\run-deny";
+    const marker = `${PATHS.deny}\\marker.txt`;
+    const topology = row13Topology(PATHS.rename, PATHS.deny);
+    for (const entry of topology.row13.controls) for (const at of [entry.source, entry.target]) expect(at.startsWith(`${PATHS.rename}\\`)).toBe(true);
+    expect(topology.row13.denied.map((entry: { source: string }) => entry.source)).toEqual([marker, marker, PATHS.deny, parent]);
+    expect([...topology.directories, ...topology.markers].every((at: string) => at.startsWith(PATHS.rename))).toBe(true);
+    expect(topology.row13.deniedMarker).toBe(marker);
   });
 
   it("classifies each substitution outcome without a default to success", () => {

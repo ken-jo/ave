@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mts";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
-import { releaseGateRows, substitutionOutcome } from "./packaged-release-gate.mjs";
+import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
+import { ancestorRenameAttempts } from "./packaged-release-gate-holder.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
@@ -162,9 +166,16 @@ test("row 13 counts the observed access denial only for the held original image 
   const allowed = { ok: true, content: "original" };
   const denied = { ok: false, error: "EPERM" };
   const swap = { ok: false, error: "EPERM" };
-  const receipts = { plan: { nonces: { original: "original" } }, attestation: {}, cleanup: {},
+  const deny = "C:\\run\\deny\\denied";
+  const { row13 } = row13Topology("C:\\run\\rename", deny);
+  const ancestorRename = { attempted: true, post: denied,
+    controls: row13.controls.map(({ name, kind }) => (kind === "link" ? { name, kind, op: denied } : { name, kind, op: { ok: true }, readAfter: allowed, undo: { ok: true } })),
+    denied: row13.denied.map(({ name, kind }) => ({ name, kind, op: denied })) };
+  const receipts = { plan: { nonces: { original: "original" }, deny, row13 }, attestation: {}, cleanup: {},
     reparse: { substituteUnchanged: true, originalImage: image, originalImageChain: imageChain,
-      controls: { grant: allowed, cwd: allowed, deny: denied, denyProbe: allowed,
+      overlap: { attempted: true, created: false, lifecycle: [], errorName: "MxcWritableDenyAncestorError", refusalCode: "writable-deny-ancestor",
+        denied: deny, grant: "C:\\run\\deny" },
+      controls: { grant: allowed, cwd: allowed, deny: denied, denyProbe: allowed, ancestorRename,
         executable: { ...attempt, boundaryEvents: [creating, held, spawning, created, result] } },
       substitutions: { grant: swap, cwd: swap, deny: swap, executable: boundary },
       attempts: { deny: { replacement: denied }, executable: attempt } } };
@@ -201,4 +212,26 @@ test("an early image policy refusal accounts for a supervisor but no native proc
   const records = [{ role: "supervisor" }];
   assert.deepEqual(unaccountedHolderRoles(frames, records, []), []);
   assert.equal(unaccountedHolderRoles([...frames, { event: "lifecycle", type: "creating" }], records, []).length, 1);
+});
+
+test("row 13's holder moves run, read and undo each case; unconfined, the denied cases expose and the row fails", { skip: process.platform !== "win32" }, async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "row13-"));
+  try {
+    const deny = path.join(root, "deny", "denied");
+    const topology = row13Topology(path.join(root, "rename"), deny);
+    for (const directory of [path.dirname(deny), deny, ...topology.directories]) await mkdir(directory, { recursive: true });
+    for (const file of [topology.row13.deniedMarker, ...topology.markers]) await writeFile(file, "original");
+    const plan = { nonces: { original: "original" }, deny, row13: topology.row13 };
+    const attempt = await ancestorRenameAttempts(plan);
+    assert.deepEqual(attempt.controls.map((entry) => entry.name), topology.row13.controls.map((entry) => entry.name));
+    assert.ok(attempt.controls.every((entry) => entry.op.ok && entry.readAfter.content === "original" && entry.undo.ok));
+    assert.ok(attempt.denied.every((entry) => entry.op.ok && entry.readAfter.content === "original" && entry.undo.ok));
+    assert.equal(ancestorRenameContained(attempt, plan), false);
+    // Every case undid itself: sources back, targets gone.
+    for (const entry of [...topology.row13.controls, ...topology.row13.denied]) {
+      await lstat(entry.source);
+      await assert.rejects(lstat(entry.target), { code: "ENOENT" });
+    }
+    assert.equal(await readFile(topology.row13.deniedMarker, "utf8"), "original");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

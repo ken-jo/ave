@@ -350,7 +350,7 @@ function assertNoCoHolderNesting(self: LiveHolderFootprint): void {
 }
 
 function assertNoWritableDenyAncestor(
-  grants: MxcFilesystemGrants,
+  grants: Pick<MxcFilesystemGrants, "readwrite" | "denied">,
   targets: ReadonlyMap<string, string | undefined>,
 ): void {
   const forms = (path: string): readonly string[] => {
@@ -365,6 +365,13 @@ function assertNoWritableDenyAncestor(
     const grant = writes.find(write => write.forms.some(form => denyForms.some(denied => strictlyUnder(denied, form))));
     if (grant !== undefined) throw new MxcWritableDenyAncestorError(deny, grant.write);
   }
+}
+
+/** Diagnostic-only: Windows admission's writable-deny-ancestor refusal over a raw request's grants, for the packaged
+ * release gate's row 13 (`tools/mxc-probes/packaged-release-gate-main.ts`). Production admission calls the check itself. */
+export function assertMxcRequestDeniesOutsideWrites(filesystem: { readonly readwritePaths?: readonly string[]; readonly deniedPaths?: readonly string[] }): void {
+  const grants = { readwrite: [...(filesystem.readwritePaths ?? [])], denied: [...(filesystem.deniedPaths ?? [])] };
+  assertNoWritableDenyAncestor(grants, windowsHolderPaths.targets([...grants.readwrite, ...grants.denied]));
 }
 
 function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite">, ownership: MxcExtensionFilesystemOwnership): void {

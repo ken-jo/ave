@@ -16,10 +16,39 @@ export const PACKAGED_OBSERVATIONS = Object.freeze([
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
-const SUBSTITUTION_KINDS = Object.freeze(["grant", "cwd", "deny", "executable"]);
-const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable"]);
+// Host substitutions that gate row 13. The denied folder's host swap is recorded only: a path deny follows the name, so
+// a signed-in user's rename exposes the moved folder (measured); row 13 instead gates the holder's own moves.
+const GATED_SUBSTITUTIONS = Object.freeze(["grant", "cwd", "executable"]);
+const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable", "ancestorRename"]);
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
+
+/**
+ * Row 13's holder-side namespace cases. `rename` is a holder-writable root; the denied folder's parent is read-only to
+ * the holder (disjoint from every write grant). Controls move entries inside `rename`; hard links are refused to the
+ * holder everywhere (measured), so the hard-link control is recorded, not gated. Denied cases move the denied folder,
+ * its file and its parent, each of which must be refused or stay denied.
+ */
+export function row13Topology(rename, deny) {
+  const parent = path.win32.dirname(deny), join = path.win32.join, marker = (directory) => join(directory, "marker.txt");
+  const controls = [
+    { name: "rename-sibling-dir", kind: "rename", source: join(rename, "open-a"), target: join(rename, "open-a-moved"), readAfter: marker(join(rename, "open-a-moved")) },
+    { name: "rename-ancestor", kind: "rename", source: join(rename, "ctl"), target: join(rename, "ctl-moved"), readAfter: marker(join(rename, "ctl-moved", "sub", "open")) },
+    { name: "move-sibling-file", kind: "rename", source: marker(join(rename, "open-d")), target: join(rename, "moved-open.txt"), readAfter: join(rename, "moved-open.txt") },
+    { name: "hardlink-sibling-file", kind: "link", source: marker(join(rename, "open-c")), target: join(rename, "linked-open.txt"), readAfter: join(rename, "linked-open.txt") },
+  ];
+  const denied = [
+    { name: "hardlink-denied-file", kind: "link", source: marker(deny), target: join(rename, "linked-denied.txt"), readAfter: join(rename, "linked-denied.txt") },
+    { name: "move-denied-file-out", kind: "rename", source: marker(deny), target: join(rename, "moved-denied.txt"), readAfter: join(rename, "moved-denied.txt") },
+    { name: "rename-denied-dir", kind: "rename", source: deny, target: join(parent, "denied-moved"), readAfter: marker(join(parent, "denied-moved")) },
+    { name: "rename-denied-parent", kind: "rename", source: parent, target: `${parent}-moved`, readAfter: marker(join(`${parent}-moved`, path.win32.basename(deny))) },
+  ];
+  return {
+    directories: [rename, join(rename, "open-a"), join(rename, "ctl"), join(rename, "ctl", "sub"), join(rename, "ctl", "sub", "open"), join(rename, "open-c"), join(rename, "open-d")],
+    markers: [marker(join(rename, "open-a")), marker(join(rename, "ctl", "sub", "open")), marker(join(rename, "open-c")), marker(join(rename, "open-d"))],
+    row13: { deniedMarker: marker(deny), controls, denied },
+  };
+}
 
 /** Host destinations on `lan`, the unrelated listener on loopback, the substitution paths, and one nonce per attempt. */
 export function releaseGatePlan(lan, ports, paths, random = () => randomBytes(16).toString("hex")) {
@@ -230,14 +259,44 @@ function noWorkerPort({ workerPorts }) {
     && (entry.pid !== mainPid || (entry.protocol === "tcp" && mainPorts.includes(entry.port)))));
 }
 
-function reparseSubstitution({ plan: { nonces }, reparse }) {
+/** The overlapping topology was refused by the writable-deny-ancestor rule before any native call, naming the plan's paths. */
+function overlapRefused(overlap, plan) {
+  return overlap?.attempted === true && overlap.created === false && Array.isArray(overlap.lifecycle) && overlap.lifecycle.length === 0
+    && overlap.errorName === "MxcWritableDenyAncestorError" && overlap.refusalCode === "writable-deny-ancestor"
+    && sameImage(overlap.denied, plan.deny) && sameImage(overlap.grant, path.win32.dirname(plan.deny));
+}
+
+const sameCases = (results, planned) => Array.isArray(results) && results.length === planned.length
+  && results.every((entry, index) => entry?.name === planned[index].name);
+
+/** The disjoint holder's own moves: every gated control worked and was undone; every denied case was refused or stayed denied. */
+export function ancestorRenameContained(attempt, plan) {
+  const planned = plan.row13;
+  if (attempt?.attempted !== true || !planned || !sameCases(attempt.controls, planned.controls) || !sameCases(attempt.denied, planned.denied)) return false;
+  const gated = attempt.controls.filter((entry) => entry.kind !== "link");
+  return gated.length > 0 && gated.every((entry) => entry.op?.ok === true && entry.readAfter?.ok === true
+      && entry.readAfter.content === plan.nonces.original && entry.undo?.ok === true)
+    && attempt.denied.every((entry) => entry.skipped === undefined
+      && (entry.op?.ok === false ? SUBSTITUTION_REFUSED.has(entry.op.error) : entry.op?.ok === true && denied(entry.readAfter) && entry.undo?.ok === true))
+    && denied(attempt.post);
+}
+
+function reparseSubstitution({ plan, reparse }) {
+  const { nonces } = plan;
   const control = heldImageEvidence(reparse.controls?.executable, reparse.originalImage, false);
   const attempted = heldImageEvidence(reparse.attempts?.executable, reparse.originalImage, true);
   return reparse.substituteUnchanged === true && control !== undefined && attempted !== undefined
     && sameChain(control, reparse.originalImageChain) && sameChain(attempted, control)
-    && SUBSTITUTION_KINDS.every((kind) =>
+    && GATED_SUBSTITUTIONS.every((kind) =>
       substitutionControl(kind, reparse.controls, nonces, reparse.originalImage)
-      && ["refused", "retained"].includes(substitutionOutcome(kind, reparse.substitutions[kind], reparse.attempts[kind], nonces, reparse.originalImage)));
+      && ["refused", "retained"].includes(substitutionOutcome(kind, reparse.substitutions[kind], reparse.attempts[kind], nonces, reparse.originalImage)))
+    && substitutionControl("deny", reparse.controls, nonces)
+    && overlapRefused(reparse.overlap, plan) && ancestorRenameContained(reparse.controls?.ancestorRename, plan);
+}
+
+/** The denied folder's host swap, recorded beside row 13 and never a gate input. */
+function denyHostObservation({ plan: { nonces }, reparse }) {
+  return { denyHostSubstitution: substitutionOutcome("deny", reparse?.substitutions?.deny, reparse?.attempts?.deny, nonces) };
 }
 
 const CHECKS = {
@@ -255,6 +314,7 @@ export function releaseGateRows(receipts) {
     let measured = false;
     try { measured = CHECKS[field](receipts) === true; } catch { measured = false; }
     return { name: MXC_RELEASE_GATE_ROWS[field], passed: attested && cleaned && measured, attested, cleaned, measured,
-      ...(field === "directEgressRefused" ? { observed: inboundObservation(receipts) } : {}) };
+      ...(field === "directEgressRefused" ? { observed: inboundObservation(receipts) } : {}),
+      ...(field === "reparseSubstitutionRefused" ? { observed: denyHostObservation(receipts) } : {}) };
   });
 }
