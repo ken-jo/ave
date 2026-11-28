@@ -77,12 +77,12 @@ describe("useInputStatusRow", () => {
   });
 });
 
-describe("configured route billing in the current composer", () => {
+describe("composer model routing", () => {
   it.each([
     ["optional key", undefined, true],
     ["keyless preset", false, false],
     ["keyed preset", true, true],
-  ] as const)("omits billing and credential queries for %s", async (_label, presetRequiresKey, hasKey) => {
+  ] as const)("does not query credentials for %s", async (_label, presetRequiresKey, hasKey) => {
     const preset = {
       providerId: "billing-fixture", label: "Billing fixture", baseUrl: "https://billing.example.test/v1",
       defaultModel: "fixture-model", modelOptions: ["fixture-model"], requiresApiKey: presetRequiresKey ?? false,
@@ -101,11 +101,10 @@ describe("configured route billing in the current composer", () => {
     api.hasApiKey = vi.fn(async () => hasKey);
     const { result } = renderHook(() => useInputStatusRow(api));
     await waitFor(() => expect(result.current.activeChatModel).toEqual(settings.activeChatModel));
-    expect(result.current.billingRoute).toBeUndefined();
     expect(api.hasApiKey).not.toHaveBeenCalled();
   });
 
-  it("updates subscription billing on settings broadcasts without querying credentials", async () => {
+  it("updates the active model on settings broadcasts without querying credentials", async () => {
     const initial = fakeAppSettings({ llm: { activeChatRuntime: { kind: "subscription", provider: "claude-code" } } });
     const next = fakeAppSettings({ llm: { activeChatRuntime: { kind: "api" } } });
     let broadcast!: (settings: AppSettings) => void;
@@ -113,12 +112,12 @@ describe("configured route billing in the current composer", () => {
     api.hasApiKey = vi.fn(async () => true);
     api.onSettingsUpdated = vi.fn((callback) => { broadcast = callback; return () => {}; });
     const { result } = renderHook(() => useInputStatusRow(api));
-    await waitFor(() => expect(result.current.billingRoute).toEqual({ kind: "subscription", provider: "claude-code" }));
+    await waitFor(() => expect(result.current.activeChatModel).toEqual(initial.activeChatModel));
     act(() => broadcast(next));
-    expect(result.current.billingRoute).toBeUndefined();
+    expect(result.current.activeChatModel).toEqual(next.activeChatModel);
     expect(api.hasApiKey).not.toHaveBeenCalled();
     act(() => broadcast(initial));
-    expect(result.current.billingRoute).toEqual({ kind: "subscription", provider: "claude-code" });
+    expect(result.current.activeChatModel).toEqual(initial.activeChatModel);
     expect(api.hasApiKey).not.toHaveBeenCalled();
   });
 });

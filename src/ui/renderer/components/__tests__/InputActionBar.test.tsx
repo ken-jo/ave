@@ -78,7 +78,6 @@ const defaultStatusRow: InputStatusRow = {
   vendorModel: "OpenAI · gpt-5.4",
   activeChatModel: { kind: "api", vendor: "openai", model: "gpt-5.4" },
   permissionMode: "default",
-  billingRoute: { kind: "api-key" },
   pendingApprovals: 0,
 };
 
@@ -956,7 +955,7 @@ describe("model card (status-row model cell)", () => {
     expect(subscriptionUseApiForChat).not.toHaveBeenCalled();
   });
 
-  it("shows only subscription billing on the card without querying API credentials", async () => {
+  it("omits billing from the model picker without querying credentials", async () => {
     getSettings.mockResolvedValue({
       ...settingsWithPins(),
       activeChatModel: { kind: "subscription", provider: "claude-code", model: null },
@@ -965,10 +964,10 @@ describe("model card (status-row model cell)", () => {
     hasApiKey.mockClear();
     const view = renderBar();
     fireEvent.click(view.getByTestId("iab-status-model"));
-    const subscription = await view.findByTestId("model-quick-picker-option:claude-code");
+    await view.findByTestId("model-quick-picker-option:claude-code");
     const nvfp4 = await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4");
     const gguf = await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf");
-    await waitFor(() => expect(subscription).toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다."));
+    expect(view.getByTestId("model-quick-picker")).not.toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
     expect(gguf).not.toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
     expect(hasApiKey).not.toHaveBeenCalled();
     expect(nvfp4).not.toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
@@ -1292,33 +1291,13 @@ describe("permission card sandbox checkbox", () => {
   });
 });
 
-describe("current session billing disclosure", () => {
-  it.each([
-    [{ kind: "subscription", provider: "claude-code", model: null }, "API 키가 아닌 본인의 Claude 구독으로 청구됩니다."],
-  ] as const)("shows the active authentication route for %j", (activeChatModel, expected) => {
-    const { getByTestId } = renderBar({ statusRow: { ...defaultStatusRow, activeChatModel, billingRoute: activeChatModel.kind === "subscription" ? { kind: "subscription", provider: activeChatModel.provider } : { kind: "api-key" } } });
-    expect(getByTestId("iab-model-billing")).toHaveTextContent(expected);
-    expect(getByTestId("iab-status-model")).toHaveAccessibleDescription(expected);
-    expect(getByTestId("iab-status-model")).toHaveAttribute("title", expect.stringContaining(expected));
-  });
-
-  it("does not label a keyless endpoint as paid API-key usage", () => {
-    const { queryByTestId } = renderBar({ statusRow: {
-      ...defaultStatusRow,
-      activeChatModel: { kind: "api", vendor: "openai-compatible", model: "local-model" },
-      billingRoute: { kind: "keyless" },
-    } });
-    expect(queryByTestId("iab-model-billing")).toBeNull();
-  });
-});
-
 describe("localized configured route billing accessibility", () => {
   for (const locale of ["en", "ko"] as const) {
     it.each([
-      ["optional keyed endpoint", undefined, "api-key"],
-      ["keyless preset", "keyless-fixture", "keyless"],
-      ["keyed preset", "keyed-fixture", "api-key"],
-    ] as const)(`describes %s in ${locale}`, async (_label, presetId, kind) => {
+      ["optional keyed endpoint", undefined],
+      ["keyless preset", "keyless-fixture"],
+      ["keyed preset", "keyed-fixture"],
+    ] as const)(`omits billing for %s in ${locale}`, async (_label, presetId) => {
       const { getLocale, setLocale } = await import("../../../../i18n/runtime.js");
       const { loadLocaleMessages } = await import("../../../../i18n/messages/index.js");
       const previousLocale = getLocale();
@@ -1326,7 +1305,7 @@ describe("localized configured route billing accessibility", () => {
       setLocale(locale);
       try {
         const view = renderBar({ statusRow: {
-          ...defaultStatusRow, billingRoute: { kind },
+          ...defaultStatusRow,
           activeChatModel: { kind: "api", vendor: "openai-compatible", model: "fixture-model", ...(presetId ? { marketplaceProviderPresetId: presetId } : {}) },
         } });
         const button = view.getByTestId("iab-status-model");

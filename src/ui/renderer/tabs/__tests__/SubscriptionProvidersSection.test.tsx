@@ -521,6 +521,9 @@ describe("SignInMethodChoice", () => {
     setLocale(locale);
     render(<SignInMethodChoice rowId="codex" planName="ChatGPT" value={null} onChange={vi.fn()} />);
     const group = screen.getByTestId("llm-tab:sign-in-method:codex");
+    const billingDisclosures = within(group).getAllByText(subscriptionBilling);
+    expect(billingDisclosures).toHaveLength(2);
+    for (const disclosure of billingDisclosures) expect(disclosure).toBeVisible();
     expect(within(group).getByTestId("llm-tab:sign-in-method:codex:subscription")).toHaveAccessibleDescription(subscriptionBilling);
     expect(within(group).getByTestId("llm-tab:sign-in-method:codex:plan")).toHaveAccessibleDescription(subscriptionBilling);
     expect(within(group).queryByTestId("llm-tab:sign-in-method:codex:api")).not.toBeInTheDocument();

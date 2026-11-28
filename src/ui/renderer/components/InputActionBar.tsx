@@ -36,7 +36,6 @@ import type {
 import { EnvForcedNotice } from "./EnvForcedNotice.js";
 import { PlanUsageComposerControls } from "./PlanUsageComposerControls.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { modelBillingDisclosure } from "../utils/model-billing.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
 
@@ -401,7 +400,6 @@ export function ComposerStatusRow({
             <PlanUsageComposerControls />
             <ModelQuickPicker
               vendorModel={vendorModel}
-              billingDisclosure={statusRow.billingRoute?.kind === "subscription" ? modelBillingDisclosure(statusRow.billingRoute, t) : undefined}
               displayModel={displayModel}
               enableThinking={enableThinkingChat}
               reasoningAvailable={reasoningAvailable}
@@ -737,7 +735,6 @@ function ReasoningGauge({ level }: { level: ReasoningLevel }): React.JSX.Element
 
 function ModelQuickPicker({
   vendorModel,
-  billingDisclosure,
   displayModel,
   enableThinking,
   reasoningAvailable,
@@ -745,7 +742,6 @@ function ModelQuickPicker({
   onOpenModelSettings,
 }: {
   vendorModel: string;
-  billingDisclosure: string | undefined;
   displayModel: string;
   enableThinking: boolean;
   reasoningAvailable: boolean;
@@ -759,7 +755,6 @@ function ModelQuickPicker({
   const chipRef = useRef<HTMLButtonElement>(null);
   const openedByChipRef = useRef(false);
   const [choices, setChoices] = useState<ModelCardChoice[]>([]);
-  const billingId = useId();
   const [anyPinned, setAnyPinned] = useState(true);
   const runtimeRef = useRef<string>("api");
   const setPickerOpen = (next: boolean) => {
@@ -851,16 +846,12 @@ function ModelQuickPicker({
           // The visible text is the model alone, so the vendor would be lost to anyone who cannot hover for the tooltip. The accessible name
           // carries the whole route; it still contains the visible text, so name-in-label holds and voice control can still say the model.
           aria-label={vendorModel}
-          aria-describedby={billingDisclosure ? billingId : undefined}
           onClick={() => { openedByChipRef.current = false; }}
           className="inline-flex min-w-0 shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
-          title={billingDisclosure ? `${vendorModel} · ${billingDisclosure}` : vendorModel}
+          title={vendorModel}
         >
           <Brain className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate">{displayModel}</span>
-            {billingDisclosure ? <span id={billingId} className="truncate text-tiny" data-testid="iab-model-billing">{billingDisclosure}</span> : null}
-          </span>
+          <span className="min-w-0 truncate">{displayModel}</span>
         </button>
       </PopoverTrigger>
       {reasoningAvailable ? (
@@ -917,7 +908,6 @@ function ModelQuickPicker({
             const cliDefault = modelLessSubscription && isSubscriptionRuntimeId(subscriptionChoice.provider)
               && subscriptionRuntimeDescriptor(subscriptionChoice.provider).offersCliDefaultModel;
             const vendorText = modelLessSubscription && !cliDefault ? "" : choice.vendorLabel;
-            const billingText = subscriptionChoice ? modelBillingDisclosure({ kind: "subscription", provider: subscriptionChoice.provider }, t) : undefined;
             const primaryText = cliDefault
               ? t("llmTab.cliDefaultModel")
               : modelLessSubscription ? choice.vendorLabel : (choice.modelId ?? "");
@@ -931,14 +921,7 @@ function ModelQuickPicker({
                 className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:cursor-default"
               >
                 <span className="max-w-[7rem] shrink-0 truncate text-caption text-muted-foreground">{vendorText}</span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{primaryText}</span>
-                  {billingText ? (
-                    <span className="truncate text-tiny text-muted-foreground">
-                      {billingText}
-                    </span>
-                  ) : null}
-                </span>
+                <span className="min-w-0 flex-1 truncate">{primaryText}</span>
                 {choice.current ? <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" /> : null}
               </button>
             </li>
