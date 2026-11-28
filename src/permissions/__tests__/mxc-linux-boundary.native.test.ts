@@ -174,7 +174,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     const pipe = libreOfficeInstancePipePath(profile);
     if (pipe === undefined) throw new Error("A POSIX office pipe is required");
     // A writable system temp directory takes precedence over the pipe path override.
-    const removePipe = prepareOfficePipeCleanup(pipe);
+    const { observeSocket, removePipe } = prepareOfficePipeCleanup(pipe);
     const child = spawn(office, [
       "--headless", "--invisible", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
     ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
@@ -200,7 +200,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
         throw new OfficePipeReadinessError(pipe, "office did not start", officeState());
       }
       await waitForOfficePipe({
-        pipe, group, timeoutMs: 10_000, office: officeState,
+        pipe, group, timeoutMs: 10_000, office: officeState, observeSocket,
         probe: async (remainingMs) => {
           try {
             const { stdout } = await promisify(execFile)(python, [...args, String(group)], {

@@ -1,4 +1,4 @@
-import { lstatSync, rmSync } from "node:fs";
+import { type BigIntStats, lstatSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -26,12 +26,25 @@ export class OfficePipeReadinessError extends Error {
   }
 }
 
-export function prepareOfficePipeCleanup(pipe: string): () => void {
+export function prepareOfficePipeCleanup(pipe: string) {
   if (lstatSync(pipe, { throwIfNoEntry: false }) !== undefined) {
     throw new OfficePipeReadinessError(pipe, "path already exists before launch", { exitCode: null, signal: null, stderr: "" });
   }
-  return () => {
-    if (lstatSync(pipe, { throwIfNoEntry: false })?.isSocket()) rmSync(pipe, { force: true });
+  let observed: BigIntStats | undefined;
+  return {
+    observeSocket(): boolean {
+      if (observed !== undefined) return true;
+      const entry = lstatSync(pipe, { bigint: true, throwIfNoEntry: false });
+      if (!entry?.isSocket()) return false;
+      observed = entry;
+      return true;
+    },
+    removePipe(): void {
+      if (observed === undefined) return;
+      const entry = lstatSync(pipe, { bigint: true, throwIfNoEntry: false });
+      // Path checks can race with a process under the developer's own account in this fixture.
+      if (entry?.isSocket() && entry.dev === observed.dev && entry.ino === observed.ino) rmSync(pipe, { force: true });
+    },
   };
 }
 
@@ -40,6 +53,7 @@ export async function waitForOfficePipe(options: {
   group: number;
   timeoutMs: number;
   office: () => OfficeState;
+  observeSocket?: () => boolean;
   probe: (remainingMs: number) => Promise<PipeObservation>;
 }): Promise<void> {
   const deadline = performance.now() + options.timeoutMs;
@@ -53,8 +67,10 @@ export async function waitForOfficePipe(options: {
     if (remainingMs <= 0) {
       throw new OfficePipeReadinessError(options.pipe, "greeting deadline exceeded", office, observation);
     }
-    observation = await options.probe(remainingMs);
-    if (observation.group === options.group && observation.bytes === OFFICE_GREETING_HEX) return;
+    if (options.observeSocket?.() !== false) {
+      observation = await options.probe(remainingMs);
+      if (observation.group === options.group && observation.bytes === OFFICE_GREETING_HEX) return;
+    }
     await delay(Math.min(50, remainingMs));
   }
 }
