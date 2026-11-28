@@ -247,8 +247,17 @@ beforeAll(async () => {
     listenerConnections.push(socket.remoteAddress ?? "unknown");
     socket.destroy();
   });
-  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-  listenerPort = (listener.address() as { port: number }).port;
+  // Use a known Windows destination outside the proxy permits.
+  const port = process.platform === "win32" ? 28743 : 0;
+  const server = listener;
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  listenerPort = (server.address() as { port: number }).port;
 });
 
 afterAll(async () => {
@@ -884,6 +893,9 @@ describe("the four escapes, against the production factory under the real wrap",
     async () => {
       if (!(await sandboxCasesRun())) return;
       expect(controls.network, "the network control did not hold").toBe("held");
+      const [firstProxyPort, lastProxyPort] = getWindowsProxyPortRange();
+      const destinationInProxyRange = process.platform === "win32" && listenerPort >= firstProxyPort && listenerPort <= lastProxyPort;
+      expect(destinationInProxyRange, "the listener must be outside the permitted proxy range").toBe(false);
       const before = listenerConnections.length;
       const spawned = await spawnInstalled(staged.fixture);
       try {
@@ -906,8 +918,6 @@ describe("the four escapes, against the production factory under the real wrap",
         expect(denials[0]).toMatchObject({ reasonCode: "not-allowlisted" });
         expect(audit.some((row) => row.event === "plugin_host_fetch")).toBe(false);
       } catch (error) {
-        const [firstProxyPort, lastProxyPort] = getWindowsProxyPortRange();
-        const destinationInProxyRange = process.platform === "win32" && listenerPort >= firstProxyPort && listenerPort <= lastProxyPort;
         console.warn(`[network-containment] platform=${process.platform} sandboxActive=${isAsrtSandboxActive()} childObserved=${spawned.child()?.pid !== undefined} loopbackConnections=${listenerConnections.length - before} destinationInProxyRange=${destinationInProxyRange}`);
         throw error;
       } finally {
