@@ -42,6 +42,8 @@ export interface WindowsSandboxPlan {
   readonly substrate: SandboxWindowsSubstrateInfo;
 }
 
+/** Slice 3 Stage 1 keeps the guarded account route. In Slice 3 Stage 2, a
+ * confinement request starts the relay even on hosts without containers. */
 export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSandboxPlan {
   const fallbackReady = input.srtWinReady && (input.fallbackVersion ?? SRT_WIN_PINS.version) === "0.0.80";
   const start: WindowsAsrtStart = fallbackReady ? "srt-win" : mxcCandidate(input) ? "proxy-only" : "none";
@@ -53,6 +55,8 @@ function mxcCandidate(input: WindowsSandboxPlanInputs): boolean {
     || (input.workerRequested && extensionMxcFor(input).state === "available");
 }
 
+/** Production boot registers evidence in Slice 3 Stage 2, after Slice 2
+ * merges and the packaged holder gate certifies a build-bound record. */
 function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSandboxPlanInputs["extensionMxc"]> {
   if (input.extensionMxc !== undefined) return input.extensionMxc;
   const releaseGate = getMxcReleaseGateState();

@@ -131,18 +131,19 @@ of an admitted holder does not call selection again. Internal contract errors
 propagate; externally reported capability unavailability can select the
 already-ready fallback. Cancellation rejects without fallback.
 
-Current delivery includes the holder admission checks and hook routing.
+**Slice 3 Stage 1** delivers the holder admission checks and hook routing.
 Production boot has no packaged record loader, so it publishes no ready
 extension holder plan. A successful shell container probe leaves extension
 holder readiness unchanged. Windows keeps its existing backend selection,
-including the guarded provisioned account route. The relay-only cutover
-requires the packaged record loader to land and the native release gate to
-certify a record bound to the packaged build.
+including the guarded provisioned account route.
 
-With the loader and certified record in place, boot can publish a ready
-holder plan once the host prerequisites hold. The holder still needs its
-own native-start and transport evidence before it receives a process
-marker. Proxy-only startup confers no process-wide confinement.
+**Slice 3 Stage 2** activates production holders and cuts Windows startup
+over to the relay-only selection described below. It starts after Slice 2
+merges and the packaged holder gate certifies a build-bound record. With the
+Slice 2 loader and certified record in place, boot can publish a ready holder
+plan once the host prerequisites hold. The holder still needs its own
+native-start and transport evidence before it receives a process marker.
+Proxy-only startup confers no process-wide confinement.
 
 Without a release record, Windows extension starts require per-start consent.
 A start with no approver waits, and local inference is unavailable. Source
@@ -631,14 +632,18 @@ grant paths is a required readiness observation and native release-gate test.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.
 
-## Proposed container-only Windows behavior
+## Slice 3 Stage 2 — production holder activation and relay-only cutover
 
-Apply this addendum after the packaged release-record loader lands and the
-native release gate certifies a build-bound holder record. At that point,
-switch Windows backend selection to relay-only startup and remove account
-selection. Until then, use the current admission and startup rules above.
-Use the localized readiness reason from the capability snapshot for each
-unavailable surface.
+Apply this addendum after Slice 2 merges and the packaged holder gate
+certifies a build-bound record. Until then, use the Slice 3 Stage 1 admission
+and startup rules above.
+
+Owner ruling OQ-2, “relay always,” starts the network relay whenever Windows
+shell or worker confinement is requested, including on hosts without
+containers. Stage 2 retires account backend selection and retains
+approved-host shell execution and home privacy diagnostics. Use the
+localized readiness reason from the capability snapshot for each unavailable
+surface.
 
 > On a Windows PC without containers, Ave starts its network relay and reports
 > that OS containment is unavailable. The relay itself provides no OS

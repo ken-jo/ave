@@ -40,9 +40,10 @@ export function onMxcReleaseGateChanged(listener: () => void): () => void {
   return () => { releaseGateListeners.delete(listener); };
 }
 
-/** The install-wide record (contract fields 8-13) the native release gate gathered once for this packaged build. It is an
- * install property: a start checks it and never gathers it. Nothing registers it until that gate has produced it, and
- * until then every holder start fails closed. Returns the unregister function. */
+/** Registers the install-wide record (contract fields 8-13). Production
+ * registration begins in Slice 3 Stage 2, after Slice 2 merges and the packaged
+ * holder gate certifies a build-bound record. Each start checks the record
+ * and fails closed without it. Returns the unregister function. */
 export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGateEvidence): () => void {
   if (releaseGateEvidence !== undefined) throw new MxcProcessContractError("Release-gate evidence is already registered");
   const record = Object.freeze({ ...evidence });
