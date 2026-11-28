@@ -9,6 +9,9 @@ const QUERY_TIMEOUT_MS = STARTUP_TIMEOUT_MS + ENUMERATION_TIMEOUT_MS;
 const OUTPUT_LIMIT = 64 * 1024;
 const RESULT_LIMIT = 20;
 const PROCESS_PROGRESS_LIMIT = 256;
+// Each milestone is a small, numeric record. Give it a separate wire allowance.
+const PROCESS_PROGRESS_OUTPUT_LIMIT = 512;
+const QUERY_OUTPUT_LIMIT = OUTPUT_LIMIT + PROCESS_PROGRESS_OUTPUT_LIMIT;
 const SCAN_LIMIT = 128;
 const DENY_LIMIT = 8;
 const PROCESS_PATH_LIMIT = 256;
@@ -164,14 +167,20 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $script:outputBytes = 0
+$script:progressBytes = 0
 
 function WriteEvidence($record, $limit) {
   $line = ConvertTo-Json -Compress -Depth 5 -InputObject $record
   $size = [Text.Encoding]::UTF8.GetByteCount($line) + 2
-  if ($script:outputBytes + $size -gt $limit) { return $false }
+  if ($record.kind -eq 'processProgress') {
+    if ($script:progressBytes + $size -gt ${PROCESS_PROGRESS_OUTPUT_LIMIT}) { return $false }
+    $script:progressBytes += $size
+  } else {
+    if ($script:outputBytes + $size -gt $limit) { return $false }
+    $script:outputBytes += $size
+  }
   [Console]::Out.WriteLine($line)
   [Console]::Out.Flush()
-  $script:outputBytes += $size
   return $true
 }
 `;
@@ -794,7 +803,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
   }
 
   const script = queryScript(root, preflight);
-  const queryFailure = await collectQuery(script, OUTPUT_LIMIT, (row, elapsedMs) => {
+  const queryFailure = await collectQuery(script, QUERY_OUTPUT_LIMIT, (row, elapsedMs) => {
     if (!filesComplete && row.kind === "candidate") {
       if (fileCount++ < RESULT_LIMIT) emit(formatCandidate(row), FILE_OUTPUT_LIMIT);
     } else if (!filesComplete && row.kind === "files") {
