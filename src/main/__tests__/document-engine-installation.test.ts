@@ -2,6 +2,7 @@
 // and installs, verifies and removes only its own part, the pinned HWP import extension. The cases set the platform to
 // macOS, the only one offered; discovery checks execute permission with access(X_OK), which a Windows host also answers,
 // and the cases also run with no-follow opens absent, as on a Windows host.
+import { renameSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -442,6 +443,30 @@ describe("Linux document engine admission", () => {
       await expect(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
         .rejects.toMatchObject({ code: "linux-socket-filter-unavailable" });
       expect(phases).not.toContain("ready");
+      expect(await readdir(join(home, "document-engine"))).toEqual([]);
+    } finally {
+      setAtomicWriteGuard(undefined);
+    }
+  });
+
+  it.runIf(HOST_PLATFORM !== "win32")("refuses receipt publication when the executable target changes during the atomic write", async () => {
+    const app = await linuxApp();
+    const target = join(app.root, "program", "engine");
+    const replacement = join(app.root, "program", "replacement");
+    await rename(app.executable, target);
+    await symlink("engine", app.executable);
+    await writeFile(replacement, "updated engine", { mode: 0o755 });
+
+    const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
+    const phases: string[] = [];
+    setAtomicWriteGuard((path) => {
+      if (path === join(home, "document-engine", "installation.json")) renameSync(replacement, target);
+      return undefined;
+    });
+    try {
+      await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+        .rejects.toMatchObject({ code: "integrity-failed" });
+      expect.soft(phases).not.toContain("ready");
       expect(await readdir(join(home, "document-engine"))).toEqual([]);
     } finally {
       setAtomicWriteGuard(undefined);

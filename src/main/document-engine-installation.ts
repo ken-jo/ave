@@ -416,9 +416,13 @@ export async function getDocumentEngineInstallationState(): Promise<DocumentEngi
   let unsupported = unsupportedReason();
   if (unsupported === undefined) {
     try {
-      const state = await readSupportedInstallationState();
+      const result = await readSupportedInstallationState();
       unsupported = unsupportedReason();
-      if (unsupported === undefined) return state;
+      if (unsupported === undefined) {
+        if ("phase" in result) return result;
+        result.assertCurrent();
+        return stateFor("ready", result.version);
+      }
     } catch (error) {
       unsupported = unsupportedReason();
       if (unsupported === undefined) throw error;
@@ -428,7 +432,7 @@ export async function getDocumentEngineInstallationState(): Promise<DocumentEngi
     ...await linuxRemovalOptions() };
 }
 
-async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState> {
+async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState | VerifiedDocumentEngineInstallation> {
   if (transientState?.root === namespace.dir && transientState.state.phase !== "ready" && transientState.state.phase !== "absent") {
     return { ...transientState.state };
   }
@@ -443,9 +447,7 @@ async function readSupportedInstallationState(): Promise<DocumentEngineInstallat
   assertEngineSupported();
   const admission = await admissionFor(app, receipt);
   if (!admission.settled) return stateFor("verifying-installation");
-  const installation = await admission.promise;
-  installation.assertCurrent();
-  return stateFor("ready", installation.version);
+  return admission.promise;
 }
 
 function assertDownloadOrigin(url: URL): void {
@@ -539,7 +541,7 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
   let ownedSlot: string | undefined;
   let published = false;
   const state = stateFor("downloading");
-  const publish = (): void => { transientState = { root: namespace.dir, state: { ...state } }; onProgress({ ...state }); };
+  const publish = (next = state): void => { transientState = { root: namespace.dir, state: { ...next } }; onProgress({ ...next }); };
   const controller = new AbortController();
   const handleAbort = (): void => controller.abort(signal.reason);
   const deadline = setTimeout(() => controller.abort(new DocumentEngineInstallError("install-failed", "Document engine installation timed out")),
@@ -568,18 +570,17 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
     const receipt: InstallationReceipt = { schema: 3, slot: slotName };
     const admission = await admissionFor(app, receipt);
     const installation = await awaitAdmission(admission.promise, controller.signal);
-    state.version = installation.version;
     const assertCanCommit = (): void => {
       controller.signal.throwIfAborted();
-      assertEngineSupported();
+      installation.assertCurrent();
     };
     assertCanCommit();
     await writeFileAtomicAtPathIf(join(namespace.dir, "installation.json"), `${JSON.stringify(receipt, null, 2)}\n`, () => {
       assertCanCommit();
       return true;
     }, () => { published = true; });
-    assertEngineSupported();
-    state.phase = "ready"; publish();
+    installation.assertCurrent();
+    publish({ ...state, phase: "ready", version: installation.version });
   } catch (error) {
     const failure = signal.aborted ? new DocumentEngineInstallError("cancelled", "Document engine installation cancelled", { cause: error })
       : error instanceof DocumentEngineInstallError ? error
