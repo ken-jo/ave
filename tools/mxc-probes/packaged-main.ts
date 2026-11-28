@@ -20,7 +20,7 @@ import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 // @ts-expect-error standalone probe argument parser is bundled with this entry
 import { packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
-import { runReleaseGateHolders } from "./packaged-release-gate-main.js";
+import { runExecutableSubstitution, runReleaseGateHolders } from "./packaged-release-gate-main.js";
 
 const emit = (frame: object): void => { process.stdout.write(JSON.stringify(frame) + "\n"); };
 async function run(): Promise<void> {
@@ -39,7 +39,6 @@ async function run(): Promise<void> {
   const queued: string[] = [];
   let controlsClosed = false;
   const waiting = new Map<string, { resolve(): void; reject(error: Error): void }>();
-  let classify: ((ports: readonly number[]) => void) | undefined;
   const command = (action: string): Promise<void> => {
     if (controlsClosed) return Promise.reject(new Error("Probe controller disconnected"));
     const index = queued.indexOf(action);
@@ -50,16 +49,15 @@ async function run(): Promise<void> {
     if (line.length > 65536) throw new Error("Probe control frame exceeds bound");
     const frame = JSON.parse(line);
     if (frame.action === "owner-challenge") { emit({ event: "owner-confirmed", nonce: frame.nonce, pid: process.pid }); return; }
-    if (frame.action === "classify" && classify && Array.isArray(frame.ports) && frame.ports.every(Number.isInteger)) { classify(frame.ports); return; }
     if (!["begin", "run", "release", "dispose"].includes(frame.action)) throw new Error("Unknown packaged probe command");
     const resolve = waiting.get(frame.action);
     if (resolve) { waiting.delete(frame.action); resolve.resolve(); } else queued.push(frame.action);
   });
   controls.once("close", () => { controlsClosed = true; for (const waiter of waiting.values()) waiter.reject(new Error("Probe controller disconnected")); waiting.clear(); });
-  if (mode === "release-gate") {
+  if (mode === "release-gate" || mode === "substitution") {
     const retained: unknown[] = [];
     try {
-      await runReleaseGateHolders({ runDirectory, token, emit, command, inspector, retained, onClassify: (handler) => { classify = handler; } });
+      await (mode === "release-gate" ? runReleaseGateHolders : runExecutableSubstitution)({ runDirectory, token, emit, command, inspector, retained });
     } catch (error) {
       emit({ event: "failure", name: error instanceof Error ? error.name : "Error", message: String(error instanceof Error ? error.message : error) }); process.exitCode = 2;
     } finally {
@@ -119,7 +117,7 @@ async function run(): Promise<void> {
     await command("begin");
     const owned = await spawnMxcExtensionProcessForDiagnostics(request, { signal: controller.signal, onLifecycle });
     activeProcess = owned;
-    emit({ event: "owned", mainPid: process.pid, id: owned.id, diagnostics: owned.diagnostics, filesystemPolicy: policy });
+    emit({ event: "owned", mainPid: process.pid, id: owned.id, diagnostics: owned.diagnostics, filesystemPolicy: policy, proxyPort: address.port });
     if (mode === "cancel") {
       await owned.dispose(); emit({ event: "cancel", error: "Cancellation completed after readiness", pending: false });
     } else if (mode === "plugin" || mode === "plugin-overflow") {

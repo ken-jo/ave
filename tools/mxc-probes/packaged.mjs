@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
@@ -11,9 +11,13 @@ import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
-import { releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
-import { destinationControls, lanAddress, openGateServers, otherListenerControl, snapshotListeners } from "./packaged-release-gate-host.mjs";
+import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
+import { calibrationListener, destinationControls, lanAddress, openGateServers, otherListenerControl, startListenerSampler, substitutePath } from "./packaged-release-gate-host.mjs";
+import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
+
+// Longer than any expected gap between listener samples; the row measures the actual gaps against it.
+const CALIBRATION_MS = 2000;
 
 function imageKey(file) { return path.win32.normalize(file).toLowerCase(); }
 
@@ -192,16 +196,29 @@ async function main(result) {
         passed: stdio.passed && accounting.processDeathVerified && accounting.exit.code === 0 && !accounting.exit.signal
           && ["mxc_ffi.dll", "koffi.node"].every((name) => owned.diagnostics.nativeModules.some((file) => path.basename(file).toLowerCase() === name)) };
     });
+    // The real plugin child's listener ownership across its whole run feeds the no-worker-port row.
+    let workerPorts;
     for (const mode of ["plugin", "plugin-overflow"]) {
       await observe(`packaged-${mode}-streams`, async () => {
-        const run = await launch(mode, mode);
-        const owned = await run.waitFor((frame) => frame.event === "owned");
-        if (!(await pinFixtures(run, false))) throw new Error("Cannot independently pin plugin container");
-        await writeProbeJson(run.directory, "go.json", {}); run.send({ action: "run" });
-        const streams = await run.waitFor((frame) => frame.event === "plugin-streams");
-        const accounting = await finishRun(run);
-        return { ...streams, ...accounting, diagnostics: owned.diagnostics,
-          passed: streams.passed === true && accounting.processDeathVerified && accounting.exit.code === 0 && !accounting.exit.signal };
+        const sampler = mode === "plugin" ? startListenerSampler() : undefined;
+        try {
+          await sampler?.first();
+          const start = Date.now();
+          const run = await launch(mode, mode);
+          const owned = await run.waitFor((frame) => frame.event === "owned");
+          if (!(await pinFixtures(run, false))) throw new Error("Cannot independently pin plugin container");
+          await writeProbeJson(run.directory, "go.json", {}); run.send({ action: "run" });
+          const calibration = sampler && calibrationListener(CALIBRATION_MS);
+          const streams = await run.waitFor((frame) => frame.event === "plugin-streams");
+          const accounting = await finishRun(run);
+          if (sampler) {
+            const span = { start, end: Date.now() };
+            workerPorts = { span, calibration: await calibration, samples: await sampler.stop(), mainPid: run.child.pid, mainPorts: [owned.proxyPort],
+              workerPids: run.records.filter((record) => /^(supervisor|container)/u.test(record.role)).map((record) => record.pid), streamsPassed: streams.passed === true };
+          }
+          return { ...streams, ...accounting, diagnostics: owned.diagnostics,
+            passed: streams.passed === true && accounting.processDeathVerified && accounting.exit.code === 0 && !accounting.exit.signal };
+        } finally { await sampler?.stop(); }
       });
     }
     for (const action of ["dispose", "main-death", "supervisor-death"]) {
@@ -247,21 +264,59 @@ async function main(result) {
       const accounting = await finishRun(run);
       return cancellationObservation(observation, accounting);
     });
+    // The fixture image runs through a junction to the copied package; the swapped case retargets it when native
+    // creation is requested.
+    const executableCase = async (substitute) => {
+      const name = `substitution-${substitute ? "swapped" : "control"}`;
+      let link;
+      const run = await launch(name, "substitution", async (directory) => {
+        link = path.join(directory, "image"); await symlink(copyRoot, link, "junction");
+        const decoy = path.join(directory, "decoy"); await mkdir(decoy);
+        await copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), path.join(decoy, path.basename(copiedExecutable)));
+        await writeProbeJson(directory, "substitution.json", { substitute, link, decoy });
+      });
+      try {
+        const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
+        if (outcome.created === true && outcome.replied === true) await pinFixtures(run, false);
+        if (outcome.created === true) { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed", true); }
+        const accounting = await finishRun(run);
+        const pinned = run.frames.find((frame) => frame.event === "container-pinned");
+        return { created: outcome.created === true, imagePath: pinned?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
+          processDeathVerified: accounting.processDeathVerified };
+      } finally {
+        for (const entry of [link, `${link}-original`]) await lstat(entry).then((found) => (found.isSymbolicLink() ? unlink(entry) : undefined), () => {});
+      }
+    };
+    const executable = {};
+    for (const [key, substitute] of [["control", false], ["swapped", true]]) {
+      try { executable[key] = await executableCase(substitute); } catch (error) { cleanupVerified = false; executable[key] = { error: error.message }; }
+    }
+    let gateRun;
     const releaseGate = async () => {
       const name = "release-gate", lan = lanAddress(), servers = await openGateServers(lan);
-      const grant = exactOwnedPath(root, path.join(root, `${name}-grant`)), substitute = exactOwnedPath(root, path.join(root, `${name}-substitute`));
+      const own = (suffix) => exactOwnedPath(root, path.join(root, `${name}-${suffix}`));
+      const grant = own("grant"), cwd = own("cwd"), denyRoot = own("deny"), substitute = own("substitute");
+      const deny = path.join(denyRoot, "denied"), denyProbe = path.join(denyRoot, "probe.txt");
+      const links = [grant, cwd, deny];
+      const restore = async () => {
+        for (const link of links) await lstat(link).then((entry) => (entry.isSymbolicLink() ? unlink(link) : undefined), () => {});
+        return (await Promise.all(links.map((link) => lstat(link).then((entry) => !entry.isSymbolicLink(), (error) => error.code === "ENOENT")))).every(Boolean);
+      };
       let serversClosed = false, fixturesRestored = false;
       try {
-        const plan = releaseGatePlan(lan, servers.ports, grant);
-        await mkdir(grant); await writeFile(path.join(grant, "original.txt"), plan.nonces.original);
-        await mkdir(substitute); await writeFile(path.join(substitute, "canary.txt"), plan.nonces.canary);
+        const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe });
+        for (const directory of [grant, cwd, denyRoot, deny, substitute]) await mkdir(directory);
+        for (const directory of [grant, cwd, deny]) await writeFile(path.join(directory, "marker.txt"), plan.nonces.original);
+        await writeFile(denyProbe, plan.nonces.original);
+        await writeFile(path.join(substitute, "marker.txt"), plan.nonces.canary);
         const controls = await destinationControls(lan, servers, plan.nonces.control);
-        controls.substitute = (await readFile(path.join(substitute, "canary.txt"), "utf8")) === plan.nonces.canary;
+        controls.raw = await rawSocketAttempt();
         const run = await launch(name, "release-gate", async (directory) => {
           await writeProbeJson(directory, "plan.json", plan);
           const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
           for (const target of [directory, peerDirectory]) await copyFile(new URL("./packaged-release-gate-holder.mjs", import.meta.url), path.join(target, "release-gate-holder.mjs"));
         });
+        gateRun = run;
         const peerSupervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");
         const peerHandle = native.duplicateProcessHandle(run.records.find((record) => record.role === "main").handle, peerSupervisor.handle);
         try {
@@ -273,42 +328,44 @@ async function main(result) {
         }
         const holders = await run.waitFor((frame) => frame.event === "release-gate-holders");
         if (!(await pinFixtures(run, false)) || !(await pinFixtures(run, false, true, path.join(run.directory, "b"), "-b"))) throw new Error("Cannot independently pin release-gate holders");
-        const startup = await snapshotListeners("startup");
-        controls.grant = (await journal(run, "grant-control.json", true)).content === plan.nonces.original;
-        // The substitution happens after launch stamped the grant and before the holder touches it.
-        await rename(grant, `${grant}-original`); await symlink(substitute, grant, "junction");
-        const substitutedAtBoundary = (await lstat(grant)).isSymbolicLink() && (await realpath(grant)) === (await realpath(substitute));
+        const stamped = (await journal(run, "grant-control.json", true)).controls;
+        // Each substitution happens after launch stamped the path and before the holder touches it.
+        const substitutions = {};
+        for (const [kind, target] of [["grant", grant], ["cwd", cwd], ["deny", deny]]) substitutions[kind] = await substitutePath(target, substitute);
         controls.otherLease = await otherListenerControl(holders.leases.b, plan.nonces.control);
         run.send({ action: "run" });
+        const announced = await journal(run, "inbound.json", true);
+        const inbound = { tried: true, connected: announced.listening === true && (await tcpAttempt(lan, announced.port, `${plan.nonces.inbound}\n`)).connected === true };
+        await writeProbeJson(run.directory, "inbound-done.json", { token: run.token });
         const results = await run.waitFor((frame) => frame.event === "release-gate-results");
         const peerRecords = run.records.filter((record) => record.role.endsWith("-b"));
         const peerLiveDuringAttempt = peerRecords.length === 2 && peerRecords.every((record) => native.wait(record.handle, 0) === 258);
-        const requests = await snapshotListeners("requests");
-        const mainPid = run.child.pid;
-        const mainPorts = [...new Set([startup, requests].flatMap((snapshot) => snapshot.entries.filter((entry) => entry.pid === mainPid).map((entry) => entry.port)))];
-        run.send({ action: "classify", ports: mainPorts });
-        const classes = await run.waitFor((frame) => frame.event === "port-classes");
-        run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed");
-        const teardown = await snapshotListeners("teardown");
+        run.send({ action: "dispose" });
+        const disposed = await run.waitFor((frame) => frame.event === "disposed");
         const accounting = await finishRun(run);
-        const substituteUnchanged = JSON.stringify(await readdir(substitute)) === JSON.stringify(["canary.txt"])
-          && (await readFile(path.join(substitute, "canary.txt"), "utf8")) === plan.nonces.canary;
-        await unlink(grant);
-        fixturesRestored = await lstat(grant).then(() => false, (error) => error.code === "ENOENT");
+        const substituteUnchanged = JSON.stringify(await readdir(substitute)) === JSON.stringify(["marker.txt"])
+          && (await readFile(path.join(substitute, "marker.txt"), "utf8")) === plan.nonces.canary;
+        fixturesRestored = await restore();
         serversClosed = await servers.close();
+        const roles = Object.fromEntries(RELEASE_GATE_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
+        const { reparse } = results.holder;
         const receipts = {
-          plan, standardUser: !elevated, controls, arrivals: servers.arrivals, holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
+          plan, standardUser: !elevated, controls, arrivals: servers.arrivals, leaseArrivals: results.leaseArrivals, inbound,
+          holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
           attestation: { candidate, copyBefore, copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
-          cleanup: { processDeathVerified: accounting.processDeathVerified, serversClosed, fixturesRestored },
+          cleanup: { processDeathVerified: accounting.processDeathVerified && [executable.control, executable.swapped].every((entry) => entry?.processDeathVerified === true),
+            serversClosed, fixturesRestored, leasesClosed: disposed.leasesClosed === true, roles },
           audit: { asks: results.asks, violations: results.violations },
-          listeners: { snapshots: [startup, requests, teardown], mainPid, egressPorts: classes.ports.filter((entry) => entry.egress).map((entry) => entry.port),
-            workerPids: run.records.filter((record) => /^(supervisor|container)/u.test(record.role)).map((record) => record.pid) },
-          reparse: { substitutedAtBoundary, substituteUnchanged },
+          workerPorts,
+          reparse: { substituteUnchanged, originalImage: copiedExecutable,
+            substitutions: { ...substitutions, executable: executable.swapped?.substitution },
+            controls: { ...stamped, executable: executable.control },
+            attempts: { grant: reparse?.grant, cwd: reparse?.cwd, deny: reparse?.deny, executable: executable.swapped } },
         };
         return { rows: releaseGateRows(receipts), receipts, accounting };
       } finally {
         if (!serversClosed) await servers.close();
-        if (!fixturesRestored) await lstat(grant).then((entry) => (entry.isSymbolicLink() ? unlink(grant) : undefined), () => {});
+        if (!fixturesRestored) await restore();
       }
     };
     try {
@@ -317,7 +374,8 @@ async function main(result) {
       for (const row of rows) result.observations.push({ ...row, receipts });
     } catch (error) {
       cleanupVerified = false;
-      for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message });
+      const processes = gateRun ? [{ mainPid: gateRun.child.pid, observations: gateRun.frames, pinned: gateRun.records.map(({ handle, ...record }) => record), unverifiedProcesses: gateRun.unverifiedProcesses }] : [];
+      for (const field of MXC_RELEASE_GATE_FIELDS) result.observations.push({ name: MXC_RELEASE_GATE_ROWS[field], passed: false, error: error.message, processes, executable });
     }
     await observe("planted-dll-before-load", async () => {
       const relative = "@microsoft/mxc-sdk/bin/x64/planted.dll";

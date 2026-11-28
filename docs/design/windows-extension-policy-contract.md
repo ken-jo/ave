@@ -148,17 +148,25 @@ relay, against host destinations that count every arrival by nonce, each with a
 direct host control. A row passes only on the holder's own attempt, its control,
 the exact arrival count and verified cleanup: 8, an HTTP request and a CONNECT
 tunnel through the holder's proxy arrive once each and the relay attributes
-both to the holder; 9, the other holder's listener and an unrelated loopback
-listener stay reachable to the host and receive nothing from the holder; 10,
-direct TCP and UDP destinations receive nothing (raw sockets need an
-administrator token and the probe refuses an elevated session); 11, a request
+both to the holder; 9, the holder's connects to the other holder's lease and to
+an unrelated loopback listener are refused, its proxied request to the other
+lease is refused, the other lease accepts exactly the host control and the other
+holder's own request, and the unrelated listener only the control; 10, direct
+TCP and UDP destinations receive nothing, a raw socket is refused with the
+standard-user error, and a listener the holder opens is unreachable from the
+host or accepts nothing (the probe refuses an elevated session); 11, a request
 carrying the other holder's label is attributed to the holder and refused, while
-the other holder reaches the same destination with its own permission; 12, the
-holder answers over stdio, and listener enumeration at startup, during requests
-and after teardown finds no socket owned by a holder or supervisor and only
-egress listeners in the main process; 13, the host replaces a grant root with a
-junction to a canary folder after launch, and the holder neither reads the
-canary nor changes the folder. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
+the other holder reaches the same destination with its own permission; 12, a
+continuous listener sampler runs across the real packaged plugin child's whole
+run, a host calibration listener held for a fixed dwell must appear, every gap
+between samples must stay below that dwell, and no sample shows a socket owned
+by a supervisor or container or a main-process socket other than its egress
+listener (a listener shorter than the dwell is the residual); 13, after launch
+stamps them, the host replaces the grant root, the working directory and a
+denied folder with junctions to a canary folder, and before native creation it
+retargets the executable's image junction to a decoy; each substitution must be
+refused or leave the holder on the original object, with a pre-substitution
+control for each, and the canary must stay unchanged. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,

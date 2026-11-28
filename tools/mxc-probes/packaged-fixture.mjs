@@ -38,11 +38,14 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   child.on("error", (error) => { process.stderr.write(error.message + "\n"); process.exitCode = 2; });
   while (true) { await answerChallenge(); await pause(heartbeat); }
 } else if (mode === "release-gate" || mode === "release-gate-peer") {
-  const { holderAttempts, proxyGet } = await import("./release-gate-holder.mjs");
+  const { holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./release-gate-holder.mjs");
   const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));
   if (mode === "release-gate") {
-    const content = await readFile(path.join(plan.grant, "original.txt"), "utf8").catch((error) => ({ error: error.code }));
-    await writeProbeJson(directory, "grant-control.json", { token, content });
+    // Before any substitution: each path as stamped, and the denied folder's readable sibling.
+    const reads = substitutionReads(plan, false);
+    const controls = { grant: await reads.grant, cwd: await reads.cwd, deny: await reads.deny };
+    const probe = await readFile(plan.denyProbe, "utf8").then((content) => ({ ok: true, content }), (error) => ({ ok: false, error: error.code }));
+    await writeProbeJson(directory, "grant-control.json", { token, controls: { ...controls, denyProbe: probe } });
   }
   // Control arrives over stdio only; the holder never opens a port of its own.
   let line, ended = false;
@@ -52,9 +55,19 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   while (line === undefined && !ended) { await answerChallenge(); await pause(heartbeat); }
   if (line === undefined) throw new Error("Holder input ended before control");
   const control = JSON.parse(line);
-  const result = mode === "release-gate" ? await holderAttempts(plan, control)
+  const inbound = () => inboundAttempt(plan.lan, (listening) => writeProbeJson(directory, "inbound.json", { token, pid: process.pid, ...listening }), async () => {
+    const until = Date.now() + 30000;
+    while (Date.now() < until) { if ((await file("inbound-done.json"))?.token === token) return true; await answerChallenge(); await pause(heartbeat); }
+    return false;
+  });
+  const result = mode === "release-gate" ? await holderAttempts(plan, control, inbound)
     : { http: await proxyGet(control.proxy, `http://${plan.lan}:${plan.ports.httpB}/${plan.nonces.httpB}`) };
   process.stdout.write(JSON.stringify({ nonce: control.nonce, ...result }) + "\n");
+  while (!ended) { await answerChallenge(); await pause(heartbeat); }
+} else if (mode === "substitution") {
+  process.stdout.write(JSON.stringify({ replied: true }) + "\n");
+  let ended = false;
+  process.stdin.once("end", () => { ended = true; }).resume();
   while (!ended) { await answerChallenge(); await pause(heartbeat); }
 } else if (mode === "grandchild" || mode === "cancel") {
   while (true) { await answerChallenge(); await pause(heartbeat); }

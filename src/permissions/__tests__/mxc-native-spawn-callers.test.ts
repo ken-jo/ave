@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 // pinned here: a later change (or merge) that adds another caller fails this test instead of silently spawning.
 const SANCTIONED: Readonly<Record<string, readonly string[]>> = {
   spawnMxcExtensionProcess: ["src/permissions/confined-child.ts", "src/permissions/mxc-extension-process.ts"],
-  spawnMxcExtensionProcessForDiagnostics: ["tools/mxc-probes/packaged-main.ts", "src/permissions/mxc-extension-process.ts"],
+  spawnMxcExtensionProcessForDiagnostics: ["tools/mxc-probes/packaged-main.ts", "tools/mxc-probes/packaged-release-gate-main.ts", "src/permissions/mxc-extension-process.ts"],
   _spawnMxcExtensionProcessForTest: ["src/permissions/mxc-extension-process.ts"],
 };
 

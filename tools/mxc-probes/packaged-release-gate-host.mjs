@@ -1,13 +1,15 @@
 // Host side of the release-gate rows: controlled destinations that count every arriving connection or datagram by the
-// nonce it carries, direct host controls proving each destination works, and listener enumeration by owning process.
-import { execFile } from "node:child_process";
+// nonce it carries, direct host controls proving each destination works, continuous listener enumeration by owning
+// process, and path substitution.
+import { spawn } from "node:child_process";
+import { lstat, realpath, rename, symlink } from "node:fs/promises";
 import dgram from "node:dgram";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { listenerSnapshot } from "./packaged-release-gate.mjs";
+import { listenerSample } from "./packaged-release-gate.mjs";
 
 const CONTROL_MS = 5000;
 
@@ -78,8 +80,8 @@ export async function openGateServers(lan) {
   } catch (error) { await close(); throw error; }
 }
 
-async function until(predicate) {
-  const deadline = Date.now() + CONTROL_MS;
+async function until(predicate, limit = CONTROL_MS) {
+  const deadline = Date.now() + limit;
   while (Date.now() < deadline) { if (predicate()) return true; await pause(25); }
   return false;
 }
@@ -132,16 +134,49 @@ export async function otherListenerControl(port, nonce) {
   return /^HTTP\/1\.[01] \d{3} /u.test(reply);
 }
 
-const SNAPSHOT = "$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object LocalAddress,LocalPort,OwningProcess);"
-  + "$u=@(Get-NetUDPEndpoint -ErrorAction Stop | Select-Object LocalAddress,LocalPort,OwningProcess);"
-  + "[pscustomobject]@{tcp=$t;udp=$u} | ConvertTo-Json -Compress -Depth 3";
+// One process enumerates continuously so a sample gap is a loop iteration, not a process start.
+const SAMPLER = "while($true){$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);"
+  + "$u=@(Get-NetUDPEndpoint -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);"
+  + "[Console]::Out.WriteLine(([pscustomobject]@{at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();tcp=$t;udp=$u}|ConvertTo-Json -Compress -Depth 3));[Console]::Out.Flush()}";
 
-/** Every listening TCP socket and bound UDP endpoint on the host, with its owning process. */
-export function snapshotListeners(phase) {
-  const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  return new Promise((resolve) => {
-    execFile(shell, ["-NoProfile", "-NonInteractive", "-Command", SNAPSHOT], { windowsHide: true, timeout: 30000, maxBuffer: 16 << 20 }, (error, stdout) => {
-      resolve(error ? { phase, ok: false, entries: [], error: error.message } : listenerSnapshot(phase, stdout));
-    });
+/** Samples every listening TCP socket and bound UDP endpoint, with its owner, until stopped. */
+export function startListenerSampler(spawnShell = (script) => spawn(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+  ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })) {
+  const samples = [];
+  const child = spawnShell(SAMPLER);
+  let pending = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    pending += chunk;
+    for (let end = pending.indexOf("\n"); end !== -1; end = pending.indexOf("\n")) {
+      const line = pending.slice(0, end).trim(); pending = pending.slice(end + 1);
+      if (line) samples.push(listenerSample(line));
+    }
+    if (pending.length > 16 << 20) samples.push({ at: null, ok: false, entries: [], error: "Sample exceeds bound" });
   });
+  const exited = new Promise((resolve) => { child.once("error", resolve); child.once("close", resolve); });
+  return {
+    samples,
+    async first() { if (!(await until(() => samples.length > 0, 30000))) throw new Error("Listener sampler produced no sample"); },
+    async stop() { child.kill(); await exited; return samples; },
+  };
+}
+
+/** A host listener held for `dwellMs`: the sampler must see it, which bounds the gap it can miss. */
+export async function calibrationListener(dwellMs) {
+  const server = net.createServer((socket) => socket.destroy());
+  const port = await listen(server, "127.0.0.1");
+  const openedAt = Date.now();
+  await pause(dwellMs);
+  const closedAt = Date.now();
+  await new Promise((resolve) => server.close(() => resolve()));
+  return { pid: process.pid, port, openedAt, closedAt };
+}
+
+/** Swaps `target` for a junction to `substitute`, keeping the original beside it; the OS may refuse the swap. */
+export async function substitutePath(target, substitute) {
+  try { await rename(target, `${target}-original`); }
+  catch (error) { return { ok: false, error: error.code ?? error.message }; }
+  await symlink(substitute, target, "junction");
+  return { ok: true, atBoundary: (await lstat(target)).isSymbolicLink() && (await realpath(target)) === (await realpath(substitute)) };
 }
