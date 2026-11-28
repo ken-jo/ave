@@ -33,7 +33,8 @@ const RECORD = { schema: 2, platform: "win32", ...BUILD, observationsSha256: "c"
 const measured = async () => PAYLOAD;
 const text = (value: unknown) => JSON.stringify(value);
 const JUNCTION = 0xa0000003;
-const PRODUCTION = { env: {}, testRunner: false };
+const LAUNCHED = { harness: false, resourcesOverride: false } as const;
+const PRODUCTION = { identity: LAUNCHED, env: {}, testRunner: false };
 
 // The test runtime's patched file system treats any `app.asar` as an archive; fixtures write it as the plain file it is.
 const plainFs = createRequire(import.meta.url)(process.env.ELECTRON_RUN_AS_NODE === undefined ? "node:fs" : "original-fs") as typeof import("node:fs");
@@ -170,12 +171,15 @@ describe("release-gate record file", () => {
     const packaged = { platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
     host.resources = { resourcePath: dir, isPackaged: true };
     expect(await loadPackagedMxcReleaseGateRecord(packaged, fakePin(), PRODUCTION, measured)).toEqual({ ok: true, evidence: EVIDENCE });
+    // A stale ambient marker the entry did not capture does not suppress production.
+    expect(await loadPackagedMxcReleaseGateRecord(packaged, fakePin(), { ...PRODUCTION, env: { VITEST: "true", NODE_ENV: "test" } }, measured))
+      .toEqual({ ok: true, evidence: EVIDENCE });
     for (const runtime of [
-      { env: {}, testRunner: true },
-      { env: { VITEST: "true" }, testRunner: false },
-      { env: { NODE_ENV: "test" }, testRunner: false },
-      { env: { AVE_E2E: "1" }, testRunner: false },
-      { env: { AVE_RESOURCES_DIR: dir }, testRunner: false },
+      { ...PRODUCTION, testRunner: true },
+      { ...PRODUCTION, identity: undefined },
+      { ...PRODUCTION, identity: { ...LAUNCHED, harness: true } },
+      { ...PRODUCTION, identity: { ...LAUNCHED, resourcesOverride: true } },
+      { ...PRODUCTION, env: { AVE_RESOURCES_DIR: dir } },
     ]) expect(await loadPackagedMxcReleaseGateRecord(packaged, fakePin(), runtime, measured)).toEqual({ ok: false, reason: "ineligible-runtime" });
     expect(await loadPackagedMxcReleaseGateRecord({ ...packaged, defaultApp: true }, fakePin(), PRODUCTION, measured)).toEqual({ ok: false, reason: "not-packaged" });
   });

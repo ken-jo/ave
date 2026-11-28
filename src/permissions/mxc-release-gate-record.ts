@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
+import { getLaunchIdentity, type LaunchIdentity } from "../main/launch-identity.js";
 import { containerTarget } from "../shared/container-platform.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { pinnedLauncherSha256 } from "./mxc-launcher.js";
@@ -36,6 +37,8 @@ export interface MxcReleaseGateProcess {
 
 /** Facts about how this process was entered, independent of its packaging facts. */
 export interface MxcReleaseGateRuntime {
+  /** The launch identity the entry captured before the packaged scrub; none means the entry never ran. */
+  readonly identity: LaunchIdentity | undefined;
   readonly env: NodeJS.ProcessEnv;
   /** A test runner loaded this process. */
   readonly testRunner: boolean;
@@ -109,16 +112,17 @@ function readMxcReleaseGateRecordText(path: string, pin?: MxcReleaseGatePathPin)
   return { ok: true, text };
 }
 
-function currentRuntime(): MxcReleaseGateRuntime {
-  return { env: process.env, testRunner: "__vitest_worker__" in globalThis };
+export function currentMxcReleaseGateRuntime(testRunner = "__vitest_worker__" in globalThis): MxcReleaseGateRuntime {
+  return { identity: getLaunchIdentity(), env: process.env, testRunner };
 }
 
-/** A test runner, a test or end-to-end environment, or a resources-folder override never reads a record, whatever the
- * packaging facts say. */
+/** A test runner, a harness launch, a resources-folder override, or a process whose entry captured no launch identity
+ * never reads a record, whatever the packaging facts say. Harness markers come from the entry's capture, so the scrub
+ * cannot hide them and a stale ambient marker the entry did not trust cannot suppress production. */
 export function isMxcReleaseGateIneligibleRuntime(runtime: MxcReleaseGateRuntime): boolean {
-  const { env } = runtime;
-  return runtime.testRunner || env.VITEST !== undefined || env.NODE_ENV === "test" || env.AVE_E2E !== undefined
-    || env.AVE_RESOURCES_DIR !== undefined;
+  const { identity } = runtime;
+  return runtime.testRunner || identity === undefined || identity.harness || identity.resourcesOverride
+    || runtime.env.AVE_RESOURCES_DIR !== undefined;
 }
 
 export type MxcReleasePayloadMeasure = (resources: string, arch: string) => Promise<MxcReleasePayload>;
@@ -129,7 +133,7 @@ export type MxcReleasePayloadMeasure = (resources: string, arch: string) => Prom
 export async function loadPackagedMxcReleaseGateRecord(
   proc: MxcReleaseGateProcess = process,
   pin: MxcReleaseGatePathPin = (path) => pinWindowsPaths([path])[0],
-  runtime: MxcReleaseGateRuntime = currentRuntime(),
+  runtime: MxcReleaseGateRuntime = currentMxcReleaseGateRuntime(),
   measure: MxcReleasePayloadMeasure = measureMxcReleasePayload,
 ): Promise<MxcReleaseGateRecordResult> {
   if (isMxcReleaseGateIneligibleRuntime(runtime)) return { ok: false, reason: "ineligible-runtime" };
