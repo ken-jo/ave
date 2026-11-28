@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
@@ -14,10 +14,15 @@ const ACTION = parse(readFileSync(new URL("../../.github/actions/linux-packages/
 
 const PACKAGE_COMMANDS = String.raw`
 export PATH="/usr/bin:/bin:$PATH"
+# Set the exact variable names after Bash starts to avoid case-folding at launch.
+export ImageOS=fixture ImageVersion=fixture
+export GITHUB_OUTPUT="$FIXTURE_ROOT/output" RUNNER_TEMP="$FIXTURE_ROOT"
+installed_version="$FIXTURE_ROOT/installed-version"
+pending_dependency="$FIXTURE_ROOT/pending-dependency"
 dpkg-query() {
   local version status='install ok installed'
-  read -r version < installed-version || return 1
-  if [ -f pending-dependency ]; then status='install ok unpacked'; fi
+  [ -f "$installed_version" ] && read -r version < "$installed_version" || return 1
+  if [ -f "$pending_dependency" ]; then status='install ok unpacked'; fi
   case "$2" in
     '-f=$''{Status} $''{Version}') printf '%s %s' "$status" "$version" ;;
     '-f=$''{Version}') printf '%s' "$version" ;;
@@ -26,30 +31,44 @@ dpkg-query() {
   esac
 }
 sudo() {
-  printf '%s\n' "$*" >> sudo-calls
+  printf '%s\n' "$*" >> "$FIXTURE_ROOT/sudo-calls"
+  case "$1" in
+    -n)
+      [ "$SUDO_AVAILABLE" = yes ] && [ "$#" -eq 2 ] && [ "$2" = true ] || return 1
+      shift
+      "$@" ;;
+    apt-get|dpkg) "$@" ;;
+    *) return 2 ;;
+  esac
+}
+apt-get() {
   case "$*" in
-    '-n true') test "$SUDO_AVAILABLE" = yes ;;
-    'apt-get update') ;;
-    'apt-get install -y --no-install-recommends --fix-broken') rm -f pending-dependency ;;
-    'apt-get install '*)
-      if [ -f pending-dependency ]; then
+    update) ;;
+    'install -y --no-install-recommends --fix-broken') rm -f "$pending_dependency" ;;
+    'install '*)
+      if [ -f "$pending_dependency" ]; then
         echo 'Unmet dependencies: office-core depends on office-dependency' >&2
         return 100
       fi
       if [[ "$*" == *--download-only* ]]; then
         touch "$ARCHIVES/package.deb"
       else
-        printf '%s\n' "$INSTALL_VERSION" > installed-version
+        printf '%s\n' "$INSTALL_VERSION" > "$installed_version"
       fi ;;
-    'dpkg -i '*)
-      printf '%s\n' "$INSTALL_VERSION" > installed-version
+    check) test ! -f "$pending_dependency" ;;
+    *) return 2 ;;
+  esac
+}
+dpkg() {
+  case "$1" in
+    -i)
+      printf '%s\n' "$INSTALL_VERSION" > "$installed_version"
       if [ "$CACHE_MISSING_DEPENDENCY" = yes ]; then
-        touch pending-dependency
+        touch "$pending_dependency"
         echo 'dpkg: dependency problems prevent configuration of office-core' >&2
         return 1
       fi ;;
-    'dpkg --audit') if [ -f pending-dependency ]; then echo 'office-core is unpacked'; fi ;;
-    'apt-get check') test ! -f pending-dependency ;;
+    --audit) if [ -f "$pending_dependency" ]; then echo 'office-core is unpacked'; fi ;;
     *) return 2 ;;
   esac
 }
@@ -74,16 +93,16 @@ function runAction({
   cacheHit = false,
   cacheMissingDependency = false,
 }: Scenario) {
-  const root = mkdtempSync(join(tmpdir(), "linux-packages-"));
+  const root = mkdtempSync(resolve(tmpdir(), "linux-packages-"));
   const output = join(root, "output");
+  const installedVersionFile = join(root, "installed-version");
+  const sudoCalls = join(root, "sudo-calls");
+  const cwd = join(root, "step working directory");
   const env = {
     ...process.env,
+    FIXTURE_ROOT: root.split(sep).join("/"),
     PACKAGES: packages,
     COMMANDS: "",
-    GITHUB_OUTPUT: "output",
-    RUNNER_TEMP: ".",
-    ImageOS: "fixture",
-    ImageVersion: "fixture",
     SUDO_AVAILABLE: sudoAvailable ? "yes" : "no",
     INSTALL_VERSION: installVersion,
     CACHE_HIT: cacheHit ? "true" : "false",
@@ -91,9 +110,9 @@ function runAction({
   };
 
   try {
-    if (installedVersion) writeFileSync(join(root, "installed-version"), `${installedVersion}\n`);
+    mkdirSync(cwd);
+    if (installedVersion) writeFileSync(installedVersionFile, `${installedVersion}\n`);
     writeFileSync(output, "");
-    const sudoCalls = join(root, "sudo-calls");
     writeFileSync(sudoCalls, "");
 
     let archives = "";
@@ -107,11 +126,11 @@ function runAction({
       if (step.id === "download-install" && (!archives || installedFromCache)) continue;
       if (!step.id) {
         expect(step.if).toBeUndefined();
-        if (beforeVerifyVersion) writeFileSync(join(root, "installed-version"), `${beforeVerifyVersion}\n`);
+        if (beforeVerifyVersion) writeFileSync(installedVersionFile, `${beforeVerifyVersion}\n`);
       }
 
       const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", PACKAGE_COMMANDS + step.run], {
-        cwd: root,
+        cwd,
         encoding: "utf8",
         env: { ...env, ARCHIVES: archives },
         windowsHide: true,
@@ -127,7 +146,7 @@ function runAction({
       archives = outputs.match(/^archives=(.+)$/m)?.[1] ?? "";
       installedFromCache = outputs.includes("installed=true\n");
       if (step.id === "prepare" && archives && cacheHit) {
-        writeFileSync(join(root, archives, "package.deb"), "");
+        writeFileSync(join(archives, "package.deb"), "");
       }
     }
     return { status, stdout, stderr, sudoCalls: readFileSync(sudoCalls, "utf8") };
