@@ -3741,7 +3741,12 @@ Linux. Known limits, recorded rather than closed:
 - **Folder identity without statx.** Where statx is unavailable the reported
   birth time is the change time; Ave detects that per process and identifies a
   placeholder folder by device and inode alone, so a folder made again at a
-  reused inode number is not told apart there.
+  reused inode number is not told apart there. A filesystem that keeps no
+  birth time (statx reports 0) is identified the same way, folder by folder.
+- **Canary tools at fixed paths.** The canary runs `/bin/bash`,
+  `/usr/bin/timeout` and `/usr/bin/unshare` by absolute path. A host without
+  them there (NixOS) reports `tools-missing` and every extension start asks,
+  as on any host where the route is unproven.
 - **Document engine.** The document engine is not a confined child on any
   platform: LibreOffice runs as the app the user installed (owner decision
   2026-11-28, see [document observation engine](document-observation-engine.md)).
