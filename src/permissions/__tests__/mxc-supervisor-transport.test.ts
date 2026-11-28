@@ -34,7 +34,7 @@ function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));
   const spawn = vi.fn(async () => fixture.native as unknown as MxcProcess);
-  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(() => vi.fn()), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
+  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(command => ({ command, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
   const bootstrap = vi.fn(async () => runtime);
   let child!: ChildProcess;
   let liveness!: PassThrough;
@@ -71,6 +71,66 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
+  it.runIf(process.platform === "win32").each(["protected spelling", "remapped drive", "substituted directory", "different install identity"])(
+    "binds SDK creation to the native image path (%s)", async (scenario) => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-volume-binding-")));
+      const image = join(root, "image.exe");
+      const request = { ...createMxcExtensionRequest(), command: `"${image}" --fixture "with spaces"` };
+      const f = transportFixture(request);
+      const owned = deferred<void>();
+      try {
+        writeFileSync(image, "image fixture");
+        const { default: native } = await import("koffi");
+        const kernel = native.load("kernel32.dll");
+        let verifiedRoot: number | bigint | undefined;
+        const binding = { func(signature: string) {
+          const call = kernel.func(signature);
+          if (signature.includes("CreateFileW")) return (...args: unknown[]) => {
+            const handle = call(...args);
+            if (typeof args[0] === "string" && args[0].includes("GLOBALROOT")) verifiedRoot = handle;
+            return handle;
+          };
+          if (signature.includes("GetFinalPathNameByHandleW") && scenario === "substituted directory") {
+            return (handle: number | bigint, bytes: Buffer, size: number, flags: number) => {
+              const length = call(handle, bytes, size, flags);
+              if (flags !== 1 || handle === verifiedRoot || !length) return length;
+              const original = bytes.toString("utf16le", 0, length * 2);
+              const substituted = original.replace(/(Volume\{[^}]+\}\\)/u, "$1substituted\\");
+              return bytes.write(substituted, 0, "utf16le") / 2;
+            };
+          }
+          if (signature.includes("GetFileInformationByHandleEx")) {
+            return (handle: number | bigint, kind: number, bytes: Buffer, size: number) => {
+              const ok = call(handle, kind, bytes, size);
+              if (ok && kind === 18 && handle === verifiedRoot) {
+                if (scenario === "remapped drive") bytes[0] ^= 1;
+                if (scenario === "different install identity") bytes[8] ^= 1;
+              }
+              return ok;
+            };
+          }
+          return call;
+        } } as unknown as Ffi.LibraryHandle;
+        f.runtime.holdExecutable = command => holdMxcSupervisorImage(binding, command, root,
+          () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }));
+        if (scenario !== "protected spelling") {
+          await expect(f.launch()).rejects.toMatchObject({ code: "image-path-unverified" });
+          await expect(f.service).rejects.toMatchObject({ code: "image-path-unverified" });
+          expect(f.probe).not.toHaveBeenCalled();
+          expect(f.spawn).not.toHaveBeenCalled();
+        } else {
+          const child = await f.launch(undefined, event => { if (event.type === "native-created") owned.resolve(); });
+          try {
+            await owned.promise;
+            expect(f.probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+              command: expect.stringMatching(/^"\\\\\?\\Volume\{[0-9a-f-]+\}\\.*\\image\.exe" --fixture "with spaces"$/iu),
+            }));
+            expect(f.spawn.mock.calls).toEqual(f.probe.mock.calls);
+          } finally { await child.dispose(); }
+        }
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    },
+  );
   it.runIf(process.platform === "win32").each(["inconsistent ACE size", "truncated SID", "decoder failure"])(
     "refuses %s before any SDK request", async (scenario) => {
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-invalid-acl-")));
@@ -139,7 +199,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         expect(readFileSync(image, "utf8")).toBe("image fixture");
         expect(() => renameSync(image, renamed)).toThrow();
         expect(() => renameSync(root, retired)).toThrow();
-      } finally { close(); }
+      } finally { close.release(); }
       renameSync(image, renamed);
       renameSync(root, retired);
     } finally {
@@ -184,7 +244,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       });
       expect(() => {
         const release = holdMxcSupervisorImage(kernel, `"${image}" --fixture`, installRoot, readDacl);
-        release();
+        release.release();
       }).toThrow(expect.objectContaining({ code }));
       if (scenario === "writable image" || ancestorCase) {
         expect(readDacl.mock.results.every(result => result.value !== undefined)).toBe(true);
@@ -294,7 +354,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const entered = deferred<void>();
     const pending = deferred<MxcProcess>();
     const close = vi.fn();
-    f.runtime.holdExecutable = vi.fn(() => close);
+    f.runtime.holdExecutable = vi.fn(command => ({ command, release: close }));
     f.spawn.mockImplementation(() => { entered.resolve(); return pending.promise; });
     const ownerCheck = vi.fn(() => {
       expect(f.runtime.holdExecutable).toHaveBeenCalledOnce();

@@ -91,14 +91,17 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             const runtime = await bootstrap();
             if (stopping) return null;
             // Hold the admitted image before either SDK call and through native creation.
-            try { releaseImage = runtime.holdExecutable(frame.request.command); }
+            let image: ReturnType<MxcSupervisorRuntime["holdExecutable"]>;
+            try { image = runtime.holdExecutable(frame.request.command); }
             catch (cause) {
               if (cause instanceof MxcImagePathUnverifiedError || cause instanceof MxcInstallAclWeakError) throw cause;
               throw new MxcImagePathUnverifiedError({ cause });
             }
-            if (!releaseImage) throw new MxcImagePathUnverifiedError();
+            if (!image) throw new MxcImagePathUnverifiedError();
+            releaseImage = image.release;
+            const sdkRequest = { ...frame.request, command: image.command };
             const probe = (() => {
-              try { return runtime.sdk.probe(frame.request); }
+              try { return runtime.sdk.probe(sdkRequest); }
               catch (error) { throw classifyBackendFailure(error); }
             })();
             // Start evidence (contract fields 1-5): each value is what this start observed, reported on its ready frame.
@@ -139,7 +142,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
               }, () => {
                 creationStarted = true;
                 spawnPending = true;
-                nativePending = runtime.sdk.spawn(frame.request).catch((error: unknown) => {
+                nativePending = runtime.sdk.spawn(sdkRequest).catch((error: unknown) => {
                   const launch = nativeLaunchRejection(error);
                   if (launch) launchRejection = { error, launch };
                   throw classifyBackendFailure(error);
