@@ -14,6 +14,7 @@ import { MxcCapabilityUnavailableError, MxcLaunchRejectedError, MxcProcessCleanu
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
+import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));
   const spawn = vi.fn(async () => fixture.native as unknown as MxcProcess);
-  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
+  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(() => vi.fn()), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
   const bootstrap = vi.fn(async () => runtime);
   let child!: ChildProcess;
   let liveness!: PassThrough;
@@ -67,6 +68,27 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
+  it.runIf(process.platform === "win32")("holds an ordinary image and its ancestors against replacement", async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-supervisor-image-")));
+    const image = join(root, "image.exe");
+    const renamed = join(root, "renamed.exe");
+    const retired = root + "-retired";
+    try {
+      writeFileSync(image, "image fixture");
+      const { default: ffi } = await import("koffi");
+      const close = holdMxcSupervisorImage(ffi.load("kernel32.dll"), `"${image}" --fixture`);
+      try {
+        expect(readFileSync(image, "utf8")).toBe("image fixture");
+        expect(() => renameSync(image, renamed)).toThrow();
+        expect(() => renameSync(root, retired)).toThrow();
+      } finally { close(); }
+      renameSync(image, renamed);
+      renameSync(root, retired);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(retired, { recursive: true, force: true });
+    }
+  });
   it.runIf(process.platform === "win32").each(["stable", "cancel", "pre-start loss", "before-ready loss"] as const)(
     "owns real directory handles across the SDK creation boundary (%s)",
     async (scenario) => {
@@ -141,6 +163,41 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     }).catch(() => undefined);
     await child?.dispose();
     expect(f.spawnSupervisor).not.toHaveBeenCalled();
+  });
+
+  it("reports an unverified executable path before calling the SDK", async () => {
+    const f = transportFixture();
+    const holdExecutable = vi.fn(() => { throw new Error("Image path is unverified"); });
+    f.runtime.holdExecutable = holdExecutable;
+    const owned = await f.launch().catch((error: unknown) => error);
+    if (owned && typeof owned === "object" && "dispose" in owned) await (owned as OwnedMxcExtensionProcess).dispose();
+    expect(f.spawn).not.toHaveBeenCalled();
+    expect(owned).toMatchObject({ code: "image-path-unverified" });
+    expect(holdExecutable).toHaveBeenCalledOnce();
+  });
+
+  it("holds the executable from owner revalidation until native creation settles", async () => {
+    const f = transportFixture();
+    const entered = deferred<void>();
+    const pending = deferred<MxcProcess>();
+    const close = vi.fn();
+    f.runtime.holdExecutable = vi.fn(() => close);
+    f.spawn.mockImplementation(() => { entered.resolve(); return pending.promise; });
+    const ownerCheck = vi.fn(() => {
+      expect(f.runtime.holdExecutable).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+    });
+    const starting = f.launch(undefined, undefined, ownerCheck);
+    try {
+      await Promise.race([entered.promise, starting]);
+      expect(ownerCheck).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve(f.fixture.native as unknown as MxcProcess);
+      await (await starting).dispose();
+    }
+    expect(close).toHaveBeenCalledOnce();
+    expect(f.runtime.holdExecutable).toHaveBeenCalledWith(createMxcExtensionRequest().command);
   });
 
   it.each(["revoked authorization", "replaced filesystem identity", "current authorization"])("checks %s at the SDK call after authenticated delivery", async (change) => {

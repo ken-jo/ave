@@ -14,6 +14,14 @@ export class MxcProcessCleanupError extends Error {
   }
 }
 
+export class MxcImagePathUnverifiedError extends MxcProcessContractError {
+  readonly code = "image-path-unverified";
+  constructor(options?: ErrorOptions) {
+    super("Extension image path could not be held for native creation", options);
+    this.name = "MxcImagePathUnverifiedError";
+  }
+}
+
 /** The native creation call's own failure, as the SDK reported it. */
 export interface MxcLaunchRejection {
   readonly code: string;

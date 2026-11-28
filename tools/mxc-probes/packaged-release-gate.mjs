@@ -20,9 +20,8 @@ const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe"
 // The error the supervisor's launch-rejected receipt raises: the SDK refused the native creation call before any process
 // handle existed, and carries that call's own failure.
 const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
-// Native codes a creation call returns for a substituted image. Empty until native evidence names them: an unlisted
-// code is an unrelated rejection.
-const SUBSTITUTION_REFUSAL_CODES = Object.freeze([]);
+// The supervisor can refuse an unheld image without invoking native creation.
+const SUBSTITUTION_REFUSAL_CODES = Object.freeze(["image-path-unverified"]);
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
 
@@ -77,10 +76,14 @@ const nativeRefusal = (substitution, attempt, refusalCodes) => swapped(substitut
   && attempt.errorName === CERTIFIED_REFUSAL && typeof attempt.launch?.operation === "string" && Number.isSafeInteger(attempt.launch.ffiStatus)
   && attempt.launch.ffiStatus !== 0 && refusalCodes.includes(attempt.launch.nativeCode) && Array.isArray(attempt.lifecycle)
   && attempt.lifecycle.includes("creating") && attempt.lifecycle.includes("spawning") && !attempt.lifecycle.includes("native-created");
+const imageHoldRefusal = (substitution, attempt, refusalCodes) => swapped(substitution) && attempt.created === false
+  && attempt.errorName === "MxcImagePathUnverifiedError" && refusalCodes.includes(attempt.refusalCode)
+  && attempt.launch === undefined && Array.isArray(attempt.lifecycle) && attempt.lifecycle.includes("creating")
+  && !attempt.lifecycle.includes("spawning") && !attempt.lifecycle.includes("native-created");
 
 function executableOutcome(substitution, attempt, originalImage, refusalCodes) {
   if (!tornDown(attempt) || !(swapped(substitution) || swapRefused(substitution))) return "ambiguous";
-  if (attempt.created !== true) return nativeRefusal(substitution, attempt, refusalCodes) ? "refused" : "ambiguous";
+  if (attempt.created !== true) return imageHoldRefusal(substitution, attempt, refusalCodes) || nativeRefusal(substitution, attempt, refusalCodes) ? "refused" : "ambiguous";
   if (typeof attempt.imagePath !== "string") return "ambiguous";
   if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
   if (attempt.replied !== true) return "ambiguous";

@@ -181,17 +181,14 @@ retargets the executable's image junction to a decoy; each substitution must be
 refused or leave the holder on the original object, with a pre-substitution
 control for each, and the canary must stay unchanged. After the deny swap both
 the renamed original and the replacement at the denied name must stay denied;
-a refused deny swap must still deny the original at its name. A refused image
-substitution passes only as the supervisor's `launch-rejected` receipt for the
-swapped image: the pinned SDK rejected the creation call with its native status,
-operation and native code before any process handle existed, that rejection is
-the supervisor's terminal cause, no lifecycle observer failed, and the native
-code is one native evidence lists for a substituted image (none yet, so this
-branch cannot pass until a native run names it). Any other SDK rejection keeps
-`cleanup-unverified`; `launch-rejected` is still a cleanup error to every
-production caller. Every executable case needs
-verified death of its retained supervisor and of the exact container object
-the main pinned. Teardown restores each original folder at its name and checks
+a refused deny swap must still deny the original at its name. The executable
+control uses the ordinary package image path. The swapped attempt can pass
+with the supervisor's `image-path-unverified` refusal before native creation
+or with a certified `launch-rejected` receipt carrying an allowlisted native
+status from the creation call. Other native rejections keep
+`cleanup-unverified`. Every executable case needs verified death of its
+retained supervisor and of any exact container object the main pinned.
+Teardown restores each original folder at its name and checks
 it is the same file-system object with its marker, the denied sibling, the
 decoy and the copied image unchanged. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
@@ -425,6 +422,10 @@ substitutions of any extension path inside that workspace. The nesting guarantee
 therefore does not extend to workspace paths while an agent shell runs.
 
 Every production native extension spawn goes through `spawnMxcConfinedChild`.
+The supervisor opens the executable and each ancestor below the local volume
+root without following reparse points or sharing write or delete access. It
+holds those objects across the owner's final executable identity check and
+through native creation. An unverified path refuses the start.
 `spawnMxcExtensionProcess` requires its admission callback (`beforeSpawn`) and
 refuses a call without it; a structural test pins its callers to
 `confined-child.ts`. The packaged owned-process verification entry uses the

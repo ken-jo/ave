@@ -302,7 +302,7 @@ async function main(result) {
         const accounting = await finishRun(run);
         const died = (role) => accounting.processObservations.some((record) => record.role === role && record.signaled === true);
         result = { created: outcome.created === true, imagePath: pinned?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
-          errorName: outcome.errorName, launch: outcome.launch, lifecycle: run.frames.filter((frame) => frame.event === "lifecycle").map((frame) => frame.type),
+          errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch, lifecycle: run.frames.filter((frame) => frame.event === "lifecycle").map((frame) => frame.type),
           supervisorDied: died("supervisor"), containerDied: died("container"),
           unverified: [...accounting.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, accounting.unverifiedProcesses)],
           processDeathVerified: accounting.processDeathVerified };

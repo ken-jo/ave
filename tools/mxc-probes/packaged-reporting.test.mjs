@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
 import { substitutionOutcome } from "./packaged-release-gate.mjs";
+import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
@@ -81,4 +82,16 @@ test("a certified substitution refusal still requires an independently pinned an
   assert.equal(verdict(attempt), "refused");
   assert.equal(verdict({ ...attempt, supervisorDied: false }), "ambiguous");
   assert.equal(verdict({ ...attempt, unverified: [{ role: "container" }] }), "ambiguous");
+});
+test("an image hold refusal accounts for no container only before SDK invocation", () => {
+  const refusal = { event: "creation-refused", errorName: "MxcImagePathUnverifiedError", refusalCode: "image-path-unverified" };
+  const substitution = { ok: true, atBoundary: true };
+  const verdict = (lifecycle) => substitutionOutcome("executable", substitution, {
+    ...refusal, created: false, lifecycle, supervisorDied: true, unverified: [],
+  }, {}, undefined);
+  const frames = [{ event: "lifecycle", type: "creating" }, refusal];
+  assert.equal(verdict(["creating"]), "refused");
+  assert.deepEqual(unaccountedHolderRoles(frames, [], []), []);
+  assert.equal(verdict(["creating", "spawning"]), "ambiguous");
+  assert.equal(unaccountedHolderRoles([...frames, { event: "lifecycle", type: "spawning" }], [], []).length, 1);
 });

@@ -11,7 +11,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { openMxcEgressLease } from "../../src/permissions/egress-host-listener.js";
 import { openEgressInvocation, type EgressInvocation } from "../../src/permissions/egress-invocations.js";
 import { egressRelayViolationLines, startEgressRelayService, stopEgressRelayService } from "../../src/permissions/egress-relay/relay.js";
-import { mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
+import { MxcImagePathUnverifiedError, mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
@@ -207,7 +207,8 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
     } catch (error) { substitution = { ok: false, error: (error as NodeJS.ErrnoException).code ?? String(error) }; }
   };
   const args = [path.join(runDirectory, "fixture.mjs"), "substitution", token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
-  const request = holderRequest(runDirectory, path.join(plan.link, path.basename(process.execPath)), args, runDirectory, runDirectory, `http://127.0.0.1:${address.port}`);
+  const executable = plan.substitute ? path.join(plan.link, path.basename(process.execPath)) : realpathSync.native(process.execPath);
+  const request = holderRequest(runDirectory, executable, args, runDirectory, runDirectory, `http://127.0.0.1:${address.port}`);
   let owned: OwnedMxcExtensionProcess | undefined;
   let nativeCreated = false;
   const lifecycle = pinningLifecycle(context, undefined, swap);
@@ -220,7 +221,11 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
       const errorName = error instanceof Error ? error.name : "Error";
       const launch = mxcLaunchRejection(error);
       if (!nativeCreated && launch) emit({ event: "creation-refused", errorName, launch });
-      emit({ event: "substitution-result", created: false, errorName, ...(launch ? { launch } : {}), error: String(error instanceof Error ? error.message : error), substitution });
+      const refusalCode = error instanceof MxcImagePathUnverifiedError ? error.code : undefined;
+      if (!nativeCreated && refusalCode) emit({ event: "creation-refused", errorName, refusalCode });
+      emit({ event: "substitution-result", created: nativeCreated, errorName, ...(launch ? { launch } : {}),
+        ...(refusalCode ? { refusalCode } : {}),
+        error: String(error instanceof Error ? error.message : error), substitution });
       return;
     }
     owned.stderr.resume();

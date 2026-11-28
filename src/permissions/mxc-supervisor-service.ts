@@ -4,7 +4,7 @@ import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcLaunchRejection, MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
 import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
+import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { assertMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
@@ -30,6 +30,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   bootstrap: () => Promise<MxcSupervisorRuntime>, onFatal: () => void, requireRelease = false): Promise<void> {
   let owned: MxcNativeProcess | undefined;
   let processPin: ReturnType<MxcSupervisorRuntime["pinProcess"]> | undefined;
+  let releaseImage: (() => void) | undefined;
   let admissionAuthorization: { resolve(authorized: boolean | MxcReleaseProof): void } | undefined;
   let nativeObservation: { id: number; resolve(): void } | undefined;
   let ownerLost = false;
@@ -105,6 +106,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             }
             runtime.auditModules();
             if (stopping) return null;
+            // Hold before the owner's last identity check and keep the same name pinned through SDK creation.
+            let imageFailure: MxcImagePathUnverifiedError | undefined;
+            try { releaseImage = runtime.holdExecutable(frame.request.command); }
+            catch (cause) { imageFailure = new MxcImagePathUnverifiedError({ cause }); }
             const authorized = new Promise<boolean | MxcReleaseProof>((resolve) => { admissionAuthorization = { resolve }; });
             await channel.send({ type: "creating" });
             // No native creation until the owner revalidates admitted roots after
@@ -112,6 +117,8 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             const release = await authorized;
             if (!release) return null;
             if (stopping) return null;
+            if (imageFailure) throw imageFailure;
+            if (!releaseImage) throw new MxcImagePathUnverifiedError();
             // A single argument is deliberate: telemetry options are never passed.
             const requestDigest = mxcRequestDigest(frame.request);
             let nativePending!: ReturnType<MxcSupervisorRuntime["sdk"]["spawn"]>;
@@ -136,9 +143,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
                   if (launch) launchRejection = { error, launch };
                   throw classifyBackendFailure(error);
                 })
-                  .finally(() => { spawnPending = false; releaseDirectory?.(); });
+                  .finally(() => { spawnPending = false; releaseDirectory?.(); releaseImage?.(); releaseImage = undefined; });
               });
             } catch (error) {
+              spawnPending = false;
               releaseDirectory?.();
               throw error;
             }
@@ -259,6 +267,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       failure = error;
     } finally { clearTimeout(timer); }
     const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
+      : failure instanceof MxcImagePathUnverifiedError ? "image-path-unverified"
       : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"
       : failure instanceof MxcCapabilityUnavailableError ? "capability-unavailable"
@@ -275,6 +284,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
     throw failure;
   } finally {
     processPin?.close();
+    if (!spawnPending) releaseImage?.();
     clearTimeout(watchdog);
     liveness.off("end", handleOwnerLoss); liveness.off("close", handleOwnerLoss); liveness.off("error", handleLivenessError); liveness.off("data", handleLivenessData);
     channel.input.destroy();

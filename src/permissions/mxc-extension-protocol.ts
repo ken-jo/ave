@@ -50,6 +50,7 @@ type ReadyFrame = { type: "ready"; id: number; nodeVersion: string; nativeModule
 type ExitFrame = { type: "exit"; exitCode: number; timedOut: boolean };
 type FailureFrame = { type: "error"; message: string } & (
   { code: "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost" | "cwd-changed"; backendLoss?: "extension" | "common" }
+  | { code: "image-path-unverified" }
   | { code: "start-refused"; sdkCode?: string }
   | { code: "launch-rejected"; launch: MxcLaunchRejection }
 );
@@ -132,12 +133,14 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["exitCode", "timedOut"];
       break;
     case "error":
-      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected"].includes(String(frame.code))
+      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified"].includes(String(frame.code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
       if (frame.code === "launch-rejected") {
         if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
         fields.push("launch");
+      } else if (frame.code === "image-path-unverified") {
+        if (protocol !== "windows-extension") fail();
       } else if (frame.code === "start-refused") {
         if (Object.hasOwn(frame, "sdkCode") && (typeof frame.sdkCode !== "string" || !/^[a-z_]{1,64}$/.test(frame.sdkCode))) fail();
         fields.push("sdkCode");
