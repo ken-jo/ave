@@ -139,6 +139,49 @@ beforeEach(() => {
 });
 
 describe("McpManager bundled generation", () => {
+  it.runIf(process.platform === "win32")("keeps the bundled predecessor and its tools when credential reconnect encounters drift", async () => {
+    const fixture = bootWindowsHomeDriftFixture(mkdtempSync(join(root, "bundled-reconnect-drift-")));
+    const ref = { kind: "plugin", name: "sampleportal" } as const;
+    const toolRegistry = new ToolRegistry();
+    const stored = new Map<string, string>([[bundledCredentialKey(ref, "portal"), "fixture-old"]]);
+    const secrets = {
+      getSecret: async (key: string) => stored.get(key) ?? null,
+      setSecret: async (key: string, value: string) => { stored.set(key, value); },
+      deleteSecret: async (key: string) => { stored.delete(key); },
+    };
+    const manager = new McpManager(new McpGovernance(join(root, "policy-reconnect.json")), toolRegistry,
+      unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"), undefined, undefined, secrets);
+    const owner = { pluginId: "sampleportal", generationId: "reconnect" };
+    const projection = prepareBundledMcpProjection({ pluginId: owner.pluginId, pluginVersion: "1.0.0",
+      generationId: "a".repeat(64), activationId: owner.generationId, localId: "portal", fingerprint: "b".repeat(64) },
+    { transport: "http", url: "https://portal.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Token" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore(join(root, "trust-reconnect.json"));
+    trust.approve(projection);
+    manager.registerBundledCredentialSource(ref.kind, {
+      list: () => [{ packageName: ref.name, serverName: "portal", transport: "http", url: "https://portal.example.test/mcp",
+        auth: "api-key", apiKeyHeader: "X-Token" }],
+      installedPackages: async () => new Set([ref.name]),
+      reconnect: async () => {
+        await Promise.resolve();
+        fixture.restamp();
+        manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+      },
+    });
+    try {
+      manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+      const predecessor = manager.listServers();
+      const predecessorTools = toolRegistry.listAll();
+      expect(predecessorTools).toHaveLength(1);
+      await expect(manager.setBundledApiKey(ref, "portal", "fixture-new")).resolves.toMatchObject({ connected: false });
+      expect(manager.listServers()).toEqual(predecessor);
+      expect(toolRegistry.listAll()).toEqual(predecessorTools);
+      expect(disconnect).not.toHaveBeenCalled();
+    } finally {
+      await manager.disconnectAll();
+      fixture.close();
+    }
+  });
+
   it.runIf(process.platform === "win32")("refuses a bundled HTTP connection after credential lookup restamps the home", async () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-credential-drift-"));
     const fixture = bootWindowsHomeDriftFixture(fixtureRoot);

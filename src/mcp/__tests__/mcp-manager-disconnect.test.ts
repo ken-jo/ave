@@ -20,6 +20,7 @@ vi.mock("../mcp-client.js", () => ({
     connect = mockConnect;
     disconnect = mockDisconnect;
     getState = mockGetState;
+    setPublicationTargets() {}
   },
   scrubSecrets: (s: string) => s,
 }));
@@ -30,11 +31,10 @@ vi.mock("../mcp-governance.js", () => ({
     unregisterRuntimeApproval = vi.fn();
   },
 }));
-vi.mock("../../tools/registry.js", () => ({
-  ToolRegistry: class {
-    unregisterByMcp = mockUnregisterByMcp;
-  },
-}));
+vi.mock("../../tools/registry.js", async (original) => {
+  const { ToolRegistry } = await original<typeof import("../../tools/registry.js")>();
+  return { ToolRegistry: class extends ToolRegistry { override unregisterByMcp = mockUnregisterByMcp; } };
+});
 
 import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";

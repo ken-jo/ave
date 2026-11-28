@@ -430,8 +430,8 @@ export class McpClient {
 
   constructor(
     private readonly config: McpServerConfig,
-    private readonly governance: McpGovernance,
-    private readonly toolRegistry: ToolRegistry,
+    private governance: McpGovernance,
+    private toolRegistry: ToolRegistry,
     /** The host's outbound transport, handed to the HTTP transport it builds. */
     private readonly networkFetch: typeof fetch,
     /** Optional pre-built transport. When provided, `connect()` uses it instead of constructing a stdio/HTTP transport from `config`. This is the seam an in-process first-party plugin
@@ -992,6 +992,12 @@ export class McpClient {
       blocks,
       droppedBlocks,
     };
+  }
+
+  /** Change the destinations of future tool updates after a registry replacement publishes. */
+  setPublicationTargets(toolRegistry: ToolRegistry, governance = this.governance): void {
+    this.toolRegistry = toolRegistry;
+    this.governance = governance;
   }
 
   /** 서버 연결 해제 + 도구 제거 */

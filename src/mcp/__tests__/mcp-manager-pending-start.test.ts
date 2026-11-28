@@ -14,6 +14,7 @@ vi.mock("../mcp-client.js", () => ({
     constructor(config: unknown) { created.push(config); }
     connect = mockConnect;
     disconnect = vi.fn().mockResolvedValue(undefined);
+    setPublicationTargets() {}
     getState = () => ({ id: "files", status: "connected" as const, registeredTools: [] });
   },
   scrubSecrets: (s: string) => s,
@@ -25,7 +26,6 @@ vi.mock("../mcp-governance.js", () => ({
     unregisterRuntimeApproval = vi.fn();
   },
 }));
-vi.mock("../../tools/registry.js", () => ({ ToolRegistry: class { unregisterByMcp = vi.fn(); } }));
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({ ...await original<typeof import("../../permissions/asrt-sandbox.js")>(), probeExtensionStart: () => probe.now }));
 
 import { McpManager } from "../mcp-manager.js";

@@ -263,6 +263,11 @@ export class McpOAuthSession {
    */
   whenReady(): Promise<void> { return this.directLoad; }
 
+  matchesLaunchPolicy(config: McpHttpServerConfig): boolean {
+    return this.credentialKey !== undefined && tryMcpOAuthCredentialKey(config) === this.credentialKey &&
+      (this.config.allowPrivateNetworks === true) === (config.allowPrivateNetworks === true);
+  }
+
   private async loadStored(): Promise<void> {
     const generation = this.credentialGeneration;
     // A dispose, clear or login during the decrypt owns the session state now; the read result is stale.
