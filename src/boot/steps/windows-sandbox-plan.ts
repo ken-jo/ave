@@ -97,6 +97,14 @@ function withoutWindowsExtensionBackend(plan: SandboxWindowsExtensionPlan): Sand
   };
 }
 
+/** The proxy-only boot label, naming the shell route this substrate actually has. */
+export function windowsProxyOnlyLabel(substrate: SandboxWindowsSubstrateInfo | null): string {
+  if (substrate === null || substrate.shells === "none") return "proxy only";
+  if (substrate.shells === "mxc") return "proxy only, shells in MXC";
+  return substrate.mxc.state === "checking"
+    ? "proxy only, shells in MXC once the start check passes" : "proxy only, shells on the approved host route";
+}
+
 /** Container confinement covers processes and applies endpoint-scoped proxy policy. */
 export function mxcShellCapability(): SandboxCapability {
   return {

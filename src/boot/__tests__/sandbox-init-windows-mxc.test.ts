@@ -1874,6 +1874,16 @@ describe("boot messages follow the effective plan", () => {
       expect(initLabel()).toBe(label);
     });
 
+  it("names the approved host route, not containers, when the start check lost the container substrate", async () => {
+    h.loadRecord.mockReturnValue(record);
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockResolvedValue({ state: "unavailable", reason: "unverified-session", detail: "STATUS_DLL_INIT_FAILED", windowsBuild: "10.0.26300.9711" });
+    await initSandboxGate(harness.context(true, true));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host" });
+    expect(initLabel()).toBe("proxy only, shells on the approved host route");
+  });
+
   it.each((["startup", "background"] as const).flatMap(when => [true, false].map(shells => ({ when, shells }))))(
     "does not claim unisolated extensions when the account sandbox fails and containers stay ready ($when, shells: $shells)",
     async ({ when, shells }) => {

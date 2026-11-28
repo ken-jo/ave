@@ -15,6 +15,7 @@ import {
   planWindowsSandbox,
   windowsExtensionBootWarning,
   windowsProxyOnlyCapability,
+  windowsProxyOnlyLabel,
   windowsSubstrateFor,
   windowsSubstrateWithoutAsrt,
   type WindowsSandboxPlanInputs,
@@ -509,7 +510,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
             process.platform === "darwin"
               ? "Seatbelt"
               : process.platform === "win32"
-                ? windowsStart === "proxy-only" ? windowsInputs?.shellRequested === true ? "proxy only, shells in MXC" : "proxy only" : "srt-win"
+                ? windowsStart === "proxy-only" ? "proxy only" : "srt-win"
                 : "bwrap";
           const confinementKind = process.platform === "win32" ? "partial" : "full";
           const confines = sandboxConfinementForPlatform(
@@ -547,7 +548,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           log.info(
             "boot: ASRT OS tool sandbox initialized (%s, %s, egress decided per connection by the ask callback; %d model endpoints at init, extension allowlists refreshed after plugin load; confined temp root %s)",
             process.platform,
-            asrtBackend,
+            process.platform === "win32" && windowsStart === "proxy-only" ? windowsProxyOnlyLabel(getWindowsSandboxSubstrate()) : asrtBackend,
             workerAllowlists.modelEndpointHosts.length,
             sandboxTempRoot,
           );
