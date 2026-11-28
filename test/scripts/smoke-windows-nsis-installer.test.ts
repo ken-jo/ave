@@ -4,16 +4,16 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
+  realpathSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { join, resolve, sep } from "node:path";
+import { describe, expect, it, type TestContext, vi } from "vitest";
+import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-job-home.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 import {
@@ -42,7 +42,14 @@ import {
   waitForExactUninstallRegistrationRemoved,
 } from "../../scripts/smoke-windows-nsis-installer.mjs";
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    lstatSync: vi.fn(fs.lstatSync),
+    realpathSync: Object.assign(fs.realpathSync.bind(fs), { native: vi.fn(fs.realpathSync.native) }),
+  };
+});
 
 describe("uninstall dialog observations", () => {
   const confirmation = { kind: "confirmation", visible: true, topmost: true };
@@ -96,6 +103,203 @@ describe("uninstall dialog observations", () => {
 
 const WINDOWS_UNINSTALL_REGISTRY_PATH =
   "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+
+function runWithIsolatedInstallerProfile(
+  run: () => void,
+  env: NodeJS.ProcessEnv,
+  skip: (note: string) => void,
+) {
+  if (env.CI === undefined && env.GITHUB_ACTIONS === undefined && env.AVE_LIVE_REGISTRY_TESTS === undefined) {
+    return skip("Live installer tests only run in the Windows CI shard");
+  }
+  assertIsolatedWindowsJobProfile(env);
+  // The opt-in prevents accidental local runs. Deliberate spoofing is outside this guard.
+  if (env.AVE_LIVE_REGISTRY_TESTS === undefined) {
+    return skip("Live installer tests require opt-in from the Windows CI shard");
+  }
+  if (env.AVE_LIVE_REGISTRY_TESTS !== "1") {
+    throw new Error("Live installer tests require AVE_LIVE_REGISTRY_TESTS=1 from the Windows CI shard");
+  }
+  run();
+}
+
+function isolatedWindowsInstallerTest(
+  name: string,
+  run: (context: TestContext) => void,
+  timeout?: number,
+) {
+  it.runIf(process.platform === "win32")(
+    name,
+    (context) => runWithIsolatedInstallerProfile(() => run(context), process.env, context.skip),
+    timeout,
+  );
+}
+
+const ISOLATED_PROFILE_ENV = {
+  GITHUB_ACTIONS: "true",
+  RUNNER_ENVIRONMENT: "github-hosted",
+  RUNNER_OS: "Windows",
+  SystemRoot: "C:\\Windows",
+  AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123",
+  AVE_CI_JOB_ROOT_IDENTITY: "1:2:3",
+  USERPROFILE: "C:\\ave-ci-abc123\\home",
+  HOME: "C:\\ave-ci-abc123\\home",
+  APPDATA: "C:\\ave-ci-abc123\\home\\app-data",
+  LOCALAPPDATA: "C:\\ave-ci-abc123\\home\\local-app-data",
+};
+
+it.each([
+  ["RUNNER_ENVIRONMENT", "self-hosted", /require a hosted Windows CI runner/],
+  ["AVE_CI_JOB_ROOT_IDENTITY", undefined, /AVE_CI_JOB_ROOT_IDENTITY/],
+  ["AVE_CI_JOB_ROOT_IDENTITY", "unknown", /AVE_CI_JOB_ROOT_IDENTITY/],
+  ["USERPROFILE", "C:\\Users\\alice", /require USERPROFILE inside/],
+  ["HOME", "C:\\ave-ci-abc123-other\\home", /require HOME inside/],
+  ["APPDATA", "C:\\ave-ci-abc123\\..\\outside", /require APPDATA inside/],
+  ["LOCALAPPDATA", "D:\\outside", /require LOCALAPPDATA inside/],
+] as const)("installer profile guard refuses invalid %s (%s) before launch", (field, value, message) => {
+  let launches = 0;
+  expect(() => runWithIsolatedInstallerProfile(
+    () => { launches++; },
+    { ...ISOLATED_PROFILE_ENV, [field]: value },
+    vi.fn(),
+  )).toThrow(message);
+  expect(launches).toBe(0);
+});
+
+it.each([
+  ["without opt-in", {}, "skip"],
+  ["with opt-in", { AVE_LIVE_REGISTRY_TESTS: "1" }, "run"],
+  ["with empty opt-in", { AVE_LIVE_REGISTRY_TESTS: "" }, "fail"],
+  ["with malformed opt-in", { AVE_LIVE_REGISTRY_TESTS: " 1 " }, "fail"],
+] as const)("installer profile guard checks a matching identity %s", async (_name, optIn, outcome) => {
+  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const directory = tmpdir();
+  const entry = fs.lstatSync(directory, { bigint: true });
+  const statFixture = new Proxy(fs.lstatSync, {
+    apply(target, _receiver, [, options]) {
+      return Reflect.apply(target, fs, [directory, options]);
+    },
+  });
+  const env = {
+    ...ISOLATED_PROFILE_ENV,
+    ...optIn,
+    AVE_CI_JOB_ROOT_IDENTITY: `${entry.dev}:${entry.ino}:${entry.birthtimeNs}`,
+  };
+  const run = vi.fn();
+  const skip = vi.fn();
+  vi.mocked(lstatSync).withImplementation(statFixture, () => {
+    vi.mocked(realpathSync.native).withImplementation((path) => String(path), () => {
+      expect(() => assertIsolatedWindowsJobProfile(env)).not.toThrow();
+      if (outcome === "fail") {
+        expect(() => runWithIsolatedInstallerProfile(run, env, skip)).toThrow(/AVE_LIVE_REGISTRY_TESTS=1/);
+      } else {
+        runWithIsolatedInstallerProfile(run, env, skip);
+      }
+    });
+  });
+  expect(run).toHaveBeenCalledTimes(outcome === "run" ? 1 : 0);
+  if (outcome === "skip") {
+    expect(skip).toHaveBeenCalledExactlyOnceWith(
+      "Live installer tests require opt-in from the Windows CI shard",
+    );
+  } else {
+    expect(skip).not.toHaveBeenCalled();
+  }
+});
+
+it("installer profile guard explicitly skips ordinary local runs", () => {
+  const run = vi.fn();
+  const skip = vi.fn();
+  runWithIsolatedInstallerProfile(run, {}, skip);
+  expect(skip).toHaveBeenCalledExactlyOnceWith("Live installer tests only run in the Windows CI shard");
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ CI: "1" }, /require a hosted Windows CI runner/],
+  [{ GITHUB_ACTIONS: "false" }, /require a hosted Windows CI runner/],
+  [{ GITHUB_ACTIONS: "" }, /require a hosted Windows CI runner/],
+  [{ AVE_LIVE_REGISTRY_TESTS: "1" }, /require a hosted Windows CI runner/],
+  [{ AVE_LIVE_REGISTRY_TESTS: "0" }, /require a hosted Windows CI runner/],
+  [
+    { ...ISOLATED_PROFILE_ENV, AVE_LIVE_REGISTRY_TESTS: "1", AVE_CI_JOB_ROOT: "C:\\outside" },
+    /requires an isolated job root/,
+  ],
+] as const)("installer profile guard fails CI intent with invalid metadata %j", (env, message) => {
+  const run = vi.fn();
+  const skip = vi.fn();
+  expect(() => runWithIsolatedInstallerProfile(run, env, skip)).toThrow(message);
+  expect(skip).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+});
+
+function buildShortcutCleanupFixture(cleanup: string) {
+  const programsLookup = /\[Environment\]::GetFolderPath\(\s*\[Environment\+SpecialFolder\]::Programs,\s*\[Environment\+SpecialFolderOption\]::DoNotVerify\s*\)/;
+  const lockLookup = /\[Environment\]::GetFolderPath\(\[Environment\+SpecialFolder\]::ApplicationData\)/;
+  const registryOpen = /\[ToastRegistryKey\]::OpenCurrentUser\(/g;
+  const fixtureAnchor = "$shortcutMoved = $false";
+
+  if (!programsLookup.test(cleanup)) throw new Error("Missing Programs lookup in shortcut cleanup");
+  if (!lockLookup.test(cleanup)) throw new Error("Missing lock lookup in shortcut cleanup");
+  if (cleanup.match(registryOpen)?.length !== 2 || !cleanup.includes(fixtureAnchor)) {
+    throw new Error("Could not replace shortcut cleanup registry opens");
+  }
+
+  // The shortcut fixture has no notification registration in either registry view.
+  const fixtureRegistry = [
+    "class FixtureRegistryKey {",
+    "  static [object] MissingRegistration([string]$path, [Microsoft.Win32.RegistryView]$view, [bool]$writable) {",
+    "    return $null",
+    "  }",
+    "}",
+  ].join("\n");
+  const fixture = cleanup
+    .replace(programsLookup, "$env:AVE_FIXTURE_DIRECTORY")
+    .replace(lockLookup, "$env:AVE_FIXTURE_DIRECTORY")
+    .replace(registryOpen, "[FixtureRegistryKey]::MissingRegistration(")
+    .replace(fixtureAnchor, () => `${fixtureRegistry}\n${fixtureAnchor}`);
+  const liveLookups = [
+    /\bGetFolderPath\b|\bSpecialFolder\s*\]?\s*(?::\s*:|\.)\s*(?:Programs|ApplicationData)\b/i,
+    /\[\s*ToastRegistryKey\s*\]\s*:\s*:|(?:\.\s*|:\s*:\s*)OpenCurrentUser\b|\bOpenBaseKey\b/i,
+    /\bRegistry\s*:\s*:\s*(?:CurrentUser|HKEY_CURRENT_USER)\b|\bHKCU\s*:|\b(?:HKCU|HKEY_CURRENT_USER)\s*\\/i,
+    /\bMicrosoft\s*\.\s*Win32\s*\.\s*Registry\b/i,
+  ];
+  if (liveLookups.some((lookup) => lookup.test(fixture))) {
+    throw new Error("Shortcut cleanup fixture still contains a live lookup");
+  }
+  return fixture;
+}
+
+it("installer profile guard redirects the shortcut cleanup's external lookups", () => {
+  const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
+  const fixture = buildShortcutCleanupFixture(cleanup);
+  expect(fixture.match(/\[FixtureRegistryKey\]::MissingRegistration\(/g)).toHaveLength(2);
+  expect(fixture.match(/\$env:AVE_FIXTURE_DIRECTORY/g)).toHaveLength(2);
+  expect(fixture).not.toMatch(/\[ToastRegistryKey\]::|::GetFolderPath\(/);
+  expect(() => buildShortcutCleanupFixture(cleanup.replace("::ApplicationData)", "::LocalApplicationData)"))).toThrow(/lock lookup/);
+});
+
+it.each([
+  "[Environment]::getfolderpath([Environment+SpecialFolder]::Programs)",
+  "[Environment] :: GetFolderPath ( [Environment+SpecialFolder] :: ApplicationData )",
+  "[Environment+specialfolder] :: programs",
+  "[Environment+SpecialFolder] :: applicationdata",
+  "[toastregistrykey] :: opencurrentuser ('Software\\Fixture', $view, $true)",
+  "[RegistryKey] :: openbasekey ('CurrentUser', $view)",
+  "Get-Item 'registry :: currentuser\\Software\\Fixture'",
+  "Get-Item 'Registry::HKEY_CURRENT_USER\\Software\\Fixture'",
+  "Get-Item 'hkcu :\\Software\\Fixture'",
+  "rEg.ExE\tAdD\t hKcU\\Software\\Fixture",
+  "REG.EXE  DELETE  'hKeY_cUrReNt_UsEr\\Software\\Fixture'",
+  "[microsoft . win32 . registry] :: CurrentUser",
+])("installer profile guard rejects a residual shortcut lookup before launch: %s", (lookup) => {
+  const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
+  const sourceWithExtraLookup = cleanup.replace(
+    "$shortcutMoved = $false",
+    () => `${lookup}\n$shortcutMoved = $false`,
+  );
+  expect(() => buildShortcutCleanupFixture(sourceWithExtraLookup)).toThrow(/still contains a live lookup/);
+});
 
 function runRegistryQueryScript(overrides: Record<string, string>) {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
@@ -536,7 +740,11 @@ describe("Windows NSIS installer smoke contracts", () => {
   );
   it.runIf(process.platform === "win32")(
     "preserves a real same-target partial-owned shortcut without aborting",
-    ({ skip }) => {
+    () => {
+      // The fixture avoids live HKCU writes and write-access opens. Read-only COM class lookup is out of scope.
+      const cleanup = buildShortcutCleanupFixture(
+        readRepoFile("build/uninstall-windows-notification-artifacts.ps1"),
+      );
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
       if (!systemRoot) {
         throw new Error("SystemRoot/WINDIR is required for shortcut tests");
@@ -551,54 +759,20 @@ describe("Windows NSIS installer smoke contracts", () => {
       const installDir = mkdtempSync(
         join(tmpdir(), "ave-notification-cleanup-"),
       );
-      const installedExe = join(installDir, "Ave.exe");
+      const installedExe = join(installDir, `ave-shortcut-fixture-${randomUUID()}.exe`);
       const installMarker = join(
         installDir,
         ".ave-nsis-per-machine-v1",
       );
       const shortcutName = `Ave-test-${randomUUID()}`;
       const appUserModelId = `ai.agent-connector.ave.test.${randomUUID()}`;
-      let shortcutPath: string | null = null;
-      writeFileSync(installedExe, "test executable");
-      writeFileSync(installMarker, "");
-      // The Programs known folder expands %APPDATA%; a fixture profile keeps the shortcut out of the real Start menu.
-      const fixtureProfile = join(installDir, "profile");
-      const shortcutEnv = {
-        ...process.env,
-        USERPROFILE: fixtureProfile,
-        APPDATA: join(fixtureProfile, "AppData", "Roaming"),
-      };
+      const shortcutPath = join(installDir, `${shortcutName}.lnk`);
+      const cleanupScript = join(installDir, "cleanup.ps1");
 
       try {
-        const programsResult = spawnSync(
-          powerShell,
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[PSCustomObject]@{ path = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs, [Environment+SpecialFolderOption]::DoNotVerify) } | ConvertTo-Json -Compress",
-          ],
-          { encoding: "utf8", timeout: 30_000, windowsHide: true, env: windowsPowerShellEnv(shortcutEnv) },
-        );
-        expect(programsResult.error).toBeUndefined();
-        expect(
-          programsResult.status,
-          `${programsResult.stdout}\n${programsResult.stderr}`,
-        ).toBe(0);
-        const programs = JSON.parse(programsResult.stdout.trim()) as {
-          path?: unknown;
-        };
-        expect(typeof programs.path).toBe("string");
-        const programsDir = resolve(programs.path as string);
-        if (!programsDir.toLowerCase().startsWith(`${resolve(fixtureProfile).toLowerCase()}${sep}`)) {
-          // Folder redirection pins Programs to an absolute path; using it would touch the real Start menu.
-          skip(`Programs known folder does not follow %APPDATA% on this host: ${programsDir}`);
-        }
-        mkdirSync(programsDir, { recursive: true });
-        shortcutPath = join(programsDir, `${shortcutName}.lnk`);
+        writeFileSync(installedExe, "test executable");
+        writeFileSync(installMarker, "");
+        writeFileSync(cleanupScript, cleanup);
         expect(existsSync(shortcutPath)).toBe(false);
 
         const createShortcutScript = buildPowerShellScript([
@@ -636,7 +810,7 @@ describe("Windows NSIS installer smoke contracts", () => {
           {
             encoding: "utf8",
             env: windowsPowerShellEnv({
-              ...shortcutEnv,
+              ...process.env,
               AVE_FIXTURE_SHORTCUT_PATH: shortcutPath,
               AVE_FIXTURE_EXE: installedExe,
               AVE_FIXTURE_INSTALL_DIR: installDir,
@@ -668,11 +842,7 @@ describe("Windows NSIS installer smoke contracts", () => {
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            join(
-              repoRoot,
-              "build",
-              "uninstall-windows-notification-artifacts.ps1",
-            ),
+            cleanupScript,
             "-InstalledExecutable",
             installedExe,
             "-ShortcutName",
@@ -686,7 +856,7 @@ describe("Windows NSIS installer smoke contracts", () => {
             encoding: "utf8",
             timeout: 60_000,
             windowsHide: true,
-            env: windowsPowerShellEnv(shortcutEnv),
+            env: windowsPowerShellEnv({ ...process.env, AVE_FIXTURE_DIRECTORY: installDir }),
           },
         );
         expect(cleanupResult.error).toBeUndefined();
@@ -729,26 +899,14 @@ describe("Windows NSIS installer smoke contracts", () => {
         expect(existsSync(shortcutPath)).toBe(true);
         expect(readFileSync(shortcutPath)).toEqual(before);
       } finally {
-        try {
-          if (shortcutPath && existsSync(shortcutPath)) {
-            const shortcut = lstatSync(shortcutPath);
-            if (!shortcut.isFile() || shortcut.isSymbolicLink()) {
-              throw new Error(
-                `refusing to remove non-regular shortcut fixture: ${shortcutPath}`,
-              );
-            }
-            rmSync(shortcutPath, { force: true });
-          }
-        } finally {
-          const resolvedTemp = resolve(tmpdir()).toLowerCase();
-          const resolvedFixture = resolve(installDir).toLowerCase();
-          if (!resolvedFixture.startsWith(`${resolvedTemp}${sep}`)) {
-            throw new Error(
-              `refusing to remove fixture outside temp: ${installDir}`,
-            );
-          }
-          rmSync(installDir, { recursive: true, force: true });
+        const resolvedTemp = resolve(tmpdir()).toLowerCase();
+        const resolvedFixture = resolve(installDir).toLowerCase();
+        if (!resolvedFixture.startsWith(`${resolvedTemp}${sep}`)) {
+          throw new Error(
+            `refusing to remove fixture outside temp: ${installDir}`,
+          );
         }
+        rmSync(installDir, { recursive: true, force: true });
       }
     },
     90_000,
@@ -1077,7 +1235,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")(
+  isolatedWindowsInstallerTest(
     "queries the real uninstall tree with a nonexistent exact filter and keeps JSON small",
     () => {
       const displayNameFilter = `AVE-NOT-PRESENT-${randomUUID()}-${randomUUID()}`;
@@ -2143,7 +2301,7 @@ describe("registry keys marked for deletion", () => {
     expect(calls).toBe(5);
   });
 
-  it.runIf(process.platform === "win32")(
+  isolatedWindowsInstallerTest(
     "observes ERROR_KEY_DELETED on a real key deleted under an open handle",
     () => {
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
