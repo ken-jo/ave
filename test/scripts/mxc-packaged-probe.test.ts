@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
 import { establishProbeRuntimeRoot, ProbeRuntimeRootError } from "../../tools/mxc-probes/packaged-runtime-root.js";
@@ -316,23 +317,22 @@ describe("probe runtime root", () => {
 
 describe("waiting for a packaged frame", () => {
   const failure = { event: "failure", name: "MxcRuntimeRootError", message: "Container runtime root was not established when the sandbox started" };
-  const supervisor = (frame: { event?: string }) => frame.event === "supervisor-pinned";
 
   it("reports the start failure once the case completed without the awaited frame", () => {
-    expect(() => pendingFrame([{ event: "main-ready" }, failure, { event: "case-complete" }], supervisor, { allowFailure: true }))
+    expect(() => pendingFrame([{ event: "main-ready" }, failure, { event: "case-complete" }], isSupervisorPinnedFrame, { allowFailure: true }))
       .toThrow(/MxcRuntimeRootError.*runtime root was not established/u);
   });
 
   it("keeps waiting through a tolerated failure while the case still runs", () => {
-    expect(pendingFrame([failure], supervisor, { allowFailure: true })).toBeUndefined();
-    expect(pendingFrame([failure, { event: "supervisor-pinned", pid: 2 }, { event: "case-complete" }], supervisor, { allowFailure: true })).toEqual({ event: "supervisor-pinned", pid: 2 });
+    expect(pendingFrame([failure], isSupervisorPinnedFrame, { allowFailure: true })).toBeUndefined();
+    expect(pendingFrame([failure, { event: "supervisor-pinned", pid: 2 }, { event: "case-complete" }], isSupervisorPinnedFrame, { allowFailure: true })).toEqual({ event: "supervisor-pinned", pid: 2 });
   });
 
   it("reports an untolerated failure, a probe failure and an exited main at once", () => {
-    expect(() => pendingFrame([failure], supervisor, {})).toThrow(/MxcRuntimeRootError/u);
-    expect(() => pendingFrame([], supervisor, { failure: new Error("Packaged probe output exceeds bound") })).toThrow(/exceeds bound/u);
-    expect(() => pendingFrame([], supervisor, { ended: true, diagnostic: "boom" })).toThrow(/Packaged main exited/u);
-    expect(() => pendingFrame([{ event: "case-complete" }], supervisor, { allowFailure: true })).toThrow(/case completed without/u);
+    expect(() => pendingFrame([failure], isSupervisorPinnedFrame, {})).toThrow(/MxcRuntimeRootError/u);
+    expect(() => pendingFrame([], isSupervisorPinnedFrame, { failure: new Error("Packaged probe output exceeds bound") })).toThrow(/exceeds bound/u);
+    expect(() => pendingFrame([], isSupervisorPinnedFrame, { ended: true, diagnostic: "boom" })).toThrow(/Packaged main exited/u);
+    expect(() => pendingFrame([{ event: "case-complete" }], isSupervisorPinnedFrame, { allowFailure: true })).toThrow(/case completed without/u);
   });
 });
 

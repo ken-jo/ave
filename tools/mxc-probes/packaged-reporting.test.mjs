@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
 import { releaseGateRows, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
@@ -35,17 +36,15 @@ test("spread frame fields cannot force a passing cancellation or stdio verdict",
   assert.equal(stdio.name, "packaged-stdio-bytes-eof");
 });
 
-const supervisorPin = (frame) => frame.event === "supervisor-pinned";
-
 for (const [name, terminal] of [
   ["substitution-swapped", { event: "substitution-result", created: false, errorName: "NamedStartRefusal", error: "Substitution start refused" }],
   ["cancel-during-native-spawn", { event: "cancel", pending: false, name: "NamedStartRefusal", message: "Cancellation start refused" }],
 ]) {
   test(`${name} reports the original error and frames when start fails before the supervisor pin`, () => {
     const frames = [{ event: "main-ready", pid: 123 }, terminal];
-    assert.equal(pendingFrame(frames, supervisorPin, { allowFailure: true }), undefined);
+    assert.equal(pendingFrame(frames, isSupervisorPinnedFrame, { allowFailure: true }), undefined);
     frames.push({ event: "case-complete" });
-    assert.throws(() => pendingFrame(frames, supervisorPin, { allowFailure: true }), (error) => {
+    assert.throws(() => pendingFrame(frames, isSupervisorPinnedFrame, { allowFailure: true }), (error) => {
       const message = terminal.error ?? terminal.message;
       assert.equal(error.name, "NamedStartRefusal");
       assert.equal(error.message, message);
@@ -62,7 +61,7 @@ test("a completed cancellation still requires independently observed container d
   const supervisor = { event: "supervisor-pinned" };
   const cancel = { event: "cancel", name: "MxcProcessContractError", message: "Cancelled", pending: true };
   const frames = [supervisor, cancel, { event: "case-complete" }];
-  assert.equal(pendingFrame(frames, supervisorPin, { allowFailure: true }), supervisor);
+  assert.equal(pendingFrame(frames, isSupervisorPinnedFrame, { allowFailure: true }), supervisor);
   const outcome = pendingFrame(frames, (frame) => frame.event === "cancel");
   assert.equal(cancellationObservation(outcome, accounting).passed, true);
   assert.equal(cancellationObservation(outcome, { ...accounting, processObservations: [] }).passed, false);
