@@ -336,7 +336,13 @@ export function ComposerStatusRow({
       </span>
       {tasksSlot}
       {goalSlot}
-      <SandboxStatusBadge showAllStates capability={statusRow.sandboxCapability} statusQueryFailed={statusRow.sandboxStatusQueryFailed} onRetry={statusRow.refreshSandboxStatus} />
+      {/* macOS and Linux keep the composer badge limited to warnings. */}
+      <SandboxStatusBadge
+        showAllStates={statusRow.sandboxCapability?.platform === "win32"}
+        capability={statusRow.sandboxCapability}
+        statusQueryFailed={statusRow.sandboxStatusQueryFailed}
+        onRetry={statusRow.refreshSandboxStatus}
+      />
 
       <div className="ml-auto flex min-w-0 flex-nowrap items-center gap-1.5">
         {/* Pending approvals — its OWN button, BEFORE the permission cell. */}

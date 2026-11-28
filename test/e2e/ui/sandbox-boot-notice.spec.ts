@@ -93,7 +93,7 @@ test.describe('persistent sandbox-off status', () => {
 
       const chatStatus = mainWindow.locator('[data-testid="iab-status-row"] [data-testid="sandbox-off-status"]').first();
       await expect(chatStatus).toHaveText(label);
-      expect(await chatStatus.getAttribute('title')).toContain(reason);
+      expect(await chatStatus.getAttribute('aria-description')).toContain(reason);
       await expect(chatStatus).toBeVisible();
       await expect(chatStatus.locator('button')).toHaveCount(0);
       await mainWindow.screenshot({ path: test.info().outputPath('sandbox-off-chat.png') });
@@ -101,7 +101,7 @@ test.describe('persistent sandbox-off status', () => {
       const settingsPage = await openInlineSettings(app, mainWindow, 'permissions');
       const settingsStatus = settingsPage.locator('[data-settings-section="permissions-os-sandbox"] [data-testid="sandbox-off-status"]');
       await expect(settingsStatus).toHaveText(label);
-      expect(await settingsStatus.getAttribute('title')).toContain(reason);
+      expect(await settingsStatus.getAttribute('aria-description')).toContain(reason);
       await expect(settingsStatus.locator('button')).toHaveCount(0);
       await settingsStatus.scrollIntoViewIfNeeded();
       await settingsPage.screenshot({ path: test.info().outputPath('sandbox-off-settings.png') });

@@ -5,6 +5,10 @@ import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
 import { ComposerStatusRow, InputActionBar } from "../InputActionBar.js";
+import { SessionGoalPanel } from "../SessionGoalPanel.js";
+import { SessionTasksPanel } from "../SessionTasksPanel.js";
+import { MAIN_WINDOW_MIN_WIDTH } from "../../../../shared/shell-geometry.js";
+import type { AveApi } from "../../types.js";
 import type { RolePreset } from "../../../../data/role-presets.js";
 import type {
   DynamicNativeMenuAction,
@@ -123,7 +127,7 @@ type BarProps = Parameters<typeof InputActionBar>[0];
 type RowProps = Parameters<typeof ComposerStatusRow>[0];
 
 // The dock draws the action row inside the box and the status row under it; the tests render the same pair so every assertion keeps addressing one tree.
-function renderBar(overrides: Partial<BarProps & RowProps> = {}) {
+function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number) {
   const barProps: BarProps = {
     plugins: [],
     onSelectPlugin: vi.fn(),
@@ -149,7 +153,7 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}) {
     onOpenModelSettings: vi.fn(),
   };
   const rowKeys = new Set<string>([
-    "statusRow", "ringSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
+    "statusRow", "ringSlot", "tasksSlot", "goalSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
     "enableThinkingChat", "reasoningAvailable", "onToggleThinking",
   ]);
   for (const [key, value] of Object.entries(overrides)) {
@@ -159,7 +163,9 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}) {
   return render(
     <TooltipProvider>
       <InputActionBar {...barProps} />
-      <ComposerStatusRow {...rowProps} />
+      <div style={{ width }}>
+        <ComposerStatusRow {...rowProps} />
+      </div>
     </TooltipProvider>,
   );
 }
@@ -382,7 +388,7 @@ describe("InputActionBar (unified bar)", () => {
     const row = getByTestId("iab-status-row");
     expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
     expect(row).not.toHaveClass("flex-wrap");
-    expect(getByTestId("sandbox-status")).toHaveTextContent(/^샌드박스 상태 미확인$/);
+    expect(row.querySelector("[role=status]")).toBeNull();
     expect(getByTestId("iab-status-model").textContent).toContain("gpt-5.4");
     expect(getByTestId("iab-status-model").querySelector("svg")).toBeTruthy();
     // The TokenProgressRing widget now lives in the status row.
@@ -391,6 +397,32 @@ describe("InputActionBar (unified bar)", () => {
     // …positioned BEFORE the permission cell (reversed row: ring is leftmost).
     const permission = getByTestId("iab-status-permission");
     expect(permission.compareDocumentPosition(ringHost) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  });
+
+  it.each(["darwin", "linux", "win32"] as const)("uses platform-specific composer badge visibility for an isolated shell on %s", (platform) => {
+    const { getByTestId, queryByRole } = renderBar({
+      statusRow: {
+        ...defaultStatusRow,
+        sandboxCapability: {
+          workerRestartPending: false,
+          platform, enabled: true, available: true, kind: "full", reason: "",
+          shellExecutionPlan: getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+            platform, requestedSandbox: true, shellSubstrate: "mxc",
+            activeCapability: {
+              kind: "asrt", confidence: "verified", platform, reason: "fixture",
+              confines: { filesystem: true, process: true, network: true },
+            },
+          })),
+          confines: { filesystem: true, process: true, network: true },
+          shell: { state: "on", setting: true, envForced: false, causes: [] },
+        },
+      },
+    });
+    if (platform === "win32") {
+      expect(getByTestId("sandbox-status")).toHaveTextContent(/^셸 샌드박스 켜짐$/);
+    } else {
+      expect(queryByRole("status")).toBeNull();
+    }
   });
 
   it("keeps the model route accessible without an API-key billing disclosure", () => {
@@ -403,10 +435,25 @@ describe("InputActionBar (unified bar)", () => {
     expect(model.getAttribute("aria-label")).toBe("OpenAI · gpt-5.4");
   });
 
-  it("keeps the sandbox-off warning in the persistent chat status row", () => {
-    const { getByTestId } = renderBar({
+  it("reserves the sandbox warning text at minimum width with a long task, a goal and approvals", async () => {
+    const taskTitle = "Review and verify every outstanding item in the release checklist before handing off";
+    const taskAndGoalApi = {
+      listSessionTasks: async () => [{ id: "task", status: "in_progress", content: taskTitle }],
+      onSessionTasksChanged: () => () => undefined,
+      getSessionGoal: async () => ({
+        text: "Complete the release checklist", status: "running", round: 1, ceiling: 50,
+        createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      onSessionGoalChanged: () => () => undefined,
+    } satisfies Pick<AveApi, "listSessionTasks" | "onSessionTasksChanged" | "getSessionGoal" | "onSessionGoalChanged">;
+    const api = taskAndGoalApi as unknown as AveApi;
+    const { findByTestId, getByTestId } = renderBar({
+      tasksSlot: <SessionTasksPanel api={api} sessionId="session" />,
+      goalSlot: <SessionGoalPanel api={api} sessionId="session" />,
+      onOpenApprovalQueue: vi.fn(),
       statusRow: {
         ...defaultStatusRow,
+        pendingApprovals: 12,
         sandboxCapability: {
           workerRestartPending: false,
           platform: "darwin", enabled: false, available: true, kind: "full", reason: "",
@@ -419,10 +466,23 @@ describe("InputActionBar (unified bar)", () => {
           shell: { state: "off", setting: false, envForced: false, causes: [] },
         },
       },
-    });
-    expect(getByTestId("iab-status-row")).toContainElement(getByTestId("sandbox-off-status"));
-    expect(getByTestId("sandbox-off-status")).toHaveTextContent(/^샌드박스 꺼짐$/);
-    expect(getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("설정에서 비활성화됨"));
+    }, MAIN_WINDOW_MIN_WIDTH);
+    const taskChip = await findByTestId("session-tasks-panel");
+    const row = getByTestId("iab-status-row");
+    const warning = getByTestId("sandbox-off-status");
+    expect(row.parentElement).toHaveStyle({ width: `${MAIN_WINDOW_MIN_WIDTH}px` });
+    expect(row).toHaveClass("flex-nowrap");
+    expect(taskChip.parentElement).toBe(row);
+    expect(taskChip).toHaveClass("min-w-0", "shrink");
+    expect(taskChip).not.toHaveClass("shrink-0");
+    expect(getByTestId("session-tasks-collapsed-active")).toHaveClass("min-w-0", "truncate");
+    expect(getByTestId("session-tasks-collapsed-active")).toHaveAttribute("title", taskTitle);
+    expect(row).toContainElement(getByTestId("session-goal-panel"));
+    expect(row).toContainElement(getByTestId("iab-status-pending"));
+    expect(warning.parentElement?.parentElement).toBe(row);
+    expect(warning.parentElement).toHaveClass("shrink-0");
+    expect(warning).toHaveTextContent(/^샌드박스 꺼짐$/);
+    expect(warning).toHaveAccessibleDescription(expect.stringContaining("설정에서 비활성화됨"));
   });
 
   it("colors the permission text per mode (no pill/outline)", () => {

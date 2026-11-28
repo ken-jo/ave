@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxCapabilityInfo, SandboxWindowsExtensionPlan } from "../../../../shared/sandbox-capability-info.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
@@ -55,13 +56,27 @@ describe("SandboxStatusBadge", () => {
     );
     const badge = screen.getByTestId("sandbox-off-status");
     expect(badge).toHaveTextContent(locale === "en" ? /^Sandbox off$/ : /^샌드박스 꺼짐$/);
-    expect(badge).toHaveAttribute("title", expect.stringContaining(locale === "en" ? "isolation could not start" : "격리를 시작하지 못함"));
+    expect(badge).toHaveAttribute("aria-description", expect.stringContaining(locale === "en" ? "isolation could not start" : "격리를 시작하지 못함"));
     expect(container.querySelector("button")).toBeNull();
+  });
+
+  it("reveals both scopes when keyboard focus reaches the badge", async () => {
+    render(<SandboxStatusBadge capability={capability()} />);
+    const badge = screen.getByRole("status");
+    const user = userEvent.setup();
+    await user.tab();
+    expect(badge).toHaveFocus();
+    const explanation = await screen.findByRole("tooltip");
+    expect(explanation).toHaveTextContent("셸 샌드박스");
+    expect(explanation).toHaveTextContent("익스텐션 격리");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(badge).toHaveFocus();
   });
 
   it("shows settings-off even though the platform can support isolation", () => {
     render(<SandboxStatusBadge capability={capability({ requestedSandbox: false })} />);
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("설정에서 비활성화됨"));
+    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("aria-description", expect.stringContaining("설정에서 비활성화됨"));
   });
 
   it("shows a failed macOS container alongside an active wrap", () => {
@@ -69,7 +84,8 @@ describe("SandboxStatusBadge", () => {
       ...capability({ platform: "darwin", active: true }),
       containerShell: { state: "unavailable", reason: "shell-start-failed", egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } },
     }} />);
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("현재 셸 실행 경로에는 격리가 적용됩니다"));
+    expect(screen.getByRole("status")).toHaveTextContent(/^샌드박스 일부 제한$/);
+    expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("현재 셸 실행 경로에는 격리가 적용됩니다"));
   });
 
   it("shows missing Linux container tools as unavailable even with an active wrap", () => {
@@ -78,22 +94,24 @@ describe("SandboxStatusBadge", () => {
       containerShell: { state: "unavailable", reason: "tools-missing", detail: ["slirp4netns"],
         egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } },
     }} />);
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("현재 셸 실행 경로에는 격리가 적용됩니다"));
+    expect(screen.getByRole("status")).toHaveTextContent(/^샌드박스 일부 제한$/);
+    expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("현재 셸 실행 경로에는 격리가 적용됩니다"));
   });
 
   it("explains why the host blocks shell runs", () => {
     render(<SandboxStatusBadge capability={capability({ platform: "win32", unconfinedShellDenied: true })} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/^샌드박스 차단$/);
     expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("셸 명령이 차단되었습니다"));
   });
 
   it("shows unsupported platform status", () => {
     render(<SandboxStatusBadge capability={capability({ platform: "freebsd", requestedSandbox: false })} />);
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("지원하지 않는 플랫폼"));
+    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("aria-description", expect.stringContaining("지원하지 않는 플랫폼"));
   });
 
   it("does not mistake a partial runtime for shell isolation", () => {
     render(<SandboxStatusBadge capability={capability({ platform: "win32", active: true })} />);
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("셸 격리 사용 불가"));
+    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("aria-description", expect.stringContaining("셸 격리 사용 불가"));
   });
 
   it.each(["darwin", "linux"] as const)("hides only when the host shell plan is sandboxed on %s", (platform) => {
@@ -116,7 +134,7 @@ describe("SandboxStatusBadge", () => {
   it("uses the host fallback reason even if platform potential is unavailable", () => {
     const disabled = { ...capability({ requestedSandbox: false }), available: false };
     render(<SandboxStatusBadge capability={disabled} />);
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("설정에서 비활성화됨"));
+    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("aria-description", expect.stringContaining("설정에서 비활성화됨"));
   });
 
   it.each(["en", "ko"] as const)("shows failed status queries as unknown in %s and offers recovery", (locale) => {
@@ -159,23 +177,23 @@ describe("SandboxStatusBadge — extension backend", () => {
   it.each(["en", "ko"] as const)("shows one short composer badge with both details for each combination in %s", (locale) => {
     const labels = locale === "en" ? {
       off: "Sandbox off", checking: "Sandbox checking", on: "Sandbox on", unknown: "Sandbox unknown",
-      extensionOff: "Ext. isolation off", extensionChecking: "Ext. check pending",
-      extensionRejected: "Ext. refused", extensionFallback: "Limited isolation",
+      limited: "Sandbox limited", blocked: "Sandbox blocked", shellOn: "Shell sandbox on",
     } : {
       off: "샌드박스 꺼짐", checking: "샌드박스 확인 중", on: "샌드박스 켜짐", unknown: "샌드박스 상태 미확인",
-      extensionOff: "익스텐션 격리 꺼짐", extensionChecking: "익스텐션 격리 확인 중",
-      extensionRejected: "익스텐션 시작 거부", extensionFallback: "익스텐션 격리 제한",
+      limited: "샌드박스 일부 제한", blocked: "샌드박스 차단", shellOn: "셸 샌드박스 켜짐",
     };
     const extensionLabels = {
-      off: labels.extensionOff, ready: null, checking: labels.extensionChecking, rejected: labels.extensionRejected,
-      fallback: labels.extensionFallback, unavailable: labels.extensionOff,
+      off: labels.limited, ready: null, checking: labels.checking, rejected: labels.limited,
+      fallback: labels.limited, unavailable: labels.limited,
     };
     const shellCases = [
       { label: "off", snapshot: capability({ requestedSandbox: false }) },
       { label: "off", snapshot: capability() },
-      { label: "off", snapshot: capability({ platform: "win32", unconfinedShellDenied: true }) },
+      { label: "blocked", snapshot: capability({ platform: "win32", unconfinedShellDenied: true }) },
       { label: "checking", snapshot: capability({ platform: "win32", active: true }) },
       { label: "on", snapshot: capability({ active: true }) },
+      { label: "limited", snapshot: { ...capability({ active: true }), containerShell: { state: "unavailable", reason: "tools-missing",
+        egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } } } },
       { label: "unknown", snapshot: { ...capability(), shellExecutionPlan: undefined } },
       { label: "off", snapshot: { ...capability(), containerShell: { state: "unavailable", reason: "tools-missing",
         egressProtocolCoverage: { dns: "unknown", rawIp: "unknown" } } } },
@@ -200,12 +218,12 @@ describe("SandboxStatusBadge — extension backend", () => {
           const text = badge.textContent?.trim() ?? "";
           const extensionLabel = readiness === undefined ? null : extensionLabels[readiness];
           const expected = statusQueryFailed ? labels.unknown
-            : label === "on" || label === "unknown" ? extensionLabel ?? labels[label]
+            : label === "on" || label === "unknown" ? extensionLabel ?? (label === "on" && readiness === undefined ? labels.shellOn : labels[label])
             : labels[label];
           expect(text).toBe(expected);
           expect(text.length).toBeLessThanOrEqual(locale === "ko" ? 12 : 20);
           expect(badge.querySelector(".truncate")).toHaveTextContent(text);
-          const details = badge.getAttribute("title");
+          const details = badge.getAttribute("aria-description");
           expect(details).toMatch(locale === "ko" ? "셸 샌드박스" : /shell sandbox/i);
           expect(details).toMatch(locale === "ko" ? "익스텐션 격리" : /extension isolation/i);
           expect(badge).toHaveAccessibleDescription(details ?? "");
@@ -216,16 +234,16 @@ describe("SandboxStatusBadge — extension backend", () => {
   });
 
   it.each([
-    ["checking", "Ext. check pending", "sandboxStatus.extensionsChecking"],
-    ["rejected", "Ext. refused", "sandboxStatus.extensionsRejected"],
-    ["fallback", "Limited isolation", "sandboxStatus.extensionsFallback"],
-    ["unavailable", "Ext. isolation off", "sandboxStatus.extensionsUnavailable"],
+    ["checking", "Sandbox checking", "sandboxStatus.extensionsChecking"],
+    ["rejected", "Sandbox limited", "sandboxStatus.extensionsRejected"],
+    ["fallback", "Sandbox limited", "sandboxStatus.extensionsFallback"],
+    ["unavailable", "Sandbox limited", "sandboxStatus.extensionsUnavailable"],
   ] as const)("warns about a requested %s extension plan while shells are healthy", (readiness, label, key) => {
     render(<SandboxStatusBadge capability={withExtensionPlan(readiness)} />);
     expect(screen.queryByTestId("sandbox-off-status")).toBeNull();
     const badge = screen.getByRole("status");
     expect(badge.textContent).toBe(label);
-    expect(badge).toHaveAttribute("title", expect.stringContaining(t(key)));
+    expect(badge).toHaveAttribute("aria-description", expect.stringContaining(t(key)));
   });
 
   it("shows nothing for a ready container selection or unrequested extension confinement", () => {
@@ -246,8 +264,16 @@ describe("SandboxStatusBadge — extension backend", () => {
     rerender(<SandboxStatusBadge showAllStates capability={{
       ...active, workerRuntime: { available: false, kind: "none", reason: "" }, workerRestartPending: true,
     }} />);
-    expect(screen.getByRole("status")).toHaveTextContent(/^Ext. isolation off$/);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Sandbox limited$/);
     expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("Restart to apply"));
+  });
+
+  it("claims only shell isolation when the extension runtime reports partial capability", () => {
+    render(<SandboxStatusBadge showAllStates capability={{
+      ...capability({ active: true }), workerRuntime: { available: true, kind: "partial", reason: "" },
+    }} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Shell sandbox on$/);
+    expect(screen.getByRole("status")).toHaveAccessibleDescription(expect.stringContaining("partial extension isolation"));
   });
 
   it("shows nothing without a Windows substrate", () => {
@@ -298,7 +324,7 @@ describe("SandboxStatusBadge — Windows MXC check settling after boot", () => {
     };
     render(<SandboxStatusBadge capability={unavailable} />);
     expect(screen.queryByTestId("sandbox-checking-status")).toBeNull();
-    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("title", expect.stringContaining("셸 격리 사용 불가"));
+    expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("aria-description", expect.stringContaining("셸 격리 사용 불가"));
   });
 
   it("clears the chip when main reports the settle, without a reload", async () => {
