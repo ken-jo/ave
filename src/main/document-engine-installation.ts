@@ -8,7 +8,7 @@ import type { AtomicFileIdentity } from "../lib/atomic-file.js";
 import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
-import { assertCodexLocations, assertMacPrivateDirectoriesSync, captureNativePathRoute } from "./codex-executable-location.js";
+import { assertCodexLocations, captureNativePathRoute } from "./codex-executable-location.js";
 import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
 import { DOCUMENT_ENGINE_IMPORT_EXTENSION } from "./document-engine-release-pins.js";
 import { verifyDocumentEngineAppSignature } from "./document-engine-signature.js";
@@ -270,14 +270,6 @@ async function assertPrivateSlot(slot: string): Promise<void> {
   }
 }
 
-function assertMacPrivateSlotSync(slot: string): void {
-  try {
-    assertMacPrivateDirectoriesSync([namespace.dir, slot]);
-  } catch (error) {
-    throw new DocumentEngineInstallError("integrity-failed", "Document engine private slot could not be verified", { cause: error });
-  }
-}
-
 /**
  * The receipt of the confined Linux x64 payload earlier Ave builds installed, validated as they validated it (seven keys,
  * schema 2, their release identity, a slot name and two digests). Accepted only for removal.
@@ -366,14 +358,8 @@ function matchesCommittedReceipt(stat: BigIntStats | undefined, identity: Atomic
 
 async function publishDocumentEngineState<T>(admission: AdmittedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
   publish: (state: DocumentEngineInstallationState) => T, signal = new AbortController().signal): Promise<T> {
-  const slot = dirname(admission.extensionPath);
-  if (process.platform === "darwin") {
-    assertMacPrivateSlotSync(slot);
-    await admission.verifyMacSeal(signal);
-    assertMacPrivateSlotSync(slot);
-  } else {
-    await assertPrivateSlot(slot);
-  }
+  await assertPrivateSlot(dirname(admission.extensionPath));
+  if (process.platform === "darwin") await admission.verifyMacSeal(signal);
   signal.throwIfAborted();
   admission.assertCurrent();
   assertCurrentReceipt(receipt);

@@ -56,8 +56,6 @@ vi.mock("../codex-executable-location.js", async (original) => ({ ...await origi
   if (args[1]?.requireRootOwnership) {
     await (await original<typeof import("../codex-executable-location.js")>()).assertCodexLocations(...args);
   } else await fixtures.privateLocation(...args);
-}, assertMacPrivateDirectoriesSync: (paths: readonly string[]) => {
-  for (const path of paths) fixtures.privateLocation([{ path }]);
 }, createPrivateTempDirectory: () => mkdtemp(join(home, "conversion-")) }));
 vi.mock("../managed-child-processes.js", async original => ({
   ...await original<typeof import("../managed-child-processes.js")>(),
@@ -102,7 +100,7 @@ beforeEach(async () => {
   fixtures.linuxFilter.mockReturnValue(false);
   setProcessPlatform("darwin");
   fixtures.verifyPlatform.mockResolvedValue(undefined);
-  fixtures.privateLocation.mockReturnValue(undefined);
+  fixtures.privateLocation.mockResolvedValue(undefined);
   fixtures.system.mockResolvedValue("26.8.3.1\n");
   previousHome = process.env.AVE_HOME;
   home = await mkdtemp(join(tmpdir(), "ave-document-install-"));
@@ -341,9 +339,9 @@ it("refuses macOS readiness when a sealed resource changes during the private sl
   const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
   expect(admitted).not.toBeNull();
   const slot = join(home, "document-engine", "slot-");
-  fixtures.privateLocation.mockImplementation(([entry]: [{ path: string }]) => {
+  fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
     if (entry.path.startsWith(slot)) {
-      writeFileSync(sealed, "changed");
+      await writeFile(sealed, "changed");
       admitted!.assertCurrent();
     }
   });
@@ -353,23 +351,28 @@ it("refuses macOS readiness when a sealed resource changes during the private sl
   expect(publish).not.toHaveBeenCalled();
 });
 
-it("refuses macOS readiness when the private namespace ACL changes during seal verification", async () => {
+it("waits for one async private slot ACL check before verifying the macOS seal and publishing status", async () => {
   await installApp();
   const signal = new AbortController().signal;
   await installer.installDocumentEngine(() => {}, signal);
-  const namespace = join(home, "document-engine");
-  let aclChanged = false;
-  fixtures.privateLocation.mockImplementation(([entry]: [{ path: string }]) => {
-    if (entry.path === namespace && aclChanged) throw new Error("Private namespace access rules changed");
+  const slot = join(home, "document-engine", "slot-");
+  const steps: string[] = [];
+  fixtures.privateLocation.mockImplementation(async (entries: { path: string }[]) => {
+    if (entries.some(entry => entry.path.startsWith(slot))) {
+      await Promise.resolve();
+      steps.push("slot ACL checked");
+    }
   });
   fixtures.verifyPlatform.mockImplementationOnce(async () => {
-    await Promise.resolve();
-    aclChanged = true;
+    steps.push("seal verified");
   });
 
-  const publish = vi.fn();
-  await expect.soft(installer.readDocumentEngineInstallationState(publish)).rejects.toMatchObject({ code: "integrity-failed" });
-  expect(publish).not.toHaveBeenCalled();
+  const state = await installer.readDocumentEngineInstallationState(state => {
+    steps.push("status published");
+    return state;
+  });
+  expect(state.phase).toBe("ready");
+  expect(steps).toEqual(["slot ACL checked", "seal verified", "status published"]);
 });
 
 it.each(["namespace mode", "route ACL"])("refuses macOS publication when the private %s changes after the receipt read", async (change) => {
@@ -386,7 +389,7 @@ it.each(["namespace mode", "route ACL"])("refuses macOS publication when the pri
       vi.spyOn(handle, "close").mockImplementationOnce(async () => {
         await close();
         if (change === "namespace mode") fixtures.verifyPlatform.mockImplementationOnce(async () => chmod(namespace, 0o770));
-        else fixtures.privateLocation.mockImplementation(([entry]: [{ path: string }]) => {
+        else fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
           if (entry.path.startsWith(join(namespace, "slot-"))) throw new Error("Private route access rules changed");
         });
       });

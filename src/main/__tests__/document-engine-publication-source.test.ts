@@ -9,6 +9,12 @@ const OWNER = "main/document-engine-installation.ts";
 const IPC = "ipc/domains/document-engine.ts";
 const PUBLISHER = "publishDocumentEngineState";
 
+it("keeps synchronous child processes out of the macOS status publisher and private route verifier", () => {
+  for (const path of [OWNER, "main/codex-executable-location.ts"]) {
+    expect(readFileSync(join(SRC, path), "utf8")).not.toMatch(/\b(?:spawnSync|execFileSync|execSync)\b/u);
+  }
+});
+
 it("documents the root package update as a correctness race at admission", () => {
   const design = readFileSync(new URL("../../../docs/architecture/document-observation-engine.md", import.meta.url), "utf8");
   expect(design.replace(/\s+/gu, " ")).toMatch(/root-run package manager[^.]*benign correctness race[^.]*final identity check\./u);

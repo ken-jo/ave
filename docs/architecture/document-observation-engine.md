@@ -111,10 +111,12 @@ without blocking status reads (`verifying-installation`):
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
   in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
   that file and its route before verification. When publishing ready state, Ave
-  checks the private slot route and its access rules synchronously, then verifies
+  checks the private slot route and its access rules asynchronously, then verifies
   the publisher identity and execution assessment before running the deep seal check.
-  After seal verification, Ave rechecks the private slot route, its access rules
-  and the captured identities synchronously before delivering readiness.
+  After seal verification, Ave compares the captured identities synchronously
+  before delivering readiness.
+  The window between the private slot ACL check and seal verification at publication
+  is a known same-user race under the owner precedent “판정 시 해석 + 경쟁은 한계”.
 - Linux requires root ownership and no group or world write permission on
   each component of the installation and executable paths. The resolved
   executables must remain in the installation's `program` directory. Ave

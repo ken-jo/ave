@@ -2,7 +2,7 @@ vi.mock("../../shared/windows-path-facts.js", async original => (await import(".
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
-import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { EventEmitter } from "node:events";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
@@ -17,7 +17,6 @@ import {
   assertCodexExecutableLocation,
   assertCodexLocations,
   assertCodexPrivateRuntimeDirectory,
-  assertMacPrivateDirectoriesSync,
   CodexExecutableLocationError,
   _resetDesktopPackageCacheForTest,
   _resetWindowsAclHostForTest,
@@ -37,7 +36,6 @@ vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFile: vi.fn(),
   spawn: vi.fn(),
-  spawnSync: vi.fn(),
 }));
 
 const HOST = process.platform;
@@ -107,23 +105,17 @@ function posixFixture(): {
       : stat;
     return withMetadata(normalized, metadata.get(key) ?? {});
   });
-  const aclOutput = (paths: readonly string[]): string => {
+  vi.mocked(execFile).mockImplementation((...args) => {
+    const paths = (args[1] as string[]).slice(4);
+    const callback = args[3] as (error: Error | null, stdout: string, stderr: string) => void;
     const lines = paths.flatMap((path) => {
       const stat = lstatSync(path);
       const type = stat.isSymbolicLink() ? "l" : stat.isDirectory() ? "d" : "-";
       const suffix = stat.isSymbolicLink() ? ` -> ${readlinkSync(path)}` : "";
       return [`${type}rwx------ 1 0 0 0 0 ${path}${suffix}`, ...accessRules.get(path) ?? []];
     });
-    return `${lines.join("\n")}\n`;
-  };
-  vi.mocked(execFile).mockImplementation((...args) => {
-    const callback = args[3] as (error: Error | null, stdout: string, stderr: string) => void;
-    callback(null, aclOutput((args[1] as string[]).slice(4)), "");
+    callback(null, `${lines.join("\n")}\n`, "");
     return {} as ChildProcess;
-  });
-  vi.mocked(spawnSync).mockImplementation((_command, args) => {
-    const stdout = aclOutput((args as string[]).slice(4));
-    return { pid: 1, status: 0, signal: null, output: [null, stdout, ""], stdout, stderr: "" };
   });
   return { root, executable, metadata, errors, accessRules };
 }
@@ -379,16 +371,6 @@ describe.skipIf(HOST === "win32")("extended access-rule admission", () => {
     const fixture = extendedRulesFixture();
     fixture.accessRules.set(fixture.root, [` 0: group:other allow ${permissions}`]);
     await expect(assertCodexPrivateRuntimeDirectory(fixture.root)).rejects.toThrow("accessible by another account");
-  });
-
-  it("checks both the namespace and slot as private directories in a synchronous probe", () => {
-    const fixture = extendedRulesFixture();
-    const slot = join(fixture.root, "slot");
-    mkdirSync(slot, { mode: 0o700 });
-    expect(() => assertMacPrivateDirectoriesSync([fixture.root, slot])).not.toThrow();
-    fixture.accessRules.set(fixture.root, [" 0: group:other allow read"]);
-    expect(() => assertMacPrivateDirectoriesSync([fixture.root, slot])).toThrow("accessible by another account");
-    expect(execFile).not.toHaveBeenCalled();
   });
 
   it("uses an absolute metadata utility with bounded execution and stable formatting", async () => {
