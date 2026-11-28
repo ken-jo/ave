@@ -68,7 +68,6 @@ vi.mock("../e2e-window-presentation.js", () => ({
 }));
 
 const { buildDeviceCodeDialogHtml, createDeviceCodePresentation } = await import("../device-code-dialog.js");
-useConfigurationOwner();
 
 const prompt = () => ({ userCode: "ABCD-EFGH", verificationUri: "https://auth.example.test/verify",
   verificationUriComplete: "https://auth.example.test/verify?user_code=ABCD-EFGH", expiresAt: Date.now() + 60_000 });
@@ -107,6 +106,8 @@ afterEach(() => {
 });
 
 describe("device sign-in dialog", () => {
+  useConfigurationOwner();
+
   it("requires a live parent and rejects an already canceled request before creating a window", async () => {
     const absent = createDeviceCodePresentation(() => null);
     expect(absent.available()).toBe(false);

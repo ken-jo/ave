@@ -137,6 +137,7 @@ interface PreparedBundledMcpRecord {
   baseTools: readonly Tool[];
   tools: readonly Tool[];
   reused: boolean;
+  oauthSession?: McpOAuthSession;
   stagedOAuth?: { stableId: string; entry: OAuthSessionEntry; previous: OAuthSessionEntry };
 }
 
@@ -174,6 +175,9 @@ export class McpManager {
   private readonly oauthSessions = new Map<string, OAuthSessionEntry>();
   private readonly bundledOAuthSessions = new Map<string, { fingerprint: string; session: McpOAuthSession }>();
   private readonly bundledOAuthRuntimeIds = new Map<string, string>();
+  /** An OAuth session stays attached to its exact published client through retirement. */
+  private readonly bundledOAuthClients = new Map<McpClient, McpOAuthSession>();
+  private readonly bundledClientLeases = new Map<McpClient, { count: number; onDrain?: () => Promise<void> }>();
   private oauthStoreWork: Promise<void> = Promise.resolve();
   /** Unreadable credential indexes pause cleanup until a successful rebuild. */
   private oauthIndexUnreadable = false;
@@ -1124,7 +1128,7 @@ export class McpManager {
           if (process.platform === "win32" && reuse && previous) {
             oauthSession = previous.session;
           } else if (process.platform === "win32" && previous &&
-            [...this.activeBundledServerIds].some((id) => this.bundledStableIds.get(id) === stableId)) {
+            [...this.bundledOAuthClients.values()].includes(previous.session)) {
             const config = { ...projection.config, id: stableId };
             const candidate = reconnect?.stableId === stableId ? reconnect.oauthCandidate : undefined;
             if (candidate && !candidate.matchesLaunchPolicy(config)) throw new Error("MCP connection retired");
@@ -1171,7 +1175,7 @@ export class McpManager {
           if (!baseTools) {
             throw new Error(`bundled MCP tool snapshot is missing for '${projection.serverId}'`);
           }
-          const tools = baseTools.map((tool) => this.bindBundledTool(tool, projection.owner));
+          const tools = baseTools.map((tool) => this.bindBundledTool(tool, projection.owner, existing));
           records.push({ projection, client: existing, baseTools, tools: Object.freeze(tools), reused: true });
           continue;
         }
@@ -1223,8 +1227,9 @@ export class McpManager {
           continue;
         }
         const baseTools = Object.freeze(stagingRegistry.listAll());
-        const tools = baseTools.map((tool) => this.bindBundledTool(tool, projection.owner));
-        records.push({ projection, client, baseTools, tools: Object.freeze(tools), reused: false, stagedOAuth });
+        const tools = baseTools.map((tool) => this.bindBundledTool(tool, projection.owner, client));
+        records.push({ projection, client, baseTools, tools: Object.freeze(tools), reused: false,
+          oauthSession: process.platform === "win32" ? oauthSession : undefined, stagedOAuth });
       }
       const replacementTools = records.flatMap((record) => [...record.tools]);
       const governancePublication = this.governance.prepareRuntimeApprovals(
@@ -1294,6 +1299,7 @@ export class McpManager {
           if (previous && previous !== record.client) predecessors.push({ id: serverId, client: previous });
         }
         this.clients.set(serverId, record.client);
+        if (record.oauthSession) this.bundledOAuthClients.set(record.client, record.oauthSession);
         this.bundledOwners.set(serverId, record.projection.owner);
         const bundled = record.projection.approval.bundled;
         if (bundled) this.bundledStableIds.set(serverId, bundledConfigId(this.packageRefFromApproval(bundled.package), bundled.server));
@@ -1311,8 +1317,7 @@ export class McpManager {
       for (const { stagedOAuth } of prepared.records) {
         if (!stagedOAuth) continue;
         const { stableId, entry, previous } = stagedOAuth;
-        previous.session.dispose();
-        const saved = entry.session.publishCandidate().then(() => {
+        const saved = entry.session.publishCandidate(previous.session).then(() => {
           if (this.bundledOAuthSessions.get(stableId) !== entry) return;
           const key = entry.session.credentialKey;
           const priorKey = previous.session.credentialKey;
@@ -1326,7 +1331,10 @@ export class McpManager {
         reconnect?.finalizations.push(saved);
       }
       for (const { id, client } of predecessors) {
-        reconnect?.finalizations.push(this.disconnectBundledCandidate(client, id, "replaced connection").then(() => undefined, () => undefined));
+        const disconnect = () => this.disconnectBundledCandidate(client, id, "replaced connection").then(() => undefined, () => undefined);
+        const lease = this.bundledClientLeases.get(client);
+        if (lease) lease.onDrain = disconnect;
+        else reconnect?.finalizations.push(disconnect());
       }
     }, this.admitConfigEffect);
   }
@@ -1365,6 +1373,8 @@ export class McpManager {
         `bundled MCP candidate cleanup remains pending (${pending.serverId}, ${context})`,
         { cause: error },
       );
+    } finally {
+      this.releaseBundledOAuthClient(client);
     }
   }
 
@@ -1435,6 +1445,8 @@ export class McpManager {
       } catch (error) {
         disconnectError = error instanceof Error ? error : new Error(String(error));
         log.warn(`bundled MCP disconnect failed (${serverId}): %s`, disconnectError.message);
+      } finally {
+        this.releaseBundledOAuthClient(client);
       }
     }
     this.clients.delete(serverId);
@@ -1453,10 +1465,27 @@ export class McpManager {
     if (disconnectError) throw disconnectError;
   }
 
+  private releaseBundledOAuthClient(client: McpClient): void {
+    const session = this.bundledOAuthClients.get(client);
+    if (!session) return;
+    this.bundledOAuthClients.delete(client);
+    if ([...this.bundledOAuthClients.values()].includes(session)) return;
+    if ([...this.bundledOAuthSessions.values()].some((entry) => entry.session === session)) return;
+    session.dispose();
+  }
+
   async disconnectAll(): Promise<void> {
     this.oauthShutdownGeneration++;
     for (const { session } of this.oauthSessions.values()) session.dispose();
-    for (const { session } of this.bundledOAuthSessions.values()) session.dispose();
+    const bundledSessions = new Set(this.bundledOAuthClients.values());
+    for (const { session } of this.bundledOAuthSessions.values()) bundledSessions.add(session);
+    for (const session of bundledSessions) session.dispose();
+    this.bundledOAuthClients.clear();
+    for (const lease of this.bundledClientLeases.values()) {
+      const disconnect = lease.onDrain;
+      lease.onDrain = undefined;
+      if (disconnect) await disconnect();
+    }
     await Promise.all(this.serverLifecycleLocks.values());
     // Drain queued credential writes before closing the store.
     await this.oauthStoreWork;
@@ -1598,7 +1627,7 @@ export class McpManager {
     if (!client) {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.serverNotFound", { serverId })}`);
     }
-    return this.withBundledLease(serverId, () => client.readResource(uri));
+    return this.withBundledLease(serverId, client, () => client.readResource(uri));
   }
 
   /** Resolve server-local names through governance; registry mcpServerId, not namespacing, proves ownership. */
@@ -1614,13 +1643,13 @@ export class McpManager {
   async getSkill(serverId: string, uri: string): Promise<McpSkill> {
     const client = this.clients.get(serverId);
     if (!client || this.getServerState(serverId)?.status !== "connected") throw new Error("Skill server is disconnected");
-    return this.withBundledLease(serverId, () => client.getSkill(uri));
+    return this.withBundledLease(serverId, client, () => client.getSkill(uri));
   }
 
   async readSkillResource(serverId: string, skill: McpSkill, uri: string): Promise<Buffer> {
     const client = this.clients.get(serverId);
     if (!client || this.getServerState(serverId)?.status !== "connected") throw new Error("Skill server is disconnected");
-    return this.withBundledLease(serverId, () => client.readSkillResource(skill, uri));
+    return this.withBundledLease(serverId, client, () => client.readSkillResource(skill, uri));
   }
 
   async getConfigs(): Promise<McpServerConfigDto[]> {
@@ -2211,7 +2240,7 @@ export class McpManager {
     if (!client) {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.serverDoesNotExist", { serverId })}`);
     }
-    return this.withBundledLease(serverId, () => client.callTool(toolName, args));
+    return this.withBundledLease(serverId, client, () => client.callTool(toolName, args));
   }
 
   /** Hold the exact bundled-generation lease across prompt reads. */
@@ -2228,7 +2257,7 @@ export class McpManager {
     if (!client) {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.serverDoesNotExist", { serverId })}`);
     }
-    return this.withBundledLease(serverId, () => client.getPrompt(name, args));
+    return this.withBundledLease(serverId, client, () => client.getPrompt(name, args));
   }
 
   /** List connected resource catalogs; clients remain the sole authority for declared-URI reads. */
@@ -2259,7 +2288,7 @@ export class McpManager {
     if (!client) {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.serverDoesNotExist", { serverId })}`);
     }
-    return this.withBundledLease(serverId, () => client.readDeclaredResource(uri));
+    return this.withBundledLease(serverId, client, () => client.readDeclaredResource(uri));
   }
 
   /** Match listed templates and expand values in the host; concrete-resource reads use a different gate. */
@@ -2279,6 +2308,7 @@ export class McpManager {
     }
     return this.withBundledLease(
       serverId,
+      client,
       () => client.readDeclaredResourceTemplate(uriTemplate, values),
     );
   }
@@ -2291,7 +2321,7 @@ export class McpManager {
     return count;
   }
 
-  private bindBundledTool(tool: Tool, owner: PluginMcpOwner): Tool {
+  private bindBundledTool(tool: Tool, owner: PluginMcpOwner, client: McpClient): Tool {
     const execute = tool.execute.bind(tool);
     const bound = Object.freeze({
       ...tool,
@@ -2299,27 +2329,37 @@ export class McpManager {
         pluginId: owner.pluginId,
         generationId: owner.activationId,
       }),
-      execute: async (...args: Parameters<Tool["execute"]>) => {
-        const lease = await this.acquireOwnerLease(owner);
-        try {
-          return await execute(...args);
-        } finally {
-          lease.release();
-        }
-      },
+      execute: (...args: Parameters<Tool["execute"]>) => this.withBundledOwnerLease(client, owner, () => execute(...args)),
     });
     this.bundledBaseTools.set(bound, tool);
     return bound;
   }
 
-  private async withBundledLease<T>(serverId: string, operation: () => Promise<T>): Promise<T> {
+  private withBundledLease<T>(serverId: string, client: McpClient, operation: () => Promise<T>): Promise<T> {
     const owner = this.bundledOwners.get(serverId);
-    if (!owner) return operation();
-    const lease = await this.acquireOwnerLease(owner);
+    return owner ? this.withBundledOwnerLease(client, owner, operation) : operation();
+  }
+
+  private async withBundledOwnerLease<T>(client: McpClient, owner: PluginMcpOwner, operation: () => Promise<T>): Promise<T> {
+    // An in-place reconnect keeps the activation but replaces the client. Pin the exact
+    // client before awaiting the activation lease so retirement covers that interval.
+    let clientLease: { count: number; onDrain?: () => Promise<void> } | undefined;
+    if (process.platform === "win32") {
+      clientLease = this.bundledClientLeases.get(client) ?? { count: 0 };
+      if (clientLease.onDrain) throw new Error("MCP connection retired");
+      clientLease.count += 1;
+      this.bundledClientLeases.set(client, clientLease);
+    }
+    let ownerLease: { release(): void } | undefined;
     try {
+      ownerLease = await this.acquireOwnerLease(owner);
       return await operation();
     } finally {
-      lease.release();
+      ownerLease?.release();
+      if (clientLease && --clientLease.count === 0) {
+        this.bundledClientLeases.delete(client);
+        void clientLease.onDrain?.();
+      }
     }
   }
 }

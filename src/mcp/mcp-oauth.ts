@@ -230,6 +230,7 @@ export class McpOAuthSession {
   private readonly ready: Promise<void>;
   private readonly directLoad: Promise<void>;
   private staged?: { predecessor?: McpOAuthSession; borrowedGeneration?: number; write?: () => Promise<void> };
+  private credentialSuccessor?: McpOAuthSession;
 
   constructor(private readonly config: McpHttpServerConfig, private readonly dependencies: McpOAuthDependencies,
     options: McpOAuthSessionOptions = {}) {
@@ -306,13 +307,16 @@ export class McpOAuthSession {
       (predecessor.credentialGeneration !== generation || predecessor.refresh !== undefined)) throw new Error(AUTH_REQUIRED);
   }
 
-  /** Promote staged persistence only after the manager selects this session. */
-  publishCandidate(): Promise<void> {
+  /** Transfer credential ownership while a bundled predecessor still serves leased calls. */
+  publishCandidate(predecessor?: McpOAuthSession): Promise<void> {
     const staged = this.staged;
     this.staged = undefined;
+    if (predecessor) predecessor.credentialSuccessor = this;
     const write = staged?.write;
-    if (!write) return Promise.resolve();
-    this.pendingWrite = Promise.resolve(staged.predecessor?.pendingWrite).catch(() => {}).then(() => {
+    const previousWrite = (predecessor ?? staged?.predecessor)?.pendingWrite;
+    if (!write && !previousWrite) return Promise.resolve();
+    this.pendingWrite = Promise.resolve(previousWrite).catch(() => {}).then(() => {
+      if (!write) return;
       this.assertActive();
       return runMcpAdmittedTurn(write, this.dependencies.admitEffect);
     });
@@ -424,6 +428,7 @@ export class McpOAuthSession {
   async clear(): Promise<void> {
     this.dispose();
     await this.pendingWrite.catch(() => {});
+    if (this.credentialSuccessor) return;
     try { await this.writeCredentialEffect(() => this.dependencies.secrets.deleteSecret(this.credentialKey)); }
     catch { throw new Error(AUTH_FAILED); }
   }
@@ -434,6 +439,7 @@ export class McpOAuthSession {
 
   private async save(): Promise<void> {
     this.assertActive();
+    if (this.credentialSuccessor) return;
     const serialized = JSON.stringify(this.credentials);
     this.pendingWrite = this.pendingWrite.catch(() => {}).then(async () => {
       this.assertActive();
@@ -802,6 +808,7 @@ export class McpOAuthSession {
   }
 
   private refreshTokens(): Promise<boolean> {
+    if (this.credentialSuccessor) return this.refreshFromSuccessor(this.credentialSuccessor);
     // Only the selected session may rotate a borrowed grant. A candidate can reuse a
     // rotation already started by the live session, or retry after the selected grant changes.
     const previous = this.staged?.predecessor;
@@ -811,6 +818,27 @@ export class McpOAuthSession {
     }
     if (!this.refresh) this.refresh = this.refreshOnce().finally(() => { this.refresh = undefined; });
     return this.refresh;
+  }
+
+  /** Keep credentials within the same launch policy across any intervening replacements. */
+  private async refreshFromSuccessor(successor: McpOAuthSession): Promise<boolean> {
+    while (successor.matchesLaunchPolicy(this.config)) {
+      if (successor.credentialSuccessor) {
+        successor = successor.credentialSuccessor;
+        continue;
+      }
+      const stored = successor.credentials;
+      const hasNewBearer = stored?.tokens && stored.tokens.access_token !== this.credentials?.tokens?.access_token &&
+        (stored.expiresAt === undefined || stored.expiresAt > Date.now());
+      if (!hasNewBearer && !await successor.refreshTokens()) return false;
+      if (successor.credentialSuccessor) continue;
+      if (this.controller.signal.aborted || !successor.credentials?.tokens) return false;
+      this.credentials = structuredClone(successor.credentials);
+      this.dpopKey = successor.dpopKey;
+      this.credentialGeneration += 1;
+      return true;
+    }
+    return false;
   }
 
   private async refreshOnce(): Promise<boolean> {
@@ -827,6 +855,7 @@ export class McpOAuthSession {
       }
       const discovery = await this.discover();
       if (discovery.dpop !== Boolean(this.dpopKey)) throw new McpOAuthBindingChangedError();
+      if (this.credentialSuccessor) return this.refreshFromSuccessor(this.credentialSuccessor);
       if (!isCurrent()) return Boolean(this.credentials?.tokens);
       credentials.resourceMetadataUrl = discovery.resourceMetadataUrl;
       credentials.resourceMetadataFromChallenge = discovery.resourceMetadataFromChallenge;
@@ -862,6 +891,7 @@ export class McpOAuthSession {
   }
 
   private async removeStoredCredentials(generation: number): Promise<void> {
+    if (this.credentialSuccessor) return;
     this.pendingWrite = this.pendingWrite.catch(() => {}).then(async () => {
       if (this.credentialGeneration === generation) {
         await this.writeCredentialEffect(() => this.dependencies.secrets.deleteSecret(this.credentialKey));
@@ -935,7 +965,7 @@ export class McpOAuthSession {
         this.captureChallenge(response);
         await response.body?.cancel();
       }
-      if (!refreshed && this.credentials?.tokens?.refresh_token) {
+      if (!refreshed && (this.credentialSuccessor || this.credentials?.tokens?.refresh_token)) {
         if (!await this.refreshTokens()) throw new Error(AUTH_REQUIRED);
         response = await send();
         if (response.status !== 401) return await settle(response);
