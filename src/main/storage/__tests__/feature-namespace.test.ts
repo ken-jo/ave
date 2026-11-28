@@ -16,6 +16,10 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { configureHostResources } from "../../host-resources.js";
+import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+
+registerConfigurationOwner();
 
 const POSIX = process.platform !== "win32";
 
@@ -44,6 +48,26 @@ describe("feature-namespace", () => {
   it("resolves dir to ~/.ave/<feature>/", () => {
     const ns = openFeatureNamespace("widgets");
     expect(ns.dir).toBe(join(tempDir, "widgets"));
+  });
+
+  it.runIf(process.platform === "win32")("admits new namespaces by authority role instead of filename", async () => {
+    const boundary = bootWindowsHomeDriftFixture(tempDir);
+    try {
+      const authority = openFeatureNamespace("widget-config", undefined, { role: "authority" });
+      const ordinary = openFeatureNamespace("widget-cache");
+      await authority.writeJson("authority.json", { setting: "previous" });
+      const before = readdirSync(authority.dir);
+      boundary.restamp();
+
+      await expect(authority.writeJson("authority.json", { setting: "candidate" })).rejects.toMatchObject({ reason: "permissions" });
+      await expect(authority.childDir("candidate")).rejects.toMatchObject({ reason: "permissions" });
+      await expect(authority.readJson("authority.json", {})).resolves.toEqual({ setting: "previous" });
+      expect(readdirSync(authority.dir)).toEqual(before);
+      await ordinary.writeJson("cache.json", { disposable: true });
+      await expect(ordinary.readJson("cache.json", {})).resolves.toEqual({ disposable: true });
+    } finally {
+      boundary.close();
+    }
   });
 
   it.runIf(process.platform === "win32")("asserts all boot-owned boundaries instead of creating them on write", async () => {

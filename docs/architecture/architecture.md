@@ -4573,6 +4573,7 @@ with its own owner rule:
   Ave checks the root identity and descriptor again after a repair. A clean
   root takes the inspection-only path. Trusted writes recheck the boot object's
   strict root grant shape and refuse if the evidence changed or is unavailable.
+  An external DACL restamp can still occur within one admitted syscall or synchronous commit turn, and the next turn checks the root again.
   The existing configuration and manifest checks still decide which files are
   trusted.
   Each boundary's parent is opened without creating it or accepting a reparse
