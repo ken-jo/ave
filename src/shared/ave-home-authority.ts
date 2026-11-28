@@ -1,4 +1,4 @@
-import { chmodSync, constants, mkdirSync, openSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, constants, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, open, rename, rm, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
@@ -43,6 +43,10 @@ export function replaceAveHomeAuthorityFileIf(...args: Parameters<typeof replace
 export function openNoFollowReadOnlyFileSync(path: string): number | undefined {
   const noFollow = constants.O_NOFOLLOW;
   if (typeof noFollow === "number") return openSync(path, constants.O_RDONLY | noFollow);
+}
+
+export function openReadOnlyFileSync(path: string, options?: { noFollow: true }): number {
+  return openSync(path, constants.O_RDONLY | (options?.noFollow ? constants.O_NOFOLLOW ?? 0 : 0));
 }
 
 export function openNonblockingReadOnlyFileSync(path: string): number {
@@ -149,6 +153,10 @@ export function bindAveHomeFilesSync(destination: string) {
     unlink: (path: string) => {
       admit();
       unlinkSync(path);
+    },
+    write: (path: string, content: string | Uint8Array, options?: Parameters<typeof writeFileSync>[2]) => {
+      admit();
+      writeFileSync(path, content, options);
     },
   };
 }

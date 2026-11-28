@@ -50,6 +50,8 @@ const EXISTING_WRITERS = [
 ];
 
 const AUTHORITY_WRITER_PROBES = [
+  ["src/memory/memory-manager.ts", 'import { readAveHomeInputSync } from "../shared/ave-home-trust.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-store.ts", 'import { openFeatureNamespace as open } from "./storage/feature-namespace.js"; import { mkdirSync } from "node:fs"; const namespace = open("future", undefined, { role: "authority" });', "node:fs: mkdirSync"],
   ["src/main/seed-ave-home-docs.ts", 'import { mkdirSync } from "node:fs";', "node:fs: mkdirSync"],
   ["src/main/persona-prompt-store.ts", 'const fs = await import("node:fs/promises");', "node:fs/promises"],
   ["src/permissions/permissions-store.ts", 'const atomic = require("../lib/atomic-file.js");', "atomic-file.js"],

@@ -4,7 +4,6 @@
     "error-message": {},
     "fs-rename": {
       "src/boot/steps/watcher-telemetry-collector.ts": 1,
-      "src/memory/memory-manager.ts": 2,
       "src/tools/file-tools.ts": 2
     },
     "home-tilde": {}

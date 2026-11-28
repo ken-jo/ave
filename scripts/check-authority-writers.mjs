@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isImportEqualsDeclaration, isImportSpecifier, isNamedImports, isPropertyAccessExpression, isQualifiedName, isStringLiteral, SyntaxKind } from "typescript/unstable/ast";
+import { isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isImportEqualsDeclaration, isImportSpecifier, isNamedImports, isNamespaceImport, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isQualifiedName, isStringLiteral, SyntaxKind } from "typescript/unstable/ast";
 import { parseSourceFiles, parseSourceTexts } from "./lib/ts7-ast.mjs";
 
 const authorityModules = [
@@ -54,7 +55,7 @@ const authorityModules = [
   "src/plugins/plugin-removal-transaction.ts",
   "src/plugins/registry.ts",
 ];
-const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync", "fstatSync", "lstat", "lstatSync", "readFile", "readFileSync", "readdir", "readdirSync", "readlink", "readSync", "realpath", "realpathSync", "stat", "statSync"]);
+const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync", "fstatSync", "lstat", "lstatSync", "readFile", "readFileSync", "readdir", "readdirSync", "readlink", "readSync", "realpath", "realpathSync", "stat", "statSync", "watch"]);
 const adapterImports = new Map([
   ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError", "PRIVATE_DIR_MODE", "PRIVATE_FILE_MODE"])],
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
@@ -141,10 +142,65 @@ assert.deepEqual(violations(probes.get(example)), [
   "../shared/windows-native-host.js",
 ]);
 
-const sources = parseSourceFiles(authorityModules.map((file) => resolve(file)));
-for (const file of authorityModules) {
+function declaresAuthority(source) {
+  const namespaceOpeners = new Set();
+  const namespaceModules = new Set();
+  for (const statement of source.statements) {
+    if (!isImportDeclaration(statement) || !isStringLiteral(statement.moduleSpecifier)) continue;
+    const clause = statement.importClause;
+    if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
+    const binding = clause.namedBindings;
+    const module = statement.moduleSpecifier.text.split("/").at(-1);
+    if (module === "feature-namespace.js" && isNamespaceImport(binding)) {
+      namespaceModules.add(binding.name.text);
+    }
+    if (!isNamedImports(binding)) continue;
+    for (const item of binding.elements) {
+      if (item.isTypeOnly) continue;
+      const name = (item.propertyName ?? item.name).text;
+      if (module === "feature-namespace.js" && name === "openFeatureNamespace") namespaceOpeners.add(item.name.text);
+      if ((module === "feature-namespace.js" && /^(?:write|prepare)Authority/u.test(name))
+        || (module === "ave-home-authority.js" && /^(?:bindAveHomeFiles|(?:rename|replace|retry|with|write)AveHome)/u.test(name))
+        || (module === "ave-home-trust.js" && /^(?:readAveHomeInputSync|writeAveHomeInput)/u.test(name))) return true;
+    }
+  }
+  function isAuthorityNamespace(node) {
+    if (isCallExpression(node)) {
+      const target = node.expression;
+      const opensNamespace = (isIdentifier(target) && namespaceOpeners.has(target.text))
+        || (isPropertyAccessExpression(target) && target.name.text === "openFeatureNamespace"
+          && isIdentifier(target.expression) && namespaceModules.has(target.expression.text));
+      const options = node.arguments[2];
+      if (opensNamespace && options && isObjectLiteralExpression(options) && options.properties.some((entry) =>
+        isPropertyAssignment(entry) && entry.name.text === "role"
+        && isStringLiteral(entry.initializer) && entry.initializer.text === "authority")) return true;
+    }
+    return node.forEachChild((child) => isAuthorityNamespace(child) || undefined);
+  }
+  return !!isAuthorityNamespace(source);
+}
+
+// These adapters implement the checked effects and may depend directly on the OS.
+const authorityAdapters = new Set([
+  "src/main/storage/feature-namespace.ts",
+  "src/main/storage/rewrite-keeping-bytes.ts",
+  "src/permissions/approval-persistence-guard.ts",
+  "src/plugins/installed-entry-fs.ts",
+  "src/plugins/plugin-storage-layout.ts",
+  "src/shared/ave-home-authority.ts",
+  "src/shared/ave-home-configuration-access.ts",
+  "src/shared/ave-home-trust.ts",
+]);
+const candidates = globSync("src/**/*.{ts,tsx}", { exclude: ["**/__tests__/**", "**/*.test.ts", "**/*.test.tsx"] })
+  .map((path) => path.replaceAll("\\", "/"))
+  .filter((path) => !authorityAdapters.has(path) && /(?:ave-home-authority|ave-home-trust|feature-namespace)[.]js/u.test(readFileSync(path, "utf8")));
+const namedBoundaries = new Set(authorityModules);
+const paths = [...new Set([...authorityModules, ...candidates])].sort();
+const sources = parseSourceFiles(paths.map((file) => resolve(file)));
+for (const file of paths) {
   const source = sources.get(resolve(file));
   assert.ok(source, `Cannot inspect authority module ${file}`);
+  if (!namedBoundaries.has(file) && !declaresAuthority(source)) continue;
   for (const violation of violations(source)) {
     console.error(`${file}: import a bound authority writer in place of ${violation}`);
     process.exitCode = 1;

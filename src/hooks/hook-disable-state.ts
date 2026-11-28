@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
-import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { closeSync, fstatSync, lstatSync, readFileSync } from "node:fs";
+import { bindAveHomeFilesSync, openReadOnlyFileSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 
 export type HookDisableCause = "system-quarantine" | "user";
 
@@ -14,7 +14,7 @@ export function readHookDisableCause(path: string): HookDisableCause | "legacy" 
   try {
     const seen = lstatSync(sidecar);
     if (!seen.isFile()) return "legacy";
-    const fd = openSync(sidecar, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = openReadOnlyFileSync(sidecar, { noFollow: true });
     try {
       const opened = fstatSync(fd);
       if (!opened.isFile() || opened.ino !== seen.ino || opened.dev !== seen.dev) return "legacy";
