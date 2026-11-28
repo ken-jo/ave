@@ -6,8 +6,37 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { observeMappedImage } from "./packaged-observer.mjs";
 import { releasePackagedPins } from "./packaged-processes.mjs";
 import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
+
+test("a live mapping match requires independent creator-object proof to qualify", () => {
+  const leaf = { handle: "retained-file", identity: "original-file-id" };
+  const closed = [];
+  const native = {
+    openImageProcess: () => "query",
+    creationTime: () => 12n,
+    pid: () => 42,
+    now: () => 15n,
+    sameProcess: (_, other) => ["pin", "creator"].includes(other),
+    wait: () => 258,
+    compareImageMapping(process, file) {
+      assert.equal(process, "query");
+      assert.equal(file, leaf.handle);
+      return 0;
+    },
+    close: handle => closed.push(handle),
+  };
+  const expected = { pid: 42, createdAt: "12", status: 0, identity: leaf.identity };
+  assert.deepEqual(observeMappedImage(native, leaf, "pin", 42, 10n), { ...expected, creatorBound: false });
+  assert.deepEqual(observeMappedImage(native, leaf, "pin", 42, 10n, "other"), { ...expected, creatorBound: false });
+  assert.deepEqual(observeMappedImage(native, leaf, "pin", 42, 10n, "creator"), { ...expected, creatorBound: true });
+  assert.deepEqual(observeMappedImage({ ...native, compareImageMapping: () => 0xc0000001 }, leaf, "pin", 42, 10n, "creator"),
+    { pid: 42, createdAt: "12", status: 0xc0000001, creatorBound: true });
+  assert.throws(() => observeMappedImage(native, leaf, "different-object-at-pid", 42, 10n, "creator"), /live process/);
+  assert.throws(() => observeMappedImage(native, leaf, "pin", 42, 13n, "creator"), /live process/);
+  assert.deepEqual(closed, Array(6).fill("query"));
+});
 
 function releaseControl() {
   const input = new PassThrough(), controls = createInterface({ input });

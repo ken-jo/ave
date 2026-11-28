@@ -91,7 +91,8 @@ async function main(result) {
       if (run.records.some(matches) || run.unverifiedProcesses.some(matches)) continue;
       try {
         if (!owner) throw new Error("No independently pinned main for container transfer");
-        run.records.push(duplicateObservedContainer(native, owner.handle, pin, BigInt(owner.createdAt)));
+        const record = duplicateObservedContainer(native, owner.handle, pin, BigInt(owner.createdAt));
+        run.records.push({ ...record, mappedImage: pin.mappedImage });
       } catch (error) {
         run.unverifiedProcesses.push({ role: "container", pid: pin.pid, createdAt: pin.createdAt, reason: error.message });
       }
@@ -306,7 +307,7 @@ async function main(result) {
       const after = await lstat(original, { bigint: true });
       const afterChain = native.measureImageChain(original);
       return { created: outcome.created === true, imagePath: container?.imagePath, replied: outcome.replied === true,
-        imageIdentity: container?.imagePath && native.measureImageChain(container.imagePath).at(-1)?.identity,
+        mappedImage: container?.mappedImage, mappingError: outcome.mappingError,
         substitution: boundaryEvents.find((frame) => frame.event === "image-boundary-attempt"), boundaryEvents,
         errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch,
         supervisorDied: died("supervisor"), containerDied: died("container"), unverified: accounting.unverifiedProcesses,

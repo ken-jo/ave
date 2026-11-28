@@ -19,6 +19,11 @@ import { buildProbeFilesystem } from "./filesystem-policy.mjs";
 import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
 
 type Holder = "a" | "b";
+interface RetainedImageLeaf {
+  readonly handle: unknown;
+  readonly identity: string;
+  close(): void;
+}
 interface Plan {
   readonly lan: string;
   readonly grant: string;
@@ -34,8 +39,11 @@ interface Inspector {
   duplicateProcessHandle(source: unknown, value: unknown): unknown;
   pid(handle: unknown): number;
   wait(handle: unknown, timeout: number): number;
+  now(): bigint;
   measureImageChain(image: string): readonly { path: string; identity: string }[];
   probeImageReplacementAccess(image: string): readonly { path: string; identity: string; statuses: Record<string, number> }[];
+  retainImageLeaf(image: string, identity: string): RetainedImageLeaf;
+  observeMappedImage(leaf: RetainedImageLeaf, pin: unknown, pid: number, createdNotBefore: bigint): object;
 }
 export interface ReleaseGateContext {
   readonly runDirectory: string;
@@ -65,13 +73,16 @@ function firstLine(stream: NodeJS.ReadableStream): Promise<unknown> {
 }
 
 // Pins each holder's supervisor and transferred container from the main's own handles.
-function pinningLifecycle(context: ReleaseGateContext, holder?: Holder, onCreating?: () => void) {
+function pinningLifecycle(context: ReleaseGateContext, holder?: Holder, imageObserver?: {
+  onCreating(event: Extract<MxcProcessLifecycleEvent, { type: "creating" }>): void;
+  onContainerPinned(handle: unknown, pid: number): object | undefined;
+}) {
   const { emit, inspector, retained } = context;
   const supervisors: unknown[] = [];
   const tag = holder ? { holder } : {};
   return (event: MxcProcessLifecycleEvent): void => {
     emit({ event: "lifecycle", ...tag, ...event });
-    if (event.type === "creating") onCreating?.();
+    if (event.type === "creating") imageObserver?.onCreating(event);
     if (event.type === "supervisor-started") {
       const handle = inspector.open(0x00101001, false, event.pid);
       if (!handle) throw new Error("Cannot pin the newly spawned supervisor");
@@ -86,7 +97,8 @@ function pinningLifecycle(context: ReleaseGateContext, holder?: Holder, onCreati
       retained.push(handle);
       if (inspector.pid(handle) !== event.id) throw new Error("Transferred container PID mismatch");
       const identity = inspector.identity(handle);
-      emit({ event: "container-pinned", ...tag, pid: event.id, handle: inspector.handleValue(handle), createdAt: identity.createdAt.toString(), imagePath: identity.imagePath });
+      const mappedImage = imageObserver?.onContainerPinned(handle, event.id);
+      emit({ event: "container-pinned", ...tag, pid: event.id, handle: inspector.handleValue(handle), createdAt: identity.createdAt.toString(), imagePath: identity.imagePath, mappedImage });
     }
   };
 }
@@ -194,15 +206,36 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
   const address = proxy.address();
   if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
   const executable = process.execPath;
-  function observeHeldImage(): void {
-    emit({ event: "image-held", imageChain: inspector.measureImageChain(executable) });
-    if (plan.substitute) emit({ event: "image-boundary-attempt", entries: inspector.probeImageReplacementAccess(executable) });
-  }
+  let leaf: RetainedImageLeaf | undefined;
+  let createdNotBefore: bigint;
+  let mappingError: string | undefined;
   const args = [path.join(runDirectory, "fixture.mjs"), "substitution", token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
   const request = holderRequest(runDirectory, executable, args, runDirectory, runDirectory, `http://127.0.0.1:${address.port}`);
   let owned: OwnedMxcExtensionProcess | undefined;
   let nativeCreated = false;
-  const lifecycle = pinningLifecycle(context, undefined, observeHeldImage);
+  const lifecycle = pinningLifecycle(context, undefined, {
+    onCreating(event) {
+      emit({ event: "image-held", imageChain: inspector.measureImageChain(executable) });
+      if (plan.substitute) emit({ event: "image-boundary-attempt", entries: inspector.probeImageReplacementAccess(executable) });
+      const expected = event.imageChain.at(-1);
+      try {
+        if (!expected) throw new Error("Missing supervisor leaf identity");
+        leaf = inspector.retainImageLeaf(executable, expected.identity);
+        createdNotBefore = inspector.now();
+      } catch (error) { mappingError = String(error); }
+    },
+    onContainerPinned(pin, pid) {
+      if (!leaf || mappingError) return;
+      try {
+        // The current SDK only yields a PID. The supervisor's transferred
+        // PID pin enables mapping diagnostics but carries no creator provenance.
+        return inspector.observeMappedImage(leaf, pin, pid, createdNotBefore);
+      } catch (error) {
+        mappingError = String(error);
+        return undefined;
+      }
+    },
+  });
   try {
     emit({ event: "main-ready", pid: process.pid });
     await command("begin");
@@ -214,7 +247,7 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
       if (!nativeCreated && launch) emit({ event: "creation-refused", errorName, launch });
       const refusalCode = error instanceof MxcImagePathUnverifiedError || error instanceof MxcInstallAclWeakError ? error.code : undefined;
       if (!nativeCreated && refusalCode) emit({ event: "creation-refused", errorName, refusalCode });
-      emit({ event: "substitution-result", created: nativeCreated, errorName, ...(launch ? { launch } : {}),
+      emit({ event: "substitution-result", created: nativeCreated, errorName, mappingError, ...(launch ? { launch } : {}),
         ...(refusalCode ? { refusalCode } : {}),
         error: String(error instanceof Error ? error.message : error) });
       return;
@@ -222,13 +255,16 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
     owned.stderr.resume();
     const replied = await Promise.race([firstLine(owned.stdout).then((line) => (line as { replied?: unknown })?.replied === true, () => false),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), REPLY_MS))]);
-    emit({ event: "substitution-result", created: true, replied });
+    emit({ event: "substitution-result", created: true, replied, mappingError });
     await command("dispose");
     owned.stdin.end();
     await owned.dispose();
     emit({ event: "disposed" });
   } finally {
-    await owned?.dispose().catch(() => {});
-    proxy.closeAllConnections(); await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    try { leaf?.close(); }
+    finally {
+      await owned?.dispose().catch(() => {});
+      proxy.closeAllConnections(); await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
   }
 }

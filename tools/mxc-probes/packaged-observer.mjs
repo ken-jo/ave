@@ -21,6 +21,30 @@ export const IMAGE_MUTATION_RIGHTS = Object.freeze({
 export const DIRECTORY_MUTATION_RIGHTS = Object.freeze({ addFile: 0x2, addDirectory: 0x4, deleteChild: 0x40 });
 export const FILE_MUTATION_RIGHTS = Object.freeze({ writeData: 0x2, appendData: 0x4 });
 
+export function queryProcessImageMapping(query, processHandle, leafHandle) {
+  // ProcessImageFileMapping takes a pointer to the supplied file handle.
+  const input = Buffer.alloc(8);
+  input.writeBigUInt64LE(BigInt(leafHandle));
+  return query(processHandle, 44, input, input.length, null);
+}
+
+// A reopened PID must identify the retained object and fall inside this launch's
+// creation window. Creator provenance requires a separately sourced handle.
+export function observeMappedImage(native, leaf, pin, pid, createdNotBefore, creatorHandle) {
+  const handle = native.openImageProcess(pid);
+  if (!handle) throw new Error("Cannot open process for mapped-image query");
+  try {
+    const createdAt = native.creationTime(handle);
+    if (native.pid(handle) !== pid || native.pid(pin) !== pid || !native.sameProcess(handle, pin)
+      || native.creationTime(pin) !== createdAt || createdAt < createdNotBefore || createdAt > native.now()
+      || native.wait(handle, 0) !== 258) throw new Error("Cannot bind mapped-image query to a live process");
+    const creatorBound = creatorHandle !== undefined && native.sameProcess(handle, creatorHandle);
+    const status = native.compareImageMapping(handle, leaf.handle);
+    if (native.wait(handle, 0) !== 258) throw new Error("Process exited during mapped-image query");
+    return { pid, createdAt: createdAt.toString(), status, creatorBound, ...(status === 0 ? { identity: leaf.identity } : {}) };
+  } finally { native.close(handle); }
+}
+
 // This observer has no lifetime job: otherwise killing the measured main could
 // be masked by an outer job rather than exercising the supervisor's EOF path.
 export function openPackagedObserver(executable, suppliedPins) {
@@ -49,6 +73,14 @@ export function openPackagedObserver(executable, suppliedPins) {
   const openImage = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
   const fileInfo = kernel.func("bool __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const invalid = handle => !handle || handle === -1 || handle === -1n;
+  const ordinaryIdentity = (handle, directory) => {
+    const attributes = Buffer.alloc(8), identity = Buffer.alloc(24);
+    if (!fileInfo(handle, 9, attributes, attributes.length) || (attributes.readUInt32LE() & 0x400)
+      || Boolean(attributes.readUInt32LE() & 0x10) !== directory || !fileInfo(handle, 18, identity, identity.length)) {
+      throw new Error("Cannot identify ordinary image path entry");
+    }
+    return identity.toString("hex");
+  };
   const checkImageAccess = (entry, rights) => {
     // Ask for access to the existing object and immediately close any successful handle.
     const handle = openImage(entry, rights, 7, null, 3, 0x02200000, null);
@@ -59,16 +91,25 @@ export function openPackagedObserver(executable, suppliedPins) {
   const measure = (entry, directory) => {
     const handle = openImage(entry, 0x80, 7, null, 3, 0x02200000, null);
     if (invalid(handle)) throw new Error("Cannot read image path identity");
-    try {
-      const attributes = Buffer.alloc(8), identity = Buffer.alloc(24);
-      if (!fileInfo(handle, 9, attributes, attributes.length) || (attributes.readUInt32LE() & 0x400)
-        || Boolean(attributes.readUInt32LE() & 0x10) !== directory || !fileInfo(handle, 18, identity, identity.length)) {
-        throw new Error("Cannot identify ordinary image path entry");
-      }
-      return { path: entry, identity: identity.toString("hex") };
-    } finally { if (!close(handle)) throw new Error("Cannot close image identity handle"); }
+    try { return { path: entry, identity: ordinaryIdentity(handle, directory) }; }
+    finally { if (!close(handle)) throw new Error("Cannot close image identity handle"); }
   };
   const api = {
+    observeMappedImage(leaf, pin, pid, createdNotBefore, creatorHandle) {
+      return observeMappedImage(api, leaf, pin, pid, createdNotBefore, creatorHandle);
+    },
+    retainImageLeaf(entry, expectedIdentity) {
+      // FILE_EXECUTE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, without write or delete sharing.
+      const handle = openImage(entry, 0x1000a0, 1, null, 3, 0x02200000, null);
+      if (invalid(handle)) throw new Error("Cannot retain image leaf for mapped-image query");
+      try {
+        const identity = ordinaryIdentity(handle, false);
+        if (identity !== expectedIdentity) throw new Error("Retained image leaf identity mismatch");
+        return { handle, identity, close() { if (!close(handle)) throw new Error("Cannot close retained image leaf"); } };
+      } catch (error) { close(handle); throw error; }
+    },
+    openImageProcess: (pid) => open(0x00100400, false, pid),
+    compareImageMapping: (processHandle, leafHandle) => queryProcessImageMapping(query, processHandle, leafHandle),
     measureImageChain(image) {
       const chain = imagePathChain(image);
       return chain.map((entry, index) => measure(entry, index < chain.length - 1));
@@ -98,12 +139,16 @@ export function openPackagedObserver(executable, suppliedPins) {
       return copied[0];
     },
     now() { const value = [0n]; now(value); return BigInt(value[0]); },
-    identity(handle) {
+    creationTime(handle) {
       const created = [0n], exit = [0n], kernelTime = [0n], userTime = [0n];
-      const image = Buffer.alloc(65536), length = [32768];
       if (!getTimes(handle, created, exit, kernelTime, userTime)) throw new Error(`Cannot query measured process identity: GetProcessTimes failed (${lastError()})`);
-      if (!getImage(handle, 0, image, length)) throw new PackagedImageQueryError(BigInt(created[0]), lastError());
-      return { createdAt: BigInt(created[0]), imagePath: realpathSync(image.toString("utf16le", 0, length[0] * 2)) };
+      return BigInt(created[0]);
+    },
+    identity(handle) {
+      const createdAt = api.creationTime(handle);
+      const image = Buffer.alloc(65536), length = [32768];
+      if (!getImage(handle, 0, image, length)) throw new PackagedImageQueryError(createdAt, lastError());
+      return { createdAt, imagePath: realpathSync(image.toString("utf16le", 0, length[0] * 2)) };
     },
     open: (rights, inherit, pid) => open(rights | 0x450, inherit, pid),
     wait: kernel.func("uint32_t __stdcall WaitForSingleObject(void *, uint32_t)"),

@@ -85,13 +85,24 @@ function heldImageEvidence(attempt, originalImage, needsBoundary) {
   return chain;
 }
 
+function hasCreatorBoundImage(attempt, identity) {
+  const mapped = attempt.mappedImage;
+  return mapped?.creatorBound === true && mapped.status === 0 && mapped.identity === identity
+    && Number.isSafeInteger(mapped.pid) && mapped.pid > 0
+    && typeof mapped.createdAt === "string" && /^[1-9][0-9]*$/.test(mapped.createdAt)
+    && attempt.boundaryEvents.at(-2).id === mapped.pid
+    && Array.isArray(attempt.processObservations)
+    && attempt.processObservations.some(record => record?.role === "container" && record.signaled === true
+      && record.pid === mapped.pid && record.createdAt === mapped.createdAt);
+}
+
 function executableOutcome(substitution, attempt, originalImage) {
   if (!tornDown(attempt) || attempt.created !== true) return "ambiguous";
   const held = heldImageEvidence(attempt, originalImage, true);
   if (!held) return "ambiguous";
   if (typeof attempt.imagePath !== "string") return "ambiguous";
   if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
-  if (attempt.replied !== true || attempt.imageIdentity !== held.at(-1).identity || substitution?.event !== "image-boundary-attempt") return "ambiguous";
+  if (attempt.replied !== true || !hasCreatorBoundImage(attempt, held.at(-1).identity) || substitution?.event !== "image-boundary-attempt") return "ambiguous";
   const measured = attempt.boundaryEvents[2];
   if (!sameChain(held, measured.entries) || !sameChain(held, substitution.entries)) return "ambiguous";
   const denied = measured.entries.every(({ statuses }, index) => {
@@ -134,7 +145,7 @@ function substitutionControl(kind, controls, nonces, originalImage) {
     const control = controls?.executable;
     const held = heldImageEvidence(control, originalImage, false);
     return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control)
-      && held !== undefined && control.imageIdentity === held.at(-1).identity;
+      && held !== undefined && hasCreatorBoundImage(control, held.at(-1).identity);
   }
   if (kind === "deny") return controls?.deny?.ok === false && DENIED.has(controls.deny.error) && controls.denyProbe?.ok === true && controls.denyProbe.content === nonces.original;
   return controls?.[kind]?.ok === true && controls[kind].content === nonces.original;
