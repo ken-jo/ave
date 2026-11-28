@@ -14,7 +14,8 @@ vi.mock("electron", () => ({ session: { defaultSession: mocks.session },
   ipcMain: { handle: (channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>) => mocks.handlers.set(channel, handler) } }));
 vi.mock("../../../main/document-engine-installation.js", () => ({
   DocumentEngineInstallError: class extends Error { constructor(readonly code: string) { super(code); } },
-  getDocumentEngineInstallationState: mocks.state,
+  readDocumentEngineInstallationState: async <T,>(publish: (state: DocumentEngineInstallationState) => T): Promise<T> =>
+    publish(await mocks.state()),
   installDocumentEngine: mocks.install,
   uninstallDocumentEngine: mocks.uninstall,
   initializeDocumentEngineInstallationNetwork: mocks.initialize,
@@ -24,7 +25,7 @@ vi.mock("../../../observation/document-engine-host.js", () => ({ stopHostDocumen
 import { registerDocumentEngineHandlers } from "../document-engine.js";
 import { DocumentEngineInstallError } from "../../../main/document-engine-installation.js";
 
-const ABSENT: DocumentEngineInstallationState = { phase: "absent", version: "26.8.1", downloadBytes: 300_000_000,
+const ABSENT: DocumentEngineInstallationState = { phase: "absent", version: "", downloadBytes: 300_000_000,
   downloadedBytes: 0, installedBytes: 900_000_000 };
 let event: IpcMainInvokeEvent;
 let deps: IpcDeps;
@@ -65,10 +66,18 @@ describe("optional document engine local installation", () => {
   });
 
   it("refuses installation on a platform without engine confinement before any download starts", async () => {
-    mocks.state.mockResolvedValue({ ...ABSENT, phase: "unsupported" });
+    mocks.state.mockResolvedValue({ ...ABSENT, phase: "unsupported", version: "26.8.1" });
     await expect(invoke(CHANNELS.documentEngine.install)).resolves.toEqual({ ok: false, error: "unsupported-platform" });
     expect(mocks.install).not.toHaveBeenCalled();
-    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: { ...ABSENT, phase: "unsupported" } });
+    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: { ...ABSENT, phase: "unsupported", version: "26.8.1" } });
+  });
+
+  it("returns the Linux socket filter refusal for status and install before download", async () => {
+    const state = { ...ABSENT, phase: "unsupported", error: "linux-socket-filter-unavailable" };
+    mocks.state.mockResolvedValue(state);
+    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state });
+    expect(await invoke(CHANNELS.documentEngine.install)).toEqual({ ok: false, error: state.error });
+    expect(mocks.install).not.toHaveBeenCalled();
   });
 
   it.each(["guest", "subframe", "partition", "unregistered", "destroyed"])("refuses a %s sender before reading or changing installation state", async (kind) => {
@@ -112,6 +121,41 @@ describe("optional document engine local installation", () => {
     installing.resolve();
     await vi.waitFor(async () => expect(await invoke(CHANNELS.documentEngine.status)).toMatchObject({ state: { phase: "ready" } }));
     expect(mocks.install).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers a fresh Linux refusal over both cached progress and errors", async () => {
+    const installing = deferred<void>();
+    mocks.install.mockImplementation(async () => {
+      await installing.promise;
+      throw new DocumentEngineInstallError("signature-failed", "Signature was refused");
+    });
+    await invoke(CHANNELS.documentEngine.install);
+    const state = { ...ABSENT, phase: "unsupported", error: "linux-socket-filter-unavailable" };
+    mocks.state.mockResolvedValue(state);
+    const during = await invoke(CHANNELS.documentEngine.status);
+    installing.resolve();
+    await vi.waitFor(() => expect(permissionEvents()).toContainEqual(expect.objectContaining({
+      event: "document_engine_install_failed", reasonCode: "signature-failed",
+    })));
+    expect(during).toEqual({ ok: true, state });
+    expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state });
+  });
+
+  it("returns readmission progress while the post-install refresh is still pending", async () => {
+    const refresh = deferred<DocumentEngineInstallationState>();
+    const verifying = { ...ABSENT, phase: "verifying-installation", version: "" } as const;
+    mocks.state.mockResolvedValueOnce(ABSENT).mockReturnValueOnce(refresh.promise).mockResolvedValue(verifying);
+    mocks.install.mockImplementation(async (progress) => {
+      progress({ ...ABSENT, phase: "ready", version: "24.2.7.2" });
+    });
+
+    await expect(invoke(CHANNELS.documentEngine.install)).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(mocks.state).toHaveBeenCalledTimes(2));
+    try {
+      expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: verifying });
+    } finally {
+      refresh.resolve(verifying);
+    }
   });
 
   it("cancels the owned job and waits for cleanup before permitting a retry", async () => {

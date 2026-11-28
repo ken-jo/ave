@@ -38,6 +38,9 @@ import { _setDocumentEngineProfileSettingsForTest, LibreOfficeSessionPool } from
 import { createTableObservationEngine } from "../table-engine.js";
 import { buildPreviewDocumentRuntime } from "../../__tests__/support/preview-document-runtime.js";
 
+vi.mock("../../lib/logger.js", async (original) =>
+  (await import("../../__tests__/support/document-engine-timing.js")).documentEngineTimingLogger(original));
+
 const APP = "/Applications/LibreOffice.app";
 const INSTALLED = process.platform === "darwin" && existsSync(join(APP, "Contents", "MacOS", "soffice"));
 // The macOS permission job installs LibreOffice and requires these cases: without the app there, this fails, never skips.

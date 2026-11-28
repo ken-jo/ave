@@ -525,12 +525,12 @@ describe('memory graph publication', () => {
     const registry = new BuildRegistry();
     const host = new MemoryMapHost({ registry, namespace: f.namespace, refreshLocalAdmission: allowLocal, validatedModelPath, runWorker: f.runWorker });
     const atomicReplace = atomicFile.replaceUtf8FileAtomicSyncIf;
-    const replace = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicSyncIf').mockImplementationOnce((path, body, canCommit, mode) =>
+    const replace = vi.spyOn(atomicFile, 'replaceUtf8FileAtomicSyncIf').mockImplementationOnce((path, body, canCommit, ...options) =>
       atomicReplace(path, body, () => {
         const allowed = canCommit();
         queueMicrotask(() => registry.stopCurrent('user'));
         return allowed;
-      }, mode));
+      }, ...options));
     const reply = await host.build(() => f.catalog).finally(() => replace.mockRestore());
     const stored: unknown = JSON.parse(await readFile(join(f.root, 'snapshot.json'), 'utf8')).snapshot;
     expect(stored).toEqual(reply);

@@ -90,6 +90,8 @@ export const TOOL_TIMEOUT_POLICY = {
   // Optional document engine download, provenance checks and bounded native conversion.
   documentEngineInstallMs: 900_000,
   documentEngineVerificationMs: 120_000,
+  // Bound the combined integrity checks for each managed engine process launch.
+  documentEngineLaunchVerificationMs: 30_000,
   documentEngineDownloadStallMs: 30_000,
   documentEngineStartupMs: 30_000,
   documentEngineConversionMs: 60_000,

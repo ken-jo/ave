@@ -6,10 +6,11 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { basename } from "node:path";
 
 /** Execute only a host-selected system utility, with bounded output and managed cancellation. */
-export async function runDocumentEngineSystemCommand(command: string, args: readonly string[], signal: AbortSignal): Promise<string> {
+export async function runDocumentEngineSystemCommand(command: string, args: readonly string[], signal: AbortSignal, beforeSpawn?: () => void): Promise<string> {
   signal.throwIfAborted();
   await assertCodexExecutableLocation(command, "native");
   signal.throwIfAborted();
+  beforeSpawn?.();
   const child = spawnManaged(command, args, { env: windowsPowerShellEnv(buildSafeChildEnv()),
     stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" }, { label: "document-engine-system-command" });
   let output = "";

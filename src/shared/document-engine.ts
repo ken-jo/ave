@@ -6,7 +6,7 @@ type DocumentEngineInstallationPhase = "app-missing" | "absent" | "downloading" 
   | "verifying-installation" | "ready" | "cancelling" | "error" | "unsupported";
 
 export type DocumentEngineInstallationError = "download-failed" | "integrity-failed" | "signature-failed"
-  | "install-failed" | "unsupported-platform" | "cancelled" | "app-missing";
+  | "install-failed" | "unsupported-platform" | "linux-socket-filter-unavailable" | "cancelled" | "app-missing";
 
 export interface DocumentEngineInstallationState {
   phase: DocumentEngineInstallationPhase;
@@ -16,8 +16,9 @@ export interface DocumentEngineInstallationState {
   installedBytes: number;
   error?: DocumentEngineInstallationError;
   /**
-   * Linux only: the engine is unsupported there (permission-decision-tree, document engine), but a confined payload an
-   * earlier Ave installed is still on disk and may be removed. Absent everywhere else.
+   * Linux only: a confined payload an earlier Ave installed is still on disk and may be removed.
    */
   legacyPayload?: true;
+  /** Linux only: the import extension can be removed even when the engine is unavailable. */
+  removableExtension?: true;
 }

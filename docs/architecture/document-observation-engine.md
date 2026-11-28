@@ -71,31 +71,37 @@ The [installation owner](../../src/main/document-engine-installation.ts) looks
 for the app only at the platform's standard locations, never on PATH:
 
 - macOS: `/Applications/LibreOffice.app`, then `~/Applications/LibreOffice.app`.
-  Only macOS is offered.
-- Windows: not offered; the session's readiness check knows only the POSIX
-  single-instance pipe.
-- Linux: not offered (lead decision 2026-11-28, pending the owner's
-  correction). Earlier builds offered a confined Linux x64 engine; Linux loses
-  it. The unconfined office's `/tmp` pipe accepts forwarded command lines, so
-  anything that can connect to it could drive the office to read files as the
-  user. The slice 8 flip made Linux extensions holders, which cannot create a
-  Unix socket, but it could not prove the pipe unreachable: its validation host
-  has no office to run, and host-owned offline processes stay on the wrap, whose
-  Unix-socket filter depends on srt finding its seccomp helper. Linux stays
-  unsupported until a native test drives a live office pipe from every
-  remaining wrap and is refused.
+- Windows remains unsupported. The session readiness check uses the POSIX single-instance pipe.
+- Linux: `/usr/lib/libreoffice` or `/usr/lib64/libreoffice`, with `soffice` and
+  `unopkg` under `program`. The owner picked “조건부로 켬” (2026-11-28) and
+  described the installed app as “크롬을 설치하는 것처럼”. Ave starts the
+  system-installed app unconfined, as on macOS. It offers the engine and starts
+  it only while this boot’s ASRT Linux runtime probe confirms that the pinned
+  AF_UNIX seccomp helper (`apply-seccomp`) is present and working. Ave hashes
+  the opened helper and takes its file identity from the same descriptor.
+  Before and after the probe, at engine decisions, and before spawn, Ave
+  checks that the live wrapper configuration still names that file identity.
+  The wrapper executes the helper by path inside its namespace and has no
+  interface for executing the verified descriptor. A same-user replacement
+  between the last check and execution is a known limit. If the proof fails
+  or stops matching, the status is `unsupported` with
+  `linux-socket-filter-unavailable`, and Ave refuses installation and launch.
 
-On Windows and Linux the status is `unsupported` with the same payload and copy
-Windows had before, and the install action returns `unsupported-platform`
-before any discovery, download or signature check. On Windows any receipt is
-refused as integrity-failed, as it always was. On Linux the payload an earlier
-build installed can still be removed. Its schema-2 receipt is validated as that
-build validated it (seven keys, release 26.8.1 linux x64, slot name, digests),
-and the slot must be a plain private directory in the namespace. The status
-then carries `legacyPayload` and the card offers "Uninstall engine". Any other
-receipt is refused.
+On aarch64 with LibreOffice 24.2.7, the live
+`/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_*` socket was refused with `EPERM` at
+`socket(AF_UNIX)` in two of two trials each from a Linux holder, an offline host
+wrap, the default wrap, and an MXC shell. The host connected and received
+`ProcessingDone`. Confined starts were refused when the filter helper was
+unavailable. Bubblewrap namespaces alone allowed the connection, so seccomp
+provides the pipe boundary. x64 relies on the same filter with its own binary
+pin. The office pipe was measured on aarch64.
 
-Ave admits the app it finds once per app identity, off the main thread and
+The old Linux x64 payload remains removable, including when the boot probe
+fails. Its schema 2 receipt must match the earlier release identity, slot name,
+and digests. The slot must be a plain private directory in the namespace.
+The status carries `legacyPayload` and the card offers "Uninstall engine".
+
+Ave admits the app and extension once per installation identity, off the main thread and
 without blocking status reads (`verifying-installation`):
 
 - macOS requires the [publisher signature](../../src/main/document-engine-signature.ts):
@@ -103,27 +109,54 @@ without blocking status reads (`verifying-installation`):
   identifier `org.libreoffice.script`, and the Gatekeeper execution assessment.
   The seal is verified over the whole bundle, and both executables must resolve
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
-  in the app's `Info.plist` can come from outside the sealed bundle.
+  in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
+  that file and its route before verification. When publishing ready state, Ave
+  checks the private slot route and its access rules asynchronously, then verifies
+  the publisher identity and execution assessment before running the deep seal check.
+  Changes to execution assessment policy or platform trust state are re-evaluated
+  at admission and readiness publication.
+  After seal verification, Ave compares the captured identities synchronously
+  before delivering readiness.
+  The window between the private slot ACL check and seal verification at publication
+  is a known same-user race under the owner precedent “판정 시 해석 + 경쟁은 한계”.
+- Linux requires root ownership and no group or world write permission on
+  each component of the installation and executable paths. The resolved
+  executables must remain in the installation's `program` directory. Ave
+  captures both executable identities before checking execute access for
+  admission, rechecks access and identity before publishing ready state,
+  and checks the paths again before launching a document-engine process.
 
-The admission is bound to the app's identity (device, inode, mtime and ctime of
-its root and executables). An update or replacement makes it a different app,
-which is admitted afresh; a change found at launch invalidates the old
-admission in the same process. A failed admission stays failed until the app,
-Ave's slot or the lifecycle changes. No minimum LibreOffice version is enforced.
+The admission is bound to the app's identity (device, inode, mode, owner, group,
+size, mtime and ctime of its root and executables). On Linux and macOS the
+identity includes the protection metadata of the app and private slot routes,
+including each ancestor directory, symbolic link hop, and resolved target.
+Publication rechecks the private directory routes and their access rules,
+including extended ACLs on macOS. The extension identity comes from the descriptor used to hash
+its bytes before the version probe. An update or replacement triggers a fresh
+admission. A failed macOS seal check during publication or launch revokes the
+admission, including copies already handed to conversion sessions. A change
+found at launch also invalidates the admission. A failed admission stays failed
+until its inputs or the lifecycle change.
+No minimum app version is enforced.
+A concurrent update by the root-run package manager is a benign correctness race,
+with a narrow window remaining after the final identity check.
 
 Ave's own part is the pinned HWP import extension, H2Orestart. The install
 action downloads only that file over HTTPS from its fixed GitHub release origin
 through the host's network guard, checks its length and SHA-256 against the
 [release pin](../../src/main/document-engine-release-pins.ts), and stores it in
 a slot of the private `openFeatureNamespace("document-engine")` namespace.
-A schema 3 receipt records only that slot. Uninstall ends engine sessions and
+A schema 3 receipt records only that slot. Ready publication checks the admission
+anchors and the identity of the receipt that selects the slot. Install reads the
+committed receipt and matches it to the staged file; status uses the receipt
+descriptor it read. Uninstall ends engine sessions and
 removes only Ave's slot; the app stays the user's. A slot and schema 2 receipt
 left by an earlier Ave that installed its own LibreOffice copy are reported as
 absent and removed by the next install or uninstall. Installation channels are
 private app-window main-frame operations and accept no caller-selected path,
 executable, download URL or script. A corrupt receipt is an error, not absence.
-Each launch rechecks the extension bytes against the pin, and the synchronous
-check just before spawn covers the recorded anchors (app root, executables,
+Each launch rechecks the extension bytes against the pin and, on macOS, the
+publisher identity and deep bundle seal. The synchronous check just before spawn covers the recorded anchors (app root, executables,
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 
@@ -206,7 +239,10 @@ The [session process owner](../../src/observation/libreoffice-process.ts) owns
 per-job input/output bounds, per-session queue count/bytes and temporary-tree
 entry/byte bounds; the adapter's view limits remain in the shared observation
 contract. Execution and shutdown deadlines come from the
-[shared timeout policy](../../src/shared/tool-timeout-policy.ts). Cancellation,
+[shared timeout policy](../../src/shared/tool-timeout-policy.ts). Each launch
+has a 30-second integrity verification budget and refuses to spawn if it expires.
+The 60-second conversion budget pauses during those checks and resumes with the
+remaining time before each spawn. Cancellation,
 session release, view loss and host shutdown end corresponding queued or active
 work; process termination precedes deletion of its private profile and cache.
 Processes remain registered with host child-lifecycle management. A crash or

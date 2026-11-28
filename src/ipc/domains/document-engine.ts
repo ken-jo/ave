@@ -3,9 +3,9 @@ import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
   DocumentEngineInstallError,
-  getDocumentEngineInstallationState,
   initializeDocumentEngineInstallationNetwork,
   installDocumentEngine,
+  readDocumentEngineInstallationState,
   uninstallDocumentEngine,
 } from "../../main/document-engine-installation.js";
 import { cleanupStaleDocumentEngineRuntimes, stopHostDocumentEngineSessions } from "../../observation/document-engine-host.js";
@@ -33,7 +33,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     (removed) => { if (removed > 0) log.info("removed %d stale document engine runtime directories", removed); },
     (error: unknown) => { log.warn("stale document engine runtime cleanup failed: %s", errorMessage(error)); });
   let operation: InstallationOperation | undefined;
-  let state: DocumentEngineInstallationState | undefined;
+  let state: (DocumentEngineInstallationState & { version: "" }) | undefined;
 
   const authorize = (event: IpcMainInvokeEvent, channel: string, args: readonly unknown[]): DocumentEngineActionResult | undefined => {
     if (!validateAppWindowMainFrameSender(event, deps)) {
@@ -48,17 +48,19 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     logPermissionEvent("document_engine_install_failed", { sessionId: permissionLogId("document-engine-installation"), reasonCode: code }, "warn");
     return code;
   };
-  const refresh = async (): Promise<DocumentEngineInstallationState> => {
-    const current = await getDocumentEngineInstallationState();
-    state = current;
-    return current;
+  const cacheProgress = (current: DocumentEngineInstallationState): void => {
+    const { phase } = current;
+    state = phase === "ready" || phase === "unsupported" ? undefined : { ...current, phase, version: "" };
   };
 
   ipcMain.handle(CHANNELS.documentEngine.status, async (event, ...args: unknown[]): Promise<DocumentEngineStatusResult> => {
     const denied = authorize(event, CHANNELS.documentEngine.status, args);
     if (denied && !denied.ok) return denied;
     try {
-      return { ok: true, state: state && (operation || state.phase === "error") ? state : await refresh() };
+      return await readDocumentEngineInstallationState<DocumentEngineStatusResult>(current => {
+        if (current.phase === "unsupported" || current.phase === "ready") return { ok: true, state: current };
+        return { ok: true, state: state && (operation || state.phase === "error") ? state : current };
+      });
     } catch (error) {
       return { ok: false, error: failure(error) };
     }
@@ -73,7 +75,10 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     operation = current;
     let initial: DocumentEngineInstallationState;
     try {
-      initial = await refresh();
+      initial = await readDocumentEngineInstallationState(current => {
+        cacheProgress(current);
+        return current;
+      });
       controller.signal.throwIfAborted();
     } catch (error) {
       if (operation === current) operation = undefined;
@@ -86,17 +91,17 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     // Nothing is downloaded where the engine cannot run: no supported platform, or no LibreOffice installed by the user.
     if (initial.phase === "unsupported" || initial.phase === "app-missing") {
       operation = undefined;
-      return { ok: false, error: initial.phase === "unsupported" ? "unsupported-platform" : "app-missing" };
+      return { ok: false, error: initial.phase === "unsupported" ? initial.error ?? "unsupported-platform" : "app-missing" };
     }
-    state = { ...initial, phase: "downloading", error: undefined };
+    state = { ...initial, phase: "downloading", version: "", error: undefined };
     current.completion = (async () => {
       try {
         controller.signal.throwIfAborted();
-        await installDocumentEngine((next) => { state = next; }, controller.signal);
-        await refresh();
+        await installDocumentEngine(cacheProgress, controller.signal);
+        await readDocumentEngineInstallationState(cacheProgress);
       } catch (error) {
         const code = controller.signal.aborted ? "cancelled" : failure(error);
-        state = { ...state!, phase: "error", error: code };
+        state = { ...(state ?? initial), phase: "error", version: "", error: code };
       } finally {
         if (operation === current) operation = undefined;
       }
@@ -125,7 +130,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     try {
       current.completion = (async () => {
         await uninstallDocumentEngine(stopHostDocumentEngineSessions);
-        await refresh();
+        await readDocumentEngineInstallationState(cacheProgress);
       })();
       await current.completion;
       return { ok: true };

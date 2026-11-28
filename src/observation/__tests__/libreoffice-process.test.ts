@@ -256,6 +256,133 @@ function mockManagedEngineGroup(startResident = false) {
 }
 
 describe("private conversion process ownership", () => {
+  it.each([
+    "verifier resolves",
+    "verifier rejects",
+    "verifier throws synchronously",
+    "caller cancels",
+    "timer fires first",
+    "final identity returns",
+    "final identity throws",
+  ] as const)(
+    "classifies launch verification when %s", async path => {
+      const deadlineMs = TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs;
+      const caller = new AbortController();
+      const cancellation = new Error("Request cancelled.");
+      const integrityError = new Error("Installation identity changed.");
+      const entered = deferred<AbortSignal>();
+      const verification = deferred<void>();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      const expire = (): void => { clock.mockReturnValue(deadlineMs); };
+      const reachesFinalIdentity = path === "final identity returns" || path === "final identity throws";
+      if (reachesFinalIdentity) {
+        vi.mocked(installation.assertCurrent).mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+          expire();
+          if (path === "final identity throws") throw integrityError;
+        });
+      }
+      vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
+        entered.resolve(signal);
+        if (path === "verifier throws synchronously") {
+          expire();
+          throw integrityError;
+        }
+        if (path === "verifier rejects") return verification.promise.then(() => { throw integrityError; });
+        return verification.promise;
+      });
+      try {
+        const result = pool.prepare(installation, "verification-settlement", "docx", caller.signal)
+          .catch((error: unknown) => error);
+        const verificationSignal = await entered.promise;
+        expect(verificationSignal.aborted).toBe(false);
+        expect(vi.getTimerCount()).toBe(1);
+        if (path === "timer fires first") {
+          await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+          expect(verificationSignal.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+        } else if (path === "caller cancels") {
+          expire();
+          caller.abort(cancellation);
+        } else if (path !== "verifier throws synchronously") {
+          if (!reachesFinalIdentity) expire();
+          verification.resolve();
+        }
+        if (path === "caller cancels") {
+          await expect(result).resolves.toBe(cancellation);
+        } else {
+          await expect(result).resolves.toMatchObject({ name: "TableDocumentError", code: "engine-verification-timeout" });
+        }
+        expect(verificationSignal.aborted).toBe(true);
+        expect(verificationSignal.reason).toBe(await result);
+      } finally {
+        verification.resolve();
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+      await afterQueuedCallbacks();
+      expect(installation.assertCurrent).toHaveBeenCalledTimes(reachesFinalIdentity ? 2 : 1);
+      expect(spawnManaged).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["verifier rejects", "verifier throws synchronously", "final identity throws"] as const)(
+    "preserves the in-budget integrity error when %s", async path => {
+      const integrityError = new Error("Installation identity changed.");
+      const entered = deferred<AbortSignal>();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
+        entered.resolve(signal);
+        if (path === "verifier rejects") return Promise.reject(integrityError);
+        if (path === "verifier throws synchronously") throw integrityError;
+        return Promise.resolve();
+      });
+      if (path === "final identity throws") {
+        vi.mocked(installation.assertCurrent).mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+          throw integrityError;
+        });
+      }
+      try {
+        await expect(pool.prepare(installation, "verification-error", "docx", new AbortController().signal))
+          .rejects.toBe(integrityError);
+        expect((await entered.promise).aborted).toBe(false);
+        expect(spawnManaged).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("excludes pre-spawn verification from the unchanged conversion deadline", async () => {
+    const signal = new AbortController().signal;
+    await pool.prepare(installation, "conversion-timeout", "docx", signal);
+    const entered = deferred<AbortSignal>();
+    const verification = deferred<void>();
+    const launched = deferred<void>();
+    vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(verificationSignal => {
+      entered.resolve(verificationSignal);
+      return verification.promise;
+    });
+    conversion = async () => { launched.resolve(); };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const result = pool.convert(installation, "conversion-timeout", Buffer.from("input"), "docx", signal)
+        .catch((error: unknown) => error);
+      await entered.promise;
+      const verificationMs = 20_000;
+      await vi.advanceTimersByTimeAsync(verificationMs);
+      verification.resolve();
+      await launched.promise;
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.documentEngineConversionMs - 1);
+      expect(jobs().at(-1)?.ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({ code: "parse-limit", message: "Document engine conversion timed out." });
+    } finally {
+      verification.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps one resident profile and revalidates each launch while preserving the immutable input", async () => {
     const input = Buffer.from("admitted bytes");
     let received: Buffer | undefined;
@@ -275,9 +402,17 @@ describe("private conversion process ownership", () => {
     expect(probes()).toHaveLength(1);
     expect(jobs().map(child => child.job!.filter)).toEqual(["writer_pdf_Export", "impress_pdf_Export"]);
     expect(new Set(children.map(child => child.profile)).size).toBe(1);
-    expect(installation.verifyBeforeSpawn).toHaveBeenCalledTimes(5);
-    // One synchronous boundary check per launch, immediately before spawn.
-    expect(installation.assertCurrent).toHaveBeenCalledTimes(4);
+    const launches = vi.mocked(spawnManaged).mock.invocationCallOrder;
+    const verifications = vi.mocked(installation.verifyBeforeSpawn).mock.invocationCallOrder;
+    const identityChecks = vi.mocked(installation.assertCurrent).mock.invocationCallOrder;
+    expect(launches).toHaveLength(4);
+    expect(verifications).toHaveLength(launches.length);
+    expect(identityChecks).toHaveLength(launches.length + 1);
+    for (const [index, launch] of launches.entries()) {
+      expect(verifications[index]).toBeGreaterThan(launches[index - 1] ?? 0);
+      expect(identityChecks[index + 1]).toBeGreaterThan(verifications[index]);
+      expect(identityChecks[index + 1]).toBeLessThan(launch);
+    }
     const profile = children[0].profile;
     const settings = await readFile(join(profile, "user", "registrymodifications.xcu"), "utf8");
     expect(settings).toMatch(/Security\/Scripting">(?:(?!<\/item>)[\s\S])*<prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true<\/value><\/prop>/);

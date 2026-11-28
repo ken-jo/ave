@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn, type StdioOptions } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
@@ -18,6 +18,7 @@ import type {
   LinuxRawIpVerdict, SandboxContainerHolderSupport, SandboxContainerHolderUnavailableReason, SandboxContainerShellSupport,
   SandboxContainerShellUnavailableReason,
 } from "../shared/sandbox-capability-info.js";
+import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";
 import type { ProvenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcHolderStartRefusedError } from "./mxc-extension-errors.js";
@@ -216,39 +217,19 @@ export async function requireMxcLinuxShellPrograms(resources: HostResources) {
     throw new Error("Linux container shell programs are unavailable on this architecture");
   }
   const inputs = [[launcher, pinnedLauncherSha256(target)], [helper, filterPins[helperArch]]] as const;
-  const identities = inputs.map(([path]) => executableIdentity(path));
-  const verified = await Promise.all(inputs.map(([path, pin]) => verifyLinuxExecutable(path, pin)));
-  if (verified.includes(false) || inputs.some(([path], index) => executableIdentity(path) !== identities[index])) {
+  const identities = await Promise.all(inputs.map(([path, pin]) => verifyLinuxExecutable(path, pin)));
+  const identitiesMatch = () => inputs.every(([path], index) => executableIdentity(path) === identities[index]);
+  if (identities.includes(undefined) || !identitiesMatch()) {
     throw new Error("Linux container shell programs do not match their pins");
   }
   return {
     launcher, helper, env,
     validate() {
-      if (inputs.some(([path], index) => executableIdentity(path) !== identities[index])) {
+      if (!identitiesMatch()) {
         throw new Error("Linux container shell programs changed before launch");
       }
     },
   };
-}
-
-const executableChecks = new Map<string, Promise<boolean>>();
-
-function verifyLinuxExecutable(path: string, expected: string): Promise<boolean> {
-  let identity: string;
-  try { identity = executableIdentity(path); } catch { return Promise.resolve(false); }
-  const key = `${path}\0${expected}\0${identity}`;
-  let verified = executableChecks.get(key);
-  if (verified === undefined) {
-    verified = readFile(path).then((bytes) => createHash("sha256").update(bytes).digest("hex") === expected
-      && executableIdentity(path) === identity).catch(() => false);
-    executableChecks.set(key, verified);
-  }
-  return verified;
-}
-
-function executableIdentity(path: string): string {
-  const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
-  return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
 }
 
 function linuxShellPrograms(resources: HostResources, arch: string) {
@@ -276,7 +257,7 @@ export async function detectHostMxcLinuxShellSupport(resources: HostResources, s
         verifyLinuxExecutable(launcher, pinnedLauncherSha256(target)),
         verifyLinuxExecutable(helper, filterPins[helperArch]),
       ]);
-      return launcherVerified && helperVerified;
+      return launcherVerified !== undefined && helperVerified !== undefined;
     },
     requireRuntimeRoot: requireMxcContainerStartRoot,
     missingTools: () => LINUX_TOOLS.filter(tool => {

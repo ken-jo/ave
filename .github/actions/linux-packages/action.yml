@@ -7,7 +7,7 @@ description: Reuses downloaded package archives while preserving package install
 
 inputs:
   packages:
-    description: Space-separated package names to install.
+    description: Space-separated package names, with optional =version pins.
     required: true
   commands:
     description: Optional space-separated executable names that prove the packages are present.
@@ -29,7 +29,7 @@ runs:
           exit 1
         fi
         for package in "${packages[@]}"; do
-          if [[ ! "$package" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$ ]]; then
+          if [[ ! "$package" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?(=[0-9][a-zA-Z0-9.+:~_-]*)?$ ]]; then
             echo "::error::Invalid package name"
             exit 1
           fi
@@ -40,19 +40,23 @@ runs:
           for command in "${commands[@]}"; do
             command -v "$command" >/dev/null 2>&1 || missing=1
           done
-        else
-          for package in "${packages[@]}"; do
-            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
-            [ "$status" = "install ok installed" ] || missing=1
-          done
         fi
+        for spec in "${packages[@]}"; do
+          if [ -n "$COMMANDS" ] && [[ "$spec" != *=* ]]; then continue; fi
+          package=${spec%%=*}
+          installed=$(dpkg-query -W -f='${Status} ${Version}' "$package" 2>/dev/null || true)
+          if [[ "$installed" != "install ok installed "* ]] ||
+            { [[ "$spec" == *=* ]] && [[ "$installed" != "install ok installed ${spec#*=}" ]]; }; then
+            missing=1
+          fi
+        done
         if [ "$missing" = 0 ]; then
           echo "Requested packages already present"
           exit 0
         fi
         if ! sudo -n true 2>/dev/null; then
-          echo "::notice::Packages are missing and passwordless sudo is unavailable; skipping installation"
-          exit 0
+          echo "::error::Requested packages are missing or at the wrong version and passwordless sudo is unavailable"
+          exit 1
         fi
         packages_hash=$(printf '%s\n' "${packages[@]}" | LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1)
         # The cache also versions its path: keep it stable across jobs, while
@@ -83,7 +87,7 @@ runs:
         # The downloader's partial directory is private to its system account.
         # Only completed archives belong in the cache.
         path: ${{ steps.prepare.outputs.archives }}/*.deb
-        key: linux-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
+        key: linux-packages-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
 
     # Never refresh package indexes on a healthy cache hit. A failed unpack or
     # configuration can leave dependencies pending; the next step repairs them.
@@ -96,10 +100,11 @@ runs:
       run: |
         shopt -s nullglob
         archives=("$ARCHIVES"/*.deb)
-        if [ "${#archives[@]}" -gt 0 ] && sudo dpkg -i "${archives[@]}"; then
+        if [ "${#archives[@]}" -gt 0 ] && sudo dpkg -i "${archives[@]}" &&
+          audit=$(sudo dpkg --audit) && [ -z "$audit" ] && sudo apt-get check; then
           echo "installed=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::notice::Cached archives could not be installed; resolving packages again"
+          echo "::notice::Cached archives did not produce a healthy installation; repairing with APT"
         fi
 
     - name: Download missing packages and install archives
@@ -109,10 +114,17 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
         ARCHIVES: ${{ steps.prepare.outputs.archives }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         find "$ARCHIVES" -maxdepth 1 -type f -name '*.deb' -delete
         read -r -a packages <<< "$PACKAGES"
         sudo apt-get update
+        if [ "$CACHE_HIT" = true ]; then
+          # Let APT resolve and configure pending packages before requesting the pins.
+          sudo apt-get install -y --no-install-recommends --fix-broken
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          exit 0
+        fi
         sudo apt-get install -y --no-install-recommends --fix-broken --download-only \
           -o "Dir::Cache::archives=$ARCHIVES" "${packages[@]}"
         shopt -s nullglob
@@ -128,4 +140,25 @@ runs:
       continue-on-error: true
       with:
         path: ${{ steps.prepare.outputs.archives }}/*.deb
-        key: linux-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
+        key: linux-packages-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.prepare.outputs.image-os }}-${{ steps.prepare.outputs.image-version }}-${{ steps.prepare.outputs.packages-hash }}
+
+    - name: Verify installed package pins
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -r -a packages <<< "$PACKAGES"
+        for spec in "${packages[@]}"; do
+          if [[ "$spec" != *=* ]]; then continue; fi
+          package=${spec%%=*}
+          if ! installed=$(dpkg-query -W -f='${Version}' "$package") ||
+            ! status=$(dpkg-query -W -f='${Status}' "$package") ||
+            [ "$status" != 'install ok installed' ]; then
+            echo "::error::Pinned package $spec is not installed"
+            exit 1
+          fi
+          if [ "$installed" != "${spec#*=}" ]; then
+            echo "::error::Expected $spec but found $package=$installed"
+            exit 1
+          fi
+        done

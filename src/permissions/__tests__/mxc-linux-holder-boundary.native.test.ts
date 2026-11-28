@@ -874,8 +874,6 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       await vi.waitFor(() => expect(survivors(3350)).toEqual([]), { timeout: 5_000, interval: 50 });
     });
 
-    // The document engine stays unsupported on Linux (no office on the validation host to prove it, see architecture.md).
-    // Supporting evidence only: a holder cannot connect to a live Unix socket named like an office instance's pipe.
     it("refuses a holder's connect to a socket named like an office instance's pipe; the host connects (control)", async () => {
       const python = "/usr/bin/python3";
       if (!existsSync(python)) throw new Error(`this case needs ${python} as the holder's socket client`);
