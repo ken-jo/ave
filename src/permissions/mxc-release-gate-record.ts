@@ -18,6 +18,15 @@ export interface MxcReleaseGateBuild {
   readonly launcherSha256: string;
 }
 
+/** The process facts that decide whether this is a packaged install reading its own resources. */
+export interface MxcReleaseGateProcess {
+  readonly platform: string;
+  readonly arch: string;
+  readonly versions?: { readonly electron?: string };
+  readonly defaultApp?: boolean;
+  readonly resourcesPath?: string;
+}
+
 export type MxcReleaseGateRecordFailure =
   | "not-packaged" | "missing" | "unreadable" | "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch";
 
@@ -61,7 +70,7 @@ export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBui
 
 /** Reads a regular file only, never through a link, and no more than the size cap. */
 export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuild): MxcReleaseGateRecordResult {
-  let entry;
+  let entry: ReturnType<typeof lstatSync>;
   try { entry = lstatSync(path, { throwIfNoEntry: false }); } catch { return { ok: false, reason: "unreadable" }; }
   if (entry === undefined) return { ok: false, reason: "missing" };
   if (!entry.isFile() || entry.size > MAX_RECORD_BYTES) return { ok: false, reason: "unreadable" };
@@ -87,7 +96,7 @@ export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuil
 
 /** Only a packaged Windows process reads its own install's resources folder; dev, tests and headless resource overrides get
  * no evidence. Every check can only withhold evidence. */
-export function loadPackagedMxcReleaseGateRecord(proc: Pick<NodeJS.Process, "platform" | "arch" | "versions" | "defaultApp" | "resourcesPath"> = process): MxcReleaseGateRecordResult {
+export function loadPackagedMxcReleaseGateRecord(proc: MxcReleaseGateProcess = process): MxcReleaseGateRecordResult {
   const resources = getConfiguredHostResources();
   const target = containerTarget("win32", proc.arch);
   if (proc.platform !== "win32" || !isPackagedElectronProcess(proc) || typeof proc.resourcesPath !== "string" || proc.resourcesPath.length === 0

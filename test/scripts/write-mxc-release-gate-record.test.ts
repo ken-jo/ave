@@ -13,6 +13,8 @@ import {
   writeMxcReleaseGateRecord,
 } from "../../scripts/write-mxc-release-gate-record.mjs";
 
+// The packager's per-arch macro, spelled out so it is not read as a template literal.
+const ARCH_MACRO = "$" + "{arch}";
 const OBSERVED = Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map(field => [field, true]));
 const build = (arch: "x64" | "arm64", appVersion = "1.2.3") => ({ appVersion, arch, launcherSha256: pinnedLauncherSha256(`win32-${arch}`) });
 
@@ -63,6 +65,6 @@ describe("release-gate record producer", () => {
 
   it("ships the record in the Windows package beside the other per-arch resources", () => {
     const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { build: { win: { extraResources: { from: string; to: string }[] } } };
-    expect(pkg.build.win.extraResources).toContainEqual({ from: "resources/mxc-release-gate/${arch}.json", to: "mxc-release-gate/${arch}.json" });
+    expect(pkg.build.win.extraResources).toContainEqual({ from: `resources/mxc-release-gate/${ARCH_MACRO}.json`, to: `mxc-release-gate/${ARCH_MACRO}.json` });
   });
 });

@@ -101,13 +101,13 @@ describe("release-gate record file", () => {
 
   it("loads only for a packaged Windows process whose host resources are its own resources folder", () => {
     writeRecord(dir, text(RECORD));
-    const packaged = { platform: "win32", arch: "x64", versions: { ...process.versions, electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
+    const packaged = { platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
     host.resources = { resourcePath: dir, isPackaged: true };
     expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: true, evidence: EVIDENCE });
 
     expect(loadPackagedMxcReleaseGateRecord({ ...packaged, platform: "linux" })).toEqual({ ok: false, reason: "not-packaged" });
     expect(loadPackagedMxcReleaseGateRecord({ ...packaged, defaultApp: true })).toEqual({ ok: false, reason: "not-packaged" });
-    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, versions: { ...process.versions, electron: undefined } as NodeJS.ProcessVersions }))
+    expect(loadPackagedMxcReleaseGateRecord({ ...packaged, versions: {} }))
       .toEqual({ ok: false, reason: "not-packaged" });
     expect(loadPackagedMxcReleaseGateRecord({ ...packaged, arch: "ia32" })).toEqual({ ok: false, reason: "not-packaged" });
     host.resources = { resourcePath: dir, isPackaged: false };
@@ -121,7 +121,7 @@ describe("release-gate record file", () => {
   it("refuses a record for the other architecture", () => {
     writeRecord(dir, text(RECORD), "arm64");
     host.resources = { resourcePath: dir, isPackaged: true };
-    const packaged = { platform: "win32", arch: "arm64", versions: { ...process.versions, electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
+    const packaged = { platform: "win32", arch: "arm64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
     expect(loadPackagedMxcReleaseGateRecord(packaged)).toEqual({ ok: false, reason: "wrong-arch" });
   });
 });
