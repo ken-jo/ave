@@ -1240,36 +1240,41 @@ describe("the browser download staging folder in a container holder's native req
     expect((runtimeRoot.mxcStagingParent as (...args: unknown[]) => string)("win32")).toBe(stagingParent());
   });
 
-  /** An MCP server's container start as `McpClient.openContained` asks for it, through the real holder adapter and native-entry
-   * admission; the request handed to the native process entry is returned. */
-  async function containedServer(request: { allowRead?: string[]; allowWrite?: string[]; ownedReadRoots?: string[] } = {}): Promise<ContainerFilesystem> {
+  const serverSandbox = () => `${aveHome()}\\mcp\\fs\\sandbox`;
+
+  /** The managed MCP server's sandbox is both its cwd and a write grant. */
+  async function containedServer(request: { allowRead?: string[]; allowWrite?: string[]; ownedReadRoots?: string[] } = {}): Promise<void> {
     const { spawnMxcBundledHolder } = await import("../../sandbox/wrap-bundled-command.js");
-    const sandboxRoot = `${aveHome()}\\mcp\\fs\\sandbox`;
+    const sandboxRoot = serverSandbox();
     mkdirSync(sandboxRoot, { recursive: true });
     const holder = await spawnMxcBundledHolder({
       label: "mcp:fs", command: nodePath, args: ["server.js"], baseEnv: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: `${profileRoot}\\AppData\\Local` }, holderEnv: {},
       cwd: sandboxRoot, allowRead: request.allowRead ?? [], allowWrite: [sandboxRoot, ...(request.allowWrite ?? [])], ownedReadRoots: request.ownedReadRoots ?? [],
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fs" },
     });
-    try {
-      const sent = lastCall(runtime.nativeSpawn)[0] as { filesystem: ContainerFilesystem };
-      // The control: the server's own sandbox root is the container's to write.
-      expect(containerAccess(sent.filesystem, `${sandboxRoot}\\cache.db`)).toBe("readwrite");
-      return sent.filesystem;
-    } finally {
-      await holder.release();
-    }
+    await holder.release();
   }
 
-  async function expectHolderRefusal(request: Parameters<typeof containedServer>[0], message: string | RegExp, label?: string): Promise<void> {
+  async function expectHolderRefusal(request: Parameters<typeof containedServer>[0], reason: string | RegExp | Error, label?: string): Promise<void> {
     const starts = runtime.nativeSpawn.mock.calls.length;
     const leases = runtime.openMxcEgressLease.mock.calls.length;
-    await expect(containedServer(request), label).rejects.toThrow(message);
+    const start = containedServer(request);
+    await expect(start, label).rejects.toThrow(reason);
+    if (reason instanceof Error) {
+      await expect(start, label).rejects.toBeInstanceOf(reason.constructor);
+      await expect(start, label).rejects.toMatchObject(reason);
+    }
     expect(runtime.nativeSpawn).toHaveBeenCalledTimes(starts);
     expect(runtime.openMxcEgressLease).toHaveBeenCalledTimes(leases);
     expect(runtime.stamp).not.toHaveBeenCalled();
     expect(runtime.grant).not.toHaveBeenCalled();
     expect(runtime.revoke).not.toHaveBeenCalled();
+  }
+
+  async function expectSandboxOverlap(request?: Parameters<typeof containedServer>[0], label?: string): Promise<void> {
+    const { MxcWritableDenyAncestorError } = await import("../mxc-extension-errors.js");
+    const sandboxRoot = serverSandbox();
+    await expectHolderRefusal(request, new MxcWritableDenyAncestorError(`${sandboxRoot}\\.vscode`, sandboxRoot), label);
   }
 
   it.each(["read", "write"])("refuses a missing %s holder grant before the native entry", async (kind) => {
@@ -1280,7 +1285,7 @@ describe("the browser download staging folder in a container holder's native req
     await expectHolderRefusal(request, "Container filesystem grant target is missing");
   });
 
-  it.each([PROFILE_CHILD, OUTSIDE_PROFILE])("reaches neither the folder nor a staged file under $name, before and after a file is staged", async (layout) => {
+  it.each([PROFILE_CHILD, OUTSIDE_PROFILE])("refuses the server before it can reach the download folder or a staged file under $name", async (layout) => {
     useLayout(layout, { staged: false });
     const asked = () => ({ allowRead: [staging()], ownedReadRoots: [staging()], allowWrite: [staging()] });
     expect(existsSync(staging())).toBe(false);
@@ -1289,23 +1294,19 @@ describe("the browser download staging folder in a container holder's native req
     mkdirSync(staging(), { recursive: true });
     expect(pinWindowsPaths([staging()])[0]).toMatchObject({ exists: true, directory: true });
     expect(existsSync(stagedFile())).toBe(false);
-    const before = await containedServer(asked());
+    await expectSandboxOverlap(asked(), staging());
     stage();
-    const after = await containedServer(asked());
-    for (const filesystem of [before, after]) {
-      for (const path of [staging(), stagedFile()]) expect(["denied", "unreachable"], path).toContain(containerAccess(filesystem, path));
-      expectNoGrantInside(filesystem);
-    }
+    expect(existsSync(stagedFile())).toBe(true);
+    await expectSandboxOverlap(asked(), stagedFile());
   });
 
   it.each([PROFILE_CHILD, OUTSIDE_PROFILE])("never opens the folder, a staged file, the Ave home or its parent to a server that asks for them under $name", async (layout) => {
     useLayout(layout, { staged: true });
     const asking = (kind: "read" | "write", path: string) => (kind === "read" ? { allowRead: [path], ownedReadRoots: [path] } : { allowWrite: [path] });
-    // A grant named inside the folder is withheld, and the server still starts without it.
+    await expectSandboxOverlap();
+    // The overlap stops the holder before any grant for these requests can reach the native entry.
     for (const [kind, asked] of [["read", staging()], ["read", stagedFile()], ["write", staging()]] as const) {
-      const filesystem = await containedServer(asking(kind, asked));
-      for (const path of [staging(), stagedFile()]) expect(["denied", "unreachable"], `${kind} ${asked} -> ${path}`).toContain(containerAccess(filesystem, path));
-      expectNoGrantInside(filesystem);
+      await expectSandboxOverlap(asking(kind, asked), `${kind} ${asked}`);
     }
     // A grant on the Ave home or a directory holding it reaches other holders' and the host's storage: refused before the native entry.
     const parent = aveHome().replace(/\\[^\\]+$/, "");
