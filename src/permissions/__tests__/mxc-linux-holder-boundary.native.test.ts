@@ -696,6 +696,43 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       expect(JSON.parse(asked[0]?.owner ?? "null")).toMatchObject({ role: "worker", pluginId: "p8", instanceId: "w" });
     });
 
+    // Design 10.4 N8, the allowed half (review #764 P2-4), twin of seatbelt-holder-boundary's N8/N9: after the flip all
+    // Linux extension egress is holder -> its bridge -> proxy socket -> relay, so an allowed host must work end to end.
+    it("N8: a holder reaches an allowed host through its bridge and the relay's ask, and the upstream sees the request", async () => {
+      const { createServer: createHttpServer } = await import("node:http");
+      const hits: string[] = [];
+      const upstream = createHttpServer((req, res) => { hits.push(req.url ?? ""); res.end("n8-upstream"); });
+      const upstreamPort = await new Promise<number>(done => upstream.listen(0, "127.0.0.1", () => done((upstream.address() as { port: number }).port)));
+      const asked: { host: string; phase: string; owner: string }[] = [];
+      await stopEgressRelayService();
+      startEgressRelayService({
+        ask: async (destination, context) => {
+          asked.push({ host: destination.host, phase: context.phase, owner: JSON.stringify(egressInvocationOwner(context.attributionKey) ?? null) });
+          return destination.host === "allowed-n8.example";
+        },
+        resolve: async () => [{ address: "93.184.215.14" }],
+        router: async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstreamPort, resolvesNames: true }] }),
+      });
+      try {
+        const get = `port=\${HTTP_PROXY##*:}; exec 3<>"/dev/tcp/127.0.0.1/$port" || exit 9
+          printf 'GET http://allowed-n8.example:${upstreamPort + 1}/ok HTTP/1.1\\r\\nHost: allowed-n8.example:${upstreamPort + 1}\\r\\nConnection: close\\r\\n\\r\\n' >&3
+          /bin/cat <&3`;
+        const holder = await bundledHolder("", { command: "/bin/bash", args: ["-c", get],
+          egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "n8-allowed" } as never });
+        const text = await collect(holder.process.stdout);
+        expect(text, text).toMatch(/^HTTP\/1\.[01] 200 /u);
+        expect(text, text).toContain("n8-upstream");
+        expect(hits).toEqual([`http://allowed-n8.example:${upstreamPort + 1}/ok`]);
+        // Asked by name, then for the resolved addresses, both under the holder's owner.
+        expect(asked.map(entry => `${entry.host}:${entry.phase}`)).toEqual(["allowed-n8.example:name", "allowed-n8.example:resolved"]);
+        for (const entry of asked) expect(JSON.parse(entry.owner)).toMatchObject({ role: "mcp-server", instanceId: "n8-allowed" });
+      } finally {
+        upstream.close();
+        await stopEgressRelayService();
+        startEgressRelayService({ ask: async () => false });
+      }
+    });
+
     // Design 10.4 N3: release ends what a holder started to escape it; a live control holder keeps its own.
     it("N3: release ends a setsid sleeper, a setpgid escape, a nohup loop and a double fork; a live control holder keeps its own", async () => {
       const shapes = (base: number) => [
@@ -816,6 +853,29 @@ except OSError as error:
         const after = line(holder.process.stdout);
         holder.process.stdin.write("go\n");
         expect(await after).toBe("read:second");
+      } finally {
+        await resetAsrtSandbox();
+        startEgressRelayService({ ask: async () => false });
+      }
+    });
+
+    // Design 10.4 N7, the write half (review #764 P2-4): the same :206 limit for a write-protected file. A file deny
+    // binds the file present at spawn read-only, so a file the host renames over it is writable to the holder after.
+    it("N7: a file the host renames over a write-protected file under a live holder is writable to it (the :206 limit)", async () => {
+      const guarded = join(data, "guarded.env");
+      writeFileSync(guarded, "first");
+      try {
+        await initializeAsrtSandbox({ allowedDomains: [], denyWrite: [guarded] });
+        const holder = await bundledHolder("", { args: ["-c",
+          "probe() { if printf '%s' \"$2\" >> \"$1\" 2>/dev/null; then echo wrote; else echo refused; fi; }; probe \"$1\" one; read go; probe \"$1\" two", "sh", guarded] });
+        expect(await line(holder.process.stdout)).toBe("refused");
+        expect(readFileSync(guarded, "utf8")).toBe("first");
+        writeFileSync(join(data, "replacement"), "second");
+        renameSync(join(data, "replacement"), guarded);
+        const after = line(holder.process.stdout);
+        holder.process.stdin.write("go\n");
+        expect(await after).toBe("wrote");
+        expect(readFileSync(guarded, "utf8")).toBe("secondtwo");
       } finally {
         await resetAsrtSandbox();
         startEgressRelayService({ ask: async () => false });
