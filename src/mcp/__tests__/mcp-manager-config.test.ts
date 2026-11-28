@@ -1,5 +1,7 @@
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../shared/mcp-error-code.js";
 /** Config mutation tests use isolated temporary state and never launch real clients. */
@@ -180,6 +182,33 @@ it.runIf(process.platform === "win32")("selects the new API-key client and tools
     expect(mockDisconnect.mock.contexts).toEqual([mockConnect.mock.contexts[0]]);
   } finally {
     await manager.disconnectAll();
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32").each([false, true])("keeps inline key bytes across drift during legacy import (encrypted copy: %s)", async (copyKey) => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "legacy-key-drift-")));
+  const configPath = join(fixture.home, "mcp", "servers.json");
+  const server = { id: "legacy-fixture", transport: "http", url: "https://example.test/mcp", auth: "api-key",
+    apiKeyHeader: "X-Key", apiKey: "fixture-key" } as const;
+  const bytes = JSON.stringify({ servers: [server] });
+  await writeAuthorityFileAtomicAtPath(configPath, bytes);
+  const manager = await makeManager(undefined, configPath);
+  let duringEncryption: string | undefined;
+  secretStore.setSecret.mockImplementationOnce(async (key, value) => {
+    duringEncryption = await readFile(configPath, "utf8");
+    if (copyKey) storedSecrets.set(key, value);
+    fixture.restamp();
+    if (!copyKey) bindAveHomeAuthority(configPath)();
+  });
+  try {
+    const outcome = await manager.connectAll().then(() => undefined, (error: unknown) => error);
+    expect.soft(duringEncryption).toBe(bytes);
+    expect.soft(await readFile(configPath, "utf8")).toBe(bytes);
+    expect(outcome).toMatchObject({ reason: "permissions" });
+    expect(storedSecrets.get("mcp.server.apiKey.legacy-fixture")).toBe(copyKey ? "fixture-key" : undefined);
+    expect(mockConnect).not.toHaveBeenCalled();
+  } finally {
     fixture.close();
   }
 });

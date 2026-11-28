@@ -379,13 +379,12 @@ export class McpManager {
     if (legacy.length > 0) {
       try {
         assertAveHomeInputWritable(this.configPath);
-        if (isWindowsAveHomeAuthorityPath(this.configPath)) {
-          await this.commitServerMutation(result.servers,
-            new Map(legacy.map((config) => [serverApiKeySecretId(config.id), validatedApiKey(config.apiKey)])));
-        } else {
-          for (const config of legacy) await this.storeServerApiKey(config.id, validatedApiKey(config.apiKey));
-          await this.saveConfigs(result.servers);
+        for (const config of legacy) {
+          // A refused scrub can safely leave both copies. The inline copy is still the source for a later import.
+          if (isWindowsAveHomeAuthorityPath(this.configPath)) this.admitConfigEffect();
+          await this.storeServerApiKey(config.id, validatedApiKey(config.apiKey));
         }
+        await this.saveConfigs(result.servers);
       } catch (error) {
         if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
         throw new McpCredentialMigrationError();
