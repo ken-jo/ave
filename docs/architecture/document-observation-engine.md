@@ -126,8 +126,10 @@ including each ancestor directory, symbolic link hop, and resolved target.
 Publication rechecks the private directory routes and their access rules,
 including extended ACLs on macOS. The extension identity comes from the descriptor used to hash
 its bytes before the version probe. An update or replacement triggers a fresh
-admission. A change found at launch invalidates the old admission in the same
-process. A failed admission stays failed until its inputs or the lifecycle change.
+admission. A failed macOS seal check during publication or launch revokes the
+admission, including copies already handed to conversion sessions. A change
+found at launch also invalidates the admission. A failed admission stays failed
+until its inputs or the lifecycle change.
 No minimum app version is enforced.
 A concurrent update by the root-run package manager is a benign correctness race,
 with a narrow window remaining after the final identity check.
@@ -146,8 +148,8 @@ left by an earlier Ave that installed its own LibreOffice copy are reported as
 absent and removed by the next install or uninstall. Installation channels are
 private app-window main-frame operations and accept no caller-selected path,
 executable, download URL or script. A corrupt receipt is an error, not absence.
-Each launch rechecks the extension bytes against the pin, and the synchronous
-check just before spawn covers the recorded anchors (app root, executables,
+Each launch rechecks the extension bytes against the pin and, on macOS, the
+bundle seal. The synchronous check just before spawn covers the recorded anchors (app root, executables,
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 

@@ -56,7 +56,11 @@ vi.mock("../codex-executable-location.js", async (original) => ({ ...await origi
   if (args[1]?.requireRootOwnership) {
     await (await original<typeof import("../codex-executable-location.js")>()).assertCodexLocations(...args);
   } else await fixtures.privateLocation(...args);
-} }));
+}, createPrivateTempDirectory: () => mkdtemp(join(home, "conversion-")) }));
+vi.mock("../managed-child-processes.js", async original => ({
+  ...await original<typeof import("../managed-child-processes.js")>(),
+  spawnManaged: vi.fn(() => { throw new Error("Unexpected conversion launch"); }),
+}));
 vi.mock("../document-engine-release-pins.js", async () => {
   const { createHash } = await import("node:crypto");
   return { DOCUMENT_ENGINE_IMPORT_EXTENSION: { filename: "H2Orestart.oxt", bytes: fixtures.extension.length,
@@ -287,6 +291,39 @@ it("rechecks the macOS bundle seal before publishing a committed installation", 
     expect(await readdir(namespace)).toEqual([]);
   } finally {
     setAtomicWriteGuard(undefined);
+  }
+});
+
+it.each([true, false])("refuses conversion after the admitted macOS bundle seal fails (status read: %s)", async (readStatus) => {
+  const app = await installApp();
+  const sealed = join(app.root, "Contents", "sealed-resource");
+  await writeFile(sealed, "signed");
+  fixtures.verifyPlatform.mockImplementation(async () => {
+    if (await readFile(sealed, "utf8") !== "signed") throw new Error("Invalid bundle seal");
+  });
+  const signal = new AbortController().signal;
+  await installer.installDocumentEngine(() => {}, signal);
+  const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
+  expect(admitted).not.toBeNull();
+  await writeFile(sealed, "changed");
+  // The sealed resource has its own identity, outside the recorded path anchors.
+  expect(() => admitted!.assertCurrent()).not.toThrow();
+  if (readStatus) {
+    await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "signature-failed" });
+  }
+
+  const { createDocumentObservationEngine } = await import("../../observation/libreoffice-engine.js");
+  const { spawnManaged } = await import("../managed-child-processes.js");
+  const engine = createDocumentObservationEngine();
+  try {
+    await expect.soft(engine.parse(Buffer.from("table"), "xlsx", 0, signal, { sessionId: "conversion" })).rejects.toMatchObject(readStatus
+      ? { code: "engine-integrity-failed", cause: { code: "signature-failed" } }
+      : { code: "signature-failed" });
+    expect.soft(spawnManaged).not.toHaveBeenCalled();
+    await expect.soft(installer.getVerifiedDocumentEngineInstallation(signal)).rejects.toMatchObject({ code: "signature-failed" });
+    expect(() => admitted!.assertCurrent()).toThrow(expect.objectContaining({ code: "signature-failed" }));
+  } finally {
+    await engine.dispose?.();
   }
 });
 
