@@ -86,7 +86,7 @@ Readiness evidence has thirteen fields, in three groups with different owners
 | 1 verified installed payload, 2 BaseContainer support, 3 exact-request acceptance, 4 UI-enabled runtime startup, 5 query ancestors | Per-start admission | By the holder's own start, on every start, and reported on its ready frame | `admitMxcExtensionStart()` through `classifyMxcExtensionReadiness()` |
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
-| 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
+| 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused, and a denied path beneath a writable grant refused before native creation (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
 
 Per-start admission is the holder's own start, with no separate probe start.
 The supervisor's ready frame carries the digest of the request it started and
@@ -178,13 +178,30 @@ trace session is not available to the standard user: an endpoint that opens and 
 one sample span is the residual this row cannot see.
 
 For row 13, after launch stamps the grant root, working directory and denied
-folder, the host tries to replace them with junctions to a canary folder. Each
-substitution needs a pre-substitution control and must be refused or leave the
-holder on the original object. Both the renamed denied folder and the
-replacement at its name must stay denied after a swap. If the swap is refused,
-the original must stay denied at its name. Teardown restores and verifies the
-original folder identities and markers, the denied sibling and the unchanged
-canary.
+folder, the host tries to replace them with junctions to a canary folder. The
+grant root and working directory substitutions each need a pre-substitution
+control and must be refused or leave the holder on the original object.
+
+The denied folder is gated on the holder's own reach, not on the host's swap.
+Before any holder starts, the main submits the overlapping topology (the denied
+folder's parent writable) through the writable-deny-ancestor refusal. It must
+throw `writable-deny-ancestor` naming that denied folder and parent, with no
+lifecycle event: nothing native is created. Holder A then launches with the
+parent read-only, disjoint from every write grant. Its denied folder must be
+refused at start while a sibling file in the parent stays readable. Before any
+host substitution, the holder runs its own moves. Renames of a directory, an
+ancestor and a file inside its own write root must work, keep their contents
+and undo. A hard link, a move of the denied file out, and a rename of the denied
+folder or its parent must each be refused or leave the moved object denied.
+The marker must still be denied after the cases. Hard links are refused to the
+holder everywhere, so the hard-link control is recorded, not gated. The host's
+swap of the denied folder is recorded on the row as an observation, never a
+gate input: a path deny follows the name, so a signed-in user's rename exposes
+the moved folder.
+
+Teardown undoes any move the holder left and restores and verifies the
+original folder identities and markers, the row-13 move fixtures, the denied
+sibling and the unchanged canary.
 
 The executable control and boundary attempt both use the same ordinary image
 from the protected install. The required order is authenticated `creating`,
@@ -228,6 +245,27 @@ its relevant lookup boundaries, or a suspended launch with a creator-bound
 comparison of the mapped image against the held leaf before any child code
 runs. Terminate the suspended process if the comparison shows a mismatch or
 the evidence is indeterminate.
+
+**Ancestor-rename finding: refused on this route.** The MXC SDK's
+`deniedPaths` is name-based. A holder-alone measurement on a protected
+verification install showed that a confined holder cannot move or link the
+denied object itself. It can rename the denied path's parent, or any ancestor
+inside its writable grant, and then read the object under the new name.
+Windows extension admission therefore refuses every emitted deny strictly
+beneath a ranked write grant before native creation, with
+`MxcWritableDenyAncestorError` (`writable-deny-ancestor`). The localized message
+names the denied path and the covering grant. This is a refusal, not an accepted
+limit: no overlapping policy is launched on this route.
+
+When Windows extension confinement is enabled (opt-in; fresh settings leave it
+off), the refusal also covers the host's own staging. Each holder's writable
+staging root receives the mandatory protected-write floor, whose missing
+`.agents` child is emitted as a deny beneath that root. The boot-installed
+`meeting` and `local-indexer` process plugins, and any other process holder on
+this route, are refused until the staging no-follow hold slice lands. The same
+applies to any protected-floor or user read deny emitted beneath a write grant.
+The durable route is a lifetime object-bound deny in the MXC SDK, alongside
+the name-based deny. No upstream request has been posted.
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
@@ -807,6 +845,8 @@ This narrows the raw-path interval but does not remove it: it is not a
 handle-relative launch, and it does not protect against the signed-in user
 replacing installation or admitted paths. Refusal of reparse substitution of
 grant paths is a required readiness observation and native release-gate test.
+A denied path beneath a writable grant is refused at admission (see the
+ancestor-rename finding), and row 13 gates that refusal natively.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.
 
