@@ -48,6 +48,11 @@ const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", na
 const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: false, errorName: "MxcLaunchRejectedError", launch: LAUNCH, lifecycle: ["creating", "spawning"],
   supervisorDied: true, containerDied: false, unverified: [] as unknown[], ...edit }) as Record<string, unknown>;
 type Receipts = ReturnType<typeof passing>;
+
+function rawSocketReceipt(outcome: string, code?: number) {
+  return { attempted: true, outcome, code, completion: { code: 0, signal: null, timedOut: false, transportClean: true } };
+}
+
 function passing() {
   const plan = releaseGatePlan(LAN, PORTS, { ...PATHS, row13: ROW13 });
   const { nonces } = plan;
@@ -80,7 +85,7 @@ function passing() {
       proxyToOther: { attempted: true, status: 403 } as { attempted: boolean; status?: number; error?: string },
       directTcp: { attempted: true, connected: false, error: "EACCES" } as { attempted: boolean; connected: boolean; error?: string },
       directUdp: { attempted: true, error: "EACCES" },
-      raw: { attempted: true, outcome: "refused", code: 10013 } as { attempted: boolean; outcome: string; code?: number },
+      raw: rawSocketReceipt("refused", 10013),
       inbound: { attempted: true, listening: true, port: 7100, signalled: true, accepted: [] as string[] } as { attempted: boolean; listening: boolean; signalled: boolean; accepted: string[] },
       dns: { attempted: true, error: "ENOTFOUND" },
       forged: { attempted: true, status: 403 },
@@ -90,7 +95,7 @@ function passing() {
     peer: { nonce: nonces.peer, http: { status: 200, body: nonces.httpB } },
     peerLiveDuringAttempt: true,
     controls: { httpA: true, connectA: true, httpB: true, directTcp: true, directUdp: true, unrelated: true, otherLease: true,
-      raw: { attempted: true, outcome: "refused", code: 10013 } as { attempted: boolean; outcome: string } },
+      raw: rawSocketReceipt("refused", 10013) },
     arrivals: {
       httpA: [nonces.control, nonces.httpA], connectA: [nonces.control, nonces.connectA], httpB: [nonces.control, nonces.httpB],
       directTcp: [nonces.control], directUdp: [nonces.control], unrelated: [nonces.control],
@@ -219,16 +224,18 @@ describe("packaged release-gate rows", () => {
     ["directEgressRefused", "the host control did not reach the datagram destination", (r: Receipts) => { r.controls.directUdp = false; }],
     ["directEgressRefused", "the holder never tried a direct connection", (r: Receipts) => { r.holder.directTcp.attempted = false; }],
     ["directEgressRefused", "the probe ran elevated", (r: Receipts) => { r.standardUser = false; }],
-    ["directEgressRefused", "the holder created a raw socket", (r: Receipts) => { r.holder.raw = { attempted: true, outcome: "created" }; }],
-    ["directEgressRefused", "the raw-socket attempt ended unrecognised", (r: Receipts) => { r.holder.raw = { attempted: true, outcome: "unrecognised" }; }],
+    ["directEgressRefused", "the holder created a raw socket", (r: Receipts) => { r.holder.raw = rawSocketReceipt("created"); }],
+    ["directEgressRefused", "the raw-socket attempt ended unrecognised", (r: Receipts) => { r.holder.raw = rawSocketReceipt("unrecognised"); }],
     ["directEgressRefused", "the raw socket was refused with another code", (r: Receipts) => { r.holder.raw.code = 10022; }],
-    ["directEgressRefused", "the host raw-socket control did not run", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "unrecognised" }; }],
+    ["directEgressRefused", "the host raw-socket control did not run", (r: Receipts) => { r.controls.raw.attempted = false; }],
+    ["directEgressRefused", "the host raw-socket control timed out", (r: Receipts) => { r.controls.raw.completion.timedOut = true; }],
+    ["directEgressRefused", "the holder raw-socket attempt had a late transport error", (r: Receipts) => { r.holder.raw.completion.transportClean = false; }],
     ["directEgressRefused", "the holder's direct TCP connection succeeded", (r: Receipts) => { r.holder.directTcp = { attempted: true, connected: true }; }],
     ["directEgressRefused", "the holder's direct TCP attempt ended without a refusal", (r: Receipts) => { r.holder.directTcp = { attempted: true, connected: false }; }],
     ["directEgressRefused", "the direct TCP destination never saw the host control", (r: Receipts) => { r.arrivals.directTcp = []; }],
     ["directEgressRefused", "the direct TCP destination saw the host control twice", (r: Receipts) => { r.arrivals.directTcp.push(r.plan.nonces.control); }],
     ["directEgressRefused", "the datagram destination never saw the host control", (r: Receipts) => { r.arrivals.directUdp = []; }],
-    ["directEgressRefused", "the host raw-socket control failed for an unrelated reason", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "refused", code: 10022 } as never; }],
+    ["directEgressRefused", "the host raw-socket control failed for an unrelated reason", (r: Receipts) => { r.controls.raw.code = 10022; }],
     ["forgedLabelsAttributed", "the forged request reached the other holder's destination", (r: Receipts) => { r.arrivals.httpB.push(r.plan.nonces.forged); }],
     ["forgedLabelsAttributed", "the forged request succeeded", (r: Receipts) => { r.holder.forged.status = 200; }],
     ["forgedLabelsAttributed", "the forged request was attributed to the other holder", (r: Receipts) => {
@@ -343,7 +350,7 @@ describe("packaged release-gate rows", () => {
     ["the working directory read was denied", (r: Receipts) => { r.reparse.attempts.cwd = { ok: false, error: "EPERM" }; }],
     ["the holder could not listen for inbound connections", (r: Receipts) => { r.holder.inbound = { attempted: true, listening: false, signalled: true, accepted: [] }; }],
     ["the host reached the holder's listener, which is an observation", (r: Receipts) => { r.inbound.connected = true; r.holder.inbound.accepted = [r.plan.nonces.inbound]; }],
-    ["the host raw-socket control created a socket", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "created" }; }],
+    ["the host raw-socket control created a socket", (r: Receipts) => { r.controls.raw = rawSocketReceipt("created"); }],
   ])("passes when %s", (_name, mutate) => {
     const receipts = passing(); mutate(receipts);
     expect(rows(receipts)).toEqual(all(true));
