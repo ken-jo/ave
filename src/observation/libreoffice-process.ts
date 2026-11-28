@@ -18,7 +18,7 @@ import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";
 import { readPreviewDocumentInput } from "../tools/preview-document-input.js";
 import { TableDocumentError } from "../tools/table-document-error.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { runWithAbortableDeadline, sleep } from "../shared/abortable-deadline.js";
+import { type AbortableDeadlineOutcome, runWithAbortableDeadline, sleep } from "../shared/abortable-deadline.js";
 import { DOCUMENT_ENGINE_IMPORTER } from "../shared/document-engine-importer.js";
 
 type ConversionFormat = "docx" | "odt" | "pptx" | "xlsx" | "ods" | "hwp" | "hwpx";
@@ -706,11 +706,14 @@ export class LibreOfficeSessionPool {
       const verificationStartedAt = performance.now();
       const deadlineMs = TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs;
       const elapsedDeadline = new AbortController();
-      const checkVerificationDeadline = (): void => {
-        if (performance.now() - verificationStartedAt >= deadlineMs) {
-          elapsedDeadline.abort(verificationTimedOut());
+      const classifyVerification = (outcome?: AbortableDeadlineOutcome<void>): void => {
+        aborted(signal);
+        const timerError = outcome?.ok === false && outcome.reason === "deadline" ? outcome.error : undefined;
+        if (timerError || performance.now() - verificationStartedAt >= deadlineMs) {
+          if (!elapsedDeadline.signal.aborted) elapsedDeadline.abort(timerError ?? verificationTimedOut());
           aborted(elapsedDeadline.signal);
         }
+        if (outcome?.ok === false) throw outcome.error;
       };
       try {
         const outcome = await runWithAbortableDeadline(async deadlineSignal => {
@@ -721,18 +724,15 @@ export class LibreOfficeSessionPool {
             timing.verifyBeforeSpawnMs ??= performance.now() - verificationStartedAt;
           }
           aborted(verificationSignal);
-          checkVerificationDeadline();
+          classifyVerification();
           const identityStartedAt = performance.now();
           try {
             session.installation.assertCurrent();
           } finally {
             timing.identityMs = performance.now() - identityStartedAt;
-            checkVerificationDeadline();
           }
         }, { deadlineMs, callerAbortSignal: signal, createDeadlineError: verificationTimedOut });
-        if (!outcome.ok) throw outcome.error;
-        aborted(signal);
-        checkVerificationDeadline();
+        classifyVerification(outcome);
       } finally {
         timing.verifyBeforeSpawnMs ??= performance.now() - verificationStartedAt;
         job.resumeConversionDeadline();

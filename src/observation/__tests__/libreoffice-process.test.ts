@@ -256,57 +256,98 @@ function mockManagedEngineGroup(startResident = false) {
 }
 
 describe("private conversion process ownership", () => {
-  it("refuses launch with a verification timeout even if the verifier finishes late", async () => {
-    const entered = deferred<AbortSignal>();
-    const verification = deferred<void>();
-    vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
-      entered.resolve(signal);
-      return verification.promise;
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    try {
-      const result = pool.prepare(installation, "verification-timeout", "docx", new AbortController().signal)
-        .catch((error: unknown) => error);
-      const signal = await entered.promise;
-      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs - 1);
-      expect(signal.aborted).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(signal.reason).toMatchObject({ name: "TableDocumentError", code: "engine-verification-timeout" });
-      await expect(result).resolves.toMatchObject({ code: "engine-verification-timeout" });
-    } finally {
-      verification.resolve();
-      vi.useRealTimers();
-    }
-    await afterQueuedCallbacks();
-    expect(spawnManaged).not.toHaveBeenCalled();
-  });
-
-  it.each(["before final identity", "during a throwing final identity check"] as const)(
-    "refuses launch when verification expires %s before the timer runs", async expiry => {
+  it.each([
+    "verifier resolves",
+    "verifier rejects",
+    "verifier throws synchronously",
+    "caller cancels",
+    "timer fires first",
+    "final identity returns",
+    "final identity throws",
+  ] as const)(
+    "classifies launch verification when %s", async path => {
+      const deadlineMs = TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs;
+      const caller = new AbortController();
+      const cancellation = new Error("Request cancelled.");
+      const integrityError = new Error("Installation identity changed.");
+      const entered = deferred<AbortSignal>();
+      const verification = deferred<void>();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-      const expire = (): void => { clock.mockReturnValue(TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs + 1); };
-      const identity = vi.fn(() => {
-        expire();
-        throw new Error("Installation identity changed.");
-      });
-      if (expiry === "during a throwing final identity check") {
-        vi.mocked(installation.assertCurrent).mockImplementationOnce(() => {}).mockImplementationOnce(identity);
+      const expire = (): void => { clock.mockReturnValue(deadlineMs); };
+      const reachesFinalIdentity = path === "final identity returns" || path === "final identity throws";
+      if (reachesFinalIdentity) {
+        vi.mocked(installation.assertCurrent).mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+          expire();
+          if (path === "final identity throws") throw integrityError;
+        });
       }
-      const entered = deferred<AbortSignal>();
       vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
         entered.resolve(signal);
-        if (expiry === "before final identity") expire();
-        return Promise.resolve();
+        if (path === "verifier throws synchronously") {
+          expire();
+          throw integrityError;
+        }
+        if (path === "verifier rejects") return verification.promise.then(() => { throw integrityError; });
+        return verification.promise;
       });
       try {
-        await expect(pool.prepare(installation, "verification-expiry", "docx", new AbortController().signal))
-          .rejects.toMatchObject({ code: "engine-verification-timeout" });
-        expect(installation.assertCurrent).toHaveBeenCalledTimes(expiry === "before final identity" ? 1 : 2);
-        expect((await entered.promise).reason).toMatchObject({ code: "engine-verification-timeout" });
+        const result = pool.prepare(installation, "verification-settlement", "docx", caller.signal)
+          .catch((error: unknown) => error);
+        const verificationSignal = await entered.promise;
+        expect(verificationSignal.aborted).toBe(false);
+        expect(vi.getTimerCount()).toBe(1);
+        if (path === "timer fires first") {
+          await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+          expect(verificationSignal.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+        } else if (path === "caller cancels") {
+          expire();
+          caller.abort(cancellation);
+        } else if (path !== "verifier throws synchronously") {
+          if (!reachesFinalIdentity) expire();
+          verification.resolve();
+        }
+        if (path === "caller cancels") {
+          await expect(result).resolves.toBe(cancellation);
+        } else {
+          await expect(result).resolves.toMatchObject({ name: "TableDocumentError", code: "engine-verification-timeout" });
+        }
+        expect(verificationSignal.aborted).toBe(true);
+        expect(verificationSignal.reason).toBe(await result);
+      } finally {
+        verification.resolve();
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+      await afterQueuedCallbacks();
+      expect(installation.assertCurrent).toHaveBeenCalledTimes(reachesFinalIdentity ? 2 : 1);
+      expect(spawnManaged).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["verifier rejects", "verifier throws synchronously", "final identity throws"] as const)(
+    "preserves the in-budget integrity error when %s", async path => {
+      const integrityError = new Error("Installation identity changed.");
+      const entered = deferred<AbortSignal>();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
+        entered.resolve(signal);
+        if (path === "verifier rejects") return Promise.reject(integrityError);
+        if (path === "verifier throws synchronously") throw integrityError;
+        return Promise.resolve();
+      });
+      if (path === "final identity throws") {
+        vi.mocked(installation.assertCurrent).mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+          throw integrityError;
+        });
+      }
+      try {
+        await expect(pool.prepare(installation, "verification-error", "docx", new AbortController().signal))
+          .rejects.toBe(integrityError);
+        expect((await entered.promise).aborted).toBe(false);
         expect(spawnManaged).not.toHaveBeenCalled();
       } finally {
-        clock.mockRestore();
         vi.useRealTimers();
       }
     },
