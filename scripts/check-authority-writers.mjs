@@ -59,7 +59,7 @@ const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync"
 const adapterImports = new Map([
   ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError", "PRIVATE_DIR_MODE", "PRIVATE_FILE_MODE"])],
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
-  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf"])],
+  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf"])],
   ["with-file-lock.js", new Set(["createSerialQueue", "FileLockReleaseError", "withInProcessFileQueue"])],
   ["ave-home-trust.js", new Set(["assertAveHomeInputWritable", "aveHomeTreeDigest", "AVE_HOME_INPUT_MAX_BYTES", "AveHomeInputSizeLimitError", "batchAveHomeInputWritesSync", "forgetAveHomeInputSync", "isWindowsAveHomeAuthorityPath", "readAveHomeEntrySync", "readAveHomeInput", "readAveHomeInputSync", "readAveHomeTreeDigestSync", "writeAveHomeInputFileSync"])],
   ["transient-fs-lock-retry.js", new Set(["retryOnTransientFsLock", "scheduleTransientFsLockRetry", "isTransientFsLockError"])],
@@ -151,6 +151,7 @@ function declaresAuthority(source) {
     if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
     const binding = clause.namedBindings;
     const module = statement.moduleSpecifier.text.split("/").at(-1);
+    if (module === "ave-home-authority.js" && isNamespaceImport(binding)) return true;
     if (module === "feature-namespace.js" && isNamespaceImport(binding)) {
       namespaceModules.add(binding.name.text);
     }
@@ -159,12 +160,14 @@ function declaresAuthority(source) {
       if (item.isTypeOnly) continue;
       const name = (item.propertyName ?? item.name).text;
       if (module === "feature-namespace.js" && name === "openFeatureNamespace") namespaceOpeners.add(item.name.text);
-      if ((module === "feature-namespace.js" && /^(?:write|prepare)Authority/u.test(name))
-        || (module === "ave-home-authority.js" && /^(?:bindAveHomeFiles|(?:rename|replace|retry|with|write)AveHome)/u.test(name))
+      if ((module === "feature-namespace.js" && /^(?:write|prepare|quarantine)Authority/u.test(name))
+        || (module === "ave-home-authority.js" && /^(?:bindAveHome|(?:publish|rename|replace|retry|with|write)AveHome)/u.test(name))
         || (module === "ave-home-trust.js" && /^(?:readAveHomeInputSync|writeAveHomeInput)/u.test(name))) return true;
     }
   }
   function isAuthorityNamespace(node) {
+    if (isPropertyAccessExpression(node) && /^(?:write|prepare|quarantine)Authority/u.test(node.name.text)
+      && isIdentifier(node.expression) && namespaceModules.has(node.expression.text)) return true;
     if (isCallExpression(node)) {
       const target = node.expression;
       const opensNamespace = (isIdentifier(target) && namespaceOpeners.has(target.text))

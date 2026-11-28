@@ -6,15 +6,13 @@ import { join, dirname, isAbsolute } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import {
   openFeatureNamespace,
-  quarantineCorruptJson,
+  quarantineAuthorityJson,
   readJsonFileOrEmpty,
-  writeFileAtomicAtPath,
 } from "./storage/feature-namespace.js";
 import { repeatsKey, rewriteKeepingBytes, WorkBoardWriteRefusal } from "./storage/rewrite-keeping-bytes.js";
-import { createDirStorage, type WorkBoardStorage } from "../work-board/storage.js";
+import { createDirStorage, workBoardProposalsPath, writeWorkBoardProposals, type WorkBoardStorage } from "../work-board/storage.js";
 import {
   BOARD_VERSION,
-  PROPOSALS_FILE,
   PROPOSALS_VERSION,
   composeProposal,
   isLiveProposal,
@@ -1009,7 +1007,7 @@ export class WorkBoardStore {
       const board = hydrateBoard(parsed);
       return { ...board, unchanged: boardText(board), stored: { items: parsed.items, shas: later(() => entryShasOf(text, parsed.items)) } };
     }
-    const quarantined = await quarantineCorruptJson(this.filePath, true);
+    const quarantined = await quarantineAuthorityJson(this.filePath);
     return { ...emptyBoard(), unread: true, ...(quarantined ? {} : { unmoved: true }) };
   }
 
@@ -2158,7 +2156,7 @@ export class WorkBoardStore {
 
   // `proposals.json`, beside whichever `board.json` this store was built on.
   private proposalsPath(): string {
-    return join(dirname(this.filePath), PROPOSALS_FILE);
+    return workBoardProposalsPath(this.filePath);
   }
 
   // Read `proposals.json`, dropping rows that are past their expiry and rows that do not parse. Expiry is a read-time sweep rather than a timer: a
@@ -2183,10 +2181,7 @@ export class WorkBoardStore {
   }
 
   private async writeProposals(file: ProposalsFile): Promise<void> {
-    await writeFileAtomicAtPath(
-      this.proposalsPath(),
-      `${JSON.stringify(file, null, 2)}\n`,
-    );
+    await writeWorkBoardProposals(this.filePath, file);
     this.proposalsChanged.emit();
   }
 

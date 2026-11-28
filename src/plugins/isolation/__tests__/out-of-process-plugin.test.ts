@@ -197,7 +197,7 @@ import type {
 import { servePluginChild } from "../plugin-child-main.js";
 import { createOutOfProcessPluginFactory, PluginSandboxGrantError, pluginFactoryDeadlineMs, spawnConfinedPluginChild } from "../out-of-process-plugin.js";
 import { TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../../shared/tool-timeout-policy.js";
-import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { approvedExtensionStart } from "../../../__tests__/support/approved-extension-start.js";
 import { EXTENSION_START_CONSENT_REQUIRED_CODE, isExtensionStartConsentRequired, pluginChildStartKey, type ExtensionStartAuthority } from "../../../permissions/extension-start-consent.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
@@ -2298,6 +2298,22 @@ describe("on Windows a confined child holds a grant on its own directories for e
     });
     return underFactoryDeadline(() => Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))));
   }
+
+  it("refuses a queued plugin grant if Windows home admission changes before the turn", async () => {
+    const layout = aveLayout();
+    await asWindows(layout, async () => {
+      windowsGrant.onRequest = () => setAveHomeConfigurationRefusedAtBoot(layout.home);
+      spawnConfinedChild.mockRejectedValue(new Error("unexpected child spawn"));
+      try {
+        const outcome = await construct(layout);
+        expect.soft(windowsGrant.granted).toEqual([]);
+        expect.soft(spawnConfinedChild).not.toHaveBeenCalled();
+        expect(outcome).toMatchObject({ reason: "permissions" });
+      } finally {
+        _resetAveHomePrivacyForTest();
+      }
+    });
+  });
 
   it("applies no grant when the factory deadline passes while the grant turn is queued, and the next turn still runs", async () => {
     const layout = aveLayout();

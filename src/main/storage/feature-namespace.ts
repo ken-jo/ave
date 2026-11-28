@@ -128,7 +128,7 @@ export async function readJsonFileOrEmpty<T>(
 }
 
 /** Move a damaged JSON file aside to `<file>.corrupt-<ms>-<hex>.bak`. False when the move failed, which is logged: the file is still there. */
-export async function quarantineCorruptJson(filePath: string, authority = false): Promise<boolean> {
+async function quarantineCorruptJson(filePath: string, authority = false): Promise<boolean> {
   const backup = `${filePath}.corrupt-${Date.now()}-${randomBytes(4).toString("hex")}.bak`;
   try {
     if (authority) bindAveHomeAuthority(filePath)();
@@ -139,6 +139,10 @@ export async function quarantineCorruptJson(filePath: string, authority = false)
     log.warn(`corrupt JSON in ${filePath}; could not move it to ${backup} (${(err as Error).message})`);
     return false;
   }
+}
+
+export function quarantineAuthorityJson(filePath: string): Promise<boolean> {
+  return quarantineCorruptJson(filePath, true);
 }
 
 /** fsync the directory that now holds the renamed entry. `rename` orders the replacement but does not make the new directory entry durable; without this the file survives a process crash and not a power cut, which is the half of the promise the docstring

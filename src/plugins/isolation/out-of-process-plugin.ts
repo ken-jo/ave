@@ -1,8 +1,8 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
-import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
  * Worker confinement is independent of shell confinement: disabled children receive no isolation relaxation; enabled wrapping is mandatory and failure prevents loading. */
-import { mkdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { sameFileIdentity, type FileIdentity } from "../../lib/file-identity.js";
 import type { Socket } from "node:net";
 import { Writable, type Readable } from "node:stream";
@@ -488,6 +488,8 @@ export async function spawnConfinedPluginChild(
   const processLaunch = launch.kind === "process";
   if (processLaunch && processLaunchRefusedOnThisPlatform()) throw new ProcessEntryUnconfinedError();
   spec.assertStillValid?.();
+  const admitStart = bindAveHomeAuthority();
+  admitStart();
   const sandboxHome = createSandboxProcessHome();
   const socketDir = spec.socketDir;
   let socketDirRegistered = false;
@@ -521,7 +523,7 @@ export async function spawnConfinedPluginChild(
       assertAveHomeRuntimeBoundary();
     }
     for (const directory of [...spec.envelope.read, ...spec.envelope.write]) {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      bindAveHomeFilesSync(directory).mkdir(directory, { recursive: true, mode: 0o700 });
     }
     // Register Unix-socket directories before wrapping because profiles read shared configuration at generation time.
     // Use the directory, not the socket file, for every confined child within its own namespace.
@@ -555,8 +557,11 @@ export async function spawnConfinedPluginChild(
         label: `plugin-child:${spec.pluginId}:asrt-win-acl`,
         allowRead,
         allowWrite,
-        // Refuses a turn that starts after the factory deadline, before any holder or ACL change.
-        assertStillValid: () => spec.assertStillValid?.(),
+        // Check again at the head of the grant queue, before the holder or ACL changes.
+        assertStillValid: () => {
+          spec.assertStillValid?.();
+          admitStart();
+        },
         sandboxHome: sandboxHome.path,
       });
       // The deadline may also pass during the turn; a refusal here releases the grant.
@@ -576,7 +581,6 @@ export async function spawnConfinedPluginChild(
       ? windowsLoopbackLaunchLine(args, baseEnv, extraEnv)
       : { args: referenceStdio ? [...args, CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : args };
     const floorPierces = spec.envelope.read.filter((path) => hostDirectoryFloorPierces().includes(path));
-    const admitStart = bindAveHomeAuthority();
     const { child, confinement } = await spawnConfinedChild({
       command,
       ...launchLine,

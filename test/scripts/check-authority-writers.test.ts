@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +50,11 @@ const EXISTING_WRITERS = [
 ];
 
 const AUTHORITY_WRITER_PROBES = [
+  ["src/main/future-effect.ts", 'import { bindAveHomeAuthority as admit } from "../shared/ave-home-authority.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-namespace-effect.ts", 'import * as effects from "../shared/ave-home-authority.js"; import { mkdirSync } from "node:fs"; effects.bindAveHomeAuthority("fixture");', "node:fs: mkdirSync"],
+  ["src/main/future-publication.ts", 'import { publishAveHomeAuthority as publish } from "../shared/ave-home-authority.js"; import { rename } from "node:fs/promises";', "node:fs/promises: rename"],
+  ["src/main/future-namespace-publication.ts", 'import * as effects from "../shared/ave-home-authority.js"; import { unlink } from "node:fs/promises"; effects.publishAveHomeAuthority(() => {}, () => {});', "node:fs/promises: unlink"],
+  ["src/main/future-root-move.ts", 'import { bindAveHomeMove } from "../shared/ave-home-authority.js"; import { rmdirSync } from "node:fs";', "node:fs: rmdirSync"],
   ["src/memory/memory-manager.ts", 'import { readAveHomeInputSync } from "../shared/ave-home-trust.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
   ["src/main/future-authority-store.ts", 'import { openFeatureNamespace as open } from "./storage/feature-namespace.js"; import { mkdirSync } from "node:fs"; const namespace = open("future", undefined, { role: "authority" });', "node:fs: mkdirSync"],
   ["src/main/seed-ave-home-docs.ts", 'import { mkdirSync } from "node:fs";', "node:fs: mkdirSync"],
@@ -70,7 +75,11 @@ it("rejects direct, deferred, and re-exported writers at covered authority bound
   const script = fileURLToPath(new URL("../../scripts/check-authority-writers.mjs", import.meta.url));
   try {
     const stubs = EXISTING_WRITERS.map((path) => [path, "export {};"] as const);
-    for (const [file, source] of [...stubs, ...AUTHORITY_WRITER_PROBES]) {
+    const workBoardFile = "src/main/work-board-store.ts";
+    const workBoard = await readFile(new URL(`../../${workBoardFile}`, import.meta.url), "utf8");
+    const probes = [...AUTHORITY_WRITER_PROBES,
+      [workBoardFile, `${workBoard}\nimport { rmdir as rawRemoval } from "node:fs/promises";`, "node:fs/promises: rmdir"] as const];
+    for (const [file, source] of [...stubs, ...probes]) {
       const target = join(root, file);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, source);
@@ -82,9 +91,11 @@ it("rejects direct, deferred, and re-exported writers at covered authority bound
     });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(1);
-    for (const [file, , dependency] of AUTHORITY_WRITER_PROBES) {
-      expect(result.stderr.split(/\r?\n/).some((line) => line.startsWith(`${file}: `) && line.endsWith(dependency))).toBe(true);
-    }
+    const diagnostics = result.stderr.trim().split(/\r?\n/);
+    const missed = probes.filter(([file, , dependency]) =>
+      !diagnostics.some((line) => line.startsWith(`${file}: `) && line.endsWith(dependency)));
+    expect(missed.map(([file, , dependency]) => `${file}: ${dependency}`)).toEqual([]);
+    expect(diagnostics.filter((line) => line.startsWith(`${workBoardFile}: `))).toHaveLength(1);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
