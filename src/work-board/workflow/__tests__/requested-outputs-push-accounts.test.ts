@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { en } from "../../../i18n/messages/en.js";
 import * as managedChildren from "../../../main/managed-child-processes.js";
+import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { canonicalWorkflowJson } from "../../../shared/workflow-template-output.js";
 import { configuredWorkflowPush, createHostGit, executeWorkflowPush, type HostGit, HostGitError } from "../host-git.js";
 import { runBranch } from "../workspace-layout.js";
@@ -21,6 +22,11 @@ const GIT_TIMEOUT_MS = 10_000;
 const PREVIOUS_REF_LOCK_TIMEOUT_MS = 3_000;
 // Hosted fixture setup and authentication have taken over eleven seconds in total.
 const ACCOUNT_TEST_TIMEOUT_MS = 25_000;
+// Leave time after the fixture guard for tree kill, pipe teardown and endpoint close.
+const REF_LOCK_TEST_TIMEOUT_MS = ACCOUNT_TEST_TIMEOUT_MS + 2 * TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs;
+
+// Withhold the SNI result so Git connects without sending an HTTP request.
+const holdTlsHandshake = () => undefined;
 
 async function bind(git: HostGit, repo: string) {
   const result = await configuredWorkflowPush(git, repo, RUN_ID, { remote: "origin" });
@@ -61,17 +67,27 @@ function receive(fixture: ReturnType<typeof gitFixture>, request: IncomingMessag
 async function withPushEndpoint(
   body: (fixture: ReturnType<typeof gitFixture>, endpoint: string) => Promise<void>,
   handleRequest: (fixture: ReturnType<typeof gitFixture>, request: IncomingMessage, response: ServerResponse) => void,
-  username?: string,
+  options?: { username?: string; stallHandshake?: (socket: Socket) => void },
 ) {
   const fixture = gitFixture();
   const key = join(fixture.base, "key.pem");
   const cert = join(fixture.base, "cert.pem");
   let server: ReturnType<typeof createServer> | undefined;
+  const pendingHandshakes = new Set<Socket>();
   try {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1",
       "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], { stdio: "ignore" });
-    server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
+    const { username, stallHandshake } = options ?? {};
+    server = createServer({
+      key: readFileSync(key), cert: readFileSync(cert),
+      ...(stallHandshake && { SNICallback: holdTlsHandshake }),
+    }, (request, response) => {
       handleRequest(fixture, request, response);
+    });
+    if (stallHandshake) server.on("connection", socket => {
+      pendingHandshakes.add(socket);
+      socket.once("close", () => pendingHandshakes.delete(socket));
+      stallHandshake(socket);
     });
     await new Promise<void>((resolve, reject) => {
       server?.once("error", reject);
@@ -87,6 +103,7 @@ async function withPushEndpoint(
     await body(fixture, endpoint);
   } finally {
     if (server) {
+      for (const socket of pendingHandshakes) socket.destroy();
       server.closeAllConnections();
       await new Promise<void>(resolve => server?.close(() => resolve()));
     }
@@ -111,7 +128,7 @@ function withAccounts(
     }
     response.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' });
     response.end();
-  }, "alice");
+  }, { username: "alice" });
 }
 
 function installHelper(fixture: ReturnType<typeof gitFixture>, endpoint: string): string {
@@ -214,26 +231,37 @@ it.each([
   { title: "a delayed transport exhausts the previous ref-lock deadline", timeoutMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: false, stallsCleanup: false },
   { title: "the ref-lock deadline settles when the lock child keeps its pipes open", timeoutMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: false, stallsCleanup: true },
   { title: "the current ref-lock budget lets the same delayed transport push the bound SHA", timeoutMs: GIT_TIMEOUT_MS, completes: true, stallsCleanup: false },
-])("$title", async ({ timeoutMs, completes, stallsCleanup }) => {
+  { title: "the fixture guard cancels Git during a stalled TLS handshake", timeoutMs: GIT_TIMEOUT_MS, completes: false, stallsCleanup: false, stallsHandshake: true },
+])("$title", async ({ timeoutMs, completes, stallsCleanup, stallsHandshake }) => {
   const finishBy = Date.now() + ACCOUNT_TEST_TIMEOUT_MS - 2_000;
+  const guardError = new Error("The push did not settle within the fixture budget");
+  let expireGuardSoon: (() => void) | undefined;
   let transportReached!: (respond: () => void) => void;
   const transport = new Promise<() => void>(resolve => { transportReached = resolve; });
   const authorizationHeaders: boolean[] = [];
   let stalledSocket: Socket | undefined;
-  await withPushEndpoint(async fixture => {
+  const push = withPushEndpoint(async fixture => {
     const remote = join(fixture.base, "repo.git");
     fixture.userGit(fixture.base, "init", "-q", "--bare", remote);
     fixture.userGit(remote, "config", "http.receivepack", "true");
     const runner = createHostGit({ env: fixture.env, timeoutMs, teardownMs: stallsCleanup ? 100 : undefined });
     const binding = await bind(runner, fixture.repo);
+    const controller = new AbortController();
     let lockFailure: HostGitError["reason"] | undefined;
+    let pushFailure: HostGitError["reason"] | undefined;
     const observed: HostGit = {
       ...runner,
       async run(cwd, args, call) {
+        // The workflow's authority signal reaches the transport. Also cancel the
+        // prepared lock and preflight commands when the fixture guard expires.
+        const signal = call?.signal ? AbortSignal.any([call.signal, controller.signal]) : controller.signal;
         try {
-          return await runner.run(cwd, args, call);
+          return await runner.run(cwd, args, { ...call, signal });
         } catch (error) {
-          if (call?.holdPreparedRef && error instanceof HostGitError) lockFailure = error.reason;
+          if (error instanceof HostGitError) {
+            if (call?.holdPreparedRef) lockFailure = error.reason;
+            if (args[0] === "push") pushFailure = error.reason;
+          }
           throw error;
         }
       },
@@ -249,22 +277,47 @@ it.each([
       }
       return forceKill(child, reason);
     }) : undefined;
-    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleGuard = setTimeout;
+    const clearGuard = clearTimeout;
+    let budgetTimer: ReturnType<typeof scheduleGuard> | undefined;
+    const cancel = () => {
+      controller.abort();
+      if (vi.isFakeTimers()) {
+        // An exiting child may already have armed its pipe watchdog on the fake
+        // clock. Run queued timers before switching asynchronous cleanup to real time.
+        vi.runOnlyPendingTimers();
+        vi.useRealTimers();
+      }
+    };
     const budget = new Promise<never>((_resolve, reject) => {
-      budgetTimer = setTimeout(() => reject(new Error("The push did not settle within the fixture budget")), Math.max(0, finishBy - Date.now()));
+      const expire = () => {
+        reject(guardError);
+        cancel();
+      };
+      budgetTimer = scheduleGuard(expire, Math.max(0, finishBy - Date.now()));
+      expireGuardSoon = () => {
+        clearGuard(budgetTimer);
+        budgetTimer = scheduleGuard(expire, 100);
+      };
+    });
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const startedAt = performance.now();
+    const result = executeWorkflowPush(observed, fixture.repo, RUN_ID, { ...binding }, () => true, controller.signal);
+    let settled = false;
+    const earlyResult = result.then(outcome => {
+      settled = true;
+      throw new Error(`Push finished before reaching the delayed transport: ${outcome.detail}`);
     });
     try {
-      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-      const result = executeWorkflowPush(observed, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
-      const respond = await Promise.race([transport, result.then(outcome => {
-        throw new Error(`Push finished before reaching the delayed transport: ${outcome.detail}`);
-      }), budget]);
+      const respond = await Promise.race([transport, earlyResult, budget]);
       // Fire the ref-lock deadline while Git is waiting for the first response. Restore
       // native timers before the timeout callback's asynchronous tree kill and teardown.
       vi.advanceTimersByTime(completes ? PREVIOUS_REF_LOCK_TIMEOUT_MS : timeoutMs);
       if (completes) {
         respond();
-        const outcome = await Promise.race([vi.waitFor(() => result, { timeout: Math.max(0, finishBy - Date.now()) }), budget]);
+        // Leave the simulated clock at the explicit delay while HTTPS and Git finish.
+        const outcome = await Promise.race([result, budget]);
+        expect(performance.now() - startedAt).toBe(PREVIOUS_REF_LOCK_TIMEOUT_MS);
         expect(lockFailure).toBeUndefined();
         expect(outcome.status, outcome.detail).toBe("done");
         expect(JSON.parse(outcome.detail)).toMatchObject({ sha: binding?.sha, exit: "ok" });
@@ -282,10 +335,20 @@ it.each([
       }
       expect(authorizationHeaders).not.toContain(true);
     } finally {
-      vi.useRealTimers();
-      clearTimeout(budgetTimer);
-      kill?.mockRestore();
-      stalledLock?.stdin?.destroy();
+      clearGuard(budgetTimer);
+      try {
+        if (!settled && !controller.signal.aborted) cancel();
+        const outcome = await result;
+        if (stallsHandshake) {
+          expect(outcome).toEqual({ status: "failed", detail: "push-ref-changed" });
+          expect(lockFailure).toBe("terminated");
+          expect(pushFailure).toBe("terminated");
+        }
+      } finally {
+        vi.useRealTimers();
+        kill?.mockRestore();
+        stalledLock?.stdin?.destroy();
+      }
     }
   }, (fixture, request, response) => {
     authorizationHeaders.push(request.headers.authorization !== undefined);
@@ -293,7 +356,14 @@ it.each([
       stalledSocket = request.socket;
       transportReached(() => receive(fixture, request, response));
     } else receive(fixture, request, response);
-  });
+  }, stallsHandshake ? { stallHandshake: socket => {
+    stalledSocket = socket;
+    expireGuardSoon?.();
+  } } : undefined);
+  if (stallsHandshake) {
+    await expect(push).rejects.toBe(guardError);
+    expect(authorizationHeaders).toHaveLength(0);
+  } else await push;
   expect(vi.isFakeTimers()).toBe(false);
   expect(stalledSocket?.destroyed).toBe(true);
-}, ACCOUNT_TEST_TIMEOUT_MS);
+}, REF_LOCK_TEST_TIMEOUT_MS);
