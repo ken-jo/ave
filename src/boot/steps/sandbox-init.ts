@@ -224,8 +224,11 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         return substrate.shells === "mxc" && windowsShellEgress !== undefined
           ? { ...substrate, shellEgressProtocolCoverage: windowsShellEgress.coverage } : substrate;
       };
+      const superseded = (): boolean => getWindowsSandboxSubstrate() !== lastPublished;
       const settleWindowsStart = ({ mxc, egress, sharedLoss }: Awaited<ReturnType<typeof settleWindowsMxcStartProbe>>): void => {
-        if (windowsInputs === undefined || windowsRoute === undefined || getWindowsSandboxSubstrate() !== lastPublished) return;
+        if (windowsInputs === undefined || windowsRoute === undefined) return;
+        // A route another boot (or a reset) replaced owns its own check; this boot's ends without publishing.
+        if (superseded()) { extensionPending = false; return; }
         // Only a failure of the container substrate itself is the holders' too; a PowerShell-only failure stays with
         // shells, and launcher or identity failures are refused again at each holder's admission.
         if (extensionPending) {
@@ -274,6 +277,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         await Promise.race([extensionCheck, expired]).finally(() => clearTimeout(timer));
         if (!extensionPending) return;
         extensionPending = false;
+        if (superseded()) return;
         windowsExtensionMxc = { state: "unavailable", reason: "readiness-deadline" };
         recordWindows(started, false);
       };

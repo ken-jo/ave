@@ -1947,6 +1947,29 @@ describe("one start probe owner per boot", () => {
     expect(getWindowsSandboxSubstrate()).toBe(replaced);
   });
 
+  it.each(["resolves", "times out"] as const)("keeps a newer boot's route when a superseded boot's pending extension check %s", async (ending) => {
+    h.loadRecord.mockReturnValue({ ok: true, evidence: RELEASE_EVIDENCE });
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const first = deferred<unknown>();
+    h.startProbe.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ state: "unavailable", reason: "powershell-start-failed", detail: "nonzero-exit", windowsBuild: "10.0.26300.9711" });
+    const policy = TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number };
+    const deadline = policy.mxcExtensionReadinessMs;
+    policy.mxcExtensionReadinessMs = ending === "times out" ? 200 : 60_000;
+    try {
+      const older = initSandboxGate(harness.context(true, true));
+      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { readiness: "checking" } }));
+      await initSandboxGate(harness.context(true, true));
+      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable", reason: "powershell-start-failed" } }));
+      const newer = getWindowsSandboxSubstrate();
+      if (ending === "resolves") first.resolve(MXC_OK);
+      await older;
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(getWindowsSandboxSubstrate()).toBe(newer);
+    } finally { policy.mxcExtensionReadinessMs = deadline; }
+  });
+
   it("settles a pending extension check exactly once when the deadline republish preceded the probe", async () => {
     h.loadRecord.mockReturnValue({ ok: true, evidence: RELEASE_EVIDENCE });
     h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
