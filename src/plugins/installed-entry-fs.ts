@@ -10,6 +10,7 @@ import { guardAtomicWritePhase } from "../lib/atomic-file.js";
 import { confinedProcessesMayBeRunning } from "../lib/confined-process-phase.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 
 /** The +tombstones+ namespace cannot collide with plugin IDs; only entries inside it may be swept. */
 export const TOMBSTONE_SUBDIR = "+tombstones+";
@@ -139,7 +140,7 @@ export async function restoreOwnerAccess(path: string): Promise<void> {
   const mode = Number((entry.mode & 0o7777n) | 0o700n);
   if (process.platform === "win32") {
     // Windows cannot open directory descriptors; mode changes only toggle read-only in a non-child-writable root.
-    await chmod(path, mode);
+    await bindAveHomeFiles(path).chmod(path, mode);
   } else {
     const handle = await openDirectoryNoFollow(path).catch(async (error: unknown) => {
       if ((error as NodeJS.ErrnoException).code !== "EACCES") throw error;

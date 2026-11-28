@@ -1,6 +1,7 @@
 import type { MaterializedPluginContribution } from "./plugin-contributions.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { CommittedPluginGenerationPublicationError } from "./committed-generation-publication-error.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
 
 interface PluginGenerationIdentity {
   pluginId: string;
@@ -317,6 +318,7 @@ export class PluginGenerationCoordinator<TState = unknown> {
     if (!pluginId) throw new Error("pluginId is required for an inactive generation transition");
     if (candidate && candidate.pluginId !== pluginId) throw new Error("candidate plugin identity mismatch");
     const prepared = candidate ? freezeGeneration(candidate) : undefined;
+    const admitPublication = bindAveHomeAuthority();
     const state = this.stateFor(pluginId);
 
     const priorTail = state.transitionTail;
@@ -349,14 +351,32 @@ export class PluginGenerationCoordinator<TState = unknown> {
           });
         }
         await durableCommit();
-        if (prepared && this.admissionClosure) {
-          // Shutdown after durable commit withholds publication without rolling back; next launch loads the committed bytes.
-          const refusal = this.admissionClosure.reason(pluginId);
+        try {
+          if (prepared && this.admissionClosure) throw this.admissionClosure.reason(pluginId);
+          publishAveHomeAuthority(admitPublication, () => {
+            state.active = prepared;
+            state.dispatchReadiness = candidateReadiness;
+            // Publish prepared assignment-only projections in the pointer turn with dispatch still closed.
+            try {
+              publish();
+            } catch (error) {
+              publishError = error;
+              dispatchSettled = true;
+              rejectDispatch?.(
+                new Error(
+                  `plugin '${pluginId}' generation '${candidateReadiness?.generationId ?? "unknown"}' dispatch blocked by publication failure`,
+                  { cause: error },
+                ),
+              );
+            }
+          });
+        } catch (refusal) {
+          // Withhold the pointer and projections together; next launch loads the committed bytes.
           dispatchSettled = true;
           rejectDispatch?.(refusal);
           throw new CommittedPluginGenerationPublicationError(
             pluginId,
-            prepared.generationId,
+            prepared?.generationId,
             refusal,
             Object.freeze({
               retired: Promise.resolve(),
@@ -365,22 +385,6 @@ export class PluginGenerationCoordinator<TState = unknown> {
             }),
             undefined,
             "withheld",
-          );
-        }
-        // No projection work may split durable commit from pointer assignment.
-        state.active = prepared;
-        state.dispatchReadiness = candidateReadiness;
-        // Publish prepared assignment-only projections in the pointer turn with admission still closed.
-        try {
-          publish();
-        } catch (error) {
-          publishError = error;
-          dispatchSettled = true;
-          rejectDispatch?.(
-            new Error(
-              `plugin '${pluginId}' generation '${candidateReadiness?.generationId ?? "unknown"}' dispatch blocked by publication failure`,
-              { cause: error },
-            ),
           );
         }
       } finally {
@@ -459,6 +463,7 @@ export class PluginGenerationCoordinator<TState = unknown> {
     prepare: () => Promise<void>,
     publish: () => void,
   ): Promise<void> {
+    const admitPublication = bindAveHomeAuthority();
     const state = this.stateFor(pluginId);
     const priorTail = state.transitionTail;
     let releaseTail!: () => void;
@@ -477,7 +482,7 @@ export class PluginGenerationCoordinator<TState = unknown> {
         await this.waitForDrain(state, expectedGenerationId);
         await prepare();
         this.assertAdmissionOpen(pluginId);
-        publish();
+        publishAveHomeAuthority(admitPublication, publish);
       } finally {
         state.pendingTransitions -= 1;
         if (state.pendingTransitions === 0) {

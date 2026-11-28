@@ -1,7 +1,5 @@
 // Only reviewed or managed entries enter the registry. Hook allows never override upstream denies; input replacement restarts permission classification (docs/architecture/permission-policy-design.md; docs/architecture/hook-runtime-expansion-design.md).
-import { join } from "node:path";
-import { assertAtomicWritePhase } from "../lib/atomic-file.js";
-import { aveHome } from "../shared/ave-home.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
 import { lifecycleMatcherSubject } from "./hook-contract.js";
 import {
@@ -192,6 +190,7 @@ export class ScriptHookManager {
       replacements.set(pluginProjectionKey(projection), Object.freeze(entries));
     }
     let published = false;
+    const admitPublication = bindAveHomeAuthority();
     return Object.freeze({
       pluginId,
       generationId,
@@ -209,10 +208,11 @@ export class ScriptHookManager {
           }
         }
         for (const [key, entries] of replacements) next.set(key, entries);
-        if (process.platform === "win32") assertAtomicWritePhase(join(aveHome(), "plugins"));
-        this.pluginRegistries = next;
-        this.generation += 1;
-        published = true;
+        publishAveHomeAuthority(admitPublication, () => {
+          this.pluginRegistries = next;
+          this.generation += 1;
+          published = true;
+        });
       },
     });
   }
