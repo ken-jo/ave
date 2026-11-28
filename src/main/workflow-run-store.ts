@@ -721,7 +721,7 @@ export class WorkflowRunStore {
       keepOpenIntents(file);
       const text = fileText(file);
       if (Buffer.byteLength(text, "utf8") > AVE_HOME_INPUT_MAX_BYTES) return false;
-      if (!await rewriteKeepingBytes(this.filePath, text, { tag: "invalid-runs", ...(discard ? {} : { unchanged: file.unchanged }), canCommit })) throw new WorkDecisionAuthorityError();
+      if (!await rewriteKeepingBytes(this.filePath, text, { tag: "invalid-runs", role: "authority", ...(discard ? {} : { unchanged: file.unchanged }), canCommit })) throw new WorkDecisionAuthorityError();
       committedIds = new Set(runIds);
       addChangedMetadataIds(file, committedIds);
       return true;

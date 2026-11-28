@@ -680,7 +680,7 @@ function takesOutAString(prior: string, next: string): boolean {
 
 // What a board write does beyond what the engine writes: `deleted`, the user's delete of the row naming a run; `drops`, it removes an entry
 // or rewrites the user's text, so any id could leave with it.
-interface BoardChange { deleted?: DeleteIntent; drops?: true; provisionalRetraction?: true }
+interface BoardChange { deleted?: DeleteIntent; drops?: true; provisionalRetraction?: true; selectsRun?: true }
 
 // The board file's text, as every board write writes it.
 function boardText(board: BoardFile): string {
@@ -862,6 +862,7 @@ export class WorkBoardStore {
     try {
       const committed = await rewriteKeepingBytes(this.filePath, text, {
         tag: "invalid-rows",
+        role: canCommit || didCommit || change.selectsRun ? "authority" : undefined,
         canCommit,
         didCommit: didCommit && deliverReceipt,
         unchanged: board.unchanged,
@@ -1634,7 +1635,7 @@ export class WorkBoardStore {
       delete updated.planApproval;
       board.items[idx] = updated;
       // An entry the cap drops takes its run id out of the row: the write guard refuses it for a run that is not settled.
-      try { await this.commit(board, capped.length < history.length ? { drops: true } : {}, authority?.isCurrent); }
+      try { await this.commit(board, { selectsRun: true, drops: capped.length < history.length ? true : undefined }, authority?.isCurrent); }
       catch (error) {
         if (pin) await this.settleUnstarted(id, runId).catch((cleanup: Error) => log.warn("[work-board-store] a failed run start was not settled: %s", cleanup.message));
         if (error instanceof WorkDecisionAuthorityError) return { status: "invalid" as const, itemId: id, reason: error.code };

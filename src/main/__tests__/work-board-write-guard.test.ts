@@ -17,6 +17,8 @@ import { sha256Hex as sha } from "../../lib/hex-digest-equal.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import * as namespace from "../storage/feature-namespace.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import type { TemplateRunStart, WorkflowRunRecord } from "../../shared/workflow-template-types.js";
@@ -1047,7 +1049,29 @@ describe("a file that holds a key twice", () => {
 });
 
 describe("the copy kept of bytes a write goes over", () => {
+  registerConfigurationOwner();
   const before = Buffer.from('{"keep": 1}\r\n');
+  it.runIf(process.platform === "win32")("refuses an authority backup and commit receipt after a restamp during the read turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-authority-backup-"));
+    const boundary = bootWindowsHomeDriftFixture(dir);
+    try {
+      const path = join(boundary.home, "selected.json");
+      const receipt = vi.fn();
+      writeFileSync(path, before);
+      const entries = readdirSync(boundary.home);
+      const keep = {
+        tag: "invalid-rows", role: "authority" as const,
+        canCommit: () => true, didCommit: receipt, check: () => boundary.restamp(),
+      };
+      await expect(rewriteKeepingBytes(path, '{"keep":2}\n', keep)).rejects.toMatchObject({ reason: "permissions" });
+      expect(receipt).not.toHaveBeenCalled();
+      expect(readFileSync(path)).toEqual(before);
+      expect(readdirSync(boundary.home)).toEqual(entries);
+    } finally {
+      boundary.close();
+      await cleanupTmpDir(dir);
+    }
+  });
   it.each([["board.json", "invalid-rows"], ["workflow-runs.json", "invalid-runs"]] as const)("%s is not written over while a copy already there does not hold its bytes or cannot be read, and is once it does", async (name, tag) => {
     const dir = mkdtempSync(join(tmpdir(), "ave-kept-copy-"));
     try {
