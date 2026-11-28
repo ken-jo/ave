@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
@@ -267,6 +267,60 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 
 describe("remote authorization", () => {
   useConfigurationOwner();
+
+  it.each(["darwin", "linux"] as const)("uses the ordinary host transport for discovery and MCP requests on %s", async (platform) => {
+    const state = await fixture();
+    const { secrets, catchers, openAuthorizationUrl } = createSession(state);
+    const directory = mkdtempSync(join(tmpdir(), "mcp-oauth-transport-"));
+    const configPath = join(directory, "servers.json");
+    const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
+    writeFileSync(configPath, JSON.stringify({ servers: [config] }));
+    const governance = new McpGovernance(join(directory, "policy.json"));
+    vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "getApproval").mockReturnValue({ status: "approved" } as NonNullable<ReturnType<McpGovernance["getApproval"]>>);
+    vi.spyOn(governance, "validateToolRegistration").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "validateRequestCapability").mockReturnValue({ valid: true });
+    const dispatch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request && input.url === state.resource) {
+        const message = await input.clone().json() as { method: string; id?: number };
+        if (message.id === undefined) return new Response(null, { status: 202 });
+        const result = message.method === "server/discover"
+          ? { supportedVersions: [MCP_PROTOCOL_VERSION], capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+          : message.method === "tools/call" ? { content: [{ type: "text", text: "ok" }] } : { tools: [] };
+        return Response.json({ jsonrpc: "2.0", id: message.id, result });
+      }
+      return fetch(input, init);
+    };
+    const networkFetch = Object.assign(vi.fn(dispatch), {
+      sendWithHandoff: vi.fn((input: string, init: RequestInit, beforeSend: () => void) => {
+        beforeSend();
+        const requestInit = { ...init, duplex: "half" };
+        return dispatch(input === state.resource ? new Request(input, requestInit) : input, init);
+      }),
+    });
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...originalPlatform, value: platform });
+    const manager = new McpManager(governance, new ToolRegistry(), networkFetch, configPath, undefined, undefined, secrets,
+      { secrets, redirectCatchers: catchers, openAuthorizationUrl });
+    const connect = vi.spyOn(manager, "connectServer");
+    try {
+      const outcome = await manager.authenticate(config.id);
+      expect(outcome, String(connect.mock.settledResults[0]?.value)).toEqual({ connected: true });
+      await expect(manager.callTool(config.id, "read", {})).resolves.toMatchObject({ text: "ok" });
+      expect(networkFetch.sendWithHandoff).not.toHaveBeenCalled();
+      expect(networkFetch.mock.calls.some(([input]) => String(input).includes("/.well-known/oauth-authorization-server"))).toBe(true);
+      const resource = networkFetch.mock.calls.findLast(([input]) => input instanceof Request && input.url === state.resource);
+      expect(resource?.[1]).toBeUndefined();
+      expect(resource?.[0]).toMatchObject({ method: "POST" });
+      expect((resource?.[0] as Request).headers.get("authorization")).toBe("Bearer access-secret-1");
+    } finally {
+      try { await manager.disconnectAll(); }
+      finally {
+        Object.defineProperty(process, "platform", originalPlatform);
+        await cleanupTmpDir(directory);
+      }
+    }
+  });
 
   it.runIf(process.platform === "win32").each(["bundled entry", "user discovery", "user listener", "user browser"] as const)(
     "refuses the explicit OAuth effect at %s after home drift",

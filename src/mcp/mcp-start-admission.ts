@@ -8,5 +8,5 @@ export function withMcpStartAdmission<T>(admit: (() => void) | undefined, action
 }
 
 export function getMcpStartAdmission(): (() => void) | undefined {
-  return transportStartAdmission.getStore();
+  return process.platform === "win32" ? transportStartAdmission.getStore() : undefined;
 }
