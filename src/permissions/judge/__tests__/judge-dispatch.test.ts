@@ -795,7 +795,8 @@ describe("builtin reviewer parity through real dispatch lanes", () => {
         const before = await dispatch(baseline, lane);
         const after = await dispatch(judged, lane);
         expect(before.decision).toBe(decisions[lane][level]);
-        expect(after.decision).toBe(before.decision);
+        const audit = judgeRecords(judged.audit).at(-1);
+        expect(after.decision, `[judge-parity] call=${call + 1} reason=${after.reasonCode} reviewer=${after.reviewer?.outcome ?? "none"} fallback=${audit?.fallback ?? "none"} providerCalls=${configured.calls()}`).toBe(before.decision);
         expect(after.reviewer?.verdict).toEqual(before.reviewer?.verdict);
         expect(after.reviewer?.outcome).toBe(call === 0 ? "fresh" : "cache");
         expect((await judged.queue.list())).toEqual([]);
