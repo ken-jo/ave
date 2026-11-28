@@ -8,6 +8,7 @@ const ENUMERATION_TIMEOUT_MS = 15_000;
 const QUERY_TIMEOUT_MS = STARTUP_TIMEOUT_MS + ENUMERATION_TIMEOUT_MS;
 const OUTPUT_LIMIT = 64 * 1024;
 const RESULT_LIMIT = 20;
+const PROCESS_PROGRESS_LIMIT = 256;
 const SCAN_LIMIT = 128;
 const DENY_LIMIT = 8;
 const PROCESS_PATH_LIMIT = 256;
@@ -377,6 +378,9 @@ function FindJobProcesses {
   # Rows stream unsorted; the deadline and the byte budget bound the scan.
   Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate,Name | ForEach-Object {
     $inspected++
+    if ($inspected -eq 1 -or ($inspected -le ${PROCESS_PROGRESS_LIMIT} -and $inspected % 32 -eq 0)) {
+      @{ kind = 'processProgress'; inspected = $inspected }
+    }
     $row = $_
     if ($row.ProcessId -eq $PID) { $sawQueryProcess = $true; return }
     if ($matched -gt ${RESULT_LIMIT}) { return }
@@ -598,7 +602,7 @@ try {
     # Leave room for a positive match even when unreadable references fill the report.
     $limit = if ($_.kind -eq 'processUnreadable') { ${OUTPUT_LIMIT - STATUS_RESERVE - PROCESS_MATCH_RESERVE} }
       else { ${OUTPUT_LIMIT - STATUS_RESERVE} }
-    if (!(WriteEvidence $_ $limit)) { $script:processByteLimited = $true }
+    if (!(WriteEvidence $_ $limit) -and $_.kind -ne 'processProgress') { $script:processByteLimited = $true }
   }
 } catch { $script:processFailure = "process query HRESULT=$($_.Exception.HResult)" }
 $script:processFailed = $null -ne $script:processFailure
@@ -777,6 +781,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
   let processScanStarted = false;
   let processesComplete = false;
   let processScanIncomplete = false;
+  let processProgress;
   let fileCount = 0;
   let processCount = 0;
   let writerFound = false;
@@ -829,7 +834,7 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
         emit(`Cleanup process scan started after ${elapsedMs} ms`, OUTPUT_LIMIT - STATUS_RESERVE - PROCESS_MATCH_RESERVE);
         return true;
       }
-      if (!processScanStarted && ["processes", "process", "processUnreadable"].includes(row.kind)) {
+      if (!processScanStarted && ["processes", "process", "processUnreadable", "processProgress"].includes(row.kind)) {
         throw new Error("Cleanup process scan did not report its start");
       }
       if (row.kind === "processes") {
@@ -842,6 +847,11 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
           emit(`Cleanup process scan inspected ${row.inspected} process rows in ${row.elapsedMs} ms`);
         }
         processScanIncomplete = preflight ? incomplete(row, "failed", "limited") : row.failed;
+      } else if (row.kind === "processProgress") {
+        if (!Number.isSafeInteger(row.inspected) || row.inspected <= 0 || row.inspected > PROCESS_PROGRESS_LIMIT) {
+          throw new Error("Invalid cleanup process progress");
+        }
+        processProgress = { inspected: row.inspected, elapsedMs };
       } else if (row.kind === "process") {
         const { pid, reason } = row;
         if (!isProcessId(pid) || !["image", "cwd", "argument"].includes(reason)) {
@@ -874,7 +884,14 @@ async function inspectJobRoot(root, diagnostic, run = runJobRootQuery, preflight
   }, () => { failed ||= !holdersComplete; }, run);
   if (preflight) {
     if (queryFailure) emit(queryFailure, OUTPUT_LIMIT);
-    if (!processesComplete) emit("Cleanup process scan did not report completion", OUTPUT_LIMIT);
+    if (!processesComplete) {
+      emit("Cleanup process scan did not report completion", OUTPUT_LIMIT);
+      if (processProgress) {
+        emit(`Cleanup process scan reached row ${processProgress.inspected} after ${processProgress.elapsedMs} ms`, OUTPUT_LIMIT);
+      } else if (processScanStarted) {
+        emit("Cleanup process scan did not report a process row", OUTPUT_LIMIT);
+      }
+    }
   } else if (filesComplete && !holdersComplete) emit("Native file holder lookup was incomplete");
   const processQueryIncomplete = Boolean(queryFailure) || !processesComplete;
   if (processScanIncomplete || (preflight && (processQueryIncomplete || outputLimited))) {

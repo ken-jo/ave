@@ -302,6 +302,7 @@ describe("Windows job root writer precondition", () => {
     now = 3_000;
     t.mock.timers.tick(3_000);
     stdout.write('{"kind":"processScanStarted"}\n');
+    stdout.write('{"kind":"processProgress","inspected":1}\n');
     stdout.write('{"kind":"processUnreadable","pid":42,"reason":"metadata unavailable"}\n');
     now = 8_100;
     t.mock.timers.tick(5_100);
@@ -311,11 +312,12 @@ describe("Windows job root writer precondition", () => {
     await result;
     assert.match(output({ diagnostic }), /scan started after 3000 ms/);
     assert.match(output({ diagnostic }), /inspected 1 process rows in 5100 ms/);
+    assert.doesNotMatch(output({ diagnostic }), /reached row/);
     assert.deepEqual(readdirSync(job.parent), ["shared"]);
   });
 
   for (const [outcome, expected] of [
-    ["missing completion", /did not report completion/],
+    ["missing completion", /did not report completion\nCleanup process scan reached row 32 after 4000 ms/],
     ["writer match", /live processes can still access the job root/],
     ["expired enumeration", /process enumeration reached its 15000 ms deadline/],
   ]) {
@@ -335,6 +337,7 @@ describe("Windows job root writer precondition", () => {
       now = 4_000;
       t.mock.timers.tick(now);
       stdout.write('{"kind":"processScanStarted"}\n');
+      stdout.write('{"kind":"processProgress","inspected":32}\n');
       now = outcome === "expired enumeration" ? 19_000 : 5_100;
       if (outcome === "writer match") stdout.write(`${JSON.stringify(PROCESS_DETAILS)}\n`);
       if (outcome !== "missing completion") stdout.write('{"kind":"processes","failed":false,"limited":false}\n');
