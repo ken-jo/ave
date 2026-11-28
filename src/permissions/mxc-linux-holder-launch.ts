@@ -8,7 +8,7 @@ import { isMainThread } from "node:worker_threads";
 import {
   type ConfirmedExit, type ManagedResources, observeManagedProcessGroup, spawnGatedManagedProcess,
 } from "../main/managed-child-processes.js";
-import { parseProcStat } from "../main/terminal/shell-process.js";
+import { parseProcStat } from "../lib/proc-stat.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcHolderStartRefusedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import { measurePosixExecutableIdentity } from "./holder-admission-darwin.js";

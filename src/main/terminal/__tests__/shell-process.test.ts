@@ -1,6 +1,7 @@
 // Measured sandbox chain: nested bwrap → bash/socat → apply-seccomp → script → interactive shell.
 import { describe, expect, it } from "vitest";
-import { findSandboxedShell, parseInnermostNsPid, parseProcStat, sandboxShellOwnProcesses, sandboxTerminalHolders, type OpenFileIdentity, type ProcEntry } from "../shell-process.js";
+import { findSandboxedShell, parseInnermostNsPid, sandboxShellOwnProcesses, sandboxTerminalHolders, type OpenFileIdentity } from "../shell-process.js";
+import { parseProcStat, type ProcEntry } from "../../../lib/proc-stat.js";
 
 function entry(pid: number, ppid: number, command: string, extra: Partial<ProcEntry> = {}): ProcEntry {
   return { pid, ppid, command, pgrp: pid, session: pid, ttyNr: 0, tpgid: -1, starttime: 1000 + pid, ...extra };

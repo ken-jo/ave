@@ -9,7 +9,7 @@ import { posix as posixPath, win32 as winPath } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { createLogger } from "../lib/logger.js";
 import { renameDirectorySyncOnce } from "../lib/transient-fs-lock-retry.js";
-import { parseProcStat } from "../main/terminal/shell-process.js";
+import { parseProcStat } from "../lib/proc-stat.js";
 import { aveHome } from "../shared/ave-home.js";
 import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
