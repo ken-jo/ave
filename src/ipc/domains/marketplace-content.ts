@@ -17,7 +17,7 @@ import { installContentAssetProtocolHandler } from "../../main/content-asset-pro
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
-import { aveHome } from "../../shared/ave-home.js";
+import { aveHome, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
@@ -83,7 +83,14 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     const hooks = hookRuntime ? await hookRuntime.activate(item, hookConsents) : { rollback: async () => undefined, retired: Promise.resolve() };
     let servers: { retired: Promise<void> };
     try { servers = await mcpRuntime.activate(item, mcpConsents); }
-    catch (error) { await hooks.rollback(); throw error; }
+    catch (error) {
+      try { await hooks.rollback(); }
+      catch (rollbackError) {
+        if (!(error instanceof AveHomeConfigurationRefusedWriteError)) throw rollbackError;
+        log.warn("hook activation could not finish rollback after home permissions refusal");
+      }
+      throw error;
+    }
     return { retired: Promise.all([hooks.retired, servers.retired]).then(() => undefined) };
   };
 

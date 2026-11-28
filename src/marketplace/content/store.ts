@@ -1,6 +1,7 @@
 /** Installs use unique directories and roll back failed activation without moving live files.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
+import { guardAtomicWritePhase } from "../../lib/atomic-file.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -259,17 +260,13 @@ export class ContentStore {
       };
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
-      assertAveHomeAcceptsInstalls();
       try {
         for (const file of staged.files) {
           const target = join(dir, ...file.path.split("/"));
-          assertAveHomeAcceptsInstalls();
-          await mkdir(dirname(target), { recursive: true });
-          assertAveHomeAcceptsInstalls();
-          await writeFile(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
+          await guardAtomicWritePhase(target, () => mkdir(dirname(target), { recursive: true }));
+          await guardAtomicWritePhase(target, () => writeFile(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 }));
         }
-        assertAveHomeAcceptsInstalls();
-        await this.ledger.put(entry, assertAveHomeAcceptsInstalls);
+        await this.ledger.put(entry);
         let activated: { retired: Promise<void> };
         try {
           assertAveHomeAcceptsInstalls();

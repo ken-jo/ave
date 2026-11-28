@@ -4,7 +4,11 @@ useConfigurationOwner();
 
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, promises as fs, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
+import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
+import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,8 +64,9 @@ function settingsMutators(service: SettingsService): Record<string, () => Promis
 
 describe("installed content mutation admission", () => {
   let root: string;
+  let fixtureRoot: string;
   let store: storeModule.ContentStore;
-  const activation = { activate: vi.fn(async () => ({ retired: Promise.resolve() })),
+  const activation = { activate: vi.fn(async (_content: unknown, _entry: ledgerModule.LedgerEntry) => ({ retired: Promise.resolve() })),
     deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined) };
   const staged = () => stageLocalAgentPlugin([
     { path: "plugin.json", data: Buffer.from(JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "team-kit", version: "1.0.0", description: "Team tools" })) },
@@ -69,13 +74,56 @@ describe("installed content mutation admission", () => {
   ]);
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "ave-mutation-admission-"));
+    root = fixtureRoot = await mkdtemp(join(tmpdir(), "ave-mutation-admission-"));
     vi.clearAllMocks();
     store = await ContentStore.open({ root: join(root, "packages"), activation });
   });
   afterEach(async () => {
     setAppRelaunchRequested(false);
-    await rm(root, { recursive: true, force: true });
+    if (root !== fixtureRoot) {
+      _resetAveHomeTrustForTest();
+      aveHome._resetAveHomePrivacyForTest();
+      vi.unstubAllEnvs();
+    }
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+
+  async function bootFixture(): Promise<void> {
+    setFixtureOwner(root);
+    root = join(root, "home");
+    vi.stubEnv("AVE_HOME", root);
+    const privacy = aveHome.ensureAveHomePrivate(root);
+    expect(privacy.enforcement, JSON.stringify(privacy)).toBe("win32-dacl");
+    aveHome.setAveHomePrivacyAtBoot(privacy);
+    migrateAveHomeConfiguration(root);
+    evaluateAveHomeTrustAtBoot(root);
+    store = await ContentStore.open({ root: join(root, "packages"), activation });
+  }
+
+  function restamp(): void {
+    execFileSync(aveHome.win32SystemBinary("icacls"), [root, "/grant", "*S-1-1-0:W", "/q"], {
+      windowsHide: true, stdio: "pipe",
+    });
+  }
+
+  it.runIf(process.platform === "win32")("refuses ledger staging after the writer finishes directory preparation", async () => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const open = vi.spyOn(fs, "open");
+    const prepare = vi.spyOn(fs, "chmod").mockImplementation(async (path, mode) => {
+      chmodSync(path, mode);
+      if (path === packages) restamp();
+    });
+    try {
+      await expect(store.install(staged())).rejects.toMatchObject({ reason: "permissions" });
+      expect(prepare.mock.calls.some(([path]) => path === packages)).toBe(true);
+      expect(open.mock.calls.some(([path]) => String(path).includes("ledger.json."))).toBe(false);
+      expect(existsSync(join(packages, "ledger.json"))).toBe(false);
+      expect(activation.activate).not.toHaveBeenCalled();
+    } finally {
+      prepare.mockRestore();
+      open.mockRestore();
+    }
   });
 
   it("classifies every exported store and ledger member", async () => {
@@ -240,43 +288,37 @@ describe("installed content mutation admission", () => {
     expect(hasMarketplaceInstallInFlight()).toBe(false);
   });
 
-  it("refuses a queued install when home permissions drift before the payload phase", async () => {
-    const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
-    try {
-      const pending = store.install(staged());
-      check.mockImplementation(() => { throw new Error("home permissions drifted"); });
-      await expect(pending).rejects.toThrow("home permissions drifted");
-      expect(existsSync(join(root, "packages"))).toBe(false);
-      expect(activation.activate).not.toHaveBeenCalled();
-    } finally {
-      check.mockRestore();
-    }
+  it.runIf(process.platform === "win32")("refuses a queued install when home permissions drift before the payload phase", async () => {
+    await bootFixture();
+    const pending = store.install(staged());
+    restamp();
+    await expect(pending).rejects.toMatchObject({ reason: "permissions" });
+    expect(existsSync(join(root, "packages"))).toBe(false);
+    expect(activation.activate).not.toHaveBeenCalled();
   });
 
-  it("refuses to write the ledger when home permissions drift during payload staging", async () => {
-    const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
-    const write = fsPromises.writeFile;
+  it.runIf(process.platform === "win32")("refuses to write the ledger when home permissions drift during payload staging", async () => {
+    await bootFixture();
     const payload = staged();
-    const writer = vi.mocked(write).mockImplementationOnce(async (...args) => {
+    const writer = vi.mocked(fsPromises.writeFile).mockImplementationOnce(async (...args) => {
       await (await vi.importActual<typeof fsPromises>("node:fs/promises")).writeFile(...args);
-      check.mockImplementation(() => { throw new Error("home permissions drifted"); });
+      restamp();
     });
     try {
-      await expect(store.install(payload)).rejects.toThrow("home permissions drifted");
+      await expect(store.install(payload)).rejects.toMatchObject({ reason: "permissions" });
       expect(existsSync(join(root, "packages", "ledger.json"))).toBe(false);
       expect(store.list()).toEqual([]);
       expect(activation.activate).not.toHaveBeenCalled();
     } finally {
       writer.mockClear();
-      check.mockRestore();
     }
   });
 
   it("refuses activation when home permissions drift after the ledger is written", async () => {
     const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
     const put = ContentLedger.prototype.put;
-    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry, assertWritable) {
-      await put.call(this, entry, assertWritable);
+    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry) {
+      await put.call(this, entry);
       check.mockImplementation(() => { throw new Error("home permissions drifted"); });
     });
     try {

@@ -528,6 +528,23 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
   };
 }
 
+/** Payload, runtime data and recovery files share the boundary of their authority stores. */
+const TRUSTED_MUTATION_DIRECTORIES = new Set([
+  "agent-plugin-data", "agent-plugin-trust", "mcp", "mcp-data", "packages", "plugins", "marketplaces",
+]);
+
+function guardWritePhase(path: string): void {
+  if (process.platform !== "win32" || active === undefined) return;
+  const segments = homeSegments(active.home, path);
+  if (segments === undefined) return;
+  const key = foldKey(segments.join("/"));
+  if (!TRUSTED_MUTATION_DIRECTORIES.has(foldKey(segments[0]!))
+    && key !== "config/.ave-trust-manifest.json" && key !== "config/ave-secrets.json"
+    && key !== "ave-secrets.json" && coveredKey(segments) === undefined) return;
+  if (active.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, active.unavailable);
+  assertAveHomeRootWritable(active.home, path);
+}
+
 /** The atomic-file guard: every whole-file write of a covered input is admitted, staged and recorded. */
 function guardWrite(path: string, content: string | Uint8Array): AtomicWriteTicket | undefined {
   const admitted = admitWrite(path, `change ${path}`);
@@ -756,7 +773,7 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
   const refusal = isAveHomeConfigurationRefused(root) ? aveHomeRefusalReason(root) : undefined;
   if (refusal !== undefined) {
     active = { home: root, unavailable: refusal, manifest: { version: 1, state: "bootstrapped:false", entries: {} }, withdrawn: new Map(), evidenceClean: false, pendingAtBoot: true };
-    setAtomicWriteGuard(guardWrite);
+    setAtomicWriteGuard(guardWrite, guardWritePhase);
     return { pending: true, unavailable: refusal };
   }
   const inputs = listAveHomeCoveredInputs(root);
@@ -787,7 +804,7 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
   if (changed && isAveHomeConfigurationOwner()) persist(active);
   const pending = reviewRows(active).length > 0;
   active = { ...active, pendingAtBoot: pending };
-  setAtomicWriteGuard(guardWrite);
+  setAtomicWriteGuard(guardWrite, guardWritePhase);
   return { pending, state: manifest.state };
 }
 

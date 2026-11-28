@@ -1,6 +1,7 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { assertInstalledMcpFilesIntact } from "../marketplace/app/mcp-installer.js";
 import { mkdir, unlink } from "node:fs/promises";
+import { assertAtomicWritePhase } from "../lib/atomic-file.js";
 import { join } from "node:path";
 import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import type {
@@ -1066,6 +1067,7 @@ export class McpManager {
   publishBundledGeneration(prepared: PreparedBundledMcpGeneration): void {
     if (prepared.published) return;
     prepared.governancePublication.assertAdmitted();
+    assertAtomicWritePhase(this.configPath);
     prepared.registryReplacement.publish();
     prepared.governancePublication.publish();
     for (const serverId of prepared.predecessorServerIds) this.activeBundledServerIds.delete(serverId);

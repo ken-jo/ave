@@ -407,6 +407,7 @@
     src/ipc/handlers/__tests__/chat-project.test.ts
     src/ipc/handlers/__tests__/permissions.test.ts
     src/main/__tests__/uv-runtime.test.ts
+    src/marketplace/content/__tests__/agent-plugin-hook-runtime.test.ts
     src/marketplace/content/__tests__/mutation-admission.test.ts
     src/mcp/__tests__/mcp-manager-bundled-generation.test.ts
     src/mcp/__tests__/mcp-oauth-integration.test.ts

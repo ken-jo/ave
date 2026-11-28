@@ -53,10 +53,25 @@ export interface AtomicWriteTicket {
 export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) => AtomicWriteTicket | undefined;
 
 let atomicWriteGuard: AtomicWriteGuard | undefined;
+let atomicWritePhaseGuard: ((path: string) => void) | undefined;
 
 /** The home content trust manifest registers here, once boot has evaluated it: `lib/` sits below it and cannot import it. */
-export function setAtomicWriteGuard(guard: AtomicWriteGuard | undefined): void {
+export function setAtomicWriteGuard(
+  guard: AtomicWriteGuard | undefined,
+  phaseGuard?: (path: string) => void,
+): void {
   atomicWriteGuard = guard;
+  atomicWritePhaseGuard = phaseGuard;
+}
+
+/** Check immediately before a filesystem mutation, including each attempt after a retry delay. */
+export function assertAtomicWritePhase(path: string): void {
+  atomicWritePhaseGuard?.(path);
+}
+
+export function guardAtomicWritePhase<T>(path: string, write: () => T): T {
+  assertAtomicWritePhase(path);
+  return write();
 }
 
 /** Run one whole-file write under the registered guard. A write whose rename landed but whose directory sync failed counts as committed. */
@@ -99,7 +114,7 @@ export function replaceStagedFile(
   for (let attempt = 1; ; attempt += 1) {
     beforeRename?.();
     try {
-      observeDirectoryMutation(dirname(to), () => rename(from, to));
+      observeDirectoryMutation(dirname(to), () => guardAtomicWritePhase(to, () => rename(from, to)));
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -228,7 +243,7 @@ function writeUtf8FileAtomicSyncInternal(
   precondition?: () => boolean,
 ): boolean {
   const parentDir = dirname(filePath);
-  mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
   const tempPath = join(
     parentDir,
     `.${basename(filePath)}.${pid}.${randomUUID()}.tmp`,
@@ -238,8 +253,9 @@ function writeUtf8FileAtomicSyncInternal(
   let operationError: unknown;
 
   try {
-    fd = observeDirectoryMutation(parentDir, () => openSync(tempPath, "wx", mode));
-    writeFileSync(fd, content, { encoding: "utf8" });
+    fd = observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => openSync(tempPath, "wx", mode)));
+    const stagedFd = fd;
+    guardAtomicWritePhase(filePath, () => writeFileSync(stagedFd, content, { encoding: "utf8" }));
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
@@ -295,18 +311,18 @@ export async function writeUtf8FileAtomic(
 
 async function writeUtf8FileAtomicUnguarded(filePath: string, content: string, mode: number): Promise<void> {
   const parentDir = dirname(filePath);
-  await fsp.mkdir(parentDir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  await guardAtomicWritePhase(filePath, () => fsp.mkdir(parentDir, { recursive: true, mode: PRIVATE_DIR_MODE }));
   const tempPath = join(parentDir, `.${basename(filePath)}.${pid}.${randomUUID()}.tmp`);
   let committed = false;
   try {
-    const handle = await fsp.open(tempPath, "wx", mode);
+    const handle = await guardAtomicWritePhase(filePath, () => fsp.open(tempPath, "wx", mode));
     try {
-      await handle.writeFile(content, { encoding: "utf8" });
+      await guardAtomicWritePhase(filePath, () => handle.writeFile(content, { encoding: "utf8" }));
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await retryOnTransientFsLock(() => fsp.rename(tempPath, filePath));
+    await retryOnTransientFsLock(() => guardAtomicWritePhase(filePath, () => fsp.rename(tempPath, filePath)));
     committed = true;
     if (platform !== "win32") {
       const directory = await fsp.open(parentDir, "r");

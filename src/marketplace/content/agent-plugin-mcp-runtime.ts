@@ -1,3 +1,4 @@
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -232,7 +233,12 @@ export class AgentPluginMcpRuntime {
         try { trust.revoke(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       try { await restoreCredentials(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
-      if (rollbackErrors.length > 0) throw new AggregateError([error, ...rollbackErrors], "agent plugin MCP activation rollback failed");
+      if (rollbackErrors.length > 0) {
+        if (!(error instanceof AveHomeConfigurationRefusedWriteError)) {
+          throw new AggregateError([error, ...rollbackErrors], "agent plugin MCP activation rollback failed");
+        }
+        log.warn({ errors: rollbackErrors.length }, "MCP activation could not finish rollback after home permissions refusal");
+      }
       throw error;
     }
     this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });

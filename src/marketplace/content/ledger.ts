@@ -206,12 +206,11 @@ export class ContentLedger {
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
-  async put(entry: LedgerEntry, assertWritable?: () => void): Promise<void> {
+  async put(entry: LedgerEntry): Promise<void> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
       const next = new Map(this.entries);
       next.set(ledgerKey(entry.kind, entry.name), entry);
-      assertWritable?.();
       await this.write(next);
     });
   }

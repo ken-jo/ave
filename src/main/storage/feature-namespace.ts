@@ -14,7 +14,7 @@ import {
   transientFsLockDelayMs,
 } from "../../lib/transient-fs-lock-retry.js";
 import { sleep } from "../../shared/abortable-deadline.js";
-import { committedDirectorySyncError, guardAtomicWrite, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 
 const log = createLogger("feature-namespace");
 
@@ -35,7 +35,7 @@ function assertProtectedBoundary(dir: string): string | undefined {
 }
 
 /** Never let recursive creation recreate a missing protected boundary. */
-async function ensureDir(dir: string, assertStillValid?: () => void): Promise<void> {
+async function ensureDir(dir: string, assertStillValid?: () => void, mutationPath = dir): Promise<void> {
   const boundary = assertProtectedBoundary(dir);
   if (boundary) {
     let current = boundary;
@@ -44,14 +44,15 @@ async function ensureDir(dir: string, assertStillValid?: () => void): Promise<vo
     for (const segment of remainder.split(sep)) {
       current = join(current, segment);
       assertStillValid?.();
-      try { await fs.mkdir(current, { mode: PRIVATE_DIR_MODE }); }
+      try { await guardAtomicWritePhase(mutationPath, () => fs.mkdir(current, { mode: PRIVATE_DIR_MODE })); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
     }
     return;
   }
   assertStillValid?.();
-  await fs.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  await guardAtomicWritePhase(mutationPath, () => fs.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE }));
   assertStillValid?.();
+  assertAtomicWritePhase(mutationPath);
   try {
     await fs.chmod(dir, PRIVATE_DIR_MODE);
   } catch {
@@ -69,7 +70,7 @@ async function createExclusiveChild(parent: string, name: string, assertStillVal
   }
   if (platform === "win32") {
     assertStillValid?.();
-    await fs.mkdir(join(parent, name), { mode: PRIVATE_DIR_MODE });
+    await guardAtomicWritePhase(child, () => fs.mkdir(child, { mode: PRIVATE_DIR_MODE }));
     return;
   }
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -154,7 +155,7 @@ async function syncDirectoryEntry(dir: string): Promise<void> {
 async function renameStagedFile(from: string, to: string): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await fs.rename(from, to);
+      await guardAtomicWritePhase(to, () => fs.rename(from, to));
       return;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -180,16 +181,16 @@ export async function writeFileAtomicAtPath(
 
 async function writeFileAtomicAtPathUnguarded(filePath: string, body: string | Uint8Array): Promise<void> {
   const dir = dirname(filePath);
-  await ensureDir(dir);
+  await ensureDir(dir, undefined, filePath);
   const tmp = `${filePath}.${randomBytes(16).toString("hex")}.tmp`;
   try {
-    const handle = await fs.open(
+    const handle = await guardAtomicWritePhase(filePath, () => fs.open(
       tmp,
       constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
       PRIVATE_FILE_MODE,
-    );
+    ));
     try {
-      await handle.writeFile(body);
+      await guardAtomicWritePhase(filePath, () => handle.writeFile(body));
       await handle.sync();
     } finally {
       await handle.close();
@@ -211,7 +212,7 @@ export async function writeJsonAtomic<T>(dir: string, name: string, value: T): P
 
 /** Prepare a private parent directory before the caller's guarded commit. */
 export function preparePrivateFileDirectory(filePath: string, assertStillValid?: () => void): Promise<void> {
-  return ensureDir(dirname(filePath), assertStillValid);
+  return ensureDir(dirname(filePath), assertStillValid, filePath);
 }
 
 const ATOMIC_COMMIT_REFUSED = Symbol("atomic commit refused");
@@ -276,7 +277,7 @@ export async function replaceNamespaceFile(namespace: FeatureNamespaceHandle, na
   const dir = namespace.dir;
   try {
     try {
-      await handle.writeFile(body);
+      await guardAtomicWritePhase(join(dir, name), () => handle.writeFile(body));
       await handle.sync();
     } finally {
       await handle.close();
@@ -309,8 +310,8 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
     const before = directory ? await directory.stat({ bigint: true }) : await fs.lstat(parent, { bigint: true });
     const target = platform === "linux" ? `/proc/self/fd/${directory!.fd}/${name.split("/").at(-1)!}` : path;
     assertStillValid?.();
-    const handle = await fs.open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
-      | (platform === "win32" ? 0 : constants.O_NOFOLLOW), PRIVATE_FILE_MODE);
+    const handle = await guardAtomicWritePhase(path, () => fs.open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
+      | (platform === "win32" ? 0 : constants.O_NOFOLLOW), PRIVATE_FILE_MODE));
     try {
       const current = await fs.lstat(parent, { bigint: true });
       if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== before.dev || current.ino !== before.ino) {

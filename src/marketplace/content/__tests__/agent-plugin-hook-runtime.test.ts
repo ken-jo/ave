@@ -1,3 +1,6 @@
+import { realpath } from "node:fs/promises";
+import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -10,6 +13,8 @@ import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { PluginHookTrustStore } from "../../../hooks/plugin-hook-projection.js";
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginHookRuntime } from "../agent-plugin-hook-runtime.js";
+
+useConfigurationOwner();
 
 const root = mkdtempSync(join(tmpdir(), "ave-agent-hook-runtime-"));
 const generationRoot = join(root, "generation");
@@ -33,6 +38,29 @@ function item(version: string, generationId: string, digest: string, files: Inst
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
 describe("installed hook activation", () => {
+  it.runIf(process.platform === "win32")("refuses hook publication after queued projection preparation", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "hook-home-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    const manager = new ScriptHookManager();
+    const runtime = new AgentPluginHookRuntime(manager, {
+      trust: new PluginHookTrustStore(),
+      dataDirForPackage: async () => {
+        const prepared = await realpath(dataDir);
+        fixture.restamp();
+        return prepared;
+      },
+    });
+    try {
+      const installed = item("1.0.0", "a".repeat(64), "b".repeat(64));
+      await expect(runtime.activate(installed, [{ kind: "hook", index: 0, digest: "b".repeat(64) }]))
+        .rejects.toMatchObject({ reason: "permissions" });
+      expect(manager.size()).toBe(0);
+    } finally {
+      fixture.close();
+      await cleanupTmpDir(fixtureRoot);
+    }
+  });
+
   it("runs an approved HTTP contribution through the host policy and retains its activation lease", async () => {
     const lookup = vi.spyOn(dns, "lookup").mockResolvedValue([{ address: "93.184.216.34", family: 4 }] as never);
     try {
