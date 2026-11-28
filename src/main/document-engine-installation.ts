@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, lstatSync, promises as fs, readlinkSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import type { DocumentEngineInstallationError, DocumentEngineInstallationState } from "../shared/document-engine.js";
 import { fetchPublicHttpResponse } from "../core/network-guard.js";
 import type { AtomicFileIdentity } from "../lib/atomic-file.js";
@@ -155,13 +155,13 @@ function assertIdentities(identities: readonly PathIdentity[]): void {
   }
 }
 
-async function capturePathIdentities(path: string): Promise<readonly PathIdentity[]> {
+async function capturePathIdentities(path: string, paths?: typeof posix): Promise<readonly PathIdentity[]> {
   const components: PathIdentity[] = [];
   const { leaf } = await captureNativePathRoute(path, component => {
     const identity = captureIdentity(component);
     components.push(identity);
     return identity;
-  });
+  }, paths);
   return [
     ...components.map((entry): PathIdentity => entry !== leaf && entry.stat.isDirectory() ? { ...entry, ancestor: true } : entry),
     { path, stat: leaf.stat, follow: true },
@@ -171,7 +171,8 @@ async function capturePathIdentities(path: string): Promise<readonly PathIdentit
 async function captureAppIdentities(app: InstalledApp): Promise<readonly PathIdentity[]> {
   const paths = [app.root, app.executable, app.unopkg];
   if (process.platform === "darwin") paths.push(appVersionPath(app));
-  const routes = await Promise.all(paths.map(capturePathIdentities));
+  const pathModule = process.platform === "linux" ? posix : undefined;
+  const routes = await Promise.all(paths.map(path => capturePathIdentities(path, pathModule)));
   return routes.flat();
 }
 
@@ -206,8 +207,8 @@ async function assertLinuxAppLocation(app: InstalledApp): Promise<void> {
   const [root, executable, unopkg] = await Promise.all([
     fs.realpath(app.root), fs.realpath(app.executable), fs.realpath(app.unopkg),
   ]);
-  const program = join(root, "program");
-  if (dirname(executable) !== program || dirname(unopkg) !== program) {
+  const program = posix.join(root, "program");
+  if (posix.dirname(executable) !== program || posix.dirname(unopkg) !== program) {
     throw new Error("Document engine executables are outside the system installation");
   }
 }

@@ -1,12 +1,9 @@
-// The document engine is the LibreOffice the user installed (owner decision 2026-11-28): Ave finds and verifies it,
-// and installs, verifies and removes only its own part, the pinned HWP import extension. The cases set the platform to
-// macOS, the only one offered; discovery checks execute permission with access(X_OK), which a Windows host also answers,
-// and the cases also run with no-follow opens absent, as on a Windows host.
+// Exercise installation and admission independently of the runner's platform and filesystem permissions.
 import { ok } from "node:assert/strict";
-import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
@@ -19,15 +16,41 @@ const fixtures = vi.hoisted(() => ({
  * A Windows host has no `O_NOFOLLOW`. These cases simulate macOS through `process.platform` on any host, so the suite
  * also runs them with that constant absent, which reproduces a Windows host on this one.
  */
-const host = vi.hoisted(() => ({ noFollow: true, inaccessibleExecutable: undefined as string | undefined }));
+const host = vi.hoisted(() => ({
+  noFollow: true,
+  inaccessibleExecutable: undefined as string | undefined,
+  posixReceiptBirthtime: false,
+}));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const constants = { ...actual.constants };
   Object.defineProperty(constants, "O_NOFOLLOW", { enumerable: true,
     get: () => host.noFollow ? actual.constants.O_NOFOLLOW : undefined });
   return { ...actual, constants, default: { ...actual, constants },
+    fstatSync: (fd: number, options?: Parameters<typeof actual.fstatSync>[1]) => {
+      const stat = actual.fstatSync(fd, options);
+      if (host.posixReceiptBirthtime && typeof stat.ino === "bigint") {
+        Object.assign(stat, { birthtimeNs: stat.ino });
+      }
+      return stat;
+    },
+    lstatSync: (path: Parameters<typeof actual.lstatSync>[0], options?: Parameters<typeof actual.lstatSync>[1]) => {
+      if (typeof path === "string" && isLinuxFixturePath(path)) return linuxStat(path, false, options?.bigint);
+      const stat = actual.lstatSync(path, options);
+      if (stat && path === join(home, "document-engine")) setNamespaceFixtureMode(stat, path === writableNamespace);
+      return stat;
+    },
+    statSync: (path: Parameters<typeof actual.statSync>[0], options?: Parameters<typeof actual.statSync>[1]) => {
+      if (typeof path === "string" && isLinuxFixturePath(path)) return linuxStat(path, true, options?.bigint);
+      const stat = actual.statSync(path, options);
+      if (stat && path === join(home, "document-engine")) setNamespaceFixtureMode(stat, path === writableNamespace);
+      return stat;
+    },
+    readlinkSync: (path: Parameters<typeof actual.readlinkSync>[0], options?: Parameters<typeof actual.readlinkSync>[1]) =>
+      typeof path === "string" && isLinuxFixturePath(path) ? linuxLink(path) : Reflect.apply(actual.readlinkSync, actual, [path, options]),
     accessSync: (...args: Parameters<typeof actual.accessSync>) => {
       if (args[0] === host.inaccessibleExecutable && args[1] === constants.X_OK) throw new Error("Execute access denied");
+      if (typeof args[0] === "string" && isLinuxFixturePath(args[0])) return linuxAccess(args[0]);
       return actual.accessSync(...args);
     },
   };
@@ -76,6 +99,66 @@ let home: string;
 let apps: string;
 let previousHome: string | undefined;
 let installer: typeof import("../document-engine-installation.js");
+let writableNamespace: string | undefined;
+
+function setNamespaceFixtureMode(stat: { mode: number | bigint }, writable: boolean): void {
+  const mode = writable ? 0o770 : 0o700;
+  stat.mode = typeof stat.mode === "bigint" ? (stat.mode & ~0o777n) | BigInt(mode) : (stat.mode & ~0o777) | mode;
+}
+
+type LinuxEntry = { ino: number; mode: number; kind: "directory" | "file" | "link"; target?: string };
+const LINUX_SYSTEM = "/system";
+let linuxEntries: Map<string, LinuxEntry> | undefined;
+let linuxInode = 0;
+
+function isLinuxFixturePath(path: string): boolean {
+  return linuxEntries !== undefined
+    && (path === "/" || path === LINUX_SYSTEM || path.startsWith(`${LINUX_SYSTEM}/`));
+}
+
+function linuxEntry(path: string): LinuxEntry {
+  const entry = linuxEntries?.get(path);
+  if (!entry) throw Object.assign(new Error("Fixture path does not exist"), { code: "ENOENT" });
+  return entry;
+}
+
+function linuxLink(path: string): string {
+  const { target } = linuxEntry(path);
+  ok(target);
+  return target;
+}
+
+function linuxRealpath(path: string): string {
+  while (linuxEntry(path).kind === "link") path = posix.resolve(posix.dirname(path), linuxLink(path));
+  return path;
+}
+
+function linuxStat(path: string, follow: boolean, bigint = false) {
+  const { ino, mode, kind } = linuxEntry(follow ? linuxRealpath(path) : path);
+  const number = bigint ? BigInt : (value: number) => value;
+  return {
+    dev: number(1), ino: number(ino), mode: number(mode), uid: number(0), gid: number(0), nlink: number(1),
+    size: number(1), mtimeNs: 1n, ctimeNs: 1n,
+    isDirectory: () => kind === "directory",
+    isFile: () => kind === "file",
+    isSymbolicLink: () => kind === "link",
+  };
+}
+
+function linuxAccess(path: string): void {
+  if ((linuxEntry(linuxRealpath(path)).mode & 0o111) === 0) throw new Error("Execute access denied");
+}
+
+function putLinuxEntry(path: string, kind: LinuxEntry["kind"], mode = 0o755, target?: string): void {
+  ok(linuxEntries);
+  linuxEntries.set(path, { ino: ++linuxInode, kind, mode, target });
+}
+
+function moveLinuxEntry(from: string, to: string): void {
+  ok(linuxEntries);
+  linuxEntries.set(to, linuxEntry(from));
+  linuxEntries.delete(from);
+}
 
 /** A LibreOffice.app the way the user installs it: the engine and its package tool, executable. */
 async function installApp(layout = "Contents/MacOS") {
@@ -96,6 +179,7 @@ async function installApp(layout = "Contents/MacOS") {
 beforeEach(async () => {
   host.noFollow = true;
   host.inaccessibleExecutable = undefined;
+  host.posixReceiptBirthtime = false;
   vi.resetModules();
   vi.clearAllMocks();
   fixtures.linuxFilter.mockReturnValue(false);
@@ -118,6 +202,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  linuxEntries = undefined;
+  writableNamespace = undefined;
   installer._setDocumentEngineAppCandidatesForTest(undefined);
   setProcessPlatform(HOST_PLATFORM);
   vi.restoreAllMocks();
@@ -219,6 +305,25 @@ describe.each([
       arch: "arm64", slot: legacy, treeDigest: "a".repeat(64), identityDigest: "b".repeat(64) }));
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "absent" });
     expect(await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal)).toBeNull();
+    if (HOST_PLATFORM === "win32") {
+      // Reused names on the runner can inherit NTFS creation times. Model a POSIX birth time tied to the file identity.
+      host.posixReceiptBirthtime = true;
+      const receipt = join(home, "document-engine", "installation.json");
+      const { promises: fs } = await import("node:fs");
+      const open = fs.open.bind(fs);
+      vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === receipt) {
+          const stat = handle.stat.bind(handle);
+          vi.spyOn(handle, "stat").mockImplementation((async options => {
+            const info = options?.bigint ? await stat({ bigint: true }) : await stat();
+            if (typeof info.ino === "bigint") Object.assign(info, { birthtimeNs: info.ino });
+            return info;
+          }) as typeof handle.stat);
+        }
+        return handle;
+      });
+    }
     await installer.installDocumentEngine(() => {}, new AbortController().signal);
     expect(await readdir(join(home, "document-engine"))).not.toContain(legacy);
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready" });
@@ -395,7 +500,7 @@ it.each(["namespace mode", "route ACL"])("refuses macOS publication when the pri
       const close = handle.close.bind(handle);
       vi.spyOn(handle, "close").mockImplementationOnce(async () => {
         await close();
-        if (change === "namespace mode") fixtures.verifyPlatform.mockImplementationOnce(async () => chmod(namespace, 0o770));
+        if (change === "namespace mode") fixtures.verifyPlatform.mockImplementationOnce(async () => { writableNamespace = namespace; });
         else fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
           if (entry.path.startsWith(join(namespace, "slot-"))) throw new Error("Private route access rules changed");
         });
@@ -602,18 +707,27 @@ describe("Linux document engine availability", () => {
 
 describe("Linux document engine admission", () => {
   async function linuxApp(protectedPath = true) {
-    const app = await installApp("program");
+    const root = posix.join(LINUX_SYSTEM, "office");
+    const program = posix.join(root, "program");
+    const app = { root, executable: posix.join(program, "soffice"), unopkg: posix.join(program, "unopkg") };
+    linuxEntries = new Map();
+    for (const directory of ["/", LINUX_SYSTEM, program]) putLinuxEntry(directory, "directory");
+    putLinuxEntry(root, "directory", protectedPath ? 0o755 : 0o777);
+    putLinuxEntry(app.executable, "file");
+    putLinuxEntry(app.unopkg, "file");
     installer._setDocumentEngineAppCandidatesForTest([app]);
     const { promises: fs } = await import("node:fs");
-    const lstat = fs.lstat.bind(fs);
-    vi.spyOn(fs, "lstat").mockImplementation((async (path: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) => {
-      const stat = await lstat(path, options);
-      if (typeof path === "string" && !path.startsWith(home) && typeof stat.mode === "number") {
-        const mode = path.startsWith(app.root) ? stat.mode : stat.mode & ~0o022;
-        Object.assign(stat, { uid: 0, mode: mode | (path === app.root && !protectedPath ? 0o022 : 0) });
-      }
-      return stat;
-    }) as typeof fs.lstat);
+    const { lstat, stat, realpath, readlink, access } = fs;
+    vi.spyOn(fs, "lstat").mockImplementation((async (path, options) =>
+      typeof path === "string" && isLinuxFixturePath(path) ? linuxStat(path, false, options?.bigint) : lstat(path, options)) as typeof fs.lstat);
+    vi.spyOn(fs, "stat").mockImplementation((async (path, options) =>
+      typeof path === "string" && isLinuxFixturePath(path) ? linuxStat(path, true, options?.bigint) : stat(path, options)) as typeof fs.stat);
+    vi.spyOn(fs, "realpath").mockImplementation((async (path, options) =>
+      typeof path === "string" && isLinuxFixturePath(path) ? linuxRealpath(path) : Reflect.apply(realpath, fs, [path, options])) as typeof fs.realpath);
+    vi.spyOn(fs, "readlink").mockImplementation((async (path, options) =>
+      typeof path === "string" && isLinuxFixturePath(path) ? linuxLink(path) : Reflect.apply(readlink, fs, [path, options])) as typeof fs.readlink);
+    vi.spyOn(fs, "access").mockImplementation(async (path, mode) =>
+      typeof path === "string" && isLinuxFixturePath(path) ? linuxAccess(path) : access(path, mode));
     setProcessPlatform("linux");
     fixtures.linuxFilter.mockReturnValue(true);
     fixtures.system.mockResolvedValue("LibreOffice 24.2.7.2 420(Build:2)\n");
@@ -623,20 +737,20 @@ describe("Linux document engine admission", () => {
   it("publishes the filter refusal if proof clears during app discovery", async () => {
     const app = await linuxApp();
     const { promises: fs } = await import("node:fs");
-    const stat = fs.stat.bind(fs);
-    vi.spyOn(fs, "stat").mockImplementation((async (path: Parameters<typeof fs.stat>[0]) => {
-      if (path === app.executable) fixtures.linuxFilter.mockReturnValue(false);
-      return stat(path);
+    vi.mocked(fs.stat).mockImplementationOnce((async path => {
+      expect(path).toBe(app.executable);
+      fixtures.linuxFilter.mockReturnValue(false);
+      return linuxStat(app.executable, true);
     }) as typeof fs.stat);
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({
       phase: "unsupported", error: "linux-socket-filter-unavailable",
     });
   });
 
-  it.runIf(HOST_PLATFORM !== "win32")("refuses Linux admission when unopkg loses execute mode during download", async () => {
+  it("refuses Linux admission when unopkg loses execute mode during download", async () => {
     const app = await linuxApp();
     fixtures.fetch.mockImplementationOnce(async () => {
-      await chmod(app.unopkg, 0o644);
+      linuxEntry(app.unopkg).mode = 0o644;
       return new Response(fixtures.extension);
     });
     const phases: string[] = [];
@@ -689,14 +803,14 @@ describe("Linux document engine admission", () => {
     expect(await readdir(namespace)).toEqual([]);
   });
 
-  it.runIf(HOST_PLATFORM !== "win32")("refuses publication when the slot namespace loses protection after receipt rename", async () => {
+  it("refuses publication when the slot namespace loses protection after receipt rename", async () => {
     await linuxApp();
     const namespace = join(home, "document-engine");
     const receipt = join(namespace, "installation.json");
     const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
     const phases: string[] = [];
     setAtomicWriteGuard(path => path === receipt ? {
-      committed() { chmodSync(namespace, 0o770); },
+      committed() { writableNamespace = namespace; },
       failed() {},
     } : undefined);
     try {
@@ -727,15 +841,15 @@ describe("Linux document engine admission", () => {
     }
   });
 
-  it.runIf(HOST_PLATFORM !== "win32")("invalidates an admitted app when an intermediate directory loses protection", async () => {
+  it("invalidates an admitted app when an intermediate directory loses protection", async () => {
     const app = await linuxApp();
     const signal = new AbortController().signal;
     await installer.installDocumentEngine(() => {}, signal);
     const installation = await installer.getVerifiedDocumentEngineInstallation(signal);
     ok(installation);
-    expect(installation?.version).toBe("24.2.7.2");
+    expect(installation.version).toBe("24.2.7.2");
 
-    await chmod(join(app.root, "program"), 0o775);
+    linuxEntry(posix.join(app.root, "program")).mode = 0o775;
 
     expect.soft(() => installation.assertCurrent()).toThrow(expect.objectContaining({ code: "integrity-failed" }));
     await vi.waitFor(async () => {
@@ -743,18 +857,16 @@ describe("Linux document engine admission", () => {
     });
   });
 
-  it.runIf(HOST_PLATFORM !== "win32")("refuses receipt publication when the executable target changes during the atomic write", async () => {
+  it("refuses receipt publication when the executable target changes during the atomic write", async () => {
     const app = await linuxApp();
-    const target = join(app.root, "program", "engine");
-    const replacement = join(app.root, "program", "replacement");
-    await rename(app.executable, target);
-    await symlink("engine", app.executable);
-    await writeFile(replacement, "updated engine", { mode: 0o755 });
+    const target = posix.join(app.root, "program", "engine");
+    moveLinuxEntry(app.executable, target);
+    putLinuxEntry(app.executable, "link", 0o777, "engine");
 
     const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
     const phases: string[] = [];
     setAtomicWriteGuard((path) => {
-      if (path === join(home, "document-engine", "installation.json")) renameSync(replacement, target);
+      if (path === join(home, "document-engine", "installation.json")) putLinuxEntry(target, "file");
       return undefined;
     });
     try {
@@ -771,10 +883,8 @@ describe("Linux document engine admission", () => {
     const app = await linuxApp();
     const namespace = join(home, "document-engine");
     const receipt = join(namespace, "installation.json");
-    const updatedApp = join(app.root, "program", "updated");
     const replacementReceipt = join(home, "replacement.json");
     const replacement = JSON.stringify({ schema: 3, slot: "slot-12345678-1234-1234-1234-123456789abc" });
-    await writeFile(updatedApp, "updated app", { mode: 0o755 });
     if (replaced) await writeFile(replacementReceipt, replacement);
 
     const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
@@ -783,7 +893,7 @@ describe("Linux document engine admission", () => {
     const publish = (state: { phase: string }): void => { phases.push(state.phase); };
     setAtomicWriteGuard(path => path === receipt ? {
       committed() {
-        renameSync(updatedApp, app.executable);
+        putLinuxEntry(app.executable, "file");
         if (replaced) renameSync(replacementReceipt, receipt);
       },
       failed() {},
@@ -872,41 +982,39 @@ describe("Linux document engine admission", () => {
     expect(fixtures.verifyPlatform).not.toHaveBeenCalled();
     expect(fixtures.system).toHaveBeenCalledWith(app.executable, ["--version"], expect.any(AbortSignal), expect.any(Function));
     const installed = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
-    expect(installed?.version).toBe("24.2.7.2");
+    ok(installed);
+    expect(installed.version).toBe("24.2.7.2");
     fixtures.linuxFilter.mockReturnValue(false);
-    expect(() => installed?.assertCurrent()).toThrow(expect.objectContaining({ code: "linux-socket-filter-unavailable" }));
+    expect(() => installed.assertCurrent()).toThrow(expect.objectContaining({ code: "linux-socket-filter-unavailable" }));
   });
 
-  it.runIf(HOST_PLATFORM !== "win32").each(["target", "intermediate link"])(
+  it.each(["target", "intermediate link"])(
     "readmits after replacing the symlink %s and refuses the old launch", async (replaced) => {
       const app = await linuxApp();
-      const target = join(app.root, "program", "engine");
-      const hop = join(app.root, "program", "engine-link");
-      await rename(app.executable, target);
-      await symlink("engine", hop);
-      await symlink("engine-link", app.executable);
-      const link = await lstat(app.executable, { bigint: true });
+      const target = posix.join(app.root, "program", "engine");
+      const hop = posix.join(app.root, "program", "engine-link");
+      moveLinuxEntry(app.executable, target);
+      putLinuxEntry(hop, "link", 0o777, "engine");
+      putLinuxEntry(app.executable, "link", 0o777, "engine-link");
+      const link = linuxStat(app.executable, false, true);
       const signal = new AbortController().signal;
       await installer.installDocumentEngine(() => {}, signal);
       const previous = await installer.getVerifiedDocumentEngineInstallation(signal);
       ok(previous);
-      expect(previous?.version).toBe("24.2.7.2");
+      expect(previous.version).toBe("24.2.7.2");
 
-      const replacement = join(app.root, "program", "replacement");
       if (replaced === "target") {
-        await writeFile(replacement, "updated engine", { mode: 0o755 });
-        await rename(replacement, target);
+        putLinuxEntry(target, "file");
       } else {
-        await symlink("engine", replacement);
-        await rename(replacement, hop);
+        putLinuxEntry(hop, "link", 0o777, "engine");
       }
-      expect(await lstat(app.executable, { bigint: true })).toMatchObject({ ino: link.ino, ctimeNs: link.ctimeNs });
+      expect(linuxStat(app.executable, false, true)).toMatchObject({ ino: link.ino, ctimeNs: link.ctimeNs });
       fixtures.system.mockResolvedValue("LibreOffice 24.2.7.3 420(Build:3)\n");
 
       await expect.soft(previous.verifyBeforeSpawn(signal)).rejects.toMatchObject({ code: "integrity-failed" });
       const updated = await installer.getVerifiedDocumentEngineInstallation(signal);
       ok(updated);
-      expect(updated?.version).toBe("24.2.7.3");
+      expect(updated.version).toBe("24.2.7.3");
       expect(fixtures.system).toHaveBeenCalledTimes(2);
       await expect(updated.verifyBeforeSpawn(signal)).resolves.toBeUndefined();
     },

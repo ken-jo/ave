@@ -391,9 +391,8 @@ async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, 
 
 /** Capture a route's link hops and final entry before admitting its ownership and location. */
 export async function captureNativePathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string }>(
-  path: string, capture: (path: string) => Entry,
+  path: string, capture: (path: string) => Entry, paths = sep === "\\" ? win32 : posix,
 ): Promise<{ links: readonly Entry[]; leaf: Entry }> {
-  const paths = sep === "\\" ? win32 : posix;
   assertAbsolutePath(path, paths);
   const links: Entry[] = [];
   const leaf = await inspectPathRoute(path, capture, entry => {
