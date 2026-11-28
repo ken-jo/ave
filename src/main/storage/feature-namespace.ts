@@ -14,7 +14,8 @@ import {
   transientFsLockDelayMs,
 } from "../../lib/transient-fs-lock-retry.js";
 import { sleep } from "../../shared/abortable-deadline.js";
-import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 
 const log = createLogger("feature-namespace");
 
@@ -177,6 +178,10 @@ export async function writeFileAtomicAtPath(
   body: string | Uint8Array,
 ): Promise<void> {
   return guardAtomicWrite(filePath, body, () => writeFileAtomicAtPathUnguarded(filePath, body));
+}
+
+export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | Uint8Array): Promise<void> {
+  return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPath(filePath, body));
 }
 
 async function writeFileAtomicAtPathUnguarded(filePath: string, body: string | Uint8Array): Promise<void> {

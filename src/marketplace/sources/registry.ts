@@ -2,13 +2,13 @@
  * Unreadable user registries block writes while built-in sources remain available. */
 import { randomBytes } from "node:crypto";
 import { existsSync, type Stats } from "node:fs";
-import { lstat, mkdir, readdir, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { createMarketplaceLogger } from "../log.js";
-import { renameDirectory } from "../../lib/transient-fs-lock-retry.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeFiles, renameAveHomeDirectory } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { CREDENTIAL_ISSUER_NAMES, reservedPrefixIn } from "../../shared/dlp.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
@@ -410,21 +410,22 @@ async function removeTreeNoFollow(path: string): Promise<void> {
     throw error;
   }
   if (entry.isSymbolicLink()) {
+    const effects = bindAveHomeFiles(path);
     try {
-      await unlink(path);
+      await effects.unlink(path);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EPERM" && code !== "EISDIR") throw error;
-      await rmdir(path);
+      await effects.rmdir(path);
     }
     return;
   }
   if (!entry.isDirectory()) {
-    await unlink(path);
+    await bindAveHomeFiles(path).unlink(path);
     return;
   }
   for (const name of await readdir(path)) await removeTreeNoFollow(join(path, name));
-  await rmdir(path);
+  await bindAveHomeFiles(path).rmdir(path);
 }
 
 export class SourceRegistry {
@@ -518,7 +519,7 @@ export class SourceRegistry {
 
   /** Retry transient Windows locks during the single repair rename. */
   protected async moveAside(from: string, to: string): Promise<void> {
-    await renameDirectory(from, to);
+    await renameAveHomeDirectory(from, to);
   }
 
   private get sourcesPath(): string {
@@ -705,7 +706,7 @@ export class SourceRegistry {
 
   private async writeSources(entries: unknown[]): Promise<void> {
     const file = { version: 1, sources: entries };
-    await writeFileAtomicAtPath(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
     this.rawEntries = entries;
     this.resolveStored();
   }
@@ -819,7 +820,7 @@ export class SourceRegistry {
         // Atomically preserve state.json before moving other entries so interruption cannot lose a readable pin.
         await writeKept();
         try {
-          await mkdir(trash);
+          await bindAveHomeFiles(trash).mkdir(trash);
           for (const name of await readdir(dir)) {
             if (name !== "state.json") await this.moveAside(join(dir, name), join(trash, name));
           }
@@ -894,7 +895,7 @@ export class SourceRegistry {
     }
     const problem = transportProblem(source, state);
     if (problem) throw new Error(`refusing to write an invalid state for ${id}: ${problem}`);
-    await writeFileAtomicAtPath(this.statePath(id), `${JSON.stringify(state, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.statePath(id), `${JSON.stringify(state, null, 2)}\n`);
   }
 
   async updateState(id: string, update: (state: SourceState) => SourceState): Promise<SourceState> {

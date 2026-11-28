@@ -1,8 +1,9 @@
-import { mkdirSync } from "node:fs";
-import { chmod, mkdir, rename, rm } from "node:fs/promises";
+import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { chmod, mkdir, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
-import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { renameDirectory, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { withFileLock } from "../lib/with-file-lock.js";
 import { assertAveHomeAuthorityEffect, aveHome } from "./ave-home.js";
 
 /** A host-issued effect bound to its logical authority destination. */
@@ -37,7 +38,7 @@ export function writeAveHomeAuthorityFile(path: string, content: string, mode?: 
 export function bindAveHomeFiles(destination: string) {
   const admit = bindAveHomeAuthority(destination);
   return {
-    mkdir: (path: string, options: Parameters<typeof mkdir>[1]) => {
+    mkdir: (path: string, options?: Parameters<typeof mkdir>[1]) => {
       admit();
       return mkdir(path, options);
     },
@@ -49,6 +50,18 @@ export function bindAveHomeFiles(destination: string) {
       admit();
       return chmod(path, mode);
     },
+    rmdir: (path: string) => {
+      admit();
+      return rmdir(path);
+    },
+    unlink: (path: string) => {
+      admit();
+      return unlink(path);
+    },
+    write: (path: string, bytes: Uint8Array) => {
+      admit();
+      return writeFile(path, bytes);
+    },
     rename: (from: string, to: string, move: typeof rename = rename) => {
       admit();
       return move(from, to);
@@ -59,6 +72,38 @@ export function bindAveHomeFiles(destination: string) {
 export function retryAveHomeRename(from: string, to: string, move?: typeof rename, retry?: Parameters<typeof retryOnTransientFsLock>[1]): Promise<void> {
   const files = bindAveHomeFiles(to);
   return retryOnTransientFsLock(() => files.rename(from, to, move), retry);
+}
+
+export function renameAveHomeDirectory(from: string, to: string, onRetry?: Parameters<typeof renameDirectory>[2]): Promise<void> {
+  return renameDirectory(from, to, onRetry, bindAveHomeAuthority(to));
+}
+
+export function bindAveHomeFilesSync(destination: string) {
+  const admit = bindAveHomeAuthority(destination);
+  return {
+    mkdir: (path: string, options: Parameters<typeof mkdirSync>[1]) => {
+      admit();
+      return mkdirSync(path, options);
+    },
+    rename: (from: string, to: string) => {
+      admit();
+      renameSync(from, to);
+    },
+    remove: (path: string, options: Parameters<typeof rmSync>[1]) => {
+      admit();
+      rmSync(path, options);
+    },
+    unlink: (path: string) => {
+      admit();
+      unlinkSync(path);
+    },
+  };
+}
+
+export function withAveHomeAuthorityLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+  return withFileLock(path, work, process.platform === "win32"
+    ? { createTarget: false, beforeCoordination: bindAveHomeAuthority(path) }
+    : undefined);
 }
 
 /** Preserve eager directory creation on POSIX. Windows prepares it at the admitted write. */

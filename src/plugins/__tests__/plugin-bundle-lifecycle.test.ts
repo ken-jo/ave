@@ -21,10 +21,10 @@ import { ContributionTrustReviewStaleError } from "../plugin-contribution-trust.
 import { makeTestTreeWritable } from "./test-helpers.js";
 import { agentPluginsDocument } from "./test-helpers.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { updatePluginRegistry } from "../registry.js";
 
-useConfigurationOwner();
+registerConfigurationOwner();
 
 const roots: string[] = [];
 

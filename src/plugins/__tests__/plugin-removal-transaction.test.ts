@@ -40,9 +40,9 @@ import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from 
 import { readPluginDataFixture, seedPluginDataFixture } from "./test-helpers.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { ensureAveHomePrivate } from "../../shared/ave-home.js";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 
-useConfigurationOwner();
+registerConfigurationOwner();
 
 describe("durable plugin removal transactions", () => {
   let root: string;
@@ -96,7 +96,9 @@ describe("durable plugin removal transactions", () => {
       boundary.restamp();
       await expect(stageRemovalTransaction(paths, journal)).rejects.toMatchObject({ reason: "permissions" });
       expect(existsSync(join(paths.pluginsRoot, "alpha", "plugin.json"))).toBe(true);
-      expect(existsSync(journal.mappings[0]!.stagedPath)).toBe(false);
+      const [mapping] = journal.mappings;
+      if (!mapping) throw new Error("Missing removal fixture mapping");
+      expect(existsSync(mapping.stagedPath)).toBe(false);
 
       expect(ensureAveHomePrivate(boundary.home)).toMatchObject({ enforcement: "win32-dacl" });
       await expect(reconcileRemovalTransaction(paths, journal.transactionId)).resolves.toBe("restored");

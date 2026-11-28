@@ -5,14 +5,19 @@ import { parseSourceFiles, parseSourceTexts } from "./lib/ts7-ast.mjs";
 
 const authorityModules = [
   "src/data/settings-store.ts",
+  "src/hooks/hook-source-controller.ts",
+  "src/hooks/hook-trust-commands.ts",
   "src/ipc/domains/workspace.ts",
+  "src/marketplace/sources/registry.ts",
+  "src/marketplace/sources/sync.ts",
   "src/permissions/permission-settings-store.ts",
   "src/permissions/policy-store.ts",
+  "src/plugins/plugin-artifact-store.ts",
 ];
-const readOnlyFs = new Set(["existsSync", "lstat", "readFileSync", "readdir", "readlink", "realpath", "stat"]);
+const readOnlyFs = new Set(["existsSync", "lstat", "readFile", "readFileSync", "readdir", "readdirSync", "readlink", "realpath", "realpathSync", "stat", "statSync"]);
 const adapterImports = new Map([
-  ["atomic-file.js", new Set(["isCommittedAtomicWriteError"])],
-  ["feature-namespace.js", new Set()],
+  ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError"])],
+  ["feature-namespace.js", new Set(["writeAuthorityFileAtomicAtPath"])],
   ["windows-native-host.js", new Set()],
   ["windows-configuration-handles.js", new Set()],
 ]);

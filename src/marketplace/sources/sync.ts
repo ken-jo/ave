@@ -4,10 +4,11 @@ import { admitSnapshotPackages, validateCachedSnapshotText } from "../catalog/va
 import { effectiveRevocations } from "../catalog/effective-revocations.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { existsSync } from "node:fs";
-import { readdir, rm } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { forgetAveHomeInputSync, readAveHomeInput } from "../../shared/ave-home-trust.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeAuthority, bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { MarketplaceError, isMarketplaceError, scrubMarketplaceErrorDetail, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { BareRepo, type ExportLimits } from "../git/repo.js";
 import { LocalRepositoryDamagedError, type GitCommands, type GitRemote } from "../git/run-git.js";
@@ -173,12 +174,13 @@ export class SourceSyncer {
     };
     const built = await new SnapshotBuilder(new GitTree(repo, remote, commit, signal), subject).build(this.now());
     if (!built.ok) return this.recordFailure(source, built, commit);
-    await writeFileAtomicAtPath(this.snapshotPath(source.id, commit), `${JSON.stringify(built.snapshot)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.snapshotPath(source.id, commit), `${JSON.stringify(built.snapshot)}\n`);
     await this.options.registry.updateState(source.id, (current) => {
       const { pendingRewrite: _cleared, ...rest } = current;
       return { ...rest, pinnedCommit: commit, lastSync: { at: this.now(), result: "ok" } };
     });
     await this.prune(source.id, commit, previousPin);
+    if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
     return { status: "ok", pinnedCommit: commit, changed: true };
   }
@@ -213,10 +215,11 @@ export class SourceSyncer {
     const revision = built.snapshot.commit;
     const identity = folderIdentityState(tree.root);
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision));
-    if (!reusable) await writeFileAtomicAtPath(this.snapshotPath(source.id, revision), `${JSON.stringify(built.snapshot)}\n`);
+    if (!reusable) await writeAuthorityFileAtomicAtPath(this.snapshotPath(source.id, revision), `${JSON.stringify(built.snapshot)}\n`);
     await this.options.registry.updateState(source.id, (current) => ({ ...current, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } }));
     if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot };
     await this.prune(source.id, revision, pin);
+    if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
     return { result: { status: "ok", pinnedCommit: revision, changed: true }, tree, snapshot: built.snapshot };
   }
@@ -227,9 +230,10 @@ export class SourceSyncer {
     const dir = join(this.sourceDir(id), "snapshots");
     for (const name of await readdir(dir)) {
       if (!SNAPSHOT_FILE.test(name) || keep.has(name.slice(0, -".json".length))) continue;
-      await rm(join(dir, name), { force: true });
+      const path = join(dir, name);
+      await bindAveHomeFiles(path).remove(path, { force: true });
       // A pruned snapshot's manifest entry goes with it, so the same bytes restored later are new, not still approved.
-      forgetAveHomeInputSync(join(dir, name));
+      forgetAveHomeInputSync(path);
     }
   }
 

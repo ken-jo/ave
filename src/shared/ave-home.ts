@@ -133,6 +133,8 @@ export function requireAveHomeEffectSeal(): void {
 
 export function assertAveHomeAuthorityEffect(home: string, path: string): void {
   if (process.platform !== "win32") return;
+  const refused = aveHomeRefusalReason(home);
+  if (refused !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, refused);
   if (requireEffectSeal && (bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home))) {
     throw new AveHomeConfigurationRefusedWriteError(path);
   }

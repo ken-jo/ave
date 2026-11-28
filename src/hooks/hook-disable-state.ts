@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rmSync } from "node:fs";
-import { PRIVATE_FILE_MODE, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 
 export type HookDisableCause = "system-quarantine" | "user";
 
@@ -29,11 +29,12 @@ export function readHookDisableCause(path: string): HookDisableCause | "legacy" 
 
 // Stages a private (wx, 0600) temp file and renames it over the sidecar. The rename replaces whatever sits at the sidecar path, a planted link included, without following it.
 export function writeHookDisableCause(path: string, cause: HookDisableCause): void {
-  writeUtf8FileAtomicSync(hookDisableCausePath(path), `${cause}\n`, PRIVATE_FILE_MODE);
+  writeAveHomeAuthorityFile(hookDisableCausePath(path), `${cause}\n`);
 }
 
 export function clearHookDisableCause(path: string): void {
-  rmSync(hookDisableCausePath(path), { force: true });
+  const sidecar = hookDisableCausePath(path);
+  bindAveHomeFilesSync(sidecar).remove(sidecar, { force: true });
 }
 
 // Review stored copies by their original name, regardless of the rename suffix.

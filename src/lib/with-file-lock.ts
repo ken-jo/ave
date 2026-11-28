@@ -62,6 +62,7 @@ export interface FileLockOptions {
   stale?: number;
   retries?: number;
   createTarget?: boolean;
+  beforeCoordination?: () => void;
 }
 
 /** The callback completed but release is unconfirmed; durable writers may reconcile their exact output. */
@@ -93,6 +94,7 @@ export async function withFileLock<T>(
 ): Promise<T> {
   const lockPath = resolve(targetPath);
   const parent = dirname(lockPath);
+  opts.beforeCoordination?.();
   await mkdir(parent, { recursive: true });
   const canonicalParent = await new Promise<string>((resolve, reject) => {
     realpath.native(parent, (error, canonicalPath) => {
@@ -120,6 +122,7 @@ async function withCrossProcessFileLock<T>(
   // Ignore compromise only after release starts; loss of exclusion during the callback must reject its caller, never crash from a filesystem callback.
   let releasing = false;
   let compromised: { readonly error: unknown } | undefined;
+  opts.beforeCoordination?.();
   const release = await lockfile.lock(targetPath, {
     stale,
     retries: {
