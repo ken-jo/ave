@@ -42,9 +42,13 @@ function objectAssignArguments(checker: ts.TypeChecker, node: ts.CallExpression)
     const declaration = checker.getSymbolAtLocation(node.expression)?.valueDeclaration;
     if (declaration && ts.isFunctionDeclaration(declaration)) return undefined;
   }
-  // Inspect the callee before resolving overloads and contextually typing the arguments.
-  const signatures = checker.getTypeAtLocation(node.expression).getCallSignatures();
-  if (!signatures.some(signature => isObjectAssignSignature(signature.declaration))) return undefined;
+  // Optional calls can narrow a union during resolution. Skip only known non-assign signatures.
+  const callee = checker.getTypeAtLocation(node.expression);
+  if (!callee.isUnion()) {
+    const signatures = callee.getCallSignatures();
+    if (signatures.length > 0 && signatures.every(({ declaration }) =>
+      declaration !== undefined && !isObjectAssignSignature(declaration))) return undefined;
+  }
   return isObjectAssignSignature(checker.getResolvedSignature(node)?.declaration) ? node.arguments : undefined;
 }
 
@@ -247,6 +251,9 @@ const MUTATIONS = [
       assign(state, alias);
       return { ok: true, state };
     };`],
+  ["an optional call through a nullable Object.assign alias", "main/forged-installation.ts",
+    `declare const assign: typeof Object.assign | undefined;
+    assign?.(state, { phase: "ready", version: "24.2" });`],
   ["an opaque aliased patch spread into a typed emit", "main/forged-installation.ts",
     `import { alias } from "./patch.js";
     declare function emit(value: DocumentEngineInstallationState): void;
@@ -258,7 +265,10 @@ describe("document engine publication mutations", () => {
   let sources: { path: string; source: ts.SourceFile }[];
 
   beforeAll(() => {
-    const project = new Project({ useInMemoryFileSystem: true, compilerOptions: { strict: true, target: ts.ScriptTarget.ES2022 } });
+    const project = new Project({
+      useInMemoryFileSystem: true,
+      compilerOptions: { strict: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022 },
+    });
     for (const file of ["shared/document-engine.ts", "shared/document-engine-api.ts"]) {
       project.createSourceFile(`/${file}`, readFileSync(join(SRC, file), "utf8"));
     }
