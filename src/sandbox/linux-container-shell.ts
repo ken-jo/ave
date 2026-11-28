@@ -98,7 +98,7 @@ export function startMxcLinuxShell(
     }, TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
     escalator.unref();
   };
-  const watchdog = setTimeout(() => {
+  let watchdog = setTimeout(() => {
     timeout = true;
     revoke();
   }, timeoutMs + TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
@@ -115,17 +115,39 @@ export function startMxcLinuxShell(
     clearTimeout(watchdog);
     clearTimeout(escalator);
     signal.removeEventListener("abort", stop);
+    const cleanup = new AbortController();
+    const deadline = new Promise<never>((_, reject) => {
+      watchdog = setTimeout(() => {
+        const error = new Error("Linux launcher cleanup deadline expired");
+        cleanup.abort(error);
+        reject(error);
+      }, TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
+    });
+    let launcherLog: string | undefined;
+    let cleanupPath = launcherTmp;
     let cleanupUnverified = false;
     try {
-      // A signal can stop the launcher before it removes its state. Discover it after close, in its own directory.
-      for (const name of await fs.readdir(launcherTmp)) {
-        await removeLinuxLauncherStateDir(join(launcherTmp, name), launcherTmp);
-      }
+      await Promise.race([deadline, (async () => {
+        try {
+          if (!launchError) launcherLog = await fs.readFile(logPath, { encoding: "utf8", signal: cleanup.signal });
+        } finally {
+          cleanup.signal.throwIfAborted();
+          // A signal can stop the launcher before it removes its state. Discover it after close, in its own directory.
+          for (const name of await fs.readdir(launcherTmp)) {
+            // A late discovery must not start new removals after completion releases staging.
+            cleanup.signal.throwIfAborted();
+            cleanupPath = join(launcherTmp, name);
+            await removeLinuxLauncherStateDir(cleanupPath, launcherTmp);
+          }
+        }
+      })()]);
     } catch (error) {
       cleanupUnverified = true;
-      log.warn("Linux launcher state cleanup could not be verified: %s", errorMessage(error));
+      log.warn("Linux launcher state cleanup could not be verified for %s: %s", cleanupPath, errorMessage(error));
+    } finally {
+      clearTimeout(watchdog);
     }
-    const outcome = launchError ? "refused" : launcherOutcomeFromLog(readFileSync(logPath, "utf8"));
+    const outcome = launchError ? "refused" : launcherOutcomeFromLog(launcherLog ?? "");
     const timedOut = timeout || outcome === "timed-out";
     // A run that ended by a signal has no launcher verdict, so it is never reported as a refused start.
     const refused = !timedOut && !cancelled && outcome === "refused" && (launchError || code !== null);

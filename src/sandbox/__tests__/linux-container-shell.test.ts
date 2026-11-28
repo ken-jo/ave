@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { linuxLauncherStateDir } from "../../permissions/mxc-linux-raw-ip.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { launcherOutcomeFromLog, startMxcLinuxShell } from "../linux-container-shell.js";
 
 // The launcher's own log shapes, as the pinned launcher writes them (each write carries a `[<seconds>] ` stamp).
@@ -196,6 +197,28 @@ wait "$supervisor"
       await completion.finally(() => lookup.mockRestore());
     }
   });
+
+  it("reports unverified cleanup when post-close state discovery never resolves", async () => {
+    const { controller, completion, stateCreated, other, launcherTmp } = launchWithNetworkState(false);
+    const readdir = fs.readdir;
+    const lookup = vi.spyOn(fs, "readdir").mockImplementation((...args: Parameters<typeof fs.readdir>) =>
+      args[0] === launcherTmp ? deferred<never>().promise : readdir(...args));
+    const warn = vi.spyOn(console, "warn");
+    try {
+      const own = await stateCreated;
+      controller.abort();
+      await expect(completion).resolves.toMatchObject({ cancelled: true, timedOut: false, cleanupUnverified: true });
+      expect(lookup).toHaveBeenCalledWith(launcherTmp);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup could not be verified"), launcherTmp,
+        expect.stringContaining("cleanup deadline expired"));
+      expect(existsSync(own)).toBe(true);
+      expect(existsSync(other)).toBe(true);
+    } finally {
+      controller.abort();
+      lookup.mockRestore();
+      warn.mockRestore();
+    }
+  }, 3 * TOOL_TIMEOUT_POLICY.mxcLinuxShellStopMs);
 
   it("refuses to reuse an existing launcher log", async () => {
     const staged = stage(root);
