@@ -42,9 +42,27 @@ export function pendingFrame(frames, predicate, { allowFailure = false, failure,
   if (found) return found;
   const error = frames.find((frame) => frame.event === "failure");
   const completed = frames.some((frame) => frame.event === "case-complete");
-  if ((error && (!allowFailure || completed)) || failure || ended) throw new Error(JSON.stringify(error ?? { message: failure?.message ?? "Packaged main exited", diagnostic }));
+  if (error && (!allowFailure || completed)) throw new Error(JSON.stringify(error));
+  if (completed) {
+    const refusal = frames.find((frame) => (frame.event === "substitution-result" && frame.created === false
+      && typeof frame.errorName === "string" && typeof frame.error === "string")
+      || (frame.event === "cancel" && frame.pending !== true && typeof frame.name === "string" && typeof frame.message === "string"));
+    if (refusal) {
+      const substitution = refusal.event === "substitution-result";
+      const startError = new Error(substitution ? refusal.error : refusal.message);
+      startError.name = substitution ? refusal.errorName : refusal.name;
+      throw startError;
+    }
+  }
+  if (failure || ended) throw new Error(JSON.stringify(error ?? { message: failure?.message ?? "Packaged main exited", diagnostic }));
   if (completed) throw new Error("Packaged case completed without the awaited frame");
   return undefined;
+}
+
+export function failedPackagedObservation(error, run) {
+  return { passed: false, errorName: error.name, error: error.message,
+    processes: run ? [{ mainPid: run.child.pid, observations: run.frames,
+      pinned: run.records.map(({ handle, ...record }) => record), unverifiedProcesses: run.unverifiedProcesses }] : [] };
 }
 
 export function packagedObservation(name, observation) {

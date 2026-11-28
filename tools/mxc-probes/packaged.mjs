@@ -8,7 +8,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
@@ -178,9 +178,13 @@ async function main(result) {
         processDeathVerified: survivorsBeforeCleanup.length === 0 && run.unverifiedProcesses.length === 0 };
     };
     const observe = async (name, operation) => {
+      const before = processes.length;
       try { const observation = await operation(); result.observations.push(packagedObservation(name, observation)); }
-      catch (error) { cleanupVerified = false; result.observations.push({ name, passed: false, error: error.message,
-        processes: processes.slice(-1).map((run) => ({ mainPid: run.child.pid, observations: run.frames, pinned: run.records.map(({ handle, ...record }) => record), unverifiedProcesses: run.unverifiedProcesses })) }); }
+      catch (error) {
+        cleanupVerified = false;
+        const run = processes.length > before ? processes.at(-1) : undefined;
+        result.observations.push(packagedObservation(name, failedPackagedObservation(error, run)));
+      }
     };
     await observe("packaged-stdio-bytes-eof", async () => {
       const run = await launch("stdio", "echo");
@@ -310,7 +314,12 @@ async function main(result) {
     };
     const executable = {};
     for (const [key, substitute] of [["control", false], ["swapped", true]]) {
-      try { executable[key] = await executableCase(substitute); } catch (error) { cleanupVerified = false; executable[key] = { error: error.message }; }
+      const before = processes.length;
+      try { executable[key] = await executableCase(substitute); }
+      catch (error) {
+        cleanupVerified = false;
+        executable[key] = failedPackagedObservation(error, processes[before]);
+      }
     }
     let gateRun;
     const releaseGate = async () => {

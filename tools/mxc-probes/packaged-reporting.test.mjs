@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cancellationObservation, packagedObservation, stdioObservation } from "./packaged-protocol.mjs";
+import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
+import { substitutionOutcome } from "./packaged-release-gate.mjs";
 
 const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
@@ -31,4 +32,53 @@ test("spread frame fields cannot force a passing cancellation or stdio verdict",
   }
   assert.equal(cancel.name, "cancel-during-native-spawn");
   assert.equal(stdio.name, "packaged-stdio-bytes-eof");
+});
+
+const supervisorPin = (frame) => frame.event === "supervisor-pinned";
+
+for (const [name, terminal] of [
+  ["substitution-swapped", { event: "substitution-result", created: false, errorName: "NamedStartRefusal", error: "Substitution start refused" }],
+  ["cancel-during-native-spawn", { event: "cancel", pending: false, name: "NamedStartRefusal", message: "Cancellation start refused" }],
+]) {
+  test(`${name} reports the original error and frames when start fails before the supervisor pin`, () => {
+    const frames = [{ event: "main-ready", pid: 123 }, terminal];
+    assert.equal(pendingFrame(frames, supervisorPin, { allowFailure: true }), undefined);
+    frames.push({ event: "case-complete" });
+    assert.throws(() => pendingFrame(frames, supervisorPin, { allowFailure: true }), (error) => {
+      const message = terminal.error ?? terminal.message;
+      assert.equal(error.name, "NamedStartRefusal");
+      assert.equal(error.message, message);
+      const run = { child: { pid: 123 }, frames, records: [{ role: "main", handle: 1n }], unverifiedProcesses: [] };
+      const row = packagedObservation(name, failedPackagedObservation(error, run));
+      assert.deepEqual(row, { name, passed: false, errorName: "NamedStartRefusal", error: message,
+        processes: [{ mainPid: 123, observations: frames, pinned: [{ role: "main" }], unverifiedProcesses: [] }] });
+      return true;
+    });
+  });
+}
+
+test("a completed cancellation still requires independently observed container death", () => {
+  const supervisor = { event: "supervisor-pinned" };
+  const cancel = { event: "cancel", name: "MxcProcessContractError", message: "Cancelled", pending: true };
+  const frames = [supervisor, cancel, { event: "case-complete" }];
+  assert.equal(pendingFrame(frames, supervisorPin, { allowFailure: true }), supervisor);
+  const outcome = pendingFrame(frames, (frame) => frame.event === "cancel");
+  assert.equal(cancellationObservation(outcome, accounting).passed, true);
+  assert.equal(cancellationObservation(outcome, { ...accounting, processObservations: [] }).passed, false);
+  assert.equal(cancellationObservation(outcome, { ...accounting, processDeathVerified: false }).passed, false);
+});
+
+test("a certified substitution refusal still requires an independently pinned and stopped supervisor", () => {
+  const supervisor = { event: "supervisor-pinned" };
+  const substitution = { ok: true, atBoundary: true };
+  const refusal = { event: "substitution-result", created: false, errorName: "MxcLaunchRejectedError", error: "Native image refused",
+    launch: { operation: "create", ffiStatus: 1, nativeCode: "5" }, substitution };
+  const frames = [supervisor, refusal, { event: "case-complete" }];
+  assert.equal(pendingFrame(frames, supervisorPin, { allowFailure: true }), supervisor);
+  const outcome = pendingFrame(frames, (frame) => frame.event === "substitution-result", { allowFailure: true });
+  const attempt = { ...outcome, lifecycle: ["creating", "spawning"], supervisorDied: true, unverified: [] };
+  const verdict = (value) => substitutionOutcome("executable", substitution, value, {}, undefined, ["5"]);
+  assert.equal(verdict(attempt), "refused");
+  assert.equal(verdict({ ...attempt, supervisorDied: false }), "ambiguous");
+  assert.equal(verdict({ ...attempt, unverified: [{ role: "container" }] }), "ambiguous");
 });
