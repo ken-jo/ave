@@ -3,10 +3,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { en } from "../../../i18n/messages/en.js";
 import { canonicalWorkflowJson } from "../../../shared/workflow-template-output.js";
-import { configuredWorkflowPush, createHostGit, executeWorkflowPush, type HostGit } from "../host-git.js";
+import { configuredWorkflowPush, createHostGit, executeWorkflowPush, type HostGit, HostGitError } from "../host-git.js";
 import { runBranch } from "../workspace-layout.js";
 import { gitFixture } from "./stage-git-fixture.js";
 
@@ -55,27 +55,20 @@ function receive(fixture: ReturnType<typeof gitFixture>, request: IncomingMessag
   request.pipe(git.stdin);
 }
 
-async function withAccounts(
-  body: (fixture: ReturnType<typeof gitFixture>, endpoint: string, requests: string[]) => Promise<void>,
-  acceptAlice = false,
+async function withPushEndpoint(
+  body: (fixture: ReturnType<typeof gitFixture>, endpoint: string) => Promise<void>,
+  handleRequest: (fixture: ReturnType<typeof gitFixture>, request: IncomingMessage, response: ServerResponse) => void,
+  username?: string,
 ) {
   const fixture = gitFixture();
   const key = join(fixture.base, "key.pem");
   const cert = join(fixture.base, "cert.pem");
-  const requests: string[] = [];
   let server: ReturnType<typeof createServer> | undefined;
   try {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1",
       "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], { stdio: "ignore" });
     server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
-      const credential = Buffer.from(request.headers.authorization?.replace(/^Basic /u, "") ?? "", "base64").toString();
-      requests.push(credential);
-      if (acceptAlice && credential === `alice:${ALICE_SECRET}`) {
-        receive(fixture, request, response);
-        return;
-      }
-      response.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' });
-      response.end();
+      handleRequest(fixture, request, response);
     });
     await new Promise<void>((resolve, reject) => {
       server?.once("error", reject);
@@ -87,9 +80,8 @@ async function withAccounts(
     const git = (...args: string[]) => fixture.userGit(fixture.repo, ...args);
     git("update-ref", REF, "HEAD");
     git("config", "http.sslCAInfo", cert);
-    git("remote", "add", "origin", endpoint.replace("://", "://alice@"));
-    if (acceptAlice) fixture.userGit(fixture.base, "init", "-q", "--bare", join(fixture.base, "repo.git"));
-    await body(fixture, endpoint, requests);
+    git("remote", "add", "origin", username ? endpoint.replace("://", `://${username}@`) : endpoint);
+    await body(fixture, endpoint);
   } finally {
     if (server) {
       server.closeAllConnections();
@@ -97,6 +89,26 @@ async function withAccounts(
     }
     await fixture.done();
   }
+}
+
+function withAccounts(
+  body: (fixture: ReturnType<typeof gitFixture>, endpoint: string, requests: string[]) => Promise<void>,
+  acceptAlice = false,
+) {
+  const requests: string[] = [];
+  return withPushEndpoint(async (fixture, endpoint) => {
+    if (acceptAlice) fixture.userGit(fixture.base, "init", "-q", "--bare", join(fixture.base, "repo.git"));
+    await body(fixture, endpoint, requests);
+  }, (fixture, request, response) => {
+    const credential = Buffer.from(request.headers.authorization?.replace(/^Basic /u, "") ?? "", "base64").toString();
+    requests.push(credential);
+    if (acceptAlice && credential === `alice:${ALICE_SECRET}`) {
+      receive(fixture, request, response);
+      return;
+    }
+    response.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' });
+    response.end();
+  }, "alice");
 }
 
 function installHelper(fixture: ReturnType<typeof gitFixture>, endpoint: string): string {
@@ -168,9 +180,8 @@ it("after a push through a credential helper, and after a failed one, the run re
 }, 2 * ACCOUNT_TEST_TIMEOUT_MS);
 
 it.each([
-  { title: "git reports authentication failure before the timeout", verify: (value: AccountObservation) => {
+  { title: "a completed 401 produces an authentication receipt", verify: (value: AccountObservation) => {
     expect(value.exitCode).toBe("push-authentication");
-    expect(value.elapsed).toBeLessThan(GIT_TIMEOUT_MS);
   } },
   { title: "the helper is asked for one push attempt and nothing is retried", verify: (value: AccountObservation) => expect(value.helper.match(/protocol=https/gu)).toHaveLength(1) },
   { title: "bob's secret is never sent to the endpoint", verify: (value: AccountObservation) => expect(value.requested.join(" ")).not.toContain(BOB_SECRET) },
@@ -182,18 +193,48 @@ it.each([
   const trace = installHelper(fixture, endpoint);
   const runner = createHostGit({ env: { ...fixture.env, GIT_ASKPASS: "invalid-askpass-program" }, timeoutMs: GIT_TIMEOUT_MS });
   const binding = await bind(runner, fixture.repo);
-  const now = performance.now();
   const result = await executeWorkflowPush(runner, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
-  const elapsed = performance.now() - now;
   expect(result.status).toBe("failed");
   const helper = readFileSync(trace, "utf8");
-  verify({ elapsed, exitCode: JSON.parse(result.detail).exit.code, helper, requested, hostText: JSON.stringify({ binding, result, helper }) });
+  verify({ exitCode: JSON.parse(result.detail).exit.code, helper, requested, hostText: JSON.stringify({ binding, result, helper }) });
 }), ACCOUNT_TEST_TIMEOUT_MS);
 
 interface AccountObservation {
-  elapsed: number;
   exitCode: string;
   helper: string;
   requested: string[];
   hostText: string;
 }
+
+it("a stalled push reaches the ref-lock deadline without an authentication receipt", async () => {
+  let transportReached!: () => void;
+  const transport = new Promise<void>(resolve => { transportReached = resolve; });
+  await withPushEndpoint(async fixture => {
+    const runner = createHostGit({ env: fixture.env, timeoutMs: GIT_TIMEOUT_MS });
+    const binding = await bind(runner, fixture.repo);
+    let lockFailure: HostGitError["reason"] | undefined;
+    const observed: HostGit = {
+      ...runner,
+      async run(cwd, args, call) {
+        try {
+          return await runner.run(cwd, args, call);
+        } catch (error) {
+          if (call?.holdPreparedRef && error instanceof HostGitError) lockFailure = error.reason;
+          throw error;
+        }
+      },
+    };
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      const result = executeWorkflowPush(observed, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
+      await Promise.race([transport, result.then(outcome => {
+        throw new Error(`Push finished before reaching the stalled transport: ${outcome.detail}`);
+      })]);
+      await vi.advanceTimersByTimeAsync(GIT_TIMEOUT_MS);
+      expect(await result).toEqual({ status: "failed", detail: "push-ref-changed" });
+      expect(lockFailure).toBe("timeout");
+    } finally {
+      vi.useRealTimers();
+    }
+  }, () => transportReached());
+}, ACCOUNT_TEST_TIMEOUT_MS);
