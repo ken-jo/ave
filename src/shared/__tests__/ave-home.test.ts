@@ -150,6 +150,14 @@ function requireRestorePrivilege(context: TestContext): void {
 
 describe("ensureAveHomePrivate", () => {
   const home = useTempPaths("ave-home-privacy-", ".ave");
+  it("leaves a missing parent untouched when the Windows helper refuses the root", () => {
+    const root = join(home(), ".ave");
+    const readDacls = vi.fn(() => { throw new Error("Root parent is missing"); });
+
+    expect(ensureAveHomePrivate(root, { platform: "win32", readDacls })).toMatchObject({ enforcement: "none" });
+    expect(readDacls).toHaveBeenCalledOnce();
+    expect(existsSync(dirname(root))).toBe(false);
+  });
   it.runIf(process.platform === "win32")("keeps unconfigured host resources distinct from untrusted configuration", async () => {
     vi.resetModules();
     const resources = await import("../../main/host-resources.js");
@@ -195,16 +203,11 @@ describe("ensureAveHomePrivate", () => {
   });
   it("protects the default home with only mocked profile and filesystem access", () => {
     vi.stubEnv("AVE_HOME", undefined);
-    const mkdir = vi.mocked(mkdirSync);
-    const original = mkdir.getMockImplementation()!;
-    mkdir.mockImplementation(() => undefined);
-    try {
-      const dir = resolve(tmpdir(), "example", ".ave");
-      expect(ensureAveHomePrivate(undefined, { platform: "win32", readDacls: (paths) => paths.map(descriptor) }))
-        .toEqual({ enforcement: "win32-dacl", home: dir, sid: OWNER_SID });
-    } finally {
-      mkdir.mockImplementation(original);
-    }
+    vi.mocked(mkdirSync).mockClear();
+    const dir = resolve(tmpdir(), "example", ".ave");
+    expect(ensureAveHomePrivate(undefined, { platform: "win32", readDacls: (paths) => paths.map(descriptor) }))
+      .toEqual({ enforcement: "win32-dacl", home: dir, sid: OWNER_SID });
+    expect(mkdirSync).not.toHaveBeenCalled();
   });
   it("accepts an elevated group owner while granting access only to the token user", () => {
     expect(check((entry) => ({ ...entry, elevated: true, ownerSid: "S-1-5-32-544" })).result.enforcement).toBe("win32-dacl");

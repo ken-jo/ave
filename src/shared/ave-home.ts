@@ -1052,8 +1052,6 @@ export function ensureAveHomePrivate(
   const repairs: string[] = [];
   const diagnostics: string[] = [];
   try {
-    // The boot helper opens ancestors without following links before it creates or repairs the home.
-    if (runtime !== DEFAULT_PRIVACY_RUNTIME) mkdirSync(dirname(home), { recursive: true });
     category = "read-back-failed";
     path = home;
     const paths = [home, ...AVE_HOME_PROTECTED_DIRECTORIES.map((name) => join(home, name))];

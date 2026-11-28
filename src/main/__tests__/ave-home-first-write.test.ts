@@ -36,7 +36,7 @@ const createRuntime = (): AveHomeCreateRuntime => ({
 /** The full protect path's view: a helper-created directory is protected; an existing one keeps the DACL it already had. */
 function protectRuntime(): AveHomePrivacyRuntime {
   return { platform: "win32", readDacls: (paths: readonly string[]): WindowsDirectoryDacl[] => paths.map((path) => {
-    if (!existsSync(path)) { mkdirSync(path, { recursive: true }); createdByHelper.add(path); }
+    if (!existsSync(path)) { mkdirSync(path); createdByHelper.add(path); }
     return createdByHelper.has(path)
       ? { path, currentUserSid: USER, ownerSid: USER, elevated: false, protected: true, rules: [{ ...OWNER_ONLY }] }
       : { path, currentUserSid: USER, ownerSid: USER, elevated: false, protected: false,
