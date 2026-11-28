@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mts";
 import { observePackagedChild } from "./packaged-child.mjs";
-import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
+import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
 import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { ancestorRenameAttempts } from "./packaged-release-gate-holder.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
@@ -256,4 +256,25 @@ test("row 13's holder moves run, read and undo each case; unconfined, the denied
     }
     assert.equal(await readFile(topology.row13.deniedMarker, "utf8"), "original");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("the exact planted DLL rejection cannot hide a later retained-pin close failure", async () => {
+  const relative = "@microsoft/mxc-sdk/bin/x64/planted.dll";
+  const rejection = { event: "failure", name: "MxcIntegrityError", message: "Unexpected native payload: " + relative };
+  const failure = { event: "failure", name: "HarnessHandleLifetimeError", message: "Cannot close 1 packaged probe pin(s)" };
+  for (const tail of [{ event: "cleanup-complete" }, failure]) {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const run = observePackagedChild(child, { windowsAclHostStartupMs: 500, processGroupPollMs: 1 });
+    for (const frame of [rejection, { event: "case-complete", controlsClosed: false }, tail]) {
+      child.stdout.write(JSON.stringify(frame) + "\n");
+    }
+    child.emit("exit", 2, null);
+    child.stdin.end(); child.stdin.resume(); child.stdout.end(); child.stderr.end();
+    child.emit("close", 2, null);
+    const exit = await run.finish();
+    const result = plantedDllObservation(run.frames, { ...accounting, exit }, relative);
+    assert.equal(result.containerNotCreated, true);
+    assert.equal(result.passed, tail !== failure);
+    if (tail === failure) assert.deepEqual(run.completionDiagnostics(exit).childDiagnostics.finalFailureFrames, [rejection, failure]);
+  }
 });

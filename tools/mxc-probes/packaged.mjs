@@ -9,7 +9,7 @@ import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, holderProcessRole, observeProcessDeath, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
-import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllObservation, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { cleanDiagnosticExit, RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows, row13Topology } from "./packaged-release-gate.mjs";
@@ -421,12 +421,9 @@ async function main(result) {
       const planted = exactOwnedPath(root, path.join(copyRoot, "resources/app.asar.unpacked/node_modules", relative));
       await copyFile(path.join(path.dirname(planted), "mxc_ffi.dll"), planted);
       const run = await launch("planted", "echo", undefined, copiedExecutable);
-      const failure = await run.waitFor((frame) => frame.event === "failure");
+      await run.waitFor((frame) => frame.event === "failure");
       const accounting = await finishRun(run);
-      const creationStarted = run.frames.some((frame) => frame.event === "lifecycle" && frame.type === "creating");
-      const containerNotCreated = !creationStarted && !run.frames.some((frame) => frame.event === "owned") && plantedDllRejected(failure, relative);
-      return { ...accounting, passed: containerNotCreated && accounting.processDeathVerified && cleanDiagnosticExit(accounting.exit, 2),
-        failure, containerNotCreated, planted, originalInstallationMutated: false };
+      return { ...accounting, ...plantedDllObservation(run.frames, accounting, relative), planted, originalInstallationMutated: false };
     });
   } catch (error) { cleanupVerified = false; result.reason = error.message; }
   finally {

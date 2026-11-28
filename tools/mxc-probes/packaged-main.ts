@@ -199,9 +199,13 @@ async function run(): Promise<void> {
     }
     // Retain exact supervisor process objects until the external observer has
     // duplicated them, even when verification or cancellation made them exit.
+    let pinsReleased = false;
     if (advertised) {
       emit({ event: "case-complete", controlsClosed });
-      try { await releasePackagedPins(command, [...supervisorHandles, ...containerHandles], inspector.close); }
+      try {
+        await releasePackagedPins(command, [...supervisorHandles, ...containerHandles], inspector.close);
+        pinsReleased = true;
+      }
       catch (error) {
         emit({ event: "failure", name: "HarnessHandleLifetimeError", message: String(error instanceof Error ? error.message : error),
           controlsClosed, inputEnded: process.stdin.readableEnded, inputDestroyed: process.stdin.destroyed,
@@ -215,6 +219,7 @@ async function run(): Promise<void> {
       for (const socket of connections) socket.destroy();
       await closed;
     }
+    if (pinsReleased) emit({ event: "cleanup-complete" });
   }
 }
 void finishPackagedMain(async () => {

@@ -166,6 +166,19 @@ export function plantedDllRejected(failure, relativePath) {
     && key(failure.message).endsWith(key(relativePath));
 }
 
+export function plantedDllObservation(frames, accounting, relativePath) {
+  const failure = frames.find(({ event }) => event === "failure");
+  const creationStarted = frames.some(({ event, type }) => event === "owned" || event === "container-pinned"
+    || (event === "lifecycle" && ["creating", "spawning", "native-created"].includes(type)));
+  const containerNotCreated = !creationStarted && plantedDllRejected(failure, relativePath);
+  const completedAt = frames.findIndex(({ event }) => event === "case-complete");
+  const cleanupCompleted = completedAt > frames.indexOf(failure) && frames[completedAt]?.controlsClosed === false
+    && frames.findIndex(({ event }) => event === "cleanup-complete") > completedAt
+    && frames.filter(({ event }) => event === "failure" || event === "cleanup-failure").length === 1;
+  return { failure, containerNotCreated, cleanupCompleted, passed: containerNotCreated && cleanupCompleted && accounting.processDeathVerified
+    && accounting.exit.code === 2 && accounting.exit.signal === null && accounting.exit.transportClean === true };
+}
+
 async function assertOrdinaryEvidenceRoot(root) {
   const info = await lstat(root);
   if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Retained evidence root must be an ordinary directory");
