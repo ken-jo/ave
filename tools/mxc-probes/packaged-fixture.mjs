@@ -38,7 +38,7 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   child.on("error", (error) => { process.stderr.write(error.message + "\n"); process.exitCode = 2; });
   while (true) { await answerChallenge(); await pause(heartbeat); }
 } else if (mode === "release-gate" || mode === "release-gate-peer") {
-  const { holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./release-gate-holder.mjs");
+  const { holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-release-gate-holder.mjs");
   const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));
   if (mode === "release-gate") {
     // Before any substitution: each path as stamped, and the denied folder's readable sibling.

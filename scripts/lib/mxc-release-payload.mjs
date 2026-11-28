@@ -10,7 +10,7 @@ const ARCHES = ["x64", "arm64"];
 // The packager's per-arch macro, spelled out so it is not read as a template literal.
 const ARCH = "$" + "{arch}";
 /** Written by the after-pack step beside the launcher; binds the supervisor executable and its DLLs. */
-export const SUPERVISOR_RUNTIME_PINS = "supervisor-runtime-pins.json";
+const SUPERVISOR_RUNTIME_PINS = "supervisor-runtime-pins.json";
 const SDK_TREES = ["@microsoft/mxc-sdk", "koffi", `@koromix/koffi-win32-${ARCH}`];
 const NATIVE_FILES = [`mxc/${ARCH}/wxc-exec.exe`, `windows-job/${ARCH}/ave-job.exe`, `windows-path-kind/${ARCH}/ave-path-kind.exe`];
 const RECORD_FOLDER = "mxc-release-gate/";

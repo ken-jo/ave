@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { sameMxcReleasePayload, sameMxcReleasePayloadIdentity } from "./mxc-release-payload.mjs";
 
-export const MXC_RELEASE_GATE_RECORD_SCHEMA = 3;
+const MXC_RELEASE_GATE_RECORD_SCHEMA = 3;
 export const MXC_RELEASE_GATE_RECORD_MAX_BYTES = 1 << 20;
 const SHA256 = /^[a-f0-9]{64}$/u;
 

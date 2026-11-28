@@ -20,8 +20,6 @@ import {
   parseMxcReleaseGateRecord as parseRecordFormat,
 } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 
-export { MXC_RELEASE_GATE_RECORD_SCHEMA } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
-
 export interface MxcReleaseGateBuild {
   readonly appVersion: string;
   readonly arch: string;
@@ -50,7 +48,7 @@ export interface MxcReleaseGateRuntime {
   readonly testRunner: boolean;
 }
 
-export type MxcReleaseGateRecordFailure =
+type MxcReleaseGateRecordFailure =
   | "not-packaged" | "ineligible-runtime" | "missing" | "unreadable" | "foreign-writer" | "malformed" | "wrong-schema" | "wrong-arch"
   | "build-mismatch";
 

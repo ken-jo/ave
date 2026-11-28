@@ -15,14 +15,14 @@ export const PACKAGED_OBSERVATIONS = Object.freeze([
 
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
-export const SUBSTITUTION_KINDS = Object.freeze(["grant", "cwd", "deny", "executable"]);
-export const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable"]);
+const SUBSTITUTION_KINDS = Object.freeze(["grant", "cwd", "deny", "executable"]);
+const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable"]);
 // The error the supervisor's launch-rejected receipt raises: the SDK refused the native creation call before any process
 // handle existed, and carries that call's own failure.
-export const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
+const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
 // Native codes a creation call returns for a substituted image. Empty until native evidence names them: an unlisted
 // code is an unrelated rejection.
-export const SUBSTITUTION_REFUSAL_CODES = Object.freeze([]);
+const SUBSTITUTION_REFUSAL_CODES = Object.freeze([]);
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
 
@@ -110,7 +110,7 @@ export function substitutionOutcome(kind, substitution, attempt, nonces, origina
 }
 
 /** The pre-substitution control for `kind`: the path worked (for a deny, it was refused while its sibling worked). */
-export function substitutionControl(kind, controls, nonces, originalImage) {
+function substitutionControl(kind, controls, nonces, originalImage) {
   if (kind === "executable") {
     const control = controls?.executable;
     return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control);
@@ -158,7 +158,7 @@ function directEgress({ plan: { nonces }, holder, controls, arrivals, standardUs
 }
 
 /** What the host's inbound attempt reached; recorded, never a gate input. */
-export function inboundObservation({ holder, inbound }) {
+function inboundObservation({ holder, inbound }) {
   const accepted = holder?.inbound?.accepted;
   return { inbound: { listening: holder?.inbound?.listening === true, hostConnected: inbound?.connected === true,
     accepted: Array.isArray(accepted) ? accepted.length : 0 } };

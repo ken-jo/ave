@@ -16,7 +16,6 @@ export interface MxcReleasePayloadFs {
   }>;
 }
 
-export declare const SUPERVISOR_RUNTIME_PINS: string;
 export declare function mxcReleasePayloadRoots(arch: string): MxcReleasePayloadRoots;
 export declare function deriveMxcReleasePayloadRoots(build: unknown, arch: string): MxcReleasePayloadRoots;
 export declare function measureMxcReleasePayload(resources: string, arch: string, fs?: MxcReleasePayloadFs): Promise<Record<string, string>>;

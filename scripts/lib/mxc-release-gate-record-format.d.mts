@@ -36,7 +36,6 @@ export type MxcReleaseGateRecordShape =
   | { readonly ok: true; readonly record: MxcReleaseGateRecord }
   | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" };
 
-export declare const MXC_RELEASE_GATE_RECORD_SCHEMA: 3;
 export declare function readMxcReleaseGateRecordShape(text: string): MxcReleaseGateRecordShape;
 export declare const MXC_RELEASE_GATE_RECORD_MAX_BYTES: number;
 export declare function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateRecordBuild): MxcReleaseGateRecordParse;

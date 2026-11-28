@@ -348,7 +348,7 @@ async function main(result) {
         const run = await launch(name, "release-gate", async (directory) => {
           await writeProbeJson(directory, "plan.json", plan);
           const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
-          for (const target of [directory, peerDirectory]) await copyFile(new URL("./packaged-release-gate-holder.mjs", import.meta.url), path.join(target, "release-gate-holder.mjs"));
+          for (const target of [directory, peerDirectory]) await copyFile(new URL("./packaged-release-gate-holder.mjs", import.meta.url), path.join(target, "packaged-release-gate-holder.mjs"));
         });
         gateRun = run;
         const peerSupervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === "b");
