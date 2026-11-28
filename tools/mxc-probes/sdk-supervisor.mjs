@@ -88,6 +88,7 @@ async function initialize() {
     telemetryOmitted: true, proxyMode: "identity-less-endpoint-scoped", dllBootstrap: "trusted-addon-before-search-restriction",
     filesystemPolicy: null, filesystemPolicies: [] };
   await copyFile(new URL("./child-payload.mjs", import.meta.url), path.join(temp, "child-payload.mjs"));
+  if (name === "stdio-lifetime") await copyFile(new URL("./process-lifecycle.mjs", import.meta.url), path.join(temp, "process-lifecycle.mjs"));
 }
 
 function request(executable, args, uiDisabled, extraReads = [], longLived = false) {

@@ -131,8 +131,9 @@ async function run(): Promise<void> {
     const address = proxy.address();
     if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
     const policy = buildProbeFilesystem(process.execPath, runDirectory, process.env.SYSTEMROOT);
-    const args = [path.join(runDirectory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs),
-      ...(mode.startsWith("plugin") ? [path.join(resources, "app.asar", "dist", "src", "main", "plugin-child-main.js")] : [])];
+    const args = [path.join(runDirectory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
+    if (mode.startsWith("plugin")) args.push(path.join(resources, "app.asar", "dist", "src", "main", "plugin-child-main.js"));
+    if (mode === "lifetime") args.push(String(TOOL_TIMEOUT_POLICY.mxcRequestTransportMs));
     // Plugin rows quote exactly as the production planner must, so the adapter's intent check runs natively.
     const request: ContainerRequest = {
       command: mode.startsWith("plugin") ? windowsCommandLine(process.execPath, args) : [process.execPath, ...args].map(windowsQuote).join(" "),

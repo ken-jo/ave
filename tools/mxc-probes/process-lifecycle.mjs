@@ -81,6 +81,18 @@ export async function completeRun({ terminal, transport, timeoutMs, onTimeout, v
   return { exit, streams, transportClean: transportError === undefined, transportError, ...death };
 }
 
+// These children are meant to outlive their fixture's control loop. If one
+// stops first, report the failure only after completing its transport.
+export function watchLifetimeChild(child, timeoutMs, reportFailure) {
+  let stopped;
+  const stopping = new Promise((resolve) => { stopped = resolve; });
+  const completion = observeDirectChild(child, { onExit: stopped, onError: stopped });
+  void stopping.then(() => completeRun({ ...completion, timeoutMs, onTimeout: () => child.kill() })).then(
+    ({ exit, transportError }) => reportFailure(transportError ?? `Lifetime child exited unexpectedly (${exit.signal ?? exit.code})`),
+    (error) => reportFailure(error.message),
+  );
+}
+
 // The packaged supervisor owns the inner native pipes and reports their outcome.
 // The outer packaged controller independently accounts for the process objects.
 export function observeManagedProcess(owned) {

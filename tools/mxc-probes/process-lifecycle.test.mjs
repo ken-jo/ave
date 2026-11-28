@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { PassThrough } from "node:stream";
 import { finalizePackagedObservation } from "./packaged-protocol.mjs";
-import { finishProcess, observeProcessDeath, observeRunStreams, pinRuntimeProcesses, pinSpawnedProcess, ProcessIdentityError, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { finishProcess, observeProcessDeath, observeRunStreams, pinRuntimeProcesses, pinSpawnedProcess, ProcessIdentityError, unaccountedHolderRoles, watchLifetimeChild } from "./process-lifecycle.mjs";
 
 const verified = { verifyDeath: async () => ({ processDeathVerified: true }) };
 
@@ -153,6 +154,22 @@ test("matching live processes become owned only after confirmation", async () =>
   assert.deepEqual(handles, [10, 11]);
   assert.deepEqual(state.closed, []);
   assert.deepEqual(state.terminated, []);
+});
+
+test("an unexpected lifetime child exit waits for transport and retains a late error", async () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+  const failures = [];
+  const reported = new Promise((resolve) => {
+    watchLifetimeChild(child, 500, (message) => { failures.push(message); resolve(); });
+  });
+  child.stdout.resume();
+  child.emit("exit", 0, null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(failures, []);
+  child.stdout.destroy(new Error("late pipe failure"));
+  child.emit("close", 0, null);
+  await reported;
+  assert.deepEqual(failures, ["stdout: late pipe failure"]);
 });
 
 test("lifetime fixture answers a fresh nonce through its owned grandchild pipe", { skip: process.platform === "win32" }, async (t) => {

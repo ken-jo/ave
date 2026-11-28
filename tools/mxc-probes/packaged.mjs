@@ -89,6 +89,7 @@ async function main(result) {
     const fixtureFiles = async (directory) => {
       await copyFile(new URL("./packaged-fixture.mjs", import.meta.url), path.join(directory, "fixture.mjs"));
       await copyFile(new URL("./packaged-processes.mjs", import.meta.url), path.join(directory, "packaged-processes.mjs"));
+      await copyFile(new URL("./process-lifecycle.mjs", import.meta.url), path.join(directory, "process-lifecycle.mjs"));
     };
     const launch = async (name, mode, prepare, executable = original) => {
       const directory = exactOwnedPath(root, path.join(root, name)); await mkdir(directory);
@@ -353,7 +354,7 @@ async function main(result) {
           const peerDirectory = path.join(directory, "b"); await mkdir(peerDirectory); await fixtureFiles(peerDirectory);
           const overlapDirectory = path.join(directory, "overlap"); await mkdir(overlapDirectory); await fixtureFiles(overlapDirectory);
           for (const target of [directory, peerDirectory]) {
-            for (const file of ["packaged-release-gate-holder.mjs", "probe-common.mjs", "process-lifecycle.mjs"]) {
+            for (const file of ["packaged-release-gate-holder.mjs", "probe-common.mjs"]) {
               await copyFile(new URL(file, import.meta.url), path.join(target, file));
             }
           }

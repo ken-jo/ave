@@ -33,9 +33,14 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   for await (const bytes of process.stdin) if (!process.stdout.write(bytes)) await once(process.stdout, "drain");
   process.stderr.write("fixture-input-eof\n");
 } else if (mode === "lifetime") {
+  const timeoutMs = Number(process.argv[5]);
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("Invalid lifetime completion timeout");
+  const { watchLifetimeChild } = await import("./process-lifecycle.mjs");
   const child = spawn(process.execPath, [process.argv[1], "grandchild", token, heartbeatText], { env: process.env, stdio: ["ignore", "ignore", "inherit"], windowsHide: true });
-  child.on("error", (error) => { process.stderr.write(error.message + "\n"); process.exitCode = 2; });
-  while (true) { await answerChallenge(); await pause(heartbeat); }
+  let failure;
+  watchLifetimeChild(child, timeoutMs, (error) => { failure = error; });
+  while (failure === undefined) { await answerChallenge(); await pause(heartbeat); }
+  throw new Error(failure);
 } else if (mode === "release-gate" || mode === "release-gate-peer") {
   const { ancestorRenameAttempts, holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-release-gate-holder.mjs");
   const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));
