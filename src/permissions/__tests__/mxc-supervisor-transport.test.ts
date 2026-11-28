@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-sdk/v1";
+import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
 import { createMxcExtensionRequest, createMxcNativeProcess } from "../../__tests__/support/mxc-supervisor.js";
@@ -70,6 +71,60 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
+  it.runIf(process.platform === "win32").each(["inconsistent ACE size", "truncated SID", "decoder failure"])(
+    "refuses %s before any SDK request", async (scenario) => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-invalid-acl-")));
+      const image = join(root, "image.exe");
+      const f = transportFixture({ ...createMxcExtensionRequest(), command: `"${image}"` });
+      try {
+        writeFileSync(image, "image fixture");
+        const { default: native } = await import("koffi");
+        const kernel = native.load("kernel32.dll");
+        const ace = Buffer.alloc(24);
+        ace.writeUInt16LE(scenario === "inconsistent ACE size" ? 24 : 16, 2);
+        ace.writeUInt32LE(0x2, 4);
+        ace[8] = 1;
+        ace[9] = scenario === "truncated SID" ? 1 : 0;
+        const addresses = { descriptor: 100n, owner: 108n, dacl: 128n, ace: 136n };
+        const acl = Buffer.alloc(8);
+        acl.writeUInt16LE(24, 2);
+        acl.writeUInt16LE(1, 4);
+        const decode = vi.fn((pointer: unknown, _type: string, size: number) => {
+          if (scenario === "decoder failure") throw new Error("Unreadable bytes");
+          return (pointer === addresses.dacl ? acl : ace).subarray(0, size);
+        });
+        const bindings: Record<string, (...args: never[]) => unknown> = {
+          GetSecurityInfo(_handle, _kind, _info, owner: unknown[], _group, dacl: unknown[], _sacl, descriptor: unknown[]) {
+            [owner[0], dacl[0], descriptor[0]] = [addresses.owner, addresses.dacl, addresses.descriptor];
+            return 0;
+          },
+          IsValidAcl: () => true,
+          GetSecurityDescriptorLength: () => 52,
+          GetAclInformation(_acl, info: Buffer) {
+            info.writeUInt32LE(1, 0);
+            info.writeUInt32LE(24, 4);
+            return true;
+          },
+          GetAce(_acl, _index, output: unknown[]) { output[0] = addresses.ace; return true; },
+          ConvertSidToStringSidW(_sid, output: unknown[]) { output[0] = 1n; return true; },
+          LocalFree: () => null,
+        };
+        const library = { func: (signature: string) => bindings[/__stdcall (\w+)/u.exec(signature)![1]] } as unknown as Ffi.LibraryHandle;
+        const ffi = { address: (pointer: bigint) => pointer, decode: Object.assign(decode, { string16: () => "S-1-5-18" }) };
+        const readDacl = createMxcImageDaclReader(ffi as unknown as typeof Ffi, library, library);
+        f.runtime.holdExecutable = command => holdMxcSupervisorImage(kernel, command, root, readDacl);
+        const events: string[] = [];
+        await expect(f.launch(undefined, event => events.push(event.type))).rejects.toMatchObject({ code: "install-acl-weak" });
+        await expect(f.service).rejects.toBeInstanceOf(MxcInstallAclWeakError);
+        expect(events).toEqual(["supervisor-started"]);
+        expect(f.probe).not.toHaveBeenCalled();
+        expect(f.spawn).not.toHaveBeenCalled();
+        if (scenario === "inconsistent ACE size") {
+          expect(decode.mock.calls.filter(([pointer]) => pointer === addresses.ace).map(([, , size]) => size)).toEqual([4]);
+        }
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    },
+  );
   it.runIf(process.platform === "win32")("holds an ordinary image and its ancestors against replacement", async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-supervisor-image-")));
     const image = join(root, "image.exe");
