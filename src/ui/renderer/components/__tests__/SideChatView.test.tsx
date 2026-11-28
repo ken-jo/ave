@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { cleanup, fireEvent, render, screen, act, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { SideChatView } from "../SideChatView.js";
 import { BrowserCaptureControls } from "../browser-capture-controls.js";
 import type { BrowserWorkspaceApi } from "../../../../shared/browser-workspace.js";
+import type { ShellTask } from "../../../../shared/shell-tasks.js";
 import type { ChatStreamEvent } from "../../../../lib/chat-stream-state.js";
 import type { AveApi } from "../../types.js";
 import { ChatContextProvider, type ChatContextValue } from "../../context/ChatContext.js";
@@ -30,7 +32,7 @@ function makeApi() {
     send: vi.fn(async (_input: string, _attachments?: unknown[], _originSessionId?: string, _sendRequestId?: string) => ({ ok: true as const, result: {} })),
     new: vi.fn(async () => ({ ok: true as const, sessionId: "side-2" })),
     abort: vi.fn(async () => ({ ok: true as const })),
-    listShellTasks: vi.fn(async () => []),
+    listShellTasks: vi.fn(async (): Promise<ShellTask[]> => []),
     controlShellTask: vi.fn(async () => ({ ok: true as const, shellId: "side-command" })),
   };
   const api = {
@@ -269,6 +271,50 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(screen.getByTestId("side-chat-transcript")).toHaveTextContent("before hidden after");
     emit({ type: "done", streamId: 1 });
     await act(async () => { reply.resolve({ ok: true, result: {} }); });
+  });
+
+  it("opens one help trigger by keyboard and stops a command in the side session", async () => {
+    const { api, acceptTurn, spies } = makeApi();
+    api.chatListShellTasks = vi.fn(async () => []);
+    api.chatControlShellTask = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: true, shellId: "main-command" }));
+    spies.listShellTasks.mockResolvedValue([{
+      shellId: "side-command", command: "wait-for-side-work", startedAt: "", status: "running",
+      backgrounded: true, canBackground: false, canStop: true, output: "", outputTruncated: false,
+    }]);
+    const user = userEvent.setup();
+    renderView(api);
+    await startTurn();
+    acceptTurn(1);
+
+    const { view } = sideComposer();
+    const trigger = view.getByTestId("composer-shortcuts-button");
+    expect.soft(view.queryByTestId("shell-tasks-trigger")).not.toBeInTheDocument();
+    expect(trigger.nextElementSibling).toBe(view.getByTestId("composer-cancel-button"));
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const help = within(await screen.findByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: t("shellTasks.title") });
+    expect(disclosure).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await help.findByText("wait-for-side-work")).toBeVisible();
+    await user.keyboard("{Tab}");
+    const stop = help.getByRole("button", { name: t("shellTasks.stop") });
+    expect(stop).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(spies.listShellTasks).toHaveBeenCalledWith("side-1");
+    expect(spies.controlShellTask).toHaveBeenCalledExactlyOnceWith("side-1", "stop", "side-command");
+    expect(api.chatListShellTasks).not.toHaveBeenCalled();
+    expect(api.chatControlShellTask).not.toHaveBeenCalled();
+  });
+
+  it("opens shortcuts before a side session exists without listing commands", async () => {
+    const { api, spies } = makeApi();
+    renderView(api);
+    fireEvent.click(sideComposer().view.getByRole("button", { name: t("bottomActionRow.shortcuts") }));
+    const help = within(await screen.findByTestId("composer-shortcuts-popover"));
+    expect(help.getByText(t("bottomActionRow.shortcutSend"))).toBeVisible();
+    expect(help.queryByLabelText(t("shellTasks.title"))).not.toBeInTheDocument();
+    expect(spies.listShellTasks).not.toHaveBeenCalled();
   });
 
   it("sends Ctrl+B command controls through the side conversation API", async () => {

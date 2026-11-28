@@ -1,6 +1,4 @@
-import { getConfiguredHostResources } from "../main/host-resources.js";
-import { readDevelopmentOnlyEnvVar } from "../shared/development-env-policy.js";
-
+import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
@@ -1424,7 +1422,8 @@ export function isAsrtSandboxActive(): boolean {
 
 /** Offline host processes always require OS isolation, independently of shell and extension routing. */
 export function isOfflineProcessConfinementActive(): boolean {
-  return active && !holderConfinementIsExternal && getAveHomePrivacyFailure() === undefined;
+  // Linux keeps its offline host processes on the wrap with its holder route on: a host-owned process is never a holder there.
+  return active && (!holderConfinementIsExternal || process.platform === "linux") && getAveHomePrivacyFailure() === undefined;
 }
 
 /** macOS once its holder route is on: an offline host process runs in an offline holder, never on the wrap, and only on
@@ -1489,9 +1488,16 @@ export function isShellSandboxActive(): boolean {
   return active && isShellSandboxRequestedAtBoot();
 }
 
-// Extension confinement status: ASRT is active AND plugin-worker confinement (`features.pluginWorkerConfinement`) was requested at boot. The shell sandbox setting never decides this.
+/** The provisioned account may still carry a user hook during the transition to certified holders. */
+export function isWindowsUserHookAccountRouteActive(): boolean {
+  return process.platform === "win32" && sandboxSession?.windowsAccountRuntime !== undefined
+    && active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal
+    && getAveHomePrivacyFailure() === undefined;
+}
+
+// The extension scope follows its own boot request and the Windows no-record policy.
 export function isPluginWorkerConfinementActive(): boolean {
-  if (getAveHomePrivacyFailure() !== undefined) return false;
+  if (getWindowsNoRecordPolicy() !== undefined || getAveHomePrivacyFailure() !== undefined) return false;
   return active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal;
 }
 
@@ -1549,21 +1555,20 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   if (nativeEntry && (plan?.selectedBackend !== "mxc" || plan.readiness !== "ready")) {
     throw new MxcProcessContractError("Native extension backend is not ready for this start");
   }
-  // Intentionally gated by the boot request: a user who turned isolation off is not asked.
-  if (!containerPlatform || !isPluginWorkerConfinementRequestedAtBoot()) return;
   const waivable = !nativeEntry && legacy?.hostOwned !== true;
+  const windowsPolicy = waivable ? getWindowsNoRecordPolicy() : undefined;
+  if (windowsPolicy === "refused") throw new MxcExtensionReadinessRefusedError();
+  if (!containerPlatform || (windowsPolicy === undefined && !isPluginWorkerConfinementRequestedAtBoot())) return;
   const failure = getAveHomePrivacyFailure();
   // An unpublished home, a helper that gave no answer, and every start with no consent route are refused here.
   if (failure === undefined || !isAveHomePrivacyApprovable(failure.category) || !waivable) assertAveHomePrivacyForConfinement();
-  if (!waivable) return;
+  if (!waivable || (windowsPolicy === "developer-unconfined" && failure === undefined)) return;
   // An expired readiness deadline is this same no-backend ask; it keeps its reason for the card and the notice.
   // A Linux start with its holder route unproven asks: the existing sandbox never stands in for the holder.
   const cause = failure !== undefined ? "home-privacy-unverified"
     : !linuxHolderPlatform && isPluginWorkerConfinementActive() ? undefined
       : plan?.reason === "readiness-deadline" ? "readiness-deadline" : "no-backend";
   if (cause === undefined) return;
-  if (failure === undefined && process.platform === "win32" && getConfiguredHostResources()?.isPackaged === false
-    && readDevelopmentOnlyEnvVar("AVE_DEV_WINDOWS_UNCONFINED", process.env, false) === "1") return;
   // No setting, rule or earlier answer stands in for it: one consent, one start.
   const start = legacy?.start;
   if (!presentExtensionStartConsent(start)) {
@@ -3518,9 +3523,10 @@ async function initializeSandboxRuntime(
     await discardFailedAsrtInitialization(SandboxManager);
     throw windowsAclBudgetError(error, configuredDenies);
   }
+  // macOS and Linux once their holder route is on: extensions run as holders or, consented, unconfined; never on the wrap.
   holderConfinementIsExternal = process.platform === "win32"
     ? initialSettings.windows?.externalConfinement === true
-    : process.platform === "darwin" && isContainerHolderRouteEnabled("darwin");
+    : (process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform);
   loadedSandboxManagerForRelease = SandboxManager;
   active = true;
   const isCurrent = (): boolean => active && sandboxSession === session;

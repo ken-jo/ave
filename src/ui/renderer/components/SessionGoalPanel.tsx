@@ -110,7 +110,7 @@ export function SessionGoalPanel({
 
   return (
     <span
-      className={`${chatSurface({ shape: "chip", elevation: "flat" })} inline-flex min-w-0 shrink items-center gap-1 px-1.5 tabular-nums text-info`}
+      className={`${chatSurface({ shape: "chip", elevation: "flat" })} inline-flex min-w-12 shrink items-center gap-0.5 px-1.5 tabular-nums text-info`}
       data-testid="session-goal-panel"
       data-session-id={sessionId ?? ""}
       data-status={goal.status}

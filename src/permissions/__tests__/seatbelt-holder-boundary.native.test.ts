@@ -5,6 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
+import { buffer, text } from "node:stream/consumers";
+import { finished } from "node:stream/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../shared/container-platform.js", async (actual) => {
@@ -114,14 +116,13 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
 
   it("N1: 1,000 JSON-RPC round trips and one 11 MiB message arrive byte-exact", async () => {
     const started = await holder("exec /bin/cat");
-    let received = Buffer.alloc(0);
-    started.process.stdout.on("data", (chunk: Buffer) => { received = Buffer.concat([received, chunk]); });
+    const received = buffer(started.process.stdout);
     const messages = Array.from({ length: 1_000 }, (_, id) => `${JSON.stringify({ jsonrpc: "2.0", id, method: "ping" })}\n`);
     const big = `${JSON.stringify({ jsonrpc: "2.0", id: "big", params: "x".repeat(11 * 1024 * 1024) })}\n`;
     const sent = Buffer.from(messages.join("") + big);
     started.process.stdin.end(sent);
-    await started.process.completion;
-    expect(received.equals(sent)).toBe(true);
+    const [echoed] = await Promise.all([received, started.process.completion]);
+    expect(echoed.equals(sent)).toBe(true);
   });
 
   it("T12: refuses an executable inside a writable root, before anything starts", async () => {
@@ -184,9 +185,7 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     const secret = join(root, "outside.txt");
     writeFileSync(secret, "x");
     const started = await holder(`echo ok > ${data}/own && echo own=ok; echo y > ${secret} 2>/dev/null && echo outside=written || echo outside=denied; mkdir -p ${data}/.git 2>/dev/null && echo git=made || echo git=denied; exit 0`);
-    let out = "";
-    started.process.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
-    await started.process.completion;
+    const [out] = await Promise.all([text(started.process.stdout), started.process.completion]);
     expect(out).toContain("own=ok");
     expect(out).toContain("outside=denied");
     expect(out).toContain("git=denied");
@@ -340,12 +339,8 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
       ].join("; ");
       const started = await spawnSeatbeltOfflineHolder({ label: "test:offline", command: "/bin/sh", args: ["-c", probe], baseEnv: { PATH } });
       try {
-        const out: string[] = [];
-        started.process.stdout.on("data", (chunk: Buffer) => out.push(chunk.toString()));
-        await started.process.completion;
-        // Completion waits for the output tail; poll bounded rather than assume a fixed delay.
-        await vi.waitFor(() => expect(out.join("").trim().split("\n")).toEqual(["tcp-refused", "unix-refused", "home-written", "data-refused"]),
-          { timeout: 5_000, interval: 25 });
+        const [out] = await Promise.all([text(started.process.stdout), started.process.completion]);
+        expect(out.trim().split("\n")).toEqual(["tcp-refused", "unix-refused", "home-written", "data-refused"]);
       } finally {
         await started.release();
       }
@@ -364,12 +359,14 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
 
   async function output(started: MxcBundledHolder): Promise<string> {
     const out: string[] = [];
-    started.process.stdout.on("data", (chunk: Buffer) => out.push(chunk.toString()));
-    started.process.stderr.on("data", (chunk: Buffer) => out.push(chunk.toString()));
-    await started.process.completion;
-    // Completion waits for the output tail; poll bounded rather than assume a fixed delay.
-    let last = "";
-    await vi.waitFor(() => { const now = out.join(""); expect(now.includes("done") || now === last).toBe(true); last = now; }, { timeout: 5_000, interval: 50 });
+    const { stdout, stderr, completion } = started.process;
+    stdout.on("data", (chunk: Buffer) => out.push(chunk.toString()));
+    stderr.on("data", (chunk: Buffer) => out.push(chunk.toString()));
+    await Promise.all([
+      finished(stdout, { writable: false, cleanup: true }),
+      finished(stderr, { writable: false, cleanup: true }),
+      completion,
+    ]);
     return out.join("");
   }
 

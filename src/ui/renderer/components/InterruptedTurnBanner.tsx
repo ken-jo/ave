@@ -15,7 +15,7 @@ export function InterruptedTurnBanner({
   if (!offer) return null;
   return (
     <div
-      className={`${chatSurface()} mx-3 mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-foreground`}
+      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-foreground`}
       data-testid="interrupted-turn-banner"
       data-offer={offer}
       role="status"

@@ -1,12 +1,135 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.ts";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { ShellTasksPanel } from "../ShellTasksPanel.js";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { TooltipProvider } from "../../../../components/ui/tooltip.js";
+import { ComposerShellTasksHelp } from "../InputActionBar.js";
 import type { AveApi } from "../../types.js";
 import { t } from "../../../../i18n/index.js";
+import { getLocale, setLocale } from "../../../../i18n/runtime.js";
+import { userEvent } from "@testing-library/user-event";
+import { deferred } from "../../../../../test/renderer/helpers.js";
+import type { ShellTask } from "../../../../shared/shell-tasks.js";
+
+const runningCommand: ShellTask = {
+  shellId: "shell", command: "wait-for-work", startedAt: "", status: "running",
+  backgrounded: true, canBackground: false, canStop: true, output: "", outputTruncated: false,
+};
+
+function renderHelp(
+  chatListShellTasks: AveApi["chatListShellTasks"],
+  chatControlShellTask = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: true, shellId: "shell" })),
+) {
+  render(
+    <TooltipProvider>
+      <ComposerShellTasksHelp api={{ chatListShellTasks, chatControlShellTask }} sessionId="session" composerRef={{ current: null }} />
+    </TooltipProvider>,
+  );
+  return screen.getByTestId("composer-shortcuts-button");
+}
+
+function setHelpLocale(locale: string) {
+  const previousLocale = getLocale();
+  onTestFinished(() => { setLocale(previousLocale); });
+  setLocale(locale);
+}
 
 describe("command tasks", () => {
+  it("waits for the first list before showing an empty command state", async () => {
+    setHelpLocale("en");
+    const first = deferred<ShellTask[]>();
+    const trigger = renderHelp(vi.fn(() => first.promise));
+    fireEvent.click(trigger);
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: "Commands" });
+    fireEvent.click(disclosure);
+
+    expect.soft(disclosure).toHaveAccessibleDescription("Loading commands…");
+    expect.soft(help.queryByText("None running")).not.toBeInTheDocument();
+    expect.soft(help.queryByText("No managed commands in this conversation.")).not.toBeInTheDocument();
+    await act(async () => { first.resolve([]); });
+    expect(disclosure).toHaveAccessibleDescription("None running");
+    expect(help.getByText("No managed commands in this conversation.")).toBeVisible();
+  });
+
+  it("reports list failure without an empty state or a command-action alert", async () => {
+    setHelpLocale("en");
+    const trigger = renderHelp(vi.fn(async () => { throw new Error("list failed"); }));
+    fireEvent.click(trigger);
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: "Commands" });
+    fireEvent.click(disclosure);
+
+    await waitFor(() => expect(help.queryByText("Could not load commands.")).toBeVisible());
+    expect(disclosure).toHaveAccessibleDescription("Could not load commands.");
+    expect(help.queryByText("None running")).not.toBeInTheDocument();
+    expect(help.queryByText("No managed commands in this conversation.")).not.toBeInTheDocument();
+    expect(help.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the focused command control through a failed poll and recovery", async () => {
+    setHelpLocale("en");
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const list = vi.fn<AveApi["chatListShellTasks"]>()
+      .mockResolvedValueOnce([runningCommand])
+      .mockRejectedValueOnce(new Error("list failed"))
+      .mockResolvedValue([{ ...runningCommand, command: "recovered-command" }]);
+    const trigger = renderHelp(list);
+    await act(async () => { fireEvent.click(trigger); });
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: "Commands" });
+    fireEvent.click(disclosure);
+    const stop = help.getByRole("button", { name: "Stop command" });
+    act(() => { stop.focus(); });
+    expect(stop).toHaveFocus();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect.soft(help.queryByText("Could not load commands.")).not.toBeInTheDocument();
+    expect.soft(help.queryByText("wait-for-work")).toBeVisible();
+    expect.soft(stop).toHaveFocus();
+    expect(disclosure).toHaveAccessibleDescription("Running: 1 Showing the last loaded list.");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(help.getByText("recovered-command")).toBeVisible();
+    expect(help.getByRole("button", { name: "Stop command" })).toBe(stop);
+    expect(stop).toHaveFocus();
+    expect(disclosure).toHaveAccessibleDescription("Running: 1");
+  });
+
+  it("keeps the running state visible when a command action fails", async () => {
+    setHelpLocale("en");
+    const control = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: false, error: "shell-not-found" }));
+    fireEvent.click(renderHelp(vi.fn(async () => [runningCommand]), control));
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: "Commands" });
+    fireEvent.click(disclosure);
+    fireEvent.click(await help.findByRole("button", { name: "Stop command" }));
+    expect(await help.findByRole("alert")).toHaveTextContent(t("shellTasks.unavailable"));
+    expect(control).toHaveBeenCalledExactlyOnceWith("session", "stop", "shell");
+    expect(disclosure).toHaveAccessibleDescription("Running: 1");
+  });
+
+  it.each([
+    ["en", "Shortcuts and Commands", "Commands"],
+    ["ko", "단축키 및 실행 명령", "실행 명령"],
+  ])("opens the combined help and commands by keyboard in %s", async (locale, helpLabel, commandsLabel) => {
+    setHelpLocale(locale);
+    const user = userEvent.setup();
+    const trigger = renderHelp(vi.fn(async () => [runningCommand]));
+    expect.soft(trigger).toHaveAccessibleName(helpLabel);
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const help = within(await screen.findByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: commandsLabel });
+    expect(disclosure).toHaveFocus();
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await user.keyboard(" ");
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(await help.findByText("wait-for-work")).toBeVisible();
+  });
+
   it("scopes Ctrl+B to its own composer and refreshes the command list", async () => {
     const own = document.createElement("textarea");
     const other = document.createElement("textarea");
@@ -18,11 +141,12 @@ describe("command tasks", () => {
     const composerRef = { current: { textarea: () => own, focus: () => {}, insertAtCursor: () => {},
       insertFileReference: () => ({ inserted: false }), insertFileMention: () => ({ inserted: false }),
       dropZone: { onDragEnter: () => {}, onDragOver: () => {}, onDragLeave: () => {}, onDrop: () => {} } } };
-    render(<ShellTasksPanel api={api} sessionId="session" composerRef={composerRef} />);
+    render(<TooltipProvider><ComposerShellTasksHelp api={api} sessionId="session" composerRef={composerRef} /></TooltipProvider>);
     fireEvent.keyDown(other, { key: "b", ctrlKey: true });
     expect(api.chatControlShellTask).not.toHaveBeenCalled();
     fireEvent.keyDown(own, { key: "b", ctrlKey: true });
     await waitFor(() => expect(api.chatControlShellTask).toHaveBeenCalledWith("session", "background", undefined));
+    fireEvent.click(await screen.findByRole("button", { name: t("shellTasks.title") }));
     expect(await screen.findByText("sleep 8")).toBeVisible();
     fireEvent.click(screen.getByText(t("shellTasks.output")));
     expect(screen.getByText("ready")).toBeVisible();

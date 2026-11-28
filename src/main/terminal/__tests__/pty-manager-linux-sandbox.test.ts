@@ -19,7 +19,8 @@ import {
   sandboxedShellVerdict,
   _setTerminalInspectionForTest,
 } from "../pty-manager.js";
-import { parseProcStat, readSandboxedShell } from "../shell-process.js";
+import { readSandboxedShell } from "../shell-process.js";
+import { parseProcStat } from "../../../lib/proc-stat.js";
 import { USER_INPUT_QUIET_MS, type TerminalBlockTracker } from "../terminal-blocks.js";
 import { t } from "../../../i18n/index.js";
 

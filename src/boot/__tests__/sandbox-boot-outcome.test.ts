@@ -48,8 +48,11 @@ vi.mock("../../permissions/mxc-windows.js", () => ({
   detectHostMxcPrerequisites: async () => ({ state: "unavailable", reason: "container-unavailable", windowsBuild: null, detail: "test host" }),
 }));
 
+// The Linux holder route is on: its canary has its own suites (mxc-linux-holder-canary); here it reports unproven
+// without spawning anything, so these cases see only the shell and runtime probes they drive.
 vi.mock("../../permissions/mxc-linux.js", () => ({
   detectHostMxcLinuxShellSupport: h.detectLinuxShell,
+  detectHostMxcLinuxHolderSupport: vi.fn(async () => ({ support: { state: "unavailable", reason: "binary-missing" } })),
 }));
 
 vi.mock("../../permissions/asrt-sandbox.js", async () => {

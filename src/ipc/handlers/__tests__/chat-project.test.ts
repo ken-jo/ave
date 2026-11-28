@@ -483,17 +483,22 @@ describe("sidebar row pages", () => {
         writeFileSync(join(dir, "sessions", `${id}.jsonl`), `${JSON.stringify({ role: "user", content: `History ${index}` })}\n`);
       }
       const summaries = vi.spyOn(memoryManager.sessions as unknown as { readSessionSummary: (id: string) => { title: string; preview: string } }, "readSessionSummary");
+      const metadata = vi.spyOn(memoryManager.sessions, "loadSessionMetadata");
       const deps = { memoryManager, conversationLoop: { getSessionId: () => "aaaaaaaa-1111-4111-8111-111111111111" } } as unknown as IpcDeps;
-      await handleChatSessions(deps, { limit: 100 });
-      const mainCalls = summaries.mock.calls.length;
-      expect(mainCalls).toBe(100);
-      summaries.mockClear();
-      await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100 });
-      expect(summaries).toHaveBeenCalledTimes(mainCalls);
-      summaries.mockClear();
-      await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { rootLimit: 20, expandedParentIds: [] } });
-      expect(summaries).toHaveBeenCalledTimes(mainCalls);
+      const queries = [
+        {},
+        { families: ["main", "subagent"] },
+        { families: ["main", "subagent"], sidebar: { rootLimit: 20, expandedParentIds: [] } },
+      ];
+      for (const query of queries) {
+        await handleChatSessions(deps, { ...query, limit: 100 });
+        expect(summaries).toHaveBeenCalledTimes(100);
+        expect(metadata).toHaveBeenCalledTimes(100);
+        summaries.mockClear();
+        metadata.mockClear();
+      }
       summaries.mockRestore();
+      metadata.mockRestore();
     } finally { await cleanupTmpDir(dir); }
   });
 });

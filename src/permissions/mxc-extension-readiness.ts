@@ -77,7 +77,7 @@ export function classifyMxcExtensionReadiness(evidence: MxcExtensionStartEvidenc
 }
 
 /** Install-wide readiness: every one of fields 8-13 in the release-gate record. */
-export function classifyMxcReleaseGate(evidence: MxcExtensionReleaseGateEvidence): Exclude<WindowsExtensionMxcState, { readonly state: "checking" }> {
+export function classifyMxcReleaseGate(evidence: MxcExtensionReleaseGateEvidence): Exclude<WindowsExtensionMxcState, { state: "checking" }> {
   if (![evidence.ownProxySucceeded, evidence.otherListenerRefused, evidence.directEgressRefused,
     evidence.forgedLabelsAttributed, evidence.noWorkerPort].every(value => value === true)) {
     return { state: "unavailable", reason: "endpoint-isolation-unverified" };

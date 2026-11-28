@@ -156,11 +156,11 @@ describe("detectMxcSupport", () => {
       expect(windowsCommandLineLength(wxcExecPathFor(d.resourcePath, d.arch)!, args) + WINDOWS_COMMAND_LINE_MARGIN)
         .toBeLessThan(WINDOWS_COMMAND_LINE_LIMIT);
     }
-    // The probe and the dry run judge one request, the shape Ave launches: proxy mode, no DACL fallback.
+    // The probe and the dry run judge the same proxy-mode request Ave launches.
     expect(d.calls[0]?.slice(1)).toEqual(d.calls[1]?.slice(1));
     const encoded = d.calls[1]![d.calls[1]!.indexOf("--config-base64") + 1]!;
     const request = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
-    expect(request.fallback).toEqual({ allowDaclMutation: false });
+    expect(request).not.toHaveProperty("fallback");
     expect(request.runtimeConfig.networkProxy).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } });
     // The start probe is a real container of the same shape running System32 PowerShell 5.1.
@@ -487,7 +487,6 @@ describe("buildMxcShellRequest", () => {
         timeout: 120_000,
       },
       filesystem: { readwritePaths: ["C:\\work\\repo"], readonlyPaths: [], deniedPaths: ["C:\\work\\repo\\.env"] },
-      fallback: { allowDaclMutation: false },
       network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } },
       runtimeConfig: { networkProxy: "http://127.0.0.1:5882" },
       ui: { disable: false, clipboard: "none", injection: false },

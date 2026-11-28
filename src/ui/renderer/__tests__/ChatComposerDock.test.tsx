@@ -30,8 +30,10 @@ it("places only the compact five-file summary above the composer and its status 
   const summary = await settledSummary(api);
   const queue = container.querySelector('[data-testid="composer-queue-dock"]')!;
   const frame = container.querySelector('[data-testid="composer-frame"]')!;
-  const status = container.querySelector('[data-testid="iab-status-row"]')!;
+  const status = screen.getByTestId("iab-status-row");
   expect(queue.contains(summary)).toBe(true);
+  expect(frame).toContainElement(status);
+  expect(frame.nextElementSibling).toBe(screen.getByTestId("iab-sandbox-row"));
   expect(summary.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(summary.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(summary).getAllByTestId("latest-turn-summary-file")).toHaveLength(5);
@@ -39,6 +41,63 @@ it("places only the compact five-file summary above the composer and its status 
   expect(summary.querySelector("[data-diff-kind]")).toBeNull();
   expect(screen.queryByTestId("turn-change-review")).toBeNull();
 });
+it("summarizes running commands inside composer help and keeps management reachable", async () => {
+  const { api } = await summaryApp();
+  await settledSummary(api);
+  const actions = screen.getByTestId("input-action-bar");
+  fireEvent.click(within(actions).getByTestId("composer-shortcuts-button"));
+  const help = screen.getByTestId("composer-shortcuts-popover");
+  expect(within(help).getByText("Ctrl+B", { selector: "kbd" })).toBeInTheDocument();
+  expect(await within(help).findByText(t("shellTasks.noneRunning"))).toBeInTheDocument();
+  expect(screen.queryByTestId("shell-tasks-trigger")).toBeNull();
+
+  api.chatListShellTasks.mockResolvedValue([{
+    shellId: "command", command: "wait-for-work", startedAt: "", status: "running",
+    backgrounded: true, canBackground: false, canStop: true, output: "ready", outputTruncated: false,
+  }]);
+  expect(await within(help).findByText(
+    t("shellTasks.runningCount", { count: 1 }), { exact: false }, SUMMARY_SETTLE,
+  )).toBeInTheDocument();
+  const commands = within(help).getByRole("button", { name: t("shellTasks.title") });
+  commands.focus();
+  expect(commands).toHaveFocus();
+  fireEvent.click(commands);
+  await act(async () => fireEvent.click(within(help).getByRole("button", { name: t("shellTasks.stop") })));
+  expect(api.chatControlShellTask).toHaveBeenCalledWith("settled-review-session", "stop", "command");
+});
+
+it("keeps main composer shortcuts usable before a session is available", async () => {
+  const { api } = await renderApp({ hasApiKey: true, history: { sessionId: "", messages: [] } });
+  const actions = within(await screen.findByTestId("input-action-bar", undefined, SUMMARY_SETTLE));
+  fireEvent.click(actions.getByRole("button", { name: t("bottomActionRow.shortcuts") }));
+  const help = within(screen.getByTestId("composer-shortcuts-popover"));
+  expect(help.getByText(t("bottomActionRow.shortcutSend"))).toBeVisible();
+  expect(help.queryByRole("button", { name: t("shellTasks.title") })).not.toBeInTheDocument();
+  expect(api.chatListShellTasks).not.toHaveBeenCalled();
+});
+
+it("places the interrupted-turn banner in the composer's notices column", async () => {
+  await renderApp({
+    hasApiKey: true,
+    history: {
+      sessionId: "interrupted-turn-session",
+      messages: [
+        { index: 0, role: "user", content: "Summarize the findings." },
+        { index: 1, role: "assistant", content: "Partial summary", interrupted: true, interruptedBy: "host-exit" },
+      ],
+    },
+  });
+  const banner = await screen.findByTestId("interrupted-turn-banner", undefined, SUMMARY_SETTLE);
+  const noticesColumn = screen.getByTestId("composer-queue-dock");
+  expect(banner).toHaveAttribute("data-offer", "resume");
+  expect(noticesColumn).toHaveClass("chat-composer-column", "max-w-(--reading-column-max)");
+  expect(noticesColumn).toContainElement(banner);
+  const frame = screen.getByTestId("composer-frame");
+  expect(noticesColumn.closest('[data-composer-surface="main"]')).toContainElement(frame);
+  expect(banner.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING)
+    .toBeTruthy();
+});
+
 it("Show more reveals the first latest file in the existing Files tab with the Changed filter", async () => {
   const { api } = await summaryApp();
   await settledSummary(api);

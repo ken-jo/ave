@@ -203,7 +203,6 @@ vi.mock("node:fs/promises", async (original) => {
   };
 });
 
-const { readFileSync: actualReadFile } = await vi.importActual<typeof import("node:fs")>("node:fs");
 const holderModule = await import("../wrap-bundled-command.js");
 const { MxcRuntimeRootError } = await import("../../permissions/mxc-runtime-root.js");
 const {
@@ -306,9 +305,7 @@ describe("container holder selection", () => {
     expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
-  it("stays gated without a release-gate record: boot reports native-validation-required, which selects no container holder", () => {
-    const source = actualReadFile("src/boot/steps/sandbox-init.ts", "utf8");
-    expect(source).toContain('extensionMxc: releaseGate === undefined ? { state: "unavailable", reason: "native-validation-required" }');
+  it("does not select a container holder when the plan requires native validation", () => {
     for (const ready of [true, false]) {
       state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
         fallback: { version: "0.0.80", ready } });

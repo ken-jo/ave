@@ -82,7 +82,10 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     await expect(grantsFor({ allowRead: [base] })).rejects.toThrow("read base");
   });
 
-  it.each([["BASH_FUNC_x%%"], ["BASH_ENV"], ["ENV"]])("refuses an environment with %s", async (name) => {
+  // The holder twin of confined-plugin-child's wrap-only BASH_ENV and LD_PRELOAD cases (review #764 P3-5): bwrap is
+  // spawned with an empty environment, and the request refuses by name any variable that selects startup files,
+  // imports functions or steers the loader, before anything is staged or started.
+  it.each([["BASH_FUNC_x%%"], ["BASH_ENV"], ["ENV"], ["LD_PRELOAD"], ["LD_LIBRARY_PATH"], ["LD_AUDIT"]])("refuses an environment with %s", async (name) => {
     const grants = await grantsFor({ allowWrite: [work] });
     expect(() => build(grants, "offline", { [name]: "x" })).toThrow(JSON.stringify(name));
   });

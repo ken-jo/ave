@@ -4,6 +4,7 @@ import { acceptMeasuredContainerEgress, assertSandboxMacExtensionPlan, assertSan
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../shared/container-platform.js";
 import { getAveHomePrivacyFailure, isAveHomePrivacyApprovable, isAveHomePrivacyVerifiedAtBoot } from "../shared/ave-home.js";
 import { windowsDenyUnenforceableAtBoot } from "./admitted-obligation.js";
+import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { t } from "../i18n/index.js";
 import type { ToolCategory, ToolSource } from "../tools/types.js";
 import type {
@@ -356,6 +357,15 @@ export function getLinuxHolderSupport(): SandboxContainerHolderSupport | undefin
 /** What Settings shows for Linux extensions and hooks: only once their route is on. */
 export function getContainerHolderInfo(): SandboxContainerHolderSupport | undefined {
   return process.platform === "linux" && isContainerHolderRouteEnabled("linux") ? _linuxHolderSupport : undefined;
+}
+
+export function getExtensionHolderReadiness(): SandboxMacExtensionPlan["readiness"] | undefined {
+  const platform = process.platform;
+  if ((platform !== "darwin" && platform !== "linux") || !isContainerHolderRouteEnabled(platform)) return undefined;
+  if (!isPluginWorkerConfinementRequestedAtBoot()) return "off";
+  if (platform === "darwin") return _macExtensionPlan?.readiness ?? "unavailable";
+  if (_linuxHolderSupport?.state === "checking") return "checking";
+  return provenLinuxHolderRoute() === undefined ? "unavailable" : "ready";
 }
 
 const containerShellSubstrates: Partial<Record<"darwin" | "linux", SandboxContainerShellSupport>> = {};

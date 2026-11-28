@@ -311,13 +311,23 @@ ready fallback; a PowerShell-only failure keeps the route ready, and launcher or
 identity failures are refused again at admission. Past the deadline the reason
 is `readiness-deadline`, a per-start ask. No record exists until the
 packaged probe's six release-gate rows pass natively on the candidate. A host whose container
-prerequisites are unavailable keeps that host reason, so each start asks instead
-of being refused. Dev, unpackaged and test processes never read a record.
-Per-start evidence exists only after a start, so it cannot let boot publish an
-MXC plan. Boot retains an already-ready pinned fallback or reports no extension
-substrate when no record is registered. The capability snapshot never turns proxy-only startup
-into process-wide confinement. Per-process markers still require a completed
-native spawn and transport setup, and are removed when authority is revoked.
+prerequisites are unavailable keeps that host reason when its release record
+is valid. Dev, unpackaged and test processes never read a record. Per-start
+evidence exists only after a start, so it cannot let boot publish an MXC plan.
+The capability snapshot never turns proxy-only startup into process-wide
+confinement. Per-process markers still require a completed native spawn and
+transport setup, and are removed when authority is revoked.
+
+Without a release record, Windows extension starts require per-start consent.
+A start with no approver waits, and local inference is unavailable. Source
+runs can explicitly set `AVE_DEV_WINDOWS_UNCONFINED=1` before startup. That
+allows extension starts and local inference without OS isolation, subject to
+the existing home privacy checks and the local inference preference. Chat
+and Settings > Permissions show the warning while the switch is active.
+Packaged releases ignore the switch. An invalid registered record refuses
+starts. The account route for an already provisioned user hook remains
+available during the transition to certified holders, subject to that hook's
+shell admission and the account runtime still being active.
 `assertExtensionStartAllowed()` rejects checking/rejected starts before legacy
 adapters can create an unconfined or account-backed process. A selected MXC
 plan rejects a legacy adapter by its declared holder role, never a plugin ID:
@@ -327,8 +337,7 @@ MCP stdio, hooks) is refused with the holder-neutral `native-entry-required`
 (`MxcNativeEntryRequiredError`). The native entry opts in with
 `{ backend: "mxc" }` and rechecks readiness. MCP stdio and hook adapters now
 take the native entry when the plan selects MXC (see "Holder adapters (row 5)"),
-so they no longer reach that refusal. The one exemption is D4's user hook on its
-admitted srt-win shell plan: it is not an extension holder and keeps that route.
+so they no longer reach that refusal.
 
 The plugin-child adapter (row 3) spawns only through `spawnMxcConfinedChild`. It
 supplies the host-derived command, arguments, cwd, environment and envelope
@@ -671,18 +680,12 @@ nesting and the lifetime registry stay row 2's.
   plan is `mxc`/`ready` on Windows (`isMxcExtensionBackendSelected`). Plugin
   hooks and MCP servers follow that plan. A user hook follows its admitted
   host-shell plan (D4): it uses the container route only when that plan's shell
-  substrate is a container and the extension plan is selected. On an srt-win
-  shell plan it keeps the srt-win route. In every other case it keeps its
-  existing route.
-- **User-hook exemption.** The legacy guard in `spawnConfinedChild` exempts
-  exactly one case: an issued, current srt-win host-shell plan
-  (`isIssuedHostShellExecutionPlan`, live generation and identity) passed by a
-  hook whose egress owner names no plugin.
-  - The script-hook runner passes the plan only for a host-classified user
-    hook. The hook registry sets `confinement`/`pluginOwner` on every plugin
-    hook, and a hook carrying either is never classified as a user hook.
-  - A plugin owner carrying a plan is refused as a contract violation.
-  - A copied or stale plan is also refused as a contract violation.
+  substrate is a container and the extension plan is selected. Without an
+  install record, a user hook admitted under a container shell plan may use
+  the guarded account route while the provisioned account runtime is active.
+  A Windows user hook that requires confinement and has neither admitted
+  route is refused before launch. A user hook admitted through the
+  no-confinement floor runs on the host under that admission.
 - **Layout.**
   - Each start is a new holder incarnation with its own
     `<staging parent>\<opaque-id>\{home,temp}`. That staging root is added
@@ -806,3 +809,80 @@ replacing installation or admitted paths. Refusal of reparse substitution of
 grant paths is a required readiness observation and native release-gate test.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.
+
+## Slice 3 Stage 2 — production holder activation and relay-only cutover
+
+Apply this addendum after Slice 2 merges and the packaged holder gate
+certifies a build-bound record. Until then, use the Slice 3 Stage 1 admission
+and startup rules above.
+
+Owner ruling OQ-2, “relay always,” starts the network relay whenever Windows
+shell or worker confinement is requested, including on hosts without
+containers. Stage 2 retires account backend selection and retains
+approved-host shell execution and home privacy diagnostics. Use the
+localized readiness reason from the capability snapshot for each unavailable
+surface.
+
+> On a Windows PC without containers, Ave starts its network relay and reports
+> that OS containment is unavailable. The relay itself provides no OS
+> containment. Agent shell commands, user hooks and terminal commands run on
+> the host after approval for one invocation or for the session. When
+> containers are unavailable for extensions, each eligible extension start
+> requires approval to run without OS isolation. If nobody can approve, it
+> stays unstarted. Eligible packaged installs can run local inference and
+> session indexing without containment when container absence is established.
+> Each feature has its own switch, enabled by default.
+
+The container readiness check or a rejected plan can refuse an extension
+start before consent is offered. Shell and extension readiness are reported
+separately because the extension release record can be missing even when
+shells can use containers. The packaged background switches depend on
+release eligibility and definitive container absence.
+
+**Known state on previously provisioned PCs.** The old sandbox account,
+Windows Filtering Platform filters and deny access-control entries can
+remain after this change. Leave them in place until the separate cleanup
+change. Ave does not select the account for containment. Home privacy checks
+still recognize existing deny entries. Keep the home privacy diagnostics and
+repair action available in Permissions when the old sandbox setup offer is
+removed.
+
+### Draft catalog entries for the selection change
+
+Use `osSandboxWindowsContainersUnavailable` for the PC status and pass
+`{reason}` from verified shell readiness. Extension cards use their own
+readiness reason. The input bar's setup action, the former backend's
+badge and readiness rows, and the install and repair copy tied to that
+backend leave with their callers. Keep the home privacy copy and its callers.
+
+`src/i18n/messages/en.ts`
+
+```ts
+"extensionStartCard.causeNoBackend": "Windows containers are unavailable for this extension.",
+"extensionStart.declinedNoBackend": "{name} stayed unstarted because you declined to run it without OS isolation.",
+"extensionStart.notStartedNoBackend": "{name} stayed unstarted because running it without OS isolation requires approval.",
+"inputActionBar.sandboxCauseWindowsContainerUnavailable": "Windows containers are unavailable ({reason})",
+"permissionsTab.osSandboxCapabilityWindows": "Ave can use Windows containers for individual shell commands and eligible extension processes. Shell and extension readiness are checked separately.",
+"permissionsTab.osSandboxWindowsContainersUnavailable": "Windows containers are unavailable on this PC ({reason}). The network relay starts. OS containment is unavailable.",
+"permissionsTab.osSandboxWindowsShellsApprovedHost": "Shell, user hook, and terminal commands run on the host after approval for one invocation or the session.",
+"permissionsTab.osSandboxWindowsExtensionsUnavailable": "Windows containers are unavailable for extensions ({reason}). Each eligible start requires approval to run without OS isolation.",
+"permissionsTab.osSandboxWindowsExtensionsBashHooks": "Bash hooks are refused when container confinement is required. A user hook approved to run on the host follows that approval.",
+"permissionsTab.osSandboxWindowsExtensionsEnvironment": "A container start is refused if the MCP server or hook sets NODE_OPTIONS or NODE_PATH.",
+"permissionsTab.osSandboxWindowsExtensionsReviewer": "The permission reviewer is told whether an MCP server is confined.",
+```
+
+`src/i18n/messages/ko.ts`
+
+```ts
+"extensionStartCard.causeNoBackend": "이 익스텐션에 Windows 컨테이너를 사용할 수 없습니다.",
+"extensionStart.declinedNoBackend": "OS 격리 없이 실행하는 것을 거부하여 {name} 항목을 시작하지 않았습니다.",
+"extensionStart.notStartedNoBackend": "OS 격리 없이 실행하려면 승인이 필요하므로 {name} 항목을 시작하지 않았습니다.",
+"inputActionBar.sandboxCauseWindowsContainerUnavailable": "Windows 컨테이너를 사용할 수 없음 ({reason})",
+"permissionsTab.osSandboxCapabilityWindows": "Ave는 개별 셸 명령과 지원되는 익스텐션 프로세스에 Windows 컨테이너를 사용할 수 있습니다. 셸과 익스텐션에서 컨테이너를 사용할 수 있는지 각각 확인합니다.",
+"permissionsTab.osSandboxWindowsContainersUnavailable": "이 PC에서 Windows 컨테이너를 사용할 수 없습니다 ({reason}). 네트워크 릴레이는 시작되며 OS 격리는 사용할 수 없습니다.",
+"permissionsTab.osSandboxWindowsShellsApprovedHost": "셸, 사용자 훅, 터미널 명령은 한 번 또는 세션 단위로 승인받은 후 호스트에서 실행됩니다.",
+"permissionsTab.osSandboxWindowsExtensionsUnavailable": "익스텐션에 Windows 컨테이너를 사용할 수 없습니다 ({reason}). OS 격리 없이 실행할 수 있는 경우에도 시작할 때마다 승인이 필요합니다.",
+"permissionsTab.osSandboxWindowsExtensionsBashHooks": "컨테이너 격리가 필요한 경우 Bash 훅의 실행을 거부합니다. 호스트에서 실행하도록 승인된 사용자 훅은 해당 승인에 따라 실행됩니다.",
+"permissionsTab.osSandboxWindowsExtensionsEnvironment": "MCP 서버나 훅이 NODE_OPTIONS 또는 NODE_PATH를 설정하면 컨테이너 시작을 거부합니다.",
+"permissionsTab.osSandboxWindowsExtensionsReviewer": "권한 검토 화면에 MCP 서버의 격리 여부를 표시합니다.",
+```
