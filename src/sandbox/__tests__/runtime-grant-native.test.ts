@@ -133,7 +133,15 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     execFileSync(uv, ["pip", "sync", requirements, "--python", python], { env: uvEnv, windowsHide: true, stdio: "pipe" });
     expectBoundaryUntouched();
 
-    await initializeRequiredSandbox({ allowRead: [work], denyRead: [], denyWrite: [] });
+    try {
+      await initializeRequiredSandbox({ allowRead: [work], denyRead: [], denyWrite: [] });
+    } catch (error) {
+      const failure = error as NodeJS.ErrnoException & { port?: number };
+      if (failure?.syscall === "listen") {
+        throw new Error(`[runtime-grant-bind] initialization failed code=${failure.code} errno=${failure.errno} port=${failure.port}`, { cause: error });
+      }
+      throw error;
+    }
     // Without a grant the owner-only boundary keeps the sandbox account out.
     await expect(sandboxed(uv, "--version")).rejects.toThrow();
 
