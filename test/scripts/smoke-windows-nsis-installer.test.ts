@@ -114,6 +114,9 @@ function runWithIsolatedInstallerProfile(
   }
   assertIsolatedWindowsJobProfile(env);
   // The opt-in prevents accidental local runs. Deliberate spoofing is outside this guard.
+  if (env.AVE_LIVE_REGISTRY_TESTS === undefined) {
+    return skip("Live installer tests require opt-in from the Windows CI shard");
+  }
   if (env.AVE_LIVE_REGISTRY_TESTS !== "1") {
     throw new Error("Live installer tests require AVE_LIVE_REGISTRY_TESTS=1 from the Windows CI shard");
   }
@@ -164,9 +167,11 @@ it.each([
 });
 
 it.each([
-  ["without opt-in", {}, false],
-  ["with opt-in", { AVE_LIVE_REGISTRY_TESTS: "1" }, true],
-] as const)("installer profile guard checks a matching identity %s", async (_name, optIn, admitted) => {
+  ["without opt-in", {}, "skip"],
+  ["with opt-in", { AVE_LIVE_REGISTRY_TESTS: "1" }, "run"],
+  ["with empty opt-in", { AVE_LIVE_REGISTRY_TESTS: "" }, "fail"],
+  ["with malformed opt-in", { AVE_LIVE_REGISTRY_TESTS: " 1 " }, "fail"],
+] as const)("installer profile guard checks a matching identity %s", async (_name, optIn, outcome) => {
   const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
   const directory = tmpdir();
   const entry = fs.lstatSync(directory, { bigint: true });
@@ -185,15 +190,21 @@ it.each([
   vi.mocked(lstatSync).withImplementation(statFixture, () => {
     vi.mocked(realpathSync.native).withImplementation((path) => String(path), () => {
       expect(() => assertIsolatedWindowsJobProfile(env)).not.toThrow();
-      if (admitted) {
-        runWithIsolatedInstallerProfile(run, env, skip);
-      } else {
+      if (outcome === "fail") {
         expect(() => runWithIsolatedInstallerProfile(run, env, skip)).toThrow(/AVE_LIVE_REGISTRY_TESTS=1/);
+      } else {
+        runWithIsolatedInstallerProfile(run, env, skip);
       }
     });
   });
-  expect(run).toHaveBeenCalledTimes(admitted ? 1 : 0);
-  expect(skip).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledTimes(outcome === "run" ? 1 : 0);
+  if (outcome === "skip") {
+    expect(skip).toHaveBeenCalledExactlyOnceWith(
+      "Live installer tests require opt-in from the Windows CI shard",
+    );
+  } else {
+    expect(skip).not.toHaveBeenCalled();
+  }
 });
 
 it("installer profile guard explicitly skips ordinary local runs", () => {
