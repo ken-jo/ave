@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { duplexPair, PassThrough, Writable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { cleanupAsrtSandboxAfterCommand } from '../../../permissions/asrt-sandbox.js';
+import { deferred } from '../../../__tests__/support/deferred.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
 import type { ConfinedChildSpec } from '../../../permissions/confined-child.js';
 import { parseChildLaunchArgs } from '../../../plugins/isolation/child-loopback-link.js';
@@ -81,11 +83,52 @@ function serveReply(beforeWrite?: (received: number) => void) {
   const child = Object.assign(new EventEmitter(), {
     stdin, stdout, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
   });
+  child.kill.mockImplementation(() => child.emit('close'));
   spawn.mockResolvedValue({ child });
   return { child, completed };
 }
 
 describe('inference model stream', () => {
+  it('keeps Windows helper disposal behind launcher close and sandbox cleanup', async () => {
+    setProcessPlatform('win32');
+    vi.stubEnv('SystemRoot', 'C:/Windows');
+    const cleanupHome = vi.fn();
+    createHome.mockReturnValue({ env: {}, cleanup: cleanupHome });
+    const cleanupCommand = deferred<void>();
+    vi.mocked(cleanupAsrtSandboxAfterCommand).mockReturnValueOnce(cleanupCommand.promise);
+    const { child } = serveReply();
+    const [socket, peer] = duplexPair();
+    peer.pipe(child.stdin);
+    child.stdout.pipe(peer);
+    connectLoopback.mockResolvedValueOnce(socket);
+    spawn.mockImplementationOnce(async spec => {
+      spec.onWrapped?.();
+      return { child };
+    });
+    const terminating = deferred<void>();
+    child.kill.mockImplementation(() => terminating.resolve());
+    const disposeHelper = vi.fn();
+    const disposal = runInferenceChild(folder, TASK, new AbortController().signal).finally(disposeHelper);
+    try {
+      await terminating.promise;
+      // Let the result promise propagate while the launcher is still open.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(disposeHelper).not.toHaveBeenCalled();
+      expect(cleanupHome).not.toHaveBeenCalled();
+      child.emit('close');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(cleanupHome).toHaveBeenCalledOnce();
+      expect(disposeHelper).not.toHaveBeenCalled();
+    } finally {
+      child.emit('close');
+      cleanupCommand.resolve();
+      await disposal;
+      socket.destroy();
+      peer.destroy();
+    }
+    expect(disposeHelper).toHaveBeenCalledOnce();
+  });
+
   it('runs in an offline holder on macOS with the holder route proven, never on the wrap, and releases it at the end', async () => {
     setProcessPlatform('darwin');
     holderRoute.on = true;
