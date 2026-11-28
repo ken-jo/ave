@@ -50,7 +50,7 @@
   "sdk": {
     "versions": {
       "@microsoft/mxc-sdk": "1.1.0",
-      "koffi": "3.3.6",
+      "koffi": "3.3.8",
       "node-pty": "1.1.0",
       "semver": "7.8.5"
     },
@@ -146,16 +146,16 @@
       "@microsoft/mxc-sdk/node_modules/semver/ranges/to-comparators.js": "6c5e966210cff270fa2850668aaf8460fac7759f8d99f282521ef7a78f4564e9",
       "@microsoft/mxc-sdk/node_modules/semver/ranges/valid.js": "5ef6f995af801868925940cf8df5735d565ebabb090b068695cae65218bcd3ac",
       "@microsoft/mxc-sdk/package.json": "7fa5100766deadd1d3f85dbf796955125ac61b98d60c2ae23c0dd96c2ce1b4bc",
-      "koffi/cnoke.cjs": "d5e4c3b53c1166265f3b7a386a0aec446bb99c41bf58c6c05643d1dcade12ffd",
+      "koffi/cnoke.cjs": "d057ec6819a844ea9887869b3f3aa3c66c4446450cc3deba7192afa6b010e2c0",
       "koffi/index.cjs": "a200e15ec168d00cb3155794808a98243051c61dd7f6989c23c57ee220c918b9",
       "koffi/index.js": "34508972d2e18b79fd4a289943568a68bbaf18badd2e82a25c8deb1af27f6225",
       "koffi/indirect.cjs": "f36c7fd3caa9c43da3db45e1ee272892087b4001b6f575fffb76dd80574829b1",
       "koffi/indirect.js": "5c5045c5b5ec2083535efdfdbd95f5212545ce29a4b7f33a683504a35e5b6a02",
-      "koffi/package.json": "4100420583d59092a0c459c02d927a7d5f772fdf161c59a7cf6d14a0e72e4d75",
-      "koffi/src/koffi/index.cjs": "af8f6119b5aee1a54459be02342254984d85332493dbce8eaaadbacbb12a2236",
-      "koffi/src/koffi/index.js": "d1b545bf8581351978e1ea8d65543b2d7fd58a46c3caf39aacb6a15056a529b2",
-      "koffi/src/koffi/indirect.cjs": "5db87df469a0bca929875dafbe8ae10520f7a3f246c771e59c5eaf4528d7aef5",
-      "koffi/src/koffi/indirect.js": "9874392fc731abaada34ee0f03e37138aedadce0caa119dfc9ffaae192df3ef4",
+      "koffi/package.json": "e78137fff2676acc09c69cd190fa2c7455e8a8707ea2e532c41b1e243f065d02",
+      "koffi/src/koffi/index.cjs": "61ff60d87b59b45dffb20c4969f838f6d1452c828ddb37a6ca84a7f9920495ae",
+      "koffi/src/koffi/index.js": "46b11dbae66a9c868b76de2779649941caafca6aaa70a01665881b35bcdebef0",
+      "koffi/src/koffi/indirect.cjs": "16db75002a91acf3474e2f723c1a4b31076b8384bac706394b41d3d066d3b865",
+      "koffi/src/koffi/indirect.js": "3619786a7f4ab35973ec6d971e15e809a5b2b1416228ceeee99180b923069088",
       "koffi/src/koffi/src/static.cjs": "522a9d98e271b565de4013910b8c81bb061a34d3460e43fd9a92daab8fbadddc",
       "koffi/src/koffi/src/static.js": "a2a6ea215e4d5f26d039b48eee1e7c8ca037935c4fcba8d0ec2b6e680fa7a976",
       "koffi/src/koffi/src/trampolines.cjs": "82895e2a78b911b297e7497d9d6033ab87a0afe64f4904615dacfa318d83adfa",
@@ -181,8 +181,8 @@
     "architectures": {
       "x64": {
         "@koromix/koffi-win32-x64/index.js": "f9991ec70a0f775487ffadc2461d69edd1555e3d9bf80de0bbdd2eec7d245c49",
-        "@koromix/koffi-win32-x64/package.json": "1a279211be32eb898b550f9d2a3db0ef0dc2cffbce2d21fb184b59beba96b857",
-        "@koromix/koffi-win32-x64/win32_x64/koffi.node": "44f208587238fab352e63714c40bbb691c6fc1cf906af9f244eebf9690f56dd3",
+        "@koromix/koffi-win32-x64/package.json": "6fc4f13090556fdcd14df90cbdc555d74e7d3bbb8c4337c5bcd90023a52e290b",
+        "@koromix/koffi-win32-x64/win32_x64/koffi.node": "b3d02113959ead19111ce8f4042829f7fe8b88f9c829bdb333d93c2c7ef484e4",
         "@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll": "88909c26c793c7785bed67583202cd5f5d473bc1eb90b7a022f02a63201caf54",
         "@microsoft/mxc-sdk/bin/x64/wslcsdk.dll": "b17d70b14c0ade45b1430f01fad8433269f0536f7dee90c019b5f2daf3bc46c2",
         "node-pty/prebuilds/win32-x64/conpty.node": "ee8f4e6f4dad71939eecfda11de249400e34bfefe4c8b48af13f3b5476f4035b",
@@ -195,8 +195,8 @@
       },
       "arm64": {
         "@koromix/koffi-win32-arm64/index.js": "09f48691688c734d9e953d7b9c4e570e8ea909ff94ffabb75fc6a99249d8a50f",
-        "@koromix/koffi-win32-arm64/package.json": "ce81e5ba73506166a6e44996ea8fdd2b8c35682c02cff88a0eb845917bdb88df",
-        "@koromix/koffi-win32-arm64/win32_arm64/koffi.node": "f6506c7e61631d385dcf3bb12fadb33c5e1e6cc1115803d9ed84f895f70021ba",
+        "@koromix/koffi-win32-arm64/package.json": "41aadc8ce4c61eaec35c232f5b281eeb1922a24092913983e02e0a88307767e6",
+        "@koromix/koffi-win32-arm64/win32_arm64/koffi.node": "e6cfa89065f6c51b1cf809be544192e2e586e58e8a087fa6bda62f23de37634d",
         "@microsoft/mxc-sdk/bin/arm64/mxc_ffi.dll": "61567181014a90466ba77a7ccc894e6292389dc911c541a5596712b70e614fdb",
         "@microsoft/mxc-sdk/bin/arm64/wslcsdk.dll": "5420d3219d9e06b7f4df74075ab7d95a6614052cce8164874d7bee5a68f71b63",
         "node-pty/prebuilds/win32-arm64/conpty.node": "25a06916c5cb1a3aac7acc401424d8e6a6a9e8eea441a3604cd657a0619555cd",
@@ -220,18 +220,18 @@
     "addons": {
       "x64": {
         "package": "@koromix/koffi-win32-x64",
-        "version": "3.3.6",
-        "tarballSha512Base64": "g9KC6VKQLe88Tjgeubk3yhu0CjtqSeRq4XjWFWxUq4rsP0/wfLUBoeISvG60HoPmhYQp+U7hVd8Ms+amOMHDvA=="
+        "version": "3.3.8",
+        "tarballSha512Base64": "Ef9XpIn/AfnZWMI1lvA6IOjCsTVRlako+BXosp4cRaLZZXkgjwiBVqYXXhqZix1G8e+27UAv97XBTmDEyfS7jA=="
       },
       "arm64": {
         "package": "@koromix/koffi-win32-arm64",
-        "version": "3.3.6",
-        "tarballSha512Base64": "WDVsrvWAaHbA7xiCMXX3PBmfDf4+VnfY67ryRAW86QNW8109W9WPS3YVGGD2YoPswDmSZsMBVzzZCEFUrLdJuA=="
+        "version": "3.3.8",
+        "tarballSha512Base64": "f43sCr9lxFIvkOEE0Br+Qr5+KH2XqRm/EAQgAflYprIsjCz4eBTPVwEjbuymyN/6iDEKyO7EDz/7xQgNiyvIyA=="
       },
       "darwin-arm64": {
         "package": "@koromix/koffi-darwin-arm64",
-        "version": "3.3.6",
-        "tarballSha512Base64": "++V4qscXff/Ya5cE6vOPOomcxk3T5JQu81Uc0fvoso3VVELcoHt2/dz9E0FY0EPyQNIRcWOVg7CgvsPCKId9lg=="
+        "version": "3.3.8",
+        "tarballSha512Base64": "7tzlnYSePCQW66iEIi+wgN9HgTiF431KL9wIDhH9b+32KOYZXBdA+JyDgRVi2E5AIyJ1hdkQFNg7YCAOft2mKw=="
       }
     },
     "packages": {
@@ -243,17 +243,17 @@
     "packageMetadata": {
       "@koromix/koffi-darwin-arm64/package.json": {
         "name": "@koromix/koffi-darwin-arm64",
-        "version": "3.3.6",
+        "version": "3.3.8",
         "main": "./index.js"
       },
       "@koromix/koffi-win32-arm64/package.json": {
         "name": "@koromix/koffi-win32-arm64",
-        "version": "3.3.6",
+        "version": "3.3.8",
         "main": "./index.js"
       },
       "@koromix/koffi-win32-x64/package.json": {
         "name": "@koromix/koffi-win32-x64",
-        "version": "3.3.6",
+        "version": "3.3.8",
         "main": "./index.js"
       },
       "@microsoft/mxc-sdk/node_modules/semver/package.json": {
@@ -286,7 +286,7 @@
       },
       "koffi/package.json": {
         "name": "koffi",
-        "version": "3.3.6",
+        "version": "3.3.8",
         "main": "./index.cjs",
         "exports": {
           ".": {
@@ -321,9 +321,9 @@
       }
     ],
     "darwinFiles": {
-      "@koromix/koffi-darwin-arm64/darwin_arm64/koffi.node": "7a5d64ee3ce5e25a00a1cb48312355d1b2ea919e4dbf83f39d83ceda4f3f1e4b",
+      "@koromix/koffi-darwin-arm64/darwin_arm64/koffi.node": "f06b179cf9b5498881ea5ae129fd70d5d27c5057298d671abf371df73b2f3498",
       "@koromix/koffi-darwin-arm64/index.js": "0decaa09f32cdb5b9aa1ed250f9c4ba9a4a15adc761cda6c6d1613e378f1cd0b",
-      "@koromix/koffi-darwin-arm64/package.json": "3649612f534265edf0caf3475657ac310f8b05460d4a3d8b12480989528479dc"
+      "@koromix/koffi-darwin-arm64/package.json": "3d34c9f0124fb18ac1681c5ba5371b86539725be55bb211cdd6c4c20ce71fc97"
     }
   }
 }

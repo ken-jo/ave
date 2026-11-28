@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "knipVersion": "6.45.1",
+  "knipVersion": "6.48.0",
   "entries": [
     {
       "type": "devDependencies",

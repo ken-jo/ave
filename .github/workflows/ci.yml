@@ -1772,14 +1772,11 @@ jobs:
       - name: Show the git the regressions run against
         if: steps.docs-impact.outputs.docs_only != 'true'
         run: git --version
-      # The document engine is the LibreOffice the user installs like any app (owner decision 2026-11-28), so the runner
-      # installs it the same way. The cask carries only the current release, so the version is not pinned: the step
-      # prints it, and Ave's own admission (TDF signature and Gatekeeper) checks the app the tests use.
       - name: Install LibreOffice as a user would
         if: steps.docs-impact.outputs.docs_only != 'true'
-        run: |
-          brew install --cask libreoffice
-          /usr/bin/plutil -extract CFBundleShortVersionString raw /Applications/LibreOffice.app/Contents/Info.plist
+        working-directory: ave
+        shell: bash
+        run: bash .github/scripts/install-macos-libreoffice.sh
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
         if: steps.docs-impact.outputs.docs_only != 'true'

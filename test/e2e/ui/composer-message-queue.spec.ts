@@ -23,7 +23,7 @@ test('idle: composer input-bar contains textarea only (no Send/Stop/Guide button
 test('idle: unified InputActionBar 가 TokenRing + Send 를 표시', async ({ mainWindow }) => {
   const row = mainWindow.locator(MAIN + '[data-testid="input-action-bar"]');
   await expect(row).toBeVisible();
-  await expect(mainWindow.locator(MAIN + '[data-testid="iab-status-row"] [data-testid="iab-status-ring"]')).toBeVisible();
+  await expect(row.getByTestId("iab-status-ring")).toBeVisible();
 
   const sendBtn = mainWindow.locator(MAIN + '[data-testid="composer-send-button"]');
   await expect(sendBtn).toBeVisible();

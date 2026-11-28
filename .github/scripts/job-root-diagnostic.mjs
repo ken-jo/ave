@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
 
 const STARTUP_TIMEOUT_MS = 5_000;
-const ENUMERATION_TIMEOUT_MS = 5_000;
+// Hosted scans have reached five seconds after startup. Allow more time for CIM
+// and process reads while keeping the scan and its subprocess bounded.
+const ENUMERATION_TIMEOUT_MS = 15_000;
 const QUERY_TIMEOUT_MS = STARTUP_TIMEOUT_MS + ENUMERATION_TIMEOUT_MS;
 const OUTPUT_LIMIT = 64 * 1024;
 const RESULT_LIMIT = 20;
