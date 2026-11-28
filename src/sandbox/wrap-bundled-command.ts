@@ -243,7 +243,6 @@ export async function spawnWindowsBundledProcess(input: {
   readonly assertStillValid?: () => void;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
-  /** A user hook's host-issued admitted shell plan; see `ConfinedChildSpec.userHookShellPlan`. */
   readonly userHookShellPlan?: HostShellExecutionPlan;
   /** The owner also runs ASRT's per-command cleanup with the hold. */
   readonly ownsCommandSandbox?: boolean;
@@ -289,7 +288,7 @@ export async function spawnWindowsBundledProcess(input: {
       windowsStdio: "relay",
       // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
       cwd: input.cwd ?? sandboxHome.path,
-      ...(input.userHookShellPlan !== undefined ? { userHookShellPlan: input.userHookShellPlan } : {}),
+      ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),
       refreshStillValid: input.refreshStillValid,
       assertStillValid: () => {
         held.assertAlive();
@@ -444,7 +443,7 @@ function assertHolderEnvironmentAdmissible(...environments: Readonly<Record<stri
 
 /** Produce `bash-incompatible` before admission. The plan selects no fallback: under a selected container boot plan an
  * extension holder has no account-backed admission (the legacy guard refuses it), and the backend is never switched for
- * one holder. A user hook on an srt-win shell plan never reaches this; it keeps that route. */
+ * one holder. */
 export function assertMxcHolderNotBashForm(command: string, shellFlavor?: string): void {
   if (!isBashFormCommand(command, shellFlavor)) return;
   throw new MxcBashIncompatibleError(planWindowsExtensionHolder({

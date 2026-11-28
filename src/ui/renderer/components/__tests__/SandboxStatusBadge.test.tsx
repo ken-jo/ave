@@ -54,6 +54,20 @@ describe("SandboxStatusBadge", () => {
     expect(container.querySelector("button")).toBeNull();
   });
 
+  it.each(["en", "ko"] as const)("keeps the developer warning visible in %s after a failed refresh", (locale) => {
+    const snapshot = { ...capability({ platform: "win32" }), windowsDeveloperUnconfined: true as const };
+    const row = (failed: boolean) => (
+      <I18nProvider locale={locale} setLocale={() => undefined}>
+        <SandboxStatusBadge capability={snapshot} statusQueryFailed={failed} />
+      </I18nProvider>
+    );
+    const { rerender } = render(row(false));
+    const warning = locale === "en" ? /Developer override active.*without OS isolation/u : /개발자 옵션 활성화.*OS 격리 없이/u;
+    expect(screen.getByTestId("sandbox-extension-status")).toHaveTextContent(warning);
+    rerender(row(true));
+    expect(screen.getByTestId("sandbox-extension-status")).toHaveTextContent(warning);
+  });
+
   it("shows settings-off even though the platform can support isolation", () => {
     render(<SandboxStatusBadge capability={capability({ requestedSandbox: false })} />);
     expect(screen.getByTestId("sandbox-off-status")).toHaveTextContent("설정에서 비활성화됨");

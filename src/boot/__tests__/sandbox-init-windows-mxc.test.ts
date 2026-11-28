@@ -13,6 +13,7 @@ import type BetterSqlite3 from "better-sqlite3";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { readMxcRawIpProbeScript } from "../../__tests__/support/mxc-raw-ip-probe.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { createBootHostFixture } from "../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import {
   createSandboxBootHarness,
@@ -122,6 +123,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
 });
 
 import { initSandboxGate } from "../steps/sandbox-init.js";
+import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { createMemoryMapRuntime } from "../../ipc/domains/memory-map-runtime-win32.js";
@@ -1031,7 +1033,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     await initSandboxGate(harness.context(false, true));
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "srt-win" }));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" }));
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(h.startProbe).not.toHaveBeenCalled();
   });
@@ -1069,22 +1071,42 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     }
   });
 
-  it("upgrades subsequent extension plans after a late stamp succeeds", async () => {
+  it("keeps packaged extension holders unavailable without a record after the account stamp succeeds", async () => {
     h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
     let finishStamp!: (result: { status: "ready" }) => void;
     h.initialize.mockResolvedValue({ windowsIsolation: new Promise(resolve => { finishStamp = resolve; }), isCurrent: () => true });
 
-    await initSandboxGate(harness.context(true, true));
+    await initSandboxGate({ ...harness.context(true, true), host: createBootHostFixture({ isPackaged: true }) });
     await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" }));
     const pendingPlan = getHostShellExecutionPlan();
     finishStamp({ status: "ready" });
 
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "srt-win" }));
-    expect(detectSandboxCapability().confines).toEqual({ filesystem: true, process: false, network: true });
-    expect(detectPluginWorkerSandboxCapability().kind).toBe("asrt");
+    await vi.waitFor(() => {
+      expect(detectSandboxCapability().confines).toEqual({ filesystem: true, process: false, network: true });
+      expect(getWindowsSandboxSubstrate()).toMatchObject({
+        shells: "mxc", extensions: "none",
+        extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "native-validation-required" },
+      });
+    });
+    expect(isMxcExtensionBackendSelected()).toBe(false);
+    expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
     expect(pendingPlan).toMatchObject({ substrate: "mxc", sandboxed: true });
     expect(h.initialize).toHaveBeenCalledOnce();
+  });
+
+  it("keeps packaged extension holders unavailable without a record on proxy-only boot", async () => {
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+
+    await initSandboxGate({ ...harness.context(true, true), host: createBootHostFixture({ isPackaged: true }) });
+
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      shells: "mxc", extensions: "none",
+      extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "native-validation-required" },
+    }));
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
+    expect(isMxcExtensionBackendSelected()).toBe(false);
   });
 
   it.each(["failed", "timed out after 60000ms"])("keeps the degraded route and diagnostic after a late stamp %s", async failure => {
@@ -1159,7 +1181,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(detectPluginWorkerSandboxCapability().kind).toBe("none");
   });
 
-  it("MXC with srt-win: shells in containers, extensions under srt-win, ASRT initialized as before", async () => {
+  it("uses containers for shells and leaves extensions without a backend on an account-only boot", async () => {
     h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
     h.detectMxc.mockResolvedValue(MXC_OK);
 
@@ -1167,7 +1189,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 
     expect(h.initialize.mock.calls[0]?.[0]).toHaveProperty("windows.backgroundInitialization", true);
     expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "deps-present" });
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "srt-win" }));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "mxc", extensions: "none" }));
     expect(getHostShellExecutionPlan().substrate).toBe("mxc");
   });
 

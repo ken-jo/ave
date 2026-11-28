@@ -1807,10 +1807,11 @@ export class SessionRepository {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
+    if (limit === 0) return [];
     const beforeTime = options.before?.getTime();
     const beforeId = options.beforeId;
     const afterTime = options.after?.getTime();
-    return readdirIfPresent(this.sessionsDir)
+    const candidates = readdirIfPresent(this.sessionsDir)
       .filter((f) => f.endsWith(".jsonl"))
       .flatMap((f) => {
         const stat = statPathIfPresent(join(this.sessionsDir, f));
@@ -1831,11 +1832,15 @@ export class SessionRepository {
       .sort((a, b) => {
         const timeDelta = b.modifiedAt.getTime() - a.modifiedAt.getTime();
         return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
-      })
-      .map((session) => ({ ...session, metadata: this.loadSessionMetadata(session.id) }))
-      .filter((session) => matchesSessionScope(session.metadata, options))
-      .slice(0, Number.isFinite(limit) ? limit : undefined)
-      .map((session) => this.toSessionListEntry(session));
+      });
+    const page: SessionListEntry[] = [];
+    for (const session of candidates) {
+      const metadata = this.loadSessionMetadata(session.id);
+      if (!matchesSessionScope(metadata, options)) continue;
+      page.push(this.toSessionListEntry({ ...session, metadata }));
+      if (page.length === limit) break;
+    }
+    return page;
   }
 
   /** Read one row without enumerating unrelated histories. */

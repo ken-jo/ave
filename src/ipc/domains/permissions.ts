@@ -1,3 +1,4 @@
+import { getWindowsNoRecordPolicy } from "../../permissions/mxc-extension-admission.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { isSecuritySettingsPatch } from "../../shared/security-settings.js";
@@ -375,6 +376,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       shell,
       // Windows: which substrate carries shells and extensions this boot and how strongly their egress is attributed (proxy-egress PR 9).
       windowsSubstrate: platform === "win32" ? getWindowsSandboxSubstrate() : null,
+      ...(getWindowsNoRecordPolicy() === "developer-unconfined" ? { windowsDeveloperUnconfined: true } : {}),
       ...(containerShell === undefined ? {} : { containerShell }),
       ...(containerHolder === undefined ? {} : { containerHolder }),
       ...(platform === "win32" && getSandboxHomesUnavailable() ? { sandboxHomesUnavailable: true } : {}),
