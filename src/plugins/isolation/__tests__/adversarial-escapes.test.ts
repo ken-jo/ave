@@ -38,7 +38,7 @@ import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/
 import { installIncompatibleSecurityModule } from "../../../__tests__/support/windows-powershell-fixtures.js";
 import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
 import { configureHostResources } from "../../../main/host-resources.js";
-import { initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { getWindowsProxyPortRange, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/support/mac-holder-route.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MxcNativeEntryRequiredError } from "../../../permissions/mxc-extension-errors.js";
@@ -905,6 +905,11 @@ describe("the four escapes, against the production factory under the real wrap",
         // Assert the allowlist reason so a later DNS or SSRF refusal cannot satisfy the test.
         expect(denials[0]).toMatchObject({ reasonCode: "not-allowlisted" });
         expect(audit.some((row) => row.event === "plugin_host_fetch")).toBe(false);
+      } catch (error) {
+        const [firstProxyPort, lastProxyPort] = getWindowsProxyPortRange();
+        const destinationInProxyRange = process.platform === "win32" && listenerPort >= firstProxyPort && listenerPort <= lastProxyPort;
+        console.warn(`[network-containment] platform=${process.platform} sandboxActive=${isAsrtSandboxActive()} childObserved=${spawned.child()?.pid !== undefined} loopbackConnections=${listenerConnections.length - before} destinationInProxyRange=${destinationInProxyRange}`);
+        throw error;
       } finally {
         await spawned.instance.stop?.();
       }
