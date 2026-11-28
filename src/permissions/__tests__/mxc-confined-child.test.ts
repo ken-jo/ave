@@ -236,9 +236,11 @@ beforeEach(() => {
     directEgressRefused: true, forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true });
   state.close.mockResolvedValue(undefined);
   state.lease.mockResolvedValue({ url: "http://127.0.0.1:43210", port: 43210, close: state.close });
-  state.admit.mockReturnValue({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+  // An early native refusal can bypass the mocked boundary. Discard any queued behavior before the next case.
+  state.validate.mockReset();
+  state.admit.mockReset().mockReturnValue({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
     denyRead: [], denyWrite: [], protectedFloor: [] }), assertStillValid: state.validate });
-  state.spawn.mockImplementation(async (_request, options) => {
+  state.spawn.mockReset().mockImplementation(async (_request, options) => {
     const child = { id: 42, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
       completion: new Promise(() => {}), startEvidence: started(_request), dispose: vi.fn().mockResolvedValue(undefined) };
     options.onOwned(child);
