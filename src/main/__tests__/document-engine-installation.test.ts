@@ -327,6 +327,30 @@ it.each([true, false])("refuses conversion after the admitted macOS bundle seal 
   }
 });
 
+it("refuses macOS readiness when a sealed resource changes during the private slot ACL check", async () => {
+  const app = await installApp();
+  const sealed = join(app.root, "Contents", "sealed-resource");
+  await writeFile(sealed, "signed");
+  fixtures.verifyPlatform.mockImplementation(async () => {
+    if (await readFile(sealed, "utf8") !== "signed") throw new Error("Invalid bundle seal");
+  });
+  const signal = new AbortController().signal;
+  await installer.installDocumentEngine(() => {}, signal);
+  const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
+  expect(admitted).not.toBeNull();
+  const slot = join(home, "document-engine", "slot-");
+  fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
+    if (entry.path.startsWith(slot)) {
+      await writeFile(sealed, "changed");
+      admitted!.assertCurrent();
+    }
+  });
+
+  const publish = vi.fn();
+  await expect.soft(installer.readDocumentEngineInstallationState(publish)).rejects.toMatchObject({ code: "signature-failed" });
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it.each(["namespace mode", "route ACL"])("refuses macOS publication when the private %s changes after the receipt read", async (change) => {
   await installApp();
   await installer.installDocumentEngine(() => {}, new AbortController().signal);

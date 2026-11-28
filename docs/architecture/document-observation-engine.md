@@ -110,8 +110,9 @@ without blocking status reads (`verifying-installation`):
   The seal is verified over the whole bundle, and both executables must resolve
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
   in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
-  that file and its route before verification and re-verifies the signature before
-  publishing ready state, then checks the captured identities again.
+  that file and its route before verification. When publishing ready state, Ave
+  checks the private slot route and its access rules, re-verifies the signature,
+  then checks the captured identities and delivers readiness synchronously.
 - Linux requires root ownership and no group or world write permission on
   each component of the installation and executable paths. The resolved
   executables must remain in the installation's `program` directory. Ave

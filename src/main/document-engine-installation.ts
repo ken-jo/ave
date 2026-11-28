@@ -358,8 +358,8 @@ function matchesCommittedReceipt(stat: BigIntStats | undefined, identity: Atomic
 
 async function publishDocumentEngineState<T>(admission: AdmittedDocumentEngineInstallation, receipt: ReadInstallationReceipt,
   publish: (state: DocumentEngineInstallationState) => T, signal = new AbortController().signal): Promise<T> {
-  if (process.platform === "darwin") await admission.verifyMacSeal(signal);
   await assertPrivateSlot(dirname(admission.extensionPath));
+  if (process.platform === "darwin") await admission.verifyMacSeal(signal);
   signal.throwIfAborted();
   admission.assertCurrent();
   assertCurrentReceipt(receipt);
