@@ -7,7 +7,7 @@ description: Reuses downloaded package archives while preserving package install
 
 inputs:
   packages:
-    description: Space-separated package names to install.
+    description: Space-separated package names, with optional =version pins.
     required: true
   commands:
     description: Optional space-separated executable names that prove the packages are present.
@@ -29,7 +29,7 @@ runs:
           exit 1
         fi
         for package in "${packages[@]}"; do
-          if [[ ! "$package" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$ ]]; then
+          if [[ ! "$package" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?(=[0-9][a-zA-Z0-9.+:~_-]*)?$ ]]; then
             echo "::error::Invalid package name"
             exit 1
           fi
@@ -40,12 +40,16 @@ runs:
           for command in "${commands[@]}"; do
             command -v "$command" >/dev/null 2>&1 || missing=1
           done
-        else
-          for package in "${packages[@]}"; do
-            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
-            [ "$status" = "install ok installed" ] || missing=1
-          done
         fi
+        for spec in "${packages[@]}"; do
+          if [ -n "$COMMANDS" ] && [[ "$spec" != *=* ]]; then continue; fi
+          package=${spec%%=*}
+          installed=$(dpkg-query -W -f='${Status} ${Version}' "$package" 2>/dev/null || true)
+          if [[ "$installed" != "install ok installed "* ]] ||
+            { [[ "$spec" == *=* ]] && [[ "$installed" != "install ok installed ${spec#*=}" ]]; }; then
+            missing=1
+          fi
+        done
         if [ "$missing" = 0 ]; then
           echo "Requested packages already present"
           exit 0

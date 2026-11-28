@@ -2052,6 +2052,12 @@ jobs:
           src/permissions/__tests__/sandbox-git-controls.integration.test.ts
           src/permissions/__tests__/egress-terminal-background.integration.test.ts
           src/main/__tests__/claude-code-authenticity-native.test.ts
+      - &linux-office-fixture
+        name: Install the pinned office fixture for Linux boundary tests
+        if: steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.docs_only != 'true'
+        uses: ./ave/.github/actions/linux-packages
+        with:
+          packages: libreoffice-core=4:24.2.7-0ubuntu0.24.04.7 libreoffice-writer=4:24.2.7-0ubuntu0.24.04.7 libreoffice-calc=4:24.2.7-0ubuntu0.24.04.7
       - &linux-shell-boundary
         name: Run the Linux shell container boundary suite
         if: steps.docs-impact.outputs.docs_only != 'true' && needs.build.outputs.docs_only != 'true'
@@ -2059,6 +2065,7 @@ jobs:
         env:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
           AVE_RUN_MXC_LINUX_BOUNDARY: "1"
+          AVE_REQUIRE_SANDBOX_CASES: "1"
           AVE_VITEST_MAX_WORKERS: "2"
         # A suite whose cases all skipped would pass, so the JSON report must show every case passed.
         run: |
@@ -2188,6 +2195,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       - *linux-container-prove
       - *download-test-only-plan
+      - *linux-office-fixture
       - *linux-shell-boundary
       - *linux-holders-without-slirp
       - *linux-bridge-ptrace-scope-zero

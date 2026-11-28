@@ -1994,6 +1994,20 @@ describe("installer smoke and packaging discipline", () => {
     expect(mustRun.groups.permissions).toContain("src/permissions/");
   });
 
+  it("pins the live office fixture in both Linux boundary jobs", () => {
+    const { jobs } = parseYaml(readRepoFile(".github/workflows/ci.yml"));
+    const version = "4:24.2.7-0ubuntu0.24.04.7";
+    for (const job of [jobs["linux-confinement-tests"], jobs["linux-confinement-x64"]]) {
+      const steps = job.steps;
+      const boundary = steps.find((step: { name?: string }) => step.name === "Run the Linux shell container boundary suite");
+      const fixture = steps.find((step: { name?: string }) => step.name === "Install the pinned office fixture for Linux boundary tests");
+      expect(boundary?.env.AVE_REQUIRE_SANDBOX_CASES).toBe("1");
+      expect(fixture).toMatchObject({ uses: "./ave/.github/actions/linux-packages",
+        with: { packages: ["core", "writer", "calc"].map(name => `libreoffice-${name}=${version}`).join(" ") } });
+      expect(steps.indexOf(fixture)).toBeLessThan(steps.indexOf(boundary));
+    }
+  });
+
   it("gates the Vitest shards on the build job's documentation classification and matrix output", () => {
     const workflow = parseYaml(readRepoFile(".github/workflows/ci.yml"));
     expect(workflow.jobs.vitest.if).toBe("needs.build.outputs.docs_only != 'true' && needs.build.outputs.shards != ''");
