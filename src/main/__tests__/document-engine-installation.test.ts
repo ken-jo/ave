@@ -296,7 +296,7 @@ it("rechecks the macOS bundle seal before publishing a committed installation", 
   }
 });
 
-it.each([true, false])("refuses conversion after the admitted macOS bundle seal fails (status read: %s)", async (readStatus) => {
+it.each([true, false])("reports an engine integrity error on the first conversion after a seal failure (status read: %s)", async (readStatus) => {
   const app = await installApp();
   const sealed = join(app.root, "Contents", "sealed-resource");
   await writeFile(sealed, "signed");
@@ -318,9 +318,9 @@ it.each([true, false])("refuses conversion after the admitted macOS bundle seal 
   const { spawnManaged } = await import("../managed-child-processes.js");
   const engine = createDocumentObservationEngine();
   try {
-    await expect.soft(engine.parse(Buffer.from("table"), "xlsx", 0, signal, { sessionId: "conversion" })).rejects.toMatchObject(readStatus
-      ? { code: "engine-integrity-failed", cause: { code: "signature-failed" } }
-      : { code: "signature-failed" });
+    await expect.soft(engine.parse(Buffer.from("table"), "xlsx", 0, signal, { sessionId: "conversion" })).rejects.toMatchObject({
+      name: "TableDocumentError", code: "engine-integrity-failed", cause: { code: "signature-failed" },
+    });
     expect.soft(spawnManaged).not.toHaveBeenCalled();
     await expect.soft(installer.getVerifiedDocumentEngineInstallation(signal)).rejects.toMatchObject({ code: "signature-failed" });
     expect(() => admitted!.assertCurrent()).toThrow(expect.objectContaining({ code: "signature-failed" }));

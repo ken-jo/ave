@@ -132,14 +132,16 @@ export function createDocumentObservationEngine({ platform = process.platform }:
     return pending;
   }
 
+  function throwInstallationFailure(error: unknown, signal: AbortSignal): never {
+    signal.throwIfAborted();
+    if (!(error instanceof DocumentEngineInstallError)) throw error;
+    const failure = new TableDocumentError("engine-integrity-failed", "Document engine integrity verification failed.");
+    Object.defineProperty(failure, "cause", { value: error });
+    throw failure;
+  }
+
   function readInstallation(signal: AbortSignal) {
-    return getVerifiedDocumentEngineInstallation(signal).catch((error: unknown) => {
-      signal.throwIfAborted();
-      if (!(error instanceof DocumentEngineInstallError)) throw error;
-      const failure = new TableDocumentError("engine-integrity-failed", "Document engine integrity verification failed.");
-      Object.defineProperty(failure, "cause", { value: error });
-      throw failure;
-    });
+    return getVerifiedDocumentEngineInstallation(signal).catch((error: unknown) => throwInstallationFailure(error, signal));
   }
 
   async function parseDocument(bytes: Buffer, format: PreviewAnyFormat | "text", selectionIndex: number, signal: AbortSignal,
@@ -168,7 +170,8 @@ export function createDocumentObservationEngine({ platform = process.platform }:
     signal.throwIfAborted();
     if (disposed) throw new Error("Document observation engine is disposed.");
     pool ??= new LibreOfficeSessionPool();
-    const converted = await pool.convert(installation, session.sessionId, bytes, format, signal);
+    const converted = await pool.convert(installation, session.sessionId, bytes, format, signal)
+      .catch((error: unknown) => throwInstallationFailure(error, signal));
     signal.throwIfAborted();
     if (table) {
       if (!converted.recalculated || converted.recalculated.length === 0) invalidOutput();
