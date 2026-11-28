@@ -62,13 +62,16 @@ apt-get() {
 dpkg() {
   case "$1" in
     -i)
+      [ "$#" -ge 2 ] || return 2
       printf '%s\n' "$INSTALL_VERSION" > "$installed_version"
       if [ "$CACHE_MISSING_DEPENDENCY" = yes ]; then
         touch "$pending_dependency"
         echo 'dpkg: dependency problems prevent configuration of office-core' >&2
         return 1
       fi ;;
-    --audit) if [ -f "$pending_dependency" ]; then echo 'office-core is unpacked'; fi ;;
+    --audit)
+      [ "$#" -eq 1 ] || return 2
+      if [ -f "$pending_dependency" ]; then echo 'office-core is unpacked'; fi ;;
     *) return 2 ;;
   esac
 }
@@ -82,6 +85,7 @@ type Scenario = {
   sudoAvailable?: boolean;
   cacheHit?: boolean;
   cacheMissingDependency?: boolean;
+  invalidAuditInvocation?: boolean;
 };
 
 function runAction({
@@ -92,6 +96,7 @@ function runAction({
   sudoAvailable = true,
   cacheHit = false,
   cacheMissingDependency = false,
+  invalidAuditInvocation = false,
 }: Scenario) {
   const root = mkdtempSync(resolve(tmpdir(), "linux-packages-"));
   const output = join(root, "output");
@@ -129,7 +134,11 @@ function runAction({
         if (beforeVerifyVersion) writeFileSync(installedVersionFile, `${beforeVerifyVersion}\n`);
       }
 
-      const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", PACKAGE_COMMANDS + step.run], {
+      const script =
+        step.id === "install-cache" && invalidAuditInvocation
+          ? step.run.replace("sudo dpkg --audit)", "sudo dpkg --audit --invalid-audit-option)")
+          : step.run;
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", PACKAGE_COMMANDS + script], {
         cwd,
         encoding: "utf8",
         env: { ...env, ARCHIVES: archives },
@@ -199,6 +208,20 @@ describe("Linux package version pins", () => {
     expect(result.sudoCalls.trimEnd().split("\n")).toEqual([
       "-n true",
       expect.stringMatching(/^dpkg -i /),
+      "apt-get update",
+      "apt-get install -y --no-install-recommends --fix-broken",
+      `apt-get install -y --no-install-recommends ${PACKAGE}=${PIN}`,
+    ]);
+  });
+
+  it("repairs the package database when the cached install audit receives an extra argument", () => {
+    const result = runAction({ cacheHit: true, invalidAuditInvocation: true });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("repairing with APT");
+    expect(result.sudoCalls.trimEnd().split("\n")).toEqual([
+      "-n true",
+      expect.stringMatching(/^dpkg -i /),
+      "dpkg --audit --invalid-audit-option",
       "apt-get update",
       "apt-get install -y --no-install-recommends --fix-broken",
       `apt-get install -y --no-install-recommends ${PACKAGE}=${PIN}`,
