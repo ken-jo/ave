@@ -757,7 +757,7 @@ describe("Windows NSIS installer smoke contracts", () => {
       const installDir = mkdtempSync(
         join(tmpdir(), "ave-notification-cleanup-"),
       );
-      const installedExe = join(installDir, "Ave.exe");
+      const installedExe = join(installDir, `ave-shortcut-fixture-${randomUUID()}.exe`);
       const installMarker = join(
         installDir,
         ".ave-nsis-per-machine-v1",
