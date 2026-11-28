@@ -72,7 +72,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-supervisor-image-")));
     const image = join(root, "image.exe");
     const renamed = join(root, "renamed.exe");
-    const retired = root + "-retired";
+    const retired = `${root}-retired`;
     try {
       writeFileSync(image, "image fixture");
       const { default: ffi } = await import("koffi");

@@ -26,9 +26,8 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   while (!(await file("go.json"))) { await answerChallenge(); await pause(heartbeat); }
   const runtimeEntry = process.argv[5];
   if (!path.isAbsolute(runtimeEntry)) throw new Error("Missing packaged child runtime");
-  const { servePluginChild } = await import(pathToFileURL(runtimeEntry).href);
-  const service = servePluginChild(process.stdin, process.stdout);
-  process.stdin.once("end", () => { service.hostGone(); process.exit(0); });
+  const { servePluginChildTransport } = await import(pathToFileURL(runtimeEntry).href);
+  servePluginChildTransport({ transport: "stdio" });
 } else if (mode === "echo") {
   while (!(await file("go.json"))) { await answerChallenge(); await pause(heartbeat); }
   for await (const bytes of process.stdin) if (!process.stdout.write(bytes)) await once(process.stdout, "drain");

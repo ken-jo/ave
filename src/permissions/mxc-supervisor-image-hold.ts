@@ -11,7 +11,7 @@ export function holdMxcSupervisorImage(kernel: Ffi.LibraryHandle, command: strin
   }
   const root = image.slice(0, 3);
   const components = image.slice(root.length).split("\\");
-  if (components.some(part => !part || /[<>:"/|?*\x00-\x1f]/u.test(part) || /[. ]$/u.test(part))) {
+  if (components.some(part => !part || /[<>:"/|?*]/u.test(part) || /[. ]$/u.test(part) || [...part].some(character => character < " "))) {
     throw new MxcImagePathUnverifiedError();
   }
 
@@ -23,7 +23,7 @@ export function holdMxcSupervisorImage(kernel: Ffi.LibraryHandle, command: strin
 
   const handles: Array<number | bigint> = [];
   const release = (): void => {
-    while (handles.length) close(handles.pop()!);
+    for (const handle of handles.splice(0).reverse()) close(handle);
   };
   try {
     let entry = root;

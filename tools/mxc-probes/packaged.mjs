@@ -189,8 +189,9 @@ async function main(result) {
       while (Date.now() < until && run.records.some((record) => native.wait(record.handle, 0) === 258)) await pause(Math.min(budgets.processGroupPollMs, 50));
       const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
       const survivorsBeforeCleanup = processObservations.filter((record) => !record.signaled);
-      return { exit, processObservations, survivorsBeforeCleanup, unverifiedProcesses: [...run.unverifiedProcesses],
-        processDeathVerified: survivorsBeforeCleanup.length === 0 && run.unverifiedProcesses.length === 0 };
+      const unverifiedProcesses = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
+      return { exit, processObservations, survivorsBeforeCleanup, unverifiedProcesses,
+        processDeathVerified: survivorsBeforeCleanup.length === 0 && unverifiedProcesses.length === 0 };
     };
     const observe = async (name, operation) => {
       const before = processes.length;
@@ -310,7 +311,7 @@ async function main(result) {
         result = { created: outcome.created === true, imagePath: container?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
           errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch, lifecycle: run.frames.filter((frame) => frame.event === "lifecycle").map((frame) => frame.type),
           supervisorDied: died("supervisor"), containerDied: died("container"),
-          unverified: [...accounting.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, accounting.unverifiedProcesses)],
+          unverified: accounting.unverifiedProcesses,
           processDeathVerified: accounting.processDeathVerified,
           processObservations: accounting.processObservations };
       } catch (error) {

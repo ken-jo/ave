@@ -299,7 +299,8 @@ function isProcessEntryModule(): boolean {
   return realpathSync.native(entry) === realpathSync.native(fileURLToPath(import.meta.url));
 }
 
-function serveReferenceChild(mode: Exclude<ChildLaunchMode, { transport: "relay" }>): void {
+/** @public The packaged diagnostic loads this entry from its resolved runtime path. */
+export function servePluginChildTransport(mode: Exclude<ChildLaunchMode, { transport: "relay" }>): void {
   const stdout = claimProtocolStdout();
   const { transport } = mode;
   const { input, output, stdin } = openPluginChildInput(new URL(import.meta.url), {
@@ -352,5 +353,5 @@ function launchPluginChild(): void {
   if (mode.transport === "loopback") {
     for (const [name, value] of Object.entries(mode.env)) process.env[name] = value;
   }
-  serveReferenceChild(mode);
+  servePluginChildTransport(mode);
 }
