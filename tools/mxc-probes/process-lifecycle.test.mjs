@@ -2,20 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PassThrough } from "node:stream";
 import { finalizePackagedObservation } from "./packaged-protocol.mjs";
-import { finishProcess, observeRunStreams, pinRuntimeProcesses, ProcessIdentityError, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { finishProcess, observeProcessDeath, observeRunStreams, pinRuntimeProcesses, pinSpawnedProcess, ProcessIdentityError, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+
+const verified = { verifyDeath: async () => ({ processDeathVerified: true }) };
 
 function record(result) {
   const calls = [];
   return { calls, stdin: { end() { calls.push("end"); } },
     processHandle: { dispose() { calls.push("dispose"); } }, completion: Promise.resolve(result),
-    transport: observeRunStreams({}), stdout: "output", stderr: "", closed: false, disposed: false };
+    transport: observeRunStreams({}), stdout: "output", stderr: "", disposed: false };
 }
 
 test("an SDK deadline is an error even when the workload exit code is zero", async () => {
   const child = record({ value: { exitCode: 0, timedOut: true } });
-  await assert.rejects(finishProcess(child, 500), /SDK process deadline exceeded/);
+  await assert.rejects(finishProcess(child, 500, verified), /SDK process deadline exceeded/);
   assert.deepEqual(child.calls, ["end", "dispose"]);
-  assert.equal(child.closed, true);
+  assert.equal(child.completionEvidence.processDeathVerified, true);
   assert.equal(child.disposed, true);
 });
 
@@ -31,7 +33,7 @@ function pipedRecord() {
 test("a zero exit does not hide a late SDK stream error", async () => {
   const child = pipedRecord();
   child.streams.stdout.end('{"verdict":"measured"}\n');
-  const finishing = finishProcess(child, 500);
+  const finishing = finishProcess(child, 500, verified);
   const rejected = assert.rejects(finishing, /stderr: pipe failed/);
   await new Promise((resolve) => setImmediate(resolve));
   child.streams.stderr.destroy(new Error("pipe failed"));
@@ -41,7 +43,7 @@ test("a zero exit does not hide a late SDK stream error", async () => {
 test("a valid SDK receipt followed by premature close fails completion", async () => {
   const child = pipedRecord();
   child.streams.stdout.write('{"verdict":"measured"}\n');
-  const finishing = finishProcess(child, 500);
+  const finishing = finishProcess(child, 500, verified);
   const rejected = assert.rejects(finishing, /stdout: closed before EOF/);
   await new Promise((resolve) => setImmediate(resolve));
   child.streams.stdout.destroy();
@@ -51,7 +53,7 @@ test("a valid SDK receipt followed by premature close fails completion", async (
 
 test("terminal success retains output and disposes the owned process", async () => {
   const child = record({ value: { exitCode: 0, timedOut: false } });
-  assert.deepEqual(await finishProcess(child, 500), {
+  assert.deepEqual(await finishProcess(child, 500, verified), {
     exitCode: 0, timedOut: false, stdout: "output", stderr: "",
   });
 });
@@ -197,6 +199,7 @@ test("peer transfer before journal challenge retains one live identity per role"
   assert.equal(pinnedRolesLive(native, records, ["supervisor-b", "container-b"]), true);
   assert.throws(() => retainProcessIdentity(native, records, { ...peer, pid: 16, handle: "other-pid" }), /Conflicting process identity/);
   assert.throws(() => retainProcessIdentity(native, records, { ...peer, createdAt: "103", handle: "reused-pid" }), /Conflicting process identity/);
+  assert.throws(() => retainProcessIdentity(native, records, { ...peer, role: "container-overlap" }), /already belongs to another role/);
   dead.add("transfer");
   assert.equal(pinnedRolesLive(native, records, ["supervisor-b", "container-b"]), false);
 });
@@ -205,7 +208,7 @@ test("intentional disposal waits for pipe terminal events and rejects late error
   for (const failure of [undefined, new Error("late disposal failure")]) {
     const child = pipedRecord();
     child.completion = Promise.resolve({ error: "sandbox process was disposed before completion" });
-    const completion = finishProcess(child, 500, { dispose: true });
+    const completion = finishProcess(child, 500, { ...verified, dispose: true });
     const checked = failure ? assert.rejects(completion, /stderr: late disposal failure/) : completion;
     let done = false;
     checked.then(() => { done = true; });
@@ -223,4 +226,47 @@ test("a missing stream terminal event bounds SDK completion", async () => {
   await assert.rejects(finishProcess(child, 10), /Diagnostic completion deadline exceeded/);
   assert.deepEqual(child.calls, ["end"]);
   for (const stream of Object.values(child.streams)) stream.destroy();
+});
+
+test("terminal SDK success remains inconclusive while its independently pinned process is alive", async () => {
+  const child = pipedRecord();
+  child.streams.stdout.end('{"verdict":"measured"}\n');
+  child.streams.stderr.end();
+  const { native } = fixture({ 10: parent });
+  const records = [{ role: "container", pid: 10, createdAt: "101", handle: 10 }];
+  await assert.rejects(finishProcess(child, 500, {
+    verifyDeath: () => observeProcessDeath(native, records, [], 1, 0),
+  }), ProcessIdentityError);
+  assert.equal(child.completionEvidence.sdkWait.exitCode, 0);
+  assert.equal(child.completionEvidence.transportClean, true);
+  assert.equal(child.completionEvidence.processDeathVerified, false);
+  assert.deepEqual(child.completionEvidence.survivorsBeforeCleanup.map(({ role, pid, createdAt }) => ({ role, pid, createdAt })),
+    [{ role: "container", pid: 10, createdAt: "101" }]);
+});
+
+test("SDK launch pins require the exact live PID, creation window and executable", () => {
+  const options = { role: "container", pid: 10, executable: RUNTIME, launchedAfter: 100n, launchReturnedAt: 102n };
+  for (const [identity, pid, signal] of [
+    [parent, 11, 258], [parent, 10, 0],
+    [{ ...parent, createdAt: 99n }, 10, 258], [{ ...parent, createdAt: 103n }, 10, 258],
+    [{ ...parent, imagePath: "C:\\other\\node.exe" }, 10, 258],
+  ]) {
+    const state = fixture({ 10: identity });
+    state.native.pid = () => pid;
+    state.native.wait = () => signal;
+    assert.throws(() => pinSpawnedProcess(state.native, options), ProcessIdentityError);
+    assert.deepEqual(state.closed, [10]);
+    assert.deepEqual(state.terminated, []);
+  }
+  const { native } = fixture({ 10: parent });
+  native.pid = () => 10;
+  assert.deepEqual(pinSpawnedProcess(native, options), { role: "container", pid: 10, createdAt: "101", imagePath: RUNTIME, handle: 10 });
+});
+
+test("SDK completion requires a usable status and an independent identity", async () => {
+  await assert.rejects(finishProcess(record({ value: { exitCode: 0, timedOut: false } }), 500), ProcessIdentityError);
+  await assert.rejects(finishProcess(record({ value: { exitCode: 0, timedOut: false, signal: "SIGTERM" } }), 500, verified), /no usable exit status/);
+  await assert.rejects(finishProcess(record({ value: { exitCode: 0, timedOut: false } }), 500, {
+    verifyDeath: async () => ({ processDeathVerified: true, kernelExitCode: 2 }),
+  }), /exit codes differ/);
 });

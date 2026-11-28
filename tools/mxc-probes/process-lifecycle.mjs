@@ -62,7 +62,7 @@ export async function completeRun({ terminal, transport, timeoutMs, onTimeout, v
       }, timeoutMs);
     })]);
   } finally { clearTimeout(timer); }
-  const death = verifyDeath ? await verifyDeath() : { processDeathVerified: exit.processDeathVerified === true };
+  const death = verifyDeath ? await verifyDeath(exit) : { processDeathVerified: exit.processDeathVerified === true };
   // Snapshot after death accounting so errors during that wait stay visible.
   const streams = transport.snapshot();
   const failed = Object.entries(streams).find(([, state]) => state.error);
@@ -85,32 +85,48 @@ export function observeManagedProcess(owned) {
   };
 }
 
+export function disposeSdkProcess(record) {
+  if (record.disposed) return;
+  record.transport.startDisposal();
+  record.disposalRequested = true;
+  record.processHandle.dispose();
+  record.disposed = true;
+}
+
 export async function finishProcess(record, timeoutMs, { dispose = false, verifyDeath } = {}) {
-  if (dispose) {
-    record.transport.startDisposal();
-    record.processHandle.dispose();
-    record.disposed = true;
-  } else record.stdin.end();
+  if (dispose) disposeSdkProcess(record);
+  else record.stdin.end();
   const final = await completeRun({ terminal: record.completion, transport: record.transport, timeoutMs, verifyDeath });
-  const result = final.exit;
-  if (!dispose) {
-    record.closed = !result.error;
+  const { exit: result, ...evidence } = final;
+  record.completionEvidence = { sdkWait: result.value ?? { error: result.error }, ...evidence };
+  if (!record.disposed) {
     record.processHandle.dispose();
     record.disposed = true;
   }
+  if (!final.processDeathVerified) throw new ProcessIdentityError("Independent process death could not be verified");
   if (final.transportError) throw new Error(final.transportError);
   if (result.value?.timedOut) throw new Error("SDK process deadline exceeded");
   if (dispose) {
     if (result.error !== "sandbox process was disposed before completion") throw new Error("SDK wait did not confirm intentional disposal");
-    return { ...final, waitAfterDispose: result };
+  } else {
+    if (result.error) throw new Error(result.error);
+    if (record.disposalRequested) throw new Error("SDK process was disposed during normal completion");
+    if (!Number.isInteger(result.value?.exitCode) || result.value.signal != null || result.value.timedOut !== false) {
+      throw new Error("SDK wait returned no usable exit status");
+    }
   }
-  if (result.error) throw new Error(result.error);
+  if (!dispose && final.kernelExitCode !== undefined && (result.value.exitCode >>> 0) !== final.kernelExitCode) {
+    throw new ProcessIdentityError("SDK and independently observed process exit codes differ");
+  }
+  if (dispose) return { ...final, waitAfterDispose: result };
   return { ...result.value, stdout: record.stdout, stderr: record.stderr };
 }
 
 export async function observeProcessDeath(native, records, unverifiedProcesses, pollMs, timeoutMs) {
   const until = Date.now() + timeoutMs;
-  while (Date.now() < until && records.some(({ handle }) => native.wait(handle, 0) === 258)) await pause(pollMs);
+  while (Date.now() < until && records.some(({ handle }) => native.wait(handle, 0) === 258)) {
+    await pause(Math.min(pollMs, until - Date.now()));
+  }
   const processObservations = records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
   const survivorsBeforeCleanup = processObservations.filter(({ signaled }) => !signaled);
   return { processObservations, survivorsBeforeCleanup, unverifiedProcesses,
@@ -133,6 +149,47 @@ export function fixtureAnchor(records, kind, suffix = "") {
 
 export function holderProcessRole(kind, holder) {
   return holder === undefined || holder === "a" ? kind : `${kind}-${holder}`;
+}
+
+// A launch pin is acquired synchronously from the returned PID, before wait()
+// or any workload input. Fast exits with no retainable exact object are inconclusive.
+export function pinSpawnedProcess(native, { role, pid, executable, launchedAfter, launchReturnedAt }) {
+  let handle;
+  try {
+    if (!Number.isInteger(pid) || pid <= 0) throw new Error("Invalid SDK process PID");
+    handle = native.open(0x00101001, false, pid);
+    if (!handle || native.pid(handle) !== pid) throw new Error("Cannot independently open SDK process");
+    const { createdAt, imagePath } = native.identity(handle);
+    if (typeof createdAt !== "bigint" || createdAt < launchedAfter || createdAt > launchReturnedAt
+      || imageKey(imagePath) !== imageKey(executable) || native.wait(handle, 0) !== 258) {
+      throw new Error("SDK process is not a live match for the launch identity");
+    }
+    return { role, pid, createdAt: createdAt.toString(), imagePath, handle };
+  } catch (error) {
+    if (handle) native.close(handle);
+    throw new ProcessIdentityError(error.message);
+  }
+}
+
+// Bind a cooperative fixture's fresh challenge to the same process object
+// pinned at launch, and retain any separately challenged grandchild.
+export async function confirmRuntimePins(native, record, identities, confirm) {
+  if (identities[0].pid !== record.processHandle.id || !record.records.some(({ role }) => role === "container")) {
+    throw new ProcessIdentityError("Fixture PID does not match the independently pinned SDK launch");
+  }
+  const handles = await pinRuntimeProcesses(native, identities.map(({ pid }) => pid), record.launchedAfter, record.executable, confirm);
+  for (let index = 0; index < handles.length; index++) {
+    const handle = handles[index];
+    try {
+      const { createdAt, imagePath } = native.identity(handle);
+      retainProcessIdentity(native, record.records, { ...identities[index], createdAt: createdAt.toString(), imagePath, handle });
+    } catch (error) {
+      for (const remaining of handles.slice(index)) native.close(remaining);
+      const { role, pid } = identities[index];
+      record.unverifiedProcesses.push({ role, pid, reason: error.message });
+      throw error;
+    }
+  }
 }
 
 const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
@@ -185,7 +242,7 @@ export async function pinRuntimeProcesses(native, pids, launchedAfter, runtimePa
       if (!handle) throw new Error("Cannot open fixture process");
       candidates.push(handle);
       const identity = native.identity(handle);
-      if (typeof identity.createdAt !== "bigint" || identity.createdAt < lowerBound
+      if ((native.pid && native.pid(handle) !== pid) || typeof identity.createdAt !== "bigint" || identity.createdAt < lowerBound
         || imageKey(identity.imagePath) !== imageKey(runtimePath) || native.wait(handle, 0) !== 258) {
         throw new Error("Fixture process identity mismatch");
       }
@@ -207,6 +264,9 @@ export async function pinRuntimeProcesses(native, pids, launchedAfter, runtimePa
 export function retainProcessIdentity(native, records, candidate) {
   const existing = records.find(({ role }) => role === candidate.role);
   if (!existing) {
+    if (records.some(({ pid, createdAt }) => pid === candidate.pid && createdAt === candidate.createdAt)) {
+      throw new ProcessIdentityError("Process identity already belongs to another role");
+    }
     records.push(candidate);
     return candidate;
   }

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classifyEchoedTemp, HOLDER_ENV_MARKER, holderLayout, runHolderHookProbe, runHolderMcpProbe } from "./holder-probes.mjs";
 import { captureChild, loadBudgets } from "./probe-common.mjs";
-import { finishProcess, observeRunStreams } from "./process-lifecycle.mjs";
+import { confirmRuntimePins, finishProcess, observeProcessDeath, observeRunStreams } from "./process-lifecycle.mjs";
 
 const payload = fileURLToPath(new URL("./holder-payload.mjs", import.meta.url));
 
@@ -31,7 +31,9 @@ async function fakeContext(temp) {
       const child = spawn(config.executable, config.args, { cwd: config.workingDirectory,
         env: { PATH: process.env.PATH, ...config.environment }, stdio: ["pipe", "pipe", "pipe"] });
       children.set(child.pid, child);
-      const record = { filesystemPolicy: null, stdin: child.stdin, stdout: "", stderr: "", disposed: false, closed: false,
+      const record = { filesystemPolicy: null, stdin: child.stdin, stdout: "", stderr: "", disposed: false,
+        records: [{ role: "container", pid: child.pid, createdAt: "1", imagePath: process.execPath, handle: { pid: child.pid } }],
+        unverifiedProcesses: [], launchedAfter: 0n, executable: process.execPath,
         processHandle: { id: child.pid, dispose: () => child.kill("SIGKILL"), kill: () => child.kill("SIGKILL") } };
       record.transport = observeRunStreams({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr });
       child.stdout.on("data", (chunk) => { record.stdout += chunk; });
@@ -41,7 +43,9 @@ async function fakeContext(temp) {
       await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
       return record;
     },
-    finish: (record) => finishProcess(record, budgets.windowsAclHostStartupMs),
+    confirmFixture: (record, identities, confirm) => confirmRuntimePins(ctx.native, record, identities, confirm),
+    finish: (record, options) => finishProcess(record, budgets.windowsAclHostStartupMs, { ...options,
+      verifyDeath: () => observeProcessDeath(ctx.native, record.records, record.unverifiedProcesses, 10, budgets.pluginRetirementDrainMs) }),
     native: {
       now: () => 0n,
       open: (_access, _inherit, pid) => ({ pid }),
@@ -188,5 +192,5 @@ test("the holder probes terminate only pinned handles and delete nothing", async
   const source = await readFile(new URL("./holder-probes.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /\b(?:rm|rmdir|unlink|rmSync|unlinkSync)\s*\(/u);
   for (const [call] of source.matchAll(/native\.terminate\([^)]*\)/gu)) assert.equal(call, "native.terminate(handle, 2)");
-  assert.match(source, /pinRuntimeProcesses\(ctx\.native/u);
+  assert.match(source, /ctx\.confirmFixture\(record,/u);
 });

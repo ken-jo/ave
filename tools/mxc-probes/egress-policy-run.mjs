@@ -84,7 +84,7 @@ export async function runEgressPolicyProbe({ launch, request, temp, ioBudget, bo
       forgedAuthorization: auth("holder-b"), deadline: ioBudget };
     config.command += " " + windowsQuote(JSON.stringify(childConfig));
     config.network.runtimeConfig.networkProxy = listeners[0].url;
-    const active = await launch(config, "script-file");
+    const active = await launch(config, "script-file", process.execPath);
     const completion = await finish(active);
     if (completion.exitCode !== 0) throw new Error(`Native egress fixture failed: ${completion.exitCode}; ${completion.stderr}`);
     const lines = completion.stdout.trim().split(/\r?\n/);

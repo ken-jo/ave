@@ -432,28 +432,38 @@ async function main(result) {
     for (const run of processes) {
       accountPins(run);
       if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill();
-      try {
-        const exit = await run.finish();
-        cleanupVerified &&= exit.transportClean === true;
-      }
-      catch { cleanupVerified = false; }
-      accountPins(run);
-      if (!run.records.some((record) => record.role === "main")) run.unverifiedProcesses.push({ role: "main", pid: run.child.pid, reason: "Main identity challenge did not complete" });
-      run.unverifiedProcesses.push(...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses));
-      result.unverifiedProcesses.push(...run.unverifiedProcesses.map((record) => ({ runDirectory: run.directory, ...record })));
-      for (const record of run.records) {
-        const survived = native.wait(record.handle, 0) !== 0;
-        let cleanupError;
-        if (survived) {
-          try { terminatePinnedProcess(native, record.handle, 74); }
-          catch (error) { cleanupError = error.message; }
+      const termination = new Map();
+      const cleanRun = () => {
+        accountPins(run);
+        if (!run.records.some((record) => record.role === "main")) run.unverifiedProcesses.push({ role: "main", pid: run.child.pid, reason: "Main identity challenge did not complete" });
+        const unverified = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
+        for (const { role, handle } of run.records) {
+          const survivorBeforeCleanup = native.wait(handle, 0) !== 0;
+          let cleanupError;
+          if (survivorBeforeCleanup) {
+            try { terminatePinnedProcess(native, handle, 74); }
+            catch (error) { cleanupError = error.message; }
+          }
+          termination.set(role, { survivorBeforeCleanup, ...(cleanupError && { cleanupError }) });
         }
-        const dead = native.wait(record.handle, budgets.windowsAclHostStartupMs) === 0;
-        result.processCleanup.push({ role: record.role, pid: record.pid, createdAt: record.createdAt, imagePath: record.imagePath, survivorBeforeCleanup: survived, cleanupDeathVerified: dead, ...(cleanupError ? { cleanupError } : {}) });
-        cleanupVerified &&= dead && !cleanupError;
-        native.close(record.handle);
+        return observeProcessDeath(native, run.records, unverified, Math.min(budgets.processGroupPollMs, 50), budgets.windowsAclHostStartupMs);
+      };
+      let death;
+      try {
+        death = await run.finish(cleanRun);
+        cleanupVerified &&= death.exit.transportClean === true;
+      } catch {
+        cleanupVerified = false;
+        death = await cleanRun();
       }
-      if (run.unverifiedProcesses.length) cleanupVerified = false;
+      result.unverifiedProcesses.push(...death.unverifiedProcesses.map((record) => ({ runDirectory: run.directory, ...record })));
+      result.processCleanup.push(...death.processObservations.map(({ signaled, ...record }) => ({
+        ...record, ...termination.get(record.role), cleanupDeathVerified: signaled,
+      })));
+      cleanupVerified &&= death.processDeathVerified && [...termination.values()].every(({ cleanupError }) => !cleanupError);
+      for (const { handle } of run.records) {
+        if (native.close(handle) === false) cleanupVerified = false;
+      }
     }
     await finalizePackagedObservation(result, root, cleanupVerified);
   }
