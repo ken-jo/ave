@@ -3,7 +3,6 @@ import { windowsPowerShellEnv } from "../../src/shared/windows-powershell-env.js
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -162,6 +161,46 @@ it.each([
     { ...ISOLATED_PROFILE_ENV, [field]: value },
   )).toThrow(message);
   expect(launches).toBe(0);
+});
+
+function buildShortcutCleanupFixture(cleanup: string) {
+  const programsLookup = /\[Environment\]::GetFolderPath\(\s*\[Environment\+SpecialFolder\]::Programs,\s*\[Environment\+SpecialFolderOption\]::DoNotVerify\s*\)/;
+  const lockLookup = /\[Environment\]::GetFolderPath\(\[Environment\+SpecialFolder\]::ApplicationData\)/;
+  const registryOpen = /\[ToastRegistryKey\]::OpenCurrentUser\(/g;
+  const fixtureAnchor = "$shortcutMoved = $false";
+
+  if (!programsLookup.test(cleanup)) throw new Error("Missing Programs lookup in shortcut cleanup");
+  if (!lockLookup.test(cleanup)) throw new Error("Missing lock lookup in shortcut cleanup");
+  if (cleanup.match(registryOpen)?.length !== 2 || !cleanup.includes(fixtureAnchor)) {
+    throw new Error("Could not replace shortcut cleanup registry opens");
+  }
+
+  // The shortcut fixture has no notification registration in either registry view.
+  const fixtureRegistry = [
+    "class FixtureRegistryKey {",
+    "  static [object] OpenCurrentUser([string]$path, [Microsoft.Win32.RegistryView]$view, [bool]$writable) {",
+    "    return $null",
+    "  }",
+    "}",
+  ].join("\n");
+  const fixture = cleanup
+    .replace(programsLookup, "$env:AVE_FIXTURE_DIRECTORY")
+    .replace(lockLookup, "$env:AVE_FIXTURE_DIRECTORY")
+    .replace(registryOpen, "[FixtureRegistryKey]::OpenCurrentUser(")
+    .replace(fixtureAnchor, () => `${fixtureRegistry}\n${fixtureAnchor}`);
+  if (/\[ToastRegistryKey\]::|::GetFolderPath\(/.test(fixture)) {
+    throw new Error("Shortcut cleanup fixture still contains a live lookup");
+  }
+  return fixture;
+}
+
+it("installer profile guard redirects the shortcut cleanup's external lookups", () => {
+  const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
+  const fixture = buildShortcutCleanupFixture(cleanup);
+  expect(fixture.match(/\[FixtureRegistryKey\]::OpenCurrentUser\(/g)).toHaveLength(2);
+  expect(fixture.match(/\$env:AVE_FIXTURE_DIRECTORY/g)).toHaveLength(2);
+  expect(fixture).not.toMatch(/\[ToastRegistryKey\]::|::GetFolderPath\(/);
+  expect(() => buildShortcutCleanupFixture(cleanup.replace("::ApplicationData)", "::LocalApplicationData)"))).toThrow(/lock lookup/);
 });
 
 function runRegistryQueryScript(overrides: Record<string, string>) {
@@ -601,9 +640,12 @@ describe("Windows NSIS installer smoke contracts", () => {
       }
     },
   );
-  isolatedWindowsInstallerTest(
+  it.runIf(process.platform === "win32")(
     "preserves a real same-target partial-owned shortcut without aborting",
-    ({ skip }) => {
+    () => {
+      const cleanup = buildShortcutCleanupFixture(
+        readRepoFile("build/uninstall-windows-notification-artifacts.ps1"),
+      );
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
       if (!systemRoot) {
         throw new Error("SystemRoot/WINDIR is required for shortcut tests");
@@ -625,47 +667,13 @@ describe("Windows NSIS installer smoke contracts", () => {
       );
       const shortcutName = `Ave-test-${randomUUID()}`;
       const appUserModelId = `ai.agent-connector.ave.test.${randomUUID()}`;
-      let shortcutPath: string | null = null;
-      writeFileSync(installedExe, "test executable");
-      writeFileSync(installMarker, "");
-      // The Programs known folder expands %APPDATA%; a fixture profile keeps the shortcut out of the real Start menu.
-      const fixtureProfile = join(installDir, "profile");
-      const shortcutEnv = {
-        ...process.env,
-        USERPROFILE: fixtureProfile,
-        APPDATA: join(fixtureProfile, "AppData", "Roaming"),
-      };
+      const shortcutPath = join(installDir, `${shortcutName}.lnk`);
+      const cleanupScript = join(installDir, "cleanup.ps1");
 
       try {
-        const programsResult = spawnSync(
-          powerShell,
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[PSCustomObject]@{ path = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs, [Environment+SpecialFolderOption]::DoNotVerify) } | ConvertTo-Json -Compress",
-          ],
-          { encoding: "utf8", timeout: 30_000, windowsHide: true, env: windowsPowerShellEnv(shortcutEnv) },
-        );
-        expect(programsResult.error).toBeUndefined();
-        expect(
-          programsResult.status,
-          `${programsResult.stdout}\n${programsResult.stderr}`,
-        ).toBe(0);
-        const programs = JSON.parse(programsResult.stdout.trim()) as {
-          path?: unknown;
-        };
-        expect(typeof programs.path).toBe("string");
-        const programsDir = resolve(programs.path as string);
-        if (!programsDir.toLowerCase().startsWith(`${resolve(fixtureProfile).toLowerCase()}${sep}`)) {
-          // Folder redirection pins Programs to an absolute path; using it would touch the real Start menu.
-          skip(`Programs known folder does not follow %APPDATA% on this host: ${programsDir}`);
-        }
-        mkdirSync(programsDir, { recursive: true });
-        shortcutPath = join(programsDir, `${shortcutName}.lnk`);
+        writeFileSync(installedExe, "test executable");
+        writeFileSync(installMarker, "");
+        writeFileSync(cleanupScript, cleanup);
         expect(existsSync(shortcutPath)).toBe(false);
 
         const createShortcutScript = buildPowerShellScript([
@@ -703,7 +711,7 @@ describe("Windows NSIS installer smoke contracts", () => {
           {
             encoding: "utf8",
             env: windowsPowerShellEnv({
-              ...shortcutEnv,
+              ...process.env,
               AVE_FIXTURE_SHORTCUT_PATH: shortcutPath,
               AVE_FIXTURE_EXE: installedExe,
               AVE_FIXTURE_INSTALL_DIR: installDir,
@@ -735,11 +743,7 @@ describe("Windows NSIS installer smoke contracts", () => {
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            join(
-              repoRoot,
-              "build",
-              "uninstall-windows-notification-artifacts.ps1",
-            ),
+            cleanupScript,
             "-InstalledExecutable",
             installedExe,
             "-ShortcutName",
@@ -753,7 +757,7 @@ describe("Windows NSIS installer smoke contracts", () => {
             encoding: "utf8",
             timeout: 60_000,
             windowsHide: true,
-            env: windowsPowerShellEnv(shortcutEnv),
+            env: windowsPowerShellEnv({ ...process.env, AVE_FIXTURE_DIRECTORY: installDir }),
           },
         );
         expect(cleanupResult.error).toBeUndefined();
@@ -796,26 +800,14 @@ describe("Windows NSIS installer smoke contracts", () => {
         expect(existsSync(shortcutPath)).toBe(true);
         expect(readFileSync(shortcutPath)).toEqual(before);
       } finally {
-        try {
-          if (shortcutPath && existsSync(shortcutPath)) {
-            const shortcut = lstatSync(shortcutPath);
-            if (!shortcut.isFile() || shortcut.isSymbolicLink()) {
-              throw new Error(
-                `refusing to remove non-regular shortcut fixture: ${shortcutPath}`,
-              );
-            }
-            rmSync(shortcutPath, { force: true });
-          }
-        } finally {
-          const resolvedTemp = resolve(tmpdir()).toLowerCase();
-          const resolvedFixture = resolve(installDir).toLowerCase();
-          if (!resolvedFixture.startsWith(`${resolvedTemp}${sep}`)) {
-            throw new Error(
-              `refusing to remove fixture outside temp: ${installDir}`,
-            );
-          }
-          rmSync(installDir, { recursive: true, force: true });
+        const resolvedTemp = resolve(tmpdir()).toLowerCase();
+        const resolvedFixture = resolve(installDir).toLowerCase();
+        if (!resolvedFixture.startsWith(`${resolvedTemp}${sep}`)) {
+          throw new Error(
+            `refusing to remove fixture outside temp: ${installDir}`,
+          );
         }
+        rmSync(installDir, { recursive: true, force: true });
       }
     },
     90_000,
