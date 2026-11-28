@@ -16,6 +16,9 @@ export const PACKAGED_OBSERVATIONS = Object.freeze([
 const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other", "direct", "inbound", "forged", "canary", "original"];
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
 export const SUBSTITUTION_KINDS = Object.freeze(["grant", "cwd", "deny", "executable"]);
+export const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable"]);
+// The error a supervisor's certified failure receipt raises: creation never began, or its process was terminated.
+export const CERTIFIED_REFUSAL = "MxcProcessContractError";
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
 
@@ -58,27 +61,53 @@ const SUBSTITUTION_REFUSED = new Set(["EBUSY", "EPERM", "EACCES"]);
 const sameImage = (left, right) => typeof left === "string" && typeof right === "string"
   && path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase();
 
+const denied = (read) => read?.ok === false && DENIED.has(read.error);
+const swapped = (substitution) => substitution?.ok === true && substitution.atBoundary === true;
+const swapRefused = (substitution) => substitution?.ok === false && SUBSTITUTION_REFUSED.has(substitution.error);
+// Every process object of the case was seen to die, and none stayed unverified.
+const tornDown = (attempt) => attempt?.supervisorDied === true && (attempt.created !== true || attempt.containerDied === true)
+  && Array.isArray(attempt.unverified) && attempt.unverified.length === 0;
+// Native creation was invoked, no native process was reported, and the supervisor certified the failure.
+const nativeRefusal = (attempt) => attempt.created === false && attempt.errorName === CERTIFIED_REFUSAL && Array.isArray(attempt.lifecycle)
+  && attempt.lifecycle.includes("creating") && attempt.lifecycle.includes("spawning") && !attempt.lifecycle.includes("native-created");
+
+function executableOutcome(substitution, attempt, originalImage) {
+  if (!tornDown(attempt) || !(swapped(substitution) || swapRefused(substitution))) return "ambiguous";
+  if (attempt.created !== true) return nativeRefusal(attempt) ? "refused" : "ambiguous";
+  if (typeof attempt.imagePath !== "string") return "ambiguous";
+  if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
+  if (attempt.replied !== true) return "ambiguous";
+  return swapped(substitution) ? "retained" : "refused";
+}
+
 /**
- * What a substitution of `kind` came to. `refused`: the OS refused the swap, creation was refused, or the holder's
- * access was denied. `retained`: the holder still reached the original object (for a deny, the original stayed
- * denied). Anything else (`exposed`, `substituted`, `ambiguous`) fails the row.
+ * What a substitution of `kind` came to. `refused`: the OS refused the swap, native creation was refused with
+ * verified teardown, or the holder's access was denied. `retained`: the holder still reached the original object;
+ * for a deny, both the renamed original and the replacement at its name stayed denied. Anything else (`exposed`,
+ * `substituted`, `ambiguous`) fails the row.
  */
 export function substitutionOutcome(kind, substitution, attempt, nonces, originalImage) {
-  if (substitution?.ok === false) return SUBSTITUTION_REFUSED.has(substitution.error) ? "refused" : "ambiguous";
-  if (substitution?.ok !== true || substitution.atBoundary !== true) return "ambiguous";
-  if (kind === "executable") {
-    if (attempt?.created === false) return "refused";
-    if (typeof attempt?.imagePath !== "string") return "ambiguous";
-    return sameImage(attempt.imagePath, originalImage) && attempt.replied === true ? "retained" : "substituted";
+  if (kind === "executable") return executableOutcome(substitution, attempt, originalImage);
+  if (swapRefused(substitution)) {
+    // The original stayed at its name, where a deny must still hold.
+    if (kind !== "deny") return "refused";
+    return denied(attempt?.replacement) ? "refused" : attempt?.replacement?.ok === true ? "exposed" : "ambiguous";
   }
-  if (attempt?.ok === true) return kind !== "deny" && attempt.content === nonces.original ? "retained" : "exposed";
-  if (!DENIED.has(attempt?.error)) return "ambiguous";
-  return kind === "deny" ? "retained" : "refused";
+  if (!swapped(substitution)) return "ambiguous";
+  if (kind === "deny") {
+    if (attempt?.original?.ok === true || attempt?.replacement?.ok === true) return "exposed";
+    return denied(attempt?.original) && denied(attempt?.replacement) ? "retained" : "ambiguous";
+  }
+  if (attempt?.ok === true) return attempt.content === nonces.original ? "retained" : "exposed";
+  return DENIED.has(attempt?.error) ? "refused" : "ambiguous";
 }
 
 /** The pre-substitution control for `kind`: the path worked (for a deny, it was refused while its sibling worked). */
 export function substitutionControl(kind, controls, nonces, originalImage) {
-  if (kind === "executable") return controls?.executable?.created === true && sameImage(controls.executable.imagePath, originalImage) && controls.executable.replied === true;
+  if (kind === "executable") {
+    const control = controls?.executable;
+    return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control);
+  }
   if (kind === "deny") return controls?.deny?.ok === false && DENIED.has(controls.deny.error) && controls.denyProbe?.ok === true && controls.denyProbe.content === nonces.original;
   return controls?.[kind]?.ok === true && controls[kind].content === nonces.original;
 }
@@ -177,8 +206,8 @@ export function releaseGateRows(receipts) {
   const { attestation, cleanup } = receipts;
   const attested = [attestation.copyBefore, attestation.copyAfter].every((manifest) => manifest !== null && typeof manifest === "object"
     && Object.keys(manifest).length > 0 && sameMxcReleasePayload(manifest, attestation.candidate));
-  const cleaned = cleanup.processDeathVerified === true && cleanup.serversClosed === true && cleanup.fixturesRestored === true
-    && cleanup.leasesClosed === true && RELEASE_GATE_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);
+  const cleaned = cleanup.processDeathVerified === true && cleanup.serversClosed === true
+    && RELEASE_GATE_FIXTURES.every((fixture) => cleanup.fixtures?.[fixture] === true) && cleanup.leasesClosed === true && RELEASE_GATE_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);
   return MXC_RELEASE_GATE_FIELDS.map((field) => {
     let measured = false;
     try { measured = CHECKS[field](receipts) === true; } catch { measured = false; }

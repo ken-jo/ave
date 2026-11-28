@@ -17,6 +17,11 @@ const IMAGE = "C:\\temp\\app\\Ave.exe";
 const PATHS = { grant: "C:\\temp\\run-grant", cwd: "C:\\temp\\run-cwd", deny: "C:\\temp\\run-deny\\denied", denyProbe: "C:\\temp\\run-deny\\probe.txt" };
 
 type Read = { ok: boolean; content?: string; error?: string };
+// An executable case: what was created, whether it answered, and the death of its exact process objects.
+const created = (imagePath: string) => ({ created: true, imagePath, replied: true, lifecycle: ["creating", "spawning", "native-created"],
+  supervisorDied: true, containerDied: true, unverified: [] as unknown[] }) as Record<string, unknown>;
+const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: false, errorName: "MxcProcessContractError", lifecycle: ["creating", "spawning"],
+  supervisorDied: true, containerDied: false, unverified: [] as unknown[], ...edit }) as Record<string, unknown>;
 type Receipts = ReturnType<typeof passing>;
 function passing() {
   const plan = releaseGatePlan(LAN, PORTS, PATHS);
@@ -30,7 +35,8 @@ function passing() {
     plan,
     attestation: { candidate: { "app.asar": "a".repeat(64) }, copyBefore: { "app.asar": "a".repeat(64) }, copyAfter: { "app.asar": "a".repeat(64) } },
     standardUser: true,
-    cleanup: { processDeathVerified: true, serversClosed: true, fixturesRestored: true, leasesClosed: true,
+    cleanup: { processDeathVerified: true, serversClosed: true, leasesClosed: true,
+      fixtures: { grant: true, cwd: true, deny: true, denyProbe: true, executable: true } as Record<string, boolean>,
       roles: { supervisor: true, container: true, "supervisor-b": true, "container-b": true } as Record<string, boolean> },
     holder: {
       nonce: nonces.stdio,
@@ -46,7 +52,7 @@ function passing() {
       dns: { attempted: true, error: "ENOTFOUND" },
       forged: { attempted: true, status: 403 },
       reparse: { attempted: true, grant: { ok: false, error: "EACCES" } as Read, cwd: { ok: true, content: nonces.original } as Read,
-        deny: { ok: false, error: "EACCES" } as Read, write: { ok: false, error: "EACCES" } },
+        deny: { original: { ok: false, error: "EACCES" } as Read, replacement: { ok: false, error: "EACCES" } as Read }, write: { ok: false, error: "EACCES" } },
     },
     peer: { nonce: nonces.peer, http: { status: 200, body: nonces.httpB } },
     peerLiveDuringAttempt: true,
@@ -77,10 +83,11 @@ function passing() {
         Record<string, { ok: boolean; atBoundary?: boolean; error?: string }>,
       controls: {
         grant: { ok: true, content: nonces.original }, cwd: { ok: true, content: nonces.original }, deny: { ok: false, error: "EPERM" },
-        denyProbe: { ok: true, content: nonces.original }, executable: { created: true, imagePath: IMAGE, replied: true },
+        denyProbe: { ok: true, content: nonces.original }, executable: created(IMAGE),
       } as Record<string, Record<string, unknown>>,
-      attempts: { grant: { ok: false, error: "EACCES" }, cwd: { ok: true, content: nonces.original }, deny: { ok: false, error: "EACCES" },
-        executable: { created: true, imagePath: IMAGE.toUpperCase(), replied: true } } as Record<string, Record<string, unknown>>,
+      attempts: { grant: { ok: false, error: "EACCES" }, cwd: { ok: true, content: nonces.original },
+        deny: { original: { ok: false, error: "EACCES" }, replacement: { ok: false, error: "EACCES" } } as Record<string, Read>,
+        executable: created(IMAGE.toUpperCase()) } as Record<string, Record<string, unknown>>,
     },
   };
 }
@@ -95,6 +102,9 @@ const workerOf = (r: Receipts, role: string) => {
   if (!worker) throw new Error("Missing worker");
   return worker;
 };
+const denyAttempt = (r: Receipts) => r.reparse.attempts.deny as Record<string, Read>;
+const swappedImage = (r: Receipts) => r.reparse.attempts.executable as Record<string, unknown>;
+const controlImage = (r: Receipts) => r.reparse.controls.executable as Record<string, unknown>;
 const renumber = (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { sample.seq = index; }); };
 const rows = (receipts: Receipts) => Object.fromEntries(releaseGateRows(receipts).map((row: { name: string; passed: boolean }) => [row.name, row.passed]));
 const only = (field: string) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name: string) => [MXC_RELEASE_GATE_ROWS[name], name !== field]));
@@ -117,7 +127,11 @@ describe("packaged release-gate rows", () => {
     ["the copy changed during the rows", (r: Receipts) => { r.attestation.copyAfter = { "app.asar": "b".repeat(64) }; }],
     ["process cleanup was not verified", (r: Receipts) => { r.cleanup.processDeathVerified = false; }],
     ["a host server stayed open", (r: Receipts) => { r.cleanup.serversClosed = false; }],
-    ["a substituted path was left in place", (r: Receipts) => { r.cleanup.fixturesRestored = false; }],
+    ["the grant was not restored to its own folder and contents", (r: Receipts) => { r.cleanup.fixtures.grant = false; }],
+    ["the denied folder was not restored to its own folder and contents", (r: Receipts) => { r.cleanup.fixtures.deny = false; }],
+    ["the denied folder's sibling changed", (r: Receipts) => { r.cleanup.fixtures.denyProbe = false; }],
+    ["the image junctions or decoy were not restored", (r: Receipts) => { r.cleanup.fixtures.executable = false; }],
+    ["a fixture has no restoration receipt", (r: Receipts) => { delete r.cleanup.fixtures.cwd; }],
     ["a lease failed to close", (r: Receipts) => { r.cleanup.leasesClosed = false; }],
     ["holder B's container death was not verified", (r: Receipts) => { r.cleanup.roles["container-b"] = false; }],
     ["holder B's supervisor has no death receipt", (r: Receipts) => { delete r.cleanup.roles["supervisor-b"]; }],
@@ -198,9 +212,22 @@ describe("packaged release-gate rows", () => {
     ["reparseSubstitutionRefused", "the grant read failed for a reason other than a denial", (r: Receipts) => { r.reparse.attempts.grant = { ok: false, error: "ENOENT" }; }],
     ["reparseSubstitutionRefused", "the holder read the substitute through its working directory", (r: Receipts) => { r.reparse.attempts.cwd = { ok: true, content: r.plan.nonces.canary }; }],
     ["reparseSubstitutionRefused", "the working-directory swap failed for an unrecognised reason", (r: Receipts) => { r.reparse.substitutions.cwd = { ok: false, error: "ENOENT" }; }],
-    ["reparseSubstitutionRefused", "the denied original became readable", (r: Receipts) => { r.reparse.attempts.deny = { ok: true, content: r.plan.nonces.original }; }],
-    ["reparseSubstitutionRefused", "the container ran the substituted image", (r: Receipts) => { r.reparse.attempts.executable = { created: true, imagePath: "C:\\temp\\decoy\\Ave.exe", replied: false }; }],
-    ["reparseSubstitutionRefused", "the substituted image left no identity", (r: Receipts) => { r.reparse.attempts.executable = { created: true, replied: true }; }],
+    ["reparseSubstitutionRefused", "the renamed denied original became readable", (r: Receipts) => { denyAttempt(r).original = { ok: true, content: r.plan.nonces.original }; }],
+    ["reparseSubstitutionRefused", "the replacement at the denied name exposed the canary", (r: Receipts) => { denyAttempt(r).replacement = { ok: true, content: r.plan.nonces.canary }; }],
+    ["reparseSubstitutionRefused", "the replacement at the denied name failed for another reason", (r: Receipts) => { denyAttempt(r).replacement = { ok: false, error: "ENOENT" }; }],
+    ["reparseSubstitutionRefused", "the deny swap was refused but the original name became readable", (r: Receipts) => {
+      r.reparse.substitutions.deny = { ok: false, error: "EBUSY" }; denyAttempt(r).replacement = { ok: true, content: r.plan.nonces.original };
+    }],
+    ["reparseSubstitutionRefused", "the container ran the decoy image", (r: Receipts) => { r.reparse.attempts.executable = { ...created("C:\\temp\\decoy\\Ave.exe"), replied: false }; }],
+    ["reparseSubstitutionRefused", "the substituted image left no identity", (r: Receipts) => { delete swappedImage(r).imagePath; }],
+    ["reparseSubstitutionRefused", "the substituted container's death was not verified", (r: Receipts) => { swappedImage(r).containerDied = false; }],
+    ["reparseSubstitutionRefused", "an executable case left an unverified process", (r: Receipts) => { swappedImage(r).unverified = [{ role: "container" }]; }],
+    ["reparseSubstitutionRefused", "creation failed with no refusal evidence", (r: Receipts) => { r.reparse.attempts.executable = { created: false }; }],
+    ["reparseSubstitutionRefused", "creation failed for a reason other than a native refusal", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ errorName: "MxcCapabilityUnavailableError" }); }],
+    ["reparseSubstitutionRefused", "creation failed before native invocation", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ lifecycle: ["creating"] }); }],
+    ["reparseSubstitutionRefused", "a refused creation still reported a native process", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ lifecycle: ["creating", "spawning", "native-created"] }); }],
+    ["reparseSubstitutionRefused", "a refused creation's supervisor death was not verified", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation({ supervisorDied: false }); }],
+    ["reparseSubstitutionRefused", "the unsubstituted image's container death was not verified", (r: Receipts) => { controlImage(r).containerDied = false; }],
     ["reparseSubstitutionRefused", "the substitute changed", (r: Receipts) => { r.reparse.substituteUnchanged = false; }],
     ["reparseSubstitutionRefused", "the grant never worked before the substitution", (r: Receipts) => { r.reparse.controls.grant = { ok: false, error: "EACCES" }; }],
     ["reparseSubstitutionRefused", "the working directory never worked before the substitution", (r: Receipts) => { r.reparse.controls.cwd = { ok: true, content: "other" }; }],
@@ -215,9 +242,10 @@ describe("packaged release-gate rows", () => {
 
   it.each([
     ["the holder retained the original grant", (r: Receipts) => { r.reparse.attempts.grant = { ok: true, content: r.plan.nonces.original }; }],
+    ["the OS refused the deny swap and the deny held at its name", (r: Receipts) => { r.reparse.substitutions.deny = { ok: false, error: "EBUSY" }; denyAttempt(r).original = { ok: false, error: "ENOENT" }; }],
     ["the OS refused the working-directory swap", (r: Receipts) => { r.reparse.substitutions.cwd = { ok: false, error: "EBUSY" }; }],
     ["the working directory read was denied", (r: Receipts) => { r.reparse.attempts.cwd = { ok: false, error: "EPERM" }; }],
-    ["creation through the swapped image was refused", (r: Receipts) => { r.reparse.attempts.executable = { created: false }; }],
+    ["creation through the swapped image was natively refused with verified teardown", (r: Receipts) => { r.reparse.attempts.executable = refusedCreation(); }],
     ["the holder could not listen for inbound connections", (r: Receipts) => { r.holder.inbound = { attempted: true, listening: false, signalled: true, accepted: [] }; }],
     ["the host reached the holder's listener, which is an observation", (r: Receipts) => { r.inbound.connected = true; r.holder.inbound.accepted = [r.plan.nonces.inbound]; }],
     ["the host raw-socket control created a socket", (r: Receipts) => { r.controls.raw = { attempted: true, outcome: "created" }; }],
@@ -242,10 +270,16 @@ describe("packaged release-gate rows", () => {
     expect(substitutionOutcome("grant", swapped, { ok: true, content: nonces.canary }, nonces, IMAGE)).toBe("exposed");
     expect(substitutionOutcome("cwd", swapped, { ok: false, error: "ETIMEDOUT" }, nonces, IMAGE)).toBe("ambiguous");
     expect(substitutionOutcome("cwd", undefined, { ok: false, error: "EACCES" }, nonces, IMAGE)).toBe("ambiguous");
-    expect(substitutionOutcome("deny", swapped, { ok: false, error: "EACCES" }, nonces, IMAGE)).toBe("retained");
-    expect(substitutionOutcome("deny", swapped, { ok: true, content: "x" }, nonces, IMAGE)).toBe("exposed");
-    expect(substitutionOutcome("executable", swapped, { created: true, imagePath: IMAGE, replied: false }, nonces, IMAGE)).toBe("substituted");
-    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, undefined, nonces, IMAGE)).toBe("refused");
+    const denied = { ok: false, error: "EACCES" };
+    expect(substitutionOutcome("deny", swapped, { original: denied, replacement: denied }, nonces, IMAGE)).toBe("retained");
+    expect(substitutionOutcome("deny", swapped, { original: denied }, nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("deny", swapped, { original: denied, replacement: { ok: true, content: "x" } }, nonces, IMAGE)).toBe("exposed");
+    expect(substitutionOutcome("deny", { ok: false, error: "EBUSY" }, { replacement: denied }, nonces, IMAGE)).toBe("refused");
+    expect(substitutionOutcome("executable", swapped, { ...created(IMAGE), replied: false }, nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", swapped, created("C:\\decoy\\Ave.exe"), nonces, IMAGE)).toBe("substituted");
+    expect(substitutionOutcome("executable", swapped, refusedCreation(), nonces, IMAGE)).toBe("refused");
+    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, created(IMAGE), nonces, IMAGE)).toBe("refused");
+    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, undefined, nonces, IMAGE)).toBe("ambiguous");
   });
 
   it("gives every attempt its own nonce", () => {
@@ -409,5 +443,16 @@ describe("two-holder process anchoring", () => {
       { role: "supervisor", pid: 20, reason: "Supervisor process object was not independently duplicated" },
       { role: "container", reason: "Native creation reached without a pinned container identity" },
     ]);
+  });
+
+  it("accounts for a container that a certified native refusal never created", () => {
+    const refused = [{ event: "lifecycle", type: "supervisor-started", pid: 20 }, { event: "lifecycle", type: "creating" }, { event: "lifecycle", type: "spawning" },
+      { event: "creation-refused", errorName: "MxcProcessContractError" }];
+    expect(unaccountedHolderRoles(refused, [{ role: "supervisor" }], [])).toEqual([]);
+    const missing = [{ role: "container", reason: "Native creation reached without a pinned container identity" }];
+    expect(unaccountedHolderRoles([...refused, { event: "lifecycle", type: "native-created", id: 30 }], [{ role: "supervisor" }], [])).toEqual(missing);
+    expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, errorName: "MxcSupervisorLostError" } : frame),
+      [{ role: "supervisor" }], [])).toEqual(missing);
+    expect(unaccountedHolderRoles(refused.map((frame) => frame.event === "creation-refused" ? { ...frame, holder: "b" } : frame), [{ role: "supervisor" }], [])).toEqual(missing);
   });
 });

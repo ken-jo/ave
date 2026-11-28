@@ -27,18 +27,24 @@ export function fixtureAnchor(records, kind, suffix = "") {
 
 const holderSuffix = (frame) => (frame.holder === "b" ? "-b" : "");
 
+const CERTIFIED_REFUSAL = "MxcProcessContractError";
+
 /** Every holder whose supervisor started or whose native creation began, judged independently: each needs its own
- * retained supervisor, and a container pin or a recorded reason it has none. */
+ * retained supervisor, and a container pin, a recorded reason it has none, or a certified refusal with no native
+ * process reported. */
 export function unaccountedHolderRoles(frames, records, unverified) {
   const missing = [];
   const has = (role) => records.some((record) => record.role === role);
+  const ofHolder = (suffix, test) => frames.some((frame) => holderSuffix(frame) === suffix && test(frame));
+  const neverCreated = (suffix) => ofHolder(suffix, (frame) => frame.event === "creation-refused" && frame.errorName === CERTIFIED_REFUSAL)
+    && !ofHolder(suffix, (frame) => frame.event === "lifecycle" && frame.type === "native-created");
   for (const frame of frames) {
     if (frame.event !== "lifecycle") continue;
     const suffix = holderSuffix(frame);
     if (frame.type === "supervisor-started" && !has(`supervisor${suffix}`) && !missing.some((entry) => entry.role === `supervisor${suffix}`)) {
       missing.push({ role: `supervisor${suffix}`, pid: frame.pid, reason: "Supervisor process object was not independently duplicated" });
     }
-    if (frame.type === "creating" && !has(`container${suffix}`) && !unverified.some((entry) => entry.role === `container${suffix}`)
+    if (frame.type === "creating" && !has(`container${suffix}`) && !neverCreated(suffix) && !unverified.some((entry) => entry.role === `container${suffix}`)
       && !missing.some((entry) => entry.role === `container${suffix}`)) {
       missing.push({ role: `container${suffix}`, reason: "Native creation reached without a pinned container identity" });
     }

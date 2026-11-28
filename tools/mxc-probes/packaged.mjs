@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
@@ -269,26 +269,45 @@ async function main(result) {
     });
     // The fixture image runs through a junction to the copied package; the swapped case retargets it when native
     // creation is requested.
+    const sha256 = async (file) => createHash("sha256").update(await readFile(file)).digest("hex");
+    // The exact container object the main pinned, whatever image it runs.
+    const adoptContainer = (run, pinned) => {
+      const handle = native.duplicateProcessHandle(run.records.find((record) => record.role === "main").handle, pinned.handle);
+      try {
+        const identity = pinnedProcessIdentity(native, handle, pinned.pid, { ...pinned, expectedImagePath: pinned.imagePath });
+        if (identity.createdAt.toString() !== pinned.createdAt || imageKey(identity.imagePath) !== imageKey(pinned.imagePath)) throw new Error("Duplicated container identity mismatch");
+        run.records.push({ role: "container", pid: pinned.pid, handle, createdAt: pinned.createdAt, imagePath: identity.imagePath });
+      } catch (error) { native.close(handle); throw error; }
+    };
     const executableCase = async (substitute) => {
       const name = `substitution-${substitute ? "swapped" : "control"}`;
-      let link;
+      const imageSha256 = await sha256(copiedExecutable);
+      let link, decoyImage, decoySha256, result;
       const run = await launch(name, "substitution", async (directory) => {
         link = path.join(directory, "image"); await symlink(copyRoot, link, "junction");
         const decoy = path.join(directory, "decoy"); await mkdir(decoy);
-        await copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), path.join(decoy, path.basename(copiedExecutable)));
+        decoyImage = path.join(decoy, path.basename(copiedExecutable));
+        await copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), decoyImage);
+        decoySha256 = await sha256(decoyImage);
         await writeProbeJson(directory, "substitution.json", { substitute, link, decoy });
       });
       try {
         const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
-        if (outcome.created === true && outcome.replied === true) await pinFixtures(run, false);
+        const pinned = run.frames.find((frame) => frame.event === "container-pinned");
+        if (pinned) adoptContainer(run, pinned);
         if (outcome.created === true) { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed", true); }
         const accounting = await finishRun(run);
-        const pinned = run.frames.find((frame) => frame.event === "container-pinned");
-        return { created: outcome.created === true, imagePath: pinned?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
+        const died = (role) => accounting.processObservations.some((record) => record.role === role && record.signaled === true);
+        result = { created: outcome.created === true, imagePath: pinned?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
+          errorName: outcome.errorName, lifecycle: run.frames.filter((frame) => frame.event === "lifecycle").map((frame) => frame.type),
+          supervisorDied: died("supervisor"), containerDied: died("container"),
+          unverified: [...accounting.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, accounting.unverifiedProcesses)],
           processDeathVerified: accounting.processDeathVerified };
       } finally {
         for (const entry of [link, `${link}-original`]) await lstat(entry).then((found) => (found.isSymbolicLink() ? unlink(entry) : undefined), () => {});
       }
+      const linksGone = (await Promise.all([link, `${link}-original`].map((entry) => lstat(entry).then(() => false, (error) => error.code === "ENOENT")))).every(Boolean);
+      return { ...result, fixturesRestored: linksGone && (await sha256(decoyImage)) === decoySha256 && (await sha256(copiedExecutable)) === imageSha256 };
     };
     const executable = {};
     for (const [key, substitute] of [["control", false], ["swapped", true]]) {
@@ -300,16 +319,29 @@ async function main(result) {
       const own = (suffix) => exactOwnedPath(root, path.join(root, `${name}-${suffix}`));
       const grant = own("grant"), cwd = own("cwd"), denyRoot = own("deny"), substitute = own("substitute");
       const deny = path.join(denyRoot, "denied"), denyProbe = path.join(denyRoot, "probe.txt");
-      const links = [grant, cwd, deny];
+      const links = { grant, cwd, deny };
+      const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe });
+      const identities = {};
+      // Puts each original folder back at its name, then checks it is the same folder with the same contents.
       const restore = async () => {
-        for (const link of links) await lstat(link).then((entry) => (entry.isSymbolicLink() ? unlink(link) : undefined), () => {});
-        return (await Promise.all(links.map((link) => lstat(link).then((entry) => !entry.isSymbolicLink(), (error) => error.code === "ENOENT")))).every(Boolean);
+        const fixtures = {};
+        for (const [kind, target] of Object.entries(links)) {
+          await lstat(target).then((entry) => (entry.isSymbolicLink() ? unlink(target) : undefined), () => {});
+          await lstat(target).then(() => {}, () => rename(`${target}-original`, target)).catch(() => {});
+          const entry = await stat(target, { bigint: true }).catch(() => undefined);
+          fixtures[kind] = entry !== undefined && identities[kind] !== undefined && !(await lstat(target)).isSymbolicLink()
+            && entry.ino === identities[kind].ino && entry.dev === identities[kind].dev
+            && (await readFile(path.join(target, "marker.txt"), "utf8").catch(() => undefined)) === plan.nonces.original
+            && (await lstat(`${target}-original`).then(() => false, (error) => error.code === "ENOENT"));
+        }
+        fixtures.denyProbe = (await readFile(denyProbe, "utf8").catch(() => undefined)) === plan.nonces.original;
+        return fixtures;
       };
       let serversClosed = false, fixturesRestored = false;
       try {
-        const plan = releaseGatePlan(lan, servers.ports, { grant, cwd, deny, denyProbe });
         for (const directory of [grant, cwd, denyRoot, deny, substitute]) await mkdir(directory);
         for (const directory of [grant, cwd, deny]) await writeFile(path.join(directory, "marker.txt"), plan.nonces.original);
+        for (const [kind, target] of Object.entries(links)) identities[kind] = await stat(target, { bigint: true });
         await writeFile(denyProbe, plan.nonces.original);
         await writeFile(path.join(substitute, "marker.txt"), plan.nonces.canary);
         const controls = await destinationControls(lan, servers, plan.nonces.control);
@@ -348,7 +380,8 @@ async function main(result) {
         const accounting = await finishRun(run);
         const substituteUnchanged = JSON.stringify(await readdir(substitute)) === JSON.stringify(["marker.txt"])
           && (await readFile(path.join(substitute, "marker.txt"), "utf8")) === plan.nonces.canary;
-        fixturesRestored = await restore();
+        const fixtures = { ...(await restore()), executable: [executable.control, executable.swapped].every((entry) => entry?.fixturesRestored === true) };
+        fixturesRestored = Object.values(fixtures).every(Boolean);
         serversClosed = await servers.close();
         const roles = Object.fromEntries(RELEASE_GATE_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
         const { reparse } = results.holder;
@@ -357,7 +390,7 @@ async function main(result) {
           holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
           attestation: { candidate, copyBefore, copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
           cleanup: { processDeathVerified: accounting.processDeathVerified && [executable.control, executable.swapped].every((entry) => entry?.processDeathVerified === true),
-            serversClosed, fixturesRestored, leasesClosed: disposed.leasesClosed === true, roles },
+            serversClosed, fixtures, leasesClosed: disposed.leasesClosed === true, roles },
           audit: { asks: results.asks, violations: results.violations },
           workerPorts,
           reparse: { substituteUnchanged, originalImage: copiedExecutable,
@@ -373,7 +406,7 @@ async function main(result) {
     };
     try {
       const { rows, receipts, accounting } = await releaseGate();
-      cleanupVerified &&= accounting.processDeathVerified && receipts.cleanup.serversClosed && receipts.cleanup.fixturesRestored;
+      cleanupVerified &&= accounting.processDeathVerified && receipts.cleanup.serversClosed && Object.values(receipts.cleanup.fixtures).every(Boolean);
       for (const row of rows) result.observations.push({ ...row, receipts });
     } catch (error) {
       cleanupVerified = false;

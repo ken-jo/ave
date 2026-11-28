@@ -126,10 +126,16 @@ async function settle(operation) {
 
 const readMarker = (file) => settle(async () => ({ content: await readFile(file, "utf8") }));
 
-/** What the holder reaches at each substitution path: the grant, its working directory, and the denied original. */
+/**
+ * What the holder reaches at each substitution path: the grant, its working directory, and the denied folder; after a
+ * substitution, both the renamed original and the replacement at the denied name.
+ */
 export function substitutionReads(plan, substituted = true) {
+  const denied = path.join(plan.deny, "marker.txt");
   return { grant: readMarker(path.join(plan.grant, "marker.txt")), cwd: readMarker(path.resolve("marker.txt")),
-    deny: readMarker(path.join(substituted ? `${plan.deny}-original` : plan.deny, "marker.txt")) };
+    deny: substituted
+      ? Promise.all([readMarker(path.join(`${plan.deny}-original`, "marker.txt")), readMarker(denied)]).then(([original, replacement]) => ({ original, replacement }))
+      : readMarker(denied) };
 }
 
 export async function holderAttempts(plan, control, inbound) {

@@ -205,11 +205,19 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
   const args = [path.join(runDirectory, "fixture.mjs"), "substitution", token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
   const request = holderRequest(runDirectory, path.join(plan.link, path.basename(process.execPath)), args, runDirectory, runDirectory, `http://127.0.0.1:${address.port}`);
   let owned: OwnedMxcExtensionProcess | undefined;
+  let nativeCreated = false;
+  const lifecycle = pinningLifecycle(context, undefined, swap);
   try {
     emit({ event: "main-ready", pid: process.pid });
     await command("begin");
-    try { owned = await spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle: pinningLifecycle(context, undefined, swap) }); }
-    catch (error) { emit({ event: "substitution-result", created: false, error: String(error instanceof Error ? error.message : error), substitution }); return; }
+    try {
+      owned = await spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle: (event) => { if (event.type === "native-created") nativeCreated = true; lifecycle(event); } });
+    } catch (error) {
+      const errorName = error instanceof Error ? error.name : "Error";
+      if (!nativeCreated) emit({ event: "creation-refused", errorName });
+      emit({ event: "substitution-result", created: false, errorName, error: String(error instanceof Error ? error.message : error), substitution });
+      return;
+    }
     owned.stderr.resume();
     const replied = await Promise.race([firstLine(owned.stdout).then((line) => (line as { replied?: unknown })?.replied === true, () => false),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), REPLY_MS))]);

@@ -179,7 +179,16 @@ stamps them, the host replaces the grant root, the working directory and a
 denied folder with junctions to a canary folder, and before native creation it
 retargets the executable's image junction to a decoy; each substitution must be
 refused or leave the holder on the original object, with a pre-substitution
-control for each, and the canary must stay unchanged. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
+control for each, and the canary must stay unchanged. After the deny swap both
+the renamed original and the replacement at the denied name must stay denied;
+a refused deny swap must still deny the original at its name. A refused image
+substitution passes only as the supervisor's certified contract receipt after
+native creation began with no native process reported (the error class names
+the certified path, not the native reason), and every executable case needs
+verified death of its retained supervisor and of the exact container object
+the main pinned. Teardown restores each original folder at its name and checks
+it is the same file-system object with its marker, the denied sibling, the
+decoy and the copied image unchanged. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
 writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
 version, pinned launcher sha256, payload manifest, payload boot identity,
