@@ -9,7 +9,8 @@ import { readWindowsDacls, type WindowsDacl, type WindowsDaclFacts } from "../..
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { pinnedLauncherSha256 } from "../mxc-launcher.js";
-import { measureMxcReleasePayload, mxcReleasePayloadRoots } from "../../../scripts/lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots } from "../../../scripts/lib/mxc-release-payload.mjs";
+import { asarFixture } from "../../__tests__/support/asar-fixture.js";
 
 const host = vi.hoisted(() => ({ resources: undefined as { resourcePath: string; isPackaged: boolean } | undefined }));
 vi.mock("../../main/host-resources.js", async original => ({
@@ -29,9 +30,10 @@ const EVIDENCE = {
   forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
 };
 const PAYLOAD = { "app.asar": "a".repeat(64), "mxc/x64/wxc-exec.exe": "b".repeat(64) };
-const BUILD = { appVersion: getAveAppVersion(), arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payload: PAYLOAD };
-const RECORD = { schema: 2, platform: "win32", ...BUILD, observationsSha256: "c".repeat(64), evidence: EVIDENCE };
-const measured = async () => PAYLOAD;
+const IDENTITY = { asarHeaderSha256: "e".repeat(64), sizes: { "app.asar": 10, "mxc/x64/wxc-exec.exe": 20 } };
+const BUILD = { appVersion: getAveAppVersion(), arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payloadIdentity: IDENTITY };
+const RECORD = { schema: 3, platform: "win32", ...BUILD, payload: PAYLOAD, observationsSha256: "c".repeat(64), evidence: EVIDENCE };
+const measured = async () => IDENTITY;
 const text = (value: unknown) => JSON.stringify(value);
 const JUNCTION = 0xa0000003;
 const LAUNCHED = { harness: false, resourcesOverride: false } as const;
@@ -98,8 +100,9 @@ describe("release-gate record parsing", () => {
     ["null", "null", "malformed"],
     ["no schema", text({ ...RECORD, schema: undefined }), "wrong-schema"],
     ["the unbound first schema", text({ ...RECORD, schema: 1 }), "wrong-schema"],
-    ["a later schema", text({ ...RECORD, schema: 3 }), "wrong-schema"],
-    ["a string schema", text({ ...RECORD, schema: "2" }), "wrong-schema"],
+    ["the schema without a boot identity", text({ ...RECORD, schema: 2, payloadIdentity: undefined }), "wrong-schema"],
+    ["a later schema", text({ ...RECORD, schema: 4 }), "wrong-schema"],
+    ["a string schema", text({ ...RECORD, schema: "3" }), "wrong-schema"],
     ["another platform", text({ ...RECORD, platform: "darwin" }), "malformed"],
     ["an extra key", text({ ...RECORD, override: true }), "malformed"],
     ["an extra evidence key", text({ ...RECORD, evidence: { ...EVIDENCE, extra: true } }), "malformed"],
@@ -111,10 +114,16 @@ describe("release-gate record parsing", () => {
     ["no payload", text({ ...RECORD, payload: undefined }), "malformed"],
     ["no observations digest", text({ ...RECORD, observationsSha256: undefined }), "malformed"],
     ["a payload digest that is not a digest", text({ ...RECORD, payload: { ...PAYLOAD, "app.asar": "relay" } }), "malformed"],
-    ["changed containment bytes", text({ ...RECORD, payload: { ...PAYLOAD, "app.asar": "d".repeat(64) } }), "build-mismatch"],
-    ["an extra payload file", text({ ...RECORD, payload: { ...PAYLOAD, "mxc/x64/extra.dll": "d".repeat(64) } }), "build-mismatch"],
-    ["a missing payload file", text({ ...RECORD, payload: { "app.asar": PAYLOAD["app.asar"] } }), "build-mismatch"],
-    ["an empty payload", text({ ...RECORD, payload: {} }), "build-mismatch"],
+    ["no boot identity", text({ ...RECORD, payloadIdentity: undefined }), "malformed"],
+    ["a boot identity naming other files", text({ ...RECORD, payloadIdentity: { ...IDENTITY, sizes: { "app.asar": 10 } } }), "malformed"],
+    ["a negative size", text({ ...RECORD, payloadIdentity: { ...IDENTITY, sizes: { ...IDENTITY.sizes, "app.asar": -1 } } }), "malformed"],
+    ["another archive header", text({ ...RECORD, payloadIdentity: { ...IDENTITY, asarHeaderSha256: "d".repeat(64) } }), "build-mismatch"],
+    ["another file size", text({ ...RECORD, payloadIdentity: { ...IDENTITY, sizes: { ...IDENTITY.sizes, "app.asar": 11 } } }), "build-mismatch"],
+    ["an extra payload file", text({ ...RECORD, payload: { ...PAYLOAD, "mxc/x64/extra.dll": "d".repeat(64) },
+      payloadIdentity: { ...IDENTITY, sizes: { ...IDENTITY.sizes, "mxc/x64/extra.dll": 1 } } }), "build-mismatch"],
+    ["a missing payload file", text({ ...RECORD, payload: { "app.asar": PAYLOAD["app.asar"] },
+      payloadIdentity: { ...IDENTITY, sizes: { "app.asar": 10 } } }), "build-mismatch"],
+    ["an empty payload", text({ ...RECORD, payload: {}, payloadIdentity: { ...IDENTITY, sizes: {} } }), "build-mismatch"],
   ])("refuses %s", (_label, input, reason) => {
     expect(parseMxcReleaseGateRecord(input, BUILD)).toEqual({ ok: false, reason });
   });
@@ -355,19 +364,24 @@ describe("release-gate record file", () => {
     for (const relative of [...files, ...trees.map(tree => `${tree}/index.js`)]) {
       const file = join(dir, ...relative.split("/"));
       mkdirSync(dirname(file), { recursive: true });
-      plainFs.writeFileSync(file, `bytes of ${relative}`);
+      plainFs.writeFileSync(file, relative === "app.asar" ? asarFixture("relay.js") : `bytes of ${relative}`);
     }
     const payload = await measureMxcReleasePayload(dir, "x64");
-    writeRecord(dir, text({ ...RECORD, payload }));
+    writeRecord(dir, text({ ...RECORD, payload, payloadIdentity: await measureMxcReleasePayloadIdentity(dir, "x64") }));
     host.resources = { resourcePath: dir, isPackaged: true };
     const packaged = { platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, defaultApp: undefined, resourcesPath: dir } as const;
     const load = () => loadPackagedMxcReleaseGateRecord(packaged, fakeRead(), PRODUCTION);
     expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
-    plainFs.writeFileSync(join(dir, "app.asar"), "same version, other relay");
+    plainFs.writeFileSync(join(dir, "app.asar"), asarFixture("other-relay.js"));
     expect(await load()).toEqual({ ok: false, reason: "build-mismatch" });
-    plainFs.writeFileSync(join(dir, "app.asar"), "bytes of app.asar");
+    plainFs.writeFileSync(join(dir, "app.asar"), asarFixture("relay.js"));
     writeFileSync(join(dir, "app.asar.unpacked", "node_modules", "koffi", "planted.node"), "planted");
     expect(await load()).toEqual({ ok: false, reason: "build-mismatch" });
+    rmSync(join(dir, "app.asar.unpacked", "node_modules", "koffi", "planted.node"));
+    // Boot reads sizes and the archive header only: a same-size byte change passes here and is caught by the full
+    // comparison after packaging and at installer re-verify.
+    plainFs.writeFileSync(join(dir, "mxc", "x64", "wxc-exec.exe"), "BYTES of mxc/x64/wxc-exec.exe");
+    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
     rmSync(join(dir, "app.asar.unpacked", "node_modules", "koffi"), { recursive: true });
     expect(await load()).toEqual({ ok: false, reason: "unreadable" });
   });

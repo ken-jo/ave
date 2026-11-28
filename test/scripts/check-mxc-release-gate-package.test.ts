@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
 import { readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
-import { measureMxcReleasePayload, mxcReleasePayloadRoots } from "../../scripts/lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots } from "../../scripts/lib/mxc-release-payload.mjs";
 import { buildMxcReleaseGateRecord, MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_PROBE, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 import { checkMxcReleaseGatePackage, parseArguments } from "../../scripts/check-mxc-release-gate-package.mjs";
 
@@ -29,14 +30,15 @@ describe("post-package release-gate check", () => {
     for (const relative of [...files, ...trees.map(tree => `${tree}/index.js`)]) {
       const file = join(resources, ...relative.split("/"));
       mkdirSync(dirname(file), { recursive: true });
-      plainFs.writeFileSync(file, `bytes of ${relative}`);
+      plainFs.writeFileSync(file, relative === "app.asar" ? asarFixture("relay.js") : `bytes of ${relative}`);
     }
     return resources;
   }
 
   async function shipRecord(resources: string, arch = "x64", edit: (record: Record<string, unknown>) => unknown = record => record): Promise<string> {
     const payload = await measureMxcReleasePayload(resources, "x64");
-    const record = buildMxcReleaseGateRecord({ appVersion: VERSION, arch, payload, probeOutput: {
+    const identity = await measureMxcReleasePayloadIdentity(resources, "x64");
+    const record = buildMxcReleaseGateRecord({ appVersion: VERSION, arch, payload, identity, probeOutput: {
       probe: MXC_RELEASE_GATE_PROBE, verdict: "measured", nativeVerified: true, cleanupVerified: true, runtime: { arch }, payload, observations: ROWS,
     } });
     const file = join(resources, "mxc-release-gate", "x64.json");
@@ -61,7 +63,8 @@ describe("post-package release-gate check", () => {
     const resources = packageResources();
     const file = await shipRecord(resources);
     await expect(check(resources, true)).resolves.toEqual({ status: "verified", file });
-    const build = { appVersion: VERSION, arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payload: await measureMxcReleasePayload(resources, "x64") };
+    const build = { appVersion: VERSION, arch: "x64", launcherSha256: pinnedLauncherSha256("win32-x64"), payload: await measureMxcReleasePayload(resources, "x64"),
+      payloadIdentity: await measureMxcReleasePayloadIdentity(resources, "x64") };
     expect(readMxcReleaseGateRecord(file, build)).toMatchObject({ ok: true });
   });
 
@@ -72,7 +75,11 @@ describe("post-package release-gate check", () => {
     await expect(check(resources, verified)).rejects.toThrow("(malformed)");
 
     await shipRecord(resources);
-    plainFs.writeFileSync(join(resources, "app.asar"), "rebuilt relay");
+    plainFs.writeFileSync(join(resources, "app.asar"), asarFixture("rebuilt.js"));
+    await expect(check(resources, verified)).rejects.toThrow("(build-mismatch)");
+    // The boot identity reads sizes and the archive header only; after packaging, every byte is compared.
+    await shipRecord(resources);
+    plainFs.writeFileSync(join(resources, "mxc", "x64", "wxc-exec.exe"), "BYTES of mxc/x64/wxc-exec.exe");
     await expect(check(resources, verified)).rejects.toThrow("(build-mismatch)");
     await expect(checkMxcReleaseGatePackage({ resources, arch: "x64", verified, appVersion: "1.2.4" })).rejects.toThrow("(build-mismatch)");
 

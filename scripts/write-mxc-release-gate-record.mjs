@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
-import { measureMxcReleasePayload, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -46,16 +46,22 @@ function assertProbeOutput(probeOutput, arch, payload) {
   }
 }
 
-export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, payload, pins = PINS }) {
+export function buildMxcReleaseGateRecord({ appVersion, arch, probeOutput, payload, identity, pins = PINS }) {
   if (!ARCHES.includes(arch)) throw new Error(`Unsupported release-gate architecture: ${arch}`);
   if (typeof appVersion !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/u.test(appVersion)) throw new Error("Invalid app version");
   const launcherSha256 = pins?.targets?.[`win32-${arch}`]?.launcher?.sha256;
   if (typeof launcherSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(launcherSha256)) throw new Error(`Missing launcher pin for win32-${arch}`);
   if (payload === null || typeof payload !== "object" || Object.keys(payload).length === 0) throw new Error("No measured payload");
+  const sizes = identity?.sizes;
+  const names = (value) => JSON.stringify(Object.keys(value).sort());
+  if (sizes === null || typeof sizes !== "object" || names(sizes) !== names(payload)) {
+    throw new Error("Payload identity does not name the measured payload");
+  }
   assertProbeOutput(probeOutput, arch, payload);
   return {
-    schema: 2, platform: "win32", arch, appVersion, launcherSha256,
+    schema: 3, platform: "win32", arch, appVersion, launcherSha256,
     payload: Object.fromEntries(Object.keys(payload).sort().map((key) => [key, payload[key]])),
+    payloadIdentity: { asarHeaderSha256: identity.asarHeaderSha256, sizes: Object.fromEntries(Object.keys(sizes).sort().map((key) => [key, sizes[key]])) },
     observationsSha256: createHash("sha256").update(JSON.stringify(probeOutput.observations)).digest("hex"),
     evidence: Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((field) => [field, true])),
   };
@@ -69,7 +75,8 @@ export async function writeMxcReleaseGateRecord({ arch, probeOutputFile, package
   const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const probeOutput = JSON.parse(readFileSync(probeOutputFile, "utf8"));
   const payload = await measureMxcReleasePayload(packageResources, arch);
-  const record = buildMxcReleaseGateRecord({ appVersion: version, arch, probeOutput, payload, pins });
+  const identity = await measureMxcReleasePayloadIdentity(packageResources, arch);
+  const record = buildMxcReleaseGateRecord({ appVersion: version, arch, probeOutput, payload, identity, pins });
   const file = mxcReleaseGateRecordFile(root, arch);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);

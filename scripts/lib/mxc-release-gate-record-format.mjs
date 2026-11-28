@@ -1,8 +1,8 @@
 // The release-gate record format, shared by the boot loader and the post-package check.
 import { z } from "zod";
-import { sameMxcReleasePayload } from "./mxc-release-payload.mjs";
+import { sameMxcReleasePayload, sameMxcReleasePayloadIdentity } from "./mxc-release-payload.mjs";
 
-export const MXC_RELEASE_GATE_RECORD_SCHEMA = 2;
+export const MXC_RELEASE_GATE_RECORD_SCHEMA = 3;
 export const MXC_RELEASE_GATE_RECORD_MAX_BYTES = 1 << 20;
 const SHA256 = /^[a-f0-9]{64}$/u;
 
@@ -13,6 +13,10 @@ const RecordSchema = z.strictObject({
   appVersion: z.string(),
   launcherSha256: z.string(),
   payload: z.record(z.string().min(1), z.string().regex(SHA256)),
+  payloadIdentity: z.strictObject({
+    asarHeaderSha256: z.string().regex(SHA256),
+    sizes: z.record(z.string().min(1), z.number().int().nonnegative()),
+  }),
   observationsSha256: z.string().regex(SHA256),
   evidence: z.strictObject({
     ownProxySucceeded: z.boolean(),
@@ -24,16 +28,23 @@ const RecordSchema = z.strictObject({
   }),
 });
 
+const sameKeys = (left, right) => {
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key));
+};
+
+/** `build.payloadIdentity` is always compared; `build.payload`, the full manifest, only when the caller measured it. */
 export function parseMxcReleaseGateRecord(text, build) {
   let value;
   try { value = JSON.parse(text); } catch { return { ok: false, reason: "malformed" }; }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "malformed" };
   if (value.schema !== MXC_RELEASE_GATE_RECORD_SCHEMA) return { ok: false, reason: "wrong-schema" };
   const parsed = RecordSchema.safeParse(value);
-  if (!parsed.success) return { ok: false, reason: "malformed" };
+  if (!parsed.success || !sameKeys(parsed.data.payload, parsed.data.payloadIdentity.sizes)) return { ok: false, reason: "malformed" };
   const record = parsed.data;
   if (record.arch !== build.arch) return { ok: false, reason: "wrong-arch" };
   if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256
-      || !sameMxcReleasePayload(record.payload, build.payload)) return { ok: false, reason: "build-mismatch" };
+      || !sameMxcReleasePayloadIdentity(record.payloadIdentity, build.payloadIdentity)
+      || (build.payload !== undefined && !sameMxcReleasePayload(record.payload, build.payload))) return { ok: false, reason: "build-mismatch" };
   return { ok: true, evidence: Object.freeze({ ...record.evidence }) };
 }

@@ -61,23 +61,69 @@ async function sha256Of(fs, file) {
   return hash.digest("hex");
 }
 
-/** `{ "<relative path>": sha256 }` in path order. A link, junction or other non-regular entry anywhere in a root refuses. */
-export async function measureMxcReleasePayload(resources, arch, fs = hostFs()) {
+/** Every payload file with its size, in path order. A link, junction or other non-regular entry anywhere in a root refuses. */
+async function listPayload(resources, arch, fs) {
   const { files, trees } = mxcReleasePayloadRoots(arch);
   const found = [];
   const visit = async (relative, expectFile) => {
     const entry = await fs.lstat(path.join(resources, ...relative.split("/")));
     if (entry.isSymbolicLink()) throw new Error(`Release payload entry is a link: ${relative}`);
-    if (entry.isFile()) { found.push(relative); return; }
+    if (entry.isFile()) { found.push([relative, entry.size]); return; }
     if (expectFile || !entry.isDirectory()) throw new Error(`Release payload entry is not a regular file: ${relative}`);
     for (const name of (await fs.readdir(path.join(resources, ...relative.split("/")))).sort()) await visit(`${relative}/${name}`, false);
   };
   for (const file of files) await visit(file, true);
   for (const tree of trees) await visit(tree, false);
-  found.sort();
+  return found.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+}
+
+/** `{ "<relative path>": sha256 }` in path order. */
+export async function measureMxcReleasePayload(resources, arch, fs = hostFs()) {
   const manifest = {};
-  for (const relative of found) manifest[relative] = await sha256Of(fs, path.join(resources, ...relative.split("/")));
+  for (const [relative] of await listPayload(resources, arch, fs)) manifest[relative] = await sha256Of(fs, path.join(resources, ...relative.split("/")));
   return manifest;
+}
+
+const MAX_ASAR_HEADER_BYTES = 64 << 20;
+
+async function readExactly(handle, length) {
+  const buffer = Buffer.alloc(length);
+  let filled = 0;
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, null);
+    if (bytesRead === 0) throw new Error("Truncated archive header");
+    filled += bytesRead;
+  }
+  return buffer;
+}
+
+/** sha256 of the archive's header JSON, the value an archive integrity check is computed over. The header names every
+ * archived file with its offset, size and per-file integrity hash. */
+async function asarHeaderSha256(fs, file) {
+  const handle = await fs.open(file, "r");
+  try {
+    const prefix = await readExactly(handle, 8);
+    const headerSize = prefix.readUInt32LE(4);
+    if (prefix.readUInt32LE(0) !== 4 || headerSize < 8 || headerSize > MAX_ASAR_HEADER_BYTES) throw new Error("Not an archive header");
+    const header = await readExactly(handle, headerSize);
+    const length = header.readUInt32LE(4);
+    if (header.readUInt32LE(0) + 4 !== headerSize || 8 + length > headerSize) throw new Error("Not an archive header");
+    return createHash("sha256").update(header.subarray(8, 8 + length)).digest("hex");
+  } finally { await handle.close(); }
+}
+
+/** The boot-time identity of the payload: each file's size and the `app.asar` header digest. It reads no payload bytes
+ * beyond that header; full hashing stays with the post-package and installer checks. */
+export async function measureMxcReleasePayloadIdentity(resources, arch, fs = hostFs()) {
+  const sizes = Object.fromEntries(await listPayload(resources, arch, fs));
+  return { asarHeaderSha256: await asarHeaderSha256(fs, path.join(resources, "app.asar")), sizes };
+}
+
+/** Exact equality: the same header digest and the same paths, each with the same size. */
+export function sameMxcReleasePayloadIdentity(left, right) {
+  const keys = Object.keys(left.sizes);
+  return left.asarHeaderSha256 === right.asarHeaderSha256 && keys.length === Object.keys(right.sizes).length
+    && keys.every((key) => Object.hasOwn(right.sizes, key) && right.sizes[key] === left.sizes[key]);
 }
 
 /** Exact equality: the same paths, each with the same digest. */

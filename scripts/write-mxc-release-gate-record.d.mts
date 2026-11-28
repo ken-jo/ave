@@ -1,10 +1,11 @@
 export interface MxcReleaseGateRecord {
-  readonly schema: 2;
+  readonly schema: 3;
   readonly platform: "win32";
   readonly arch: string;
   readonly appVersion: string;
   readonly launcherSha256: string;
   readonly payload: Readonly<Record<string, string>>;
+  readonly payloadIdentity: { readonly asarHeaderSha256: string; readonly sizes: Readonly<Record<string, number>> };
   readonly observationsSha256: string;
   readonly evidence: Readonly<Record<string, true>>;
 }
@@ -17,6 +18,7 @@ export declare function buildMxcReleaseGateRecord(input: {
   arch: string;
   probeOutput: unknown;
   payload: unknown;
+  identity: unknown;
   pins?: unknown;
 }): MxcReleaseGateRecord;
 export declare function mxcReleaseGateRecordFile(root: string, arch: string): string;

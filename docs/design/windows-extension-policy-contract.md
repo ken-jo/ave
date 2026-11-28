@@ -142,9 +142,10 @@ supervisor code) and the unpacked SDK and addon trees, each hashed with sha256.
 The packaged probe (`tools/mxc-probes/packaged.mjs`) names the payload of the
 install it ran on. `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
-writes `resources/mxc-release-gate/<arch>.json` (schema 2: platform, arch, app
-version, pinned launcher sha256, payload manifest, digest of the probe's
-observations and fields 8-13). It writes nothing unless the output is the
+writes `resources/mxc-release-gate/<arch>.json` (schema 3: platform, arch, app
+version, pinned launcher sha256, payload manifest, payload boot identity,
+digest of the probe's observations and fields 8-13). The boot identity is each
+payload file's size and the sha256 of the `app.asar` header JSON. It writes nothing unless the output is the
 packaged probe's, measured, cleanup-verified, on the same architecture, names
 the same payload, and carries one passed row per field
 (`MXC_RELEASE_GATE_ROWS`). Bare booleans and earlier observations are refused.
@@ -167,8 +168,15 @@ resources folder and the install root above it must be owned and writable
 (write, append, delete, `WRITE_DAC`, `WRITE_OWNER`, delete-child, or a
 generic form of these) only by the user, SYSTEM and Administrators; any other
 writer, an unrestricted DACL or an unreadable entry type refuses the record.
-Boot then hashes the installed payload and requires the record's manifest to
-match it exactly.
+Boot then measures the installed payload's boot identity (each file's size and
+the `app.asar` header digest) and requires the record's to match it exactly;
+it hashes no other payload bytes. The full manifest is compared when the record is
+written and after packaging, in the installer workflow (`scripts/check-mxc-release-gate-package.mjs`). The
+header lists every archived file with its offset, size and integrity hash, so
+any rebuilt archive changes it; size and modification time alone would not,
+and modification time does not survive copying or installation. A same-size
+change to an unpacked file passes the boot identity; under the trust model
+below the install directory is the boundary, and the full comparisons catch it.
 
 Record trust model (LEAD decision 2026-11-28, pending owner correction): the
 record is trusted exactly as far as the install directory. Ave is a per-user

@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
 import { MXC_RELEASE_GATE_RECORD_MAX_BYTES, parseMxcReleaseGateRecord } from "./lib/mxc-release-gate-record-format.mjs";
-import { measureMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity } from "./lib/mxc-release-payload.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const ARCHES = ["x64", "arm64"];
@@ -25,7 +25,8 @@ export async function checkMxcReleaseGatePackage({ resources, arch, verified, ap
   const launcherSha256 = pins?.targets?.[`win32-${arch}`]?.launcher?.sha256;
   if (typeof launcherSha256 !== "string") throw new Error(`Missing launcher pin for win32-${arch}`);
   const payload = await measureMxcReleasePayload(resources, arch);
-  const parsed = parseMxcReleaseGateRecord(readFileSync(file, "utf8"), { appVersion: version, arch, launcherSha256, payload });
+  const payloadIdentity = await measureMxcReleasePayloadIdentity(resources, arch);
+  const parsed = parseMxcReleaseGateRecord(readFileSync(file, "utf8"), { appVersion: version, arch, launcherSha256, payload, payloadIdentity });
   if (!parsed.ok) throw new Error(`Release-gate record refused (${parsed.reason}): ${file}`);
   const unobserved = Object.entries(parsed.evidence).filter(([, observed]) => observed !== true).map(([field]) => field);
   if (unobserved.length > 0) throw new Error(`Release-gate record does not observe ${unobserved.join(", ")}: ${file}`);

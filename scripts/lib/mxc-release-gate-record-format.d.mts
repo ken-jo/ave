@@ -1,10 +1,12 @@
-import type { MxcReleasePayload } from "./mxc-release-payload.mjs";
+import type { MxcReleasePayload, MxcReleasePayloadIdentity } from "./mxc-release-payload.mjs";
 
 export interface MxcReleaseGateRecordBuild {
   readonly appVersion: string;
   readonly arch: string;
   readonly launcherSha256: string;
-  readonly payload: MxcReleasePayload;
+  /** The full manifest, compared when the caller measured it. */
+  readonly payload?: MxcReleasePayload;
+  readonly payloadIdentity: MxcReleasePayloadIdentity;
 }
 export interface MxcReleaseGateRecordEvidence {
   readonly ownProxySucceeded: boolean;
@@ -18,6 +20,6 @@ export type MxcReleaseGateRecordParse =
   | { readonly ok: true; readonly evidence: MxcReleaseGateRecordEvidence }
   | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch" };
 
-export declare const MXC_RELEASE_GATE_RECORD_SCHEMA: 2;
+export declare const MXC_RELEASE_GATE_RECORD_SCHEMA: 3;
 export declare const MXC_RELEASE_GATE_RECORD_MAX_BYTES: number;
 export declare function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateRecordBuild): MxcReleaseGateRecordParse;

@@ -12,7 +12,9 @@ import { containerTarget } from "../shared/container-platform.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { pinnedLauncherSha256 } from "./mxc-launcher.js";
 import type { MxcExtensionReleaseGateEvidence } from "./mxc-extension-readiness.js";
-import { measureMxcReleasePayload, type MxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
+import {
+  measureMxcReleasePayloadIdentity, type MxcReleasePayload, type MxcReleasePayloadIdentity,
+} from "../../scripts/lib/mxc-release-payload.mjs";
 import {
   MXC_RELEASE_GATE_RECORD_MAX_BYTES as MAX_RECORD_BYTES,
   parseMxcReleaseGateRecord as parseRecordFormat,
@@ -24,8 +26,10 @@ export interface MxcReleaseGateBuild {
   readonly appVersion: string;
   readonly arch: string;
   readonly launcherSha256: string;
-  /** The containment payload measured in this install, as `{ "<path under resources>": sha256 }`. */
-  readonly payload: MxcReleasePayload;
+  /** The full containment payload manifest, `{ "<path under resources>": sha256 }`, compared only when measured. */
+  readonly payload?: MxcReleasePayload;
+  /** Each payload file size and the `app.asar` header digest, measured in this install. */
+  readonly payloadIdentity: MxcReleasePayloadIdentity;
 }
 
 /** The process facts that decide whether this is a packaged install reading its own resources. */
@@ -172,7 +176,7 @@ export function isMxcReleaseGateIneligibleRuntime(runtime: MxcReleaseGateRuntime
     || runtime.env.AVE_RESOURCES_DIR !== undefined;
 }
 
-export type MxcReleasePayloadMeasure = (resources: string, arch: string) => Promise<MxcReleasePayload>;
+export type MxcReleasePayloadMeasure = (resources: string, arch: string) => Promise<MxcReleasePayloadIdentity>;
 
 
 /** Only a packaged Windows process reads its own install's resources folder; dev, tests and headless resource overrides get
@@ -181,7 +185,7 @@ export async function loadPackagedMxcReleaseGateRecord(
   proc: MxcReleaseGateProcess = process,
   read: MxcReleaseGateRecordRead = readRecordNatively,
   runtime: MxcReleaseGateRuntime = currentMxcReleaseGateRuntime(),
-  measure: MxcReleasePayloadMeasure = measureMxcReleasePayload,
+  measure: MxcReleasePayloadMeasure = measureMxcReleasePayloadIdentity,
 ): Promise<MxcReleaseGateRecordResult> {
   if (isMxcReleaseGateIneligibleRuntime(runtime)) return { ok: false, reason: "ineligible-runtime" };
   const resources = getConfiguredHostResources();
@@ -195,7 +199,8 @@ export async function loadPackagedMxcReleaseGateRecord(
   const record = readPinnedRecord(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch), read);
   if (!record.ok) return record;
   if (record.facts === undefined || installWritableByOthers(proc.resourcesPath, record.facts, read)) return { ok: false, reason: "foreign-writer" };
-  let payload: MxcReleasePayload;
-  try { payload = await measure(proc.resourcesPath, proc.arch); } catch { return { ok: false, reason: "unreadable" }; }
-  return parseMxcReleaseGateRecord(record.text, { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target), payload });
+  // A cheap identity under the install-directory trust model; the full manifest was compared after packaging.
+  let payloadIdentity: MxcReleasePayloadIdentity;
+  try { payloadIdentity = await measure(proc.resourcesPath, proc.arch); } catch { return { ok: false, reason: "unreadable" }; }
+  return parseMxcReleaseGateRecord(record.text, { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target), payloadIdentity });
 }
