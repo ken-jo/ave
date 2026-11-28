@@ -1,5 +1,6 @@
 /** Hooks as extension container holders (design row 5): the user-hook shell-plan selector, bash-incompatible before admission, hook JSON in,
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,7 @@ const state = vi.hoisted(() => ({
   selected: true as boolean | undefined,
   holderSpawn: vi.fn(),
   legacySpawn: vi.fn(),
+  plainSpawn: vi.fn(),
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
@@ -47,10 +49,15 @@ vi.mock("../../lib/shell-resolver.js", async (original) => ({
   ...await original<typeof import("../../lib/shell-resolver.js")>(),
   resolveShell: () => state.shell,
 }));
-vi.mock("../../main/managed-child-processes.js", async (original) => ({
-  ...await original<typeof import("../../main/managed-child-processes.js")>(),
-  assertManagedChildProcessAdmissionOpen: () => undefined,
-}));
+vi.mock("../../main/managed-child-processes.js", async (original) => {
+  const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  return {
+    ...actual,
+    assertManagedChildProcessAdmissionOpen: () => undefined,
+    spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) =>
+      process.platform === "win32" ? state.plainSpawn(...args) : actual.spawnManaged(...args),
+  };
+});
 
 const { runOneHookScript } = await import("../script-hook-runner.js");
 const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
@@ -139,6 +146,8 @@ beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
   state.holderSpawn.mockReset();
+  state.plainSpawn.mockReset();
+  state.plainSpawn.mockImplementation(() => { throw new Error("unexpected plain launch"); });
   state.legacySpawn.mockReset();
   state.legacySpawn.mockRejectedValue(new Error("legacy route reached"));
   state.startAllowed.mockReset();
@@ -369,6 +378,49 @@ describe("user hook follows its admitted host-shell plan", () => {
     const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
     expect(result.decision).toBe("deny");
     expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.plainSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
+  });
+
+  it("launches directly only after approval of the Windows host plan", async () => {
+    const inputs: WindowsSandboxPlanInputs = {
+      shellRequested: true, workerRequested: true, srtWinReady: false, windowsBuild: null,
+      mxc: { state: "unavailable", reason: "probe-failed" },
+    };
+    const substrate = windowsSubstrateFor(inputs, "proxy-only");
+    const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, shellSubstrate: "none",
+      activeCapability: windowsProxyOnlyCapability(substrate),
+    }));
+    expect(substrate.shells).toBe("approved-host");
+    expect(plan).toMatchObject({ mode: "plain", requiresExplicitUserApproval: true });
+    const options = admitUnder(plan);
+    const order: string[] = [];
+    const command = join(configDir, "check.exe");
+    state.plainSpawn.mockImplementation(() => {
+      order.push("spawn");
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        child.stdout.end('{"action":"allow","reason":"host hook ran"}');
+        child.emit("close", 0, null);
+      });
+      return child;
+    });
+    const result = await runOneHookScript(userHook([command]), PAYLOAD, {
+      ...options,
+      authorizeCommand: async () => {
+        order.push("approved");
+        return options.authorizeCommand();
+      },
+    });
+    expect(result).toMatchObject({ decision: "allow", reason: "host hook ran" });
+    expect(order).toEqual(["approved", "spawn"]);
+    expect(state.plainSpawn).toHaveBeenCalledOnce();
+    expect(state.plainSpawn.mock.calls[0]?.[0]).toBe(command);
+    expect(state.holderSpawn).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
@@ -397,6 +449,7 @@ describe("user hook follows its admitted host-shell plan", () => {
     const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
     expect(result.decision).toBe("deny");
     expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.plainSpawn).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 });
