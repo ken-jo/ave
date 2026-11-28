@@ -338,25 +338,17 @@ function assertPosixOwnership(path: InspectedPath, groupWritableDirectories: Rea
   }
 }
 
-async function inspectPathRoute(
+async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink"> }>(
   candidate: string,
-  inspected: Map<string, InspectedPath>,
-  privateDirectory = false,
-  groupWritableDirectories: ReadonlySet<string> = new Set(),
-  requireRootOwnership = false,
-): Promise<InspectedPath> {
+  inspect: (path: string) => Entry | Promise<Entry>,
+  readLink: (entry: Entry) => string | Promise<string>,
+  privateDirectory: boolean,
+): Promise<Entry> {
   const paths = process.platform === "win32" ? win32 : posix;
   const separator = process.platform === "win32" ? /[\\/]/ : /\//;
   let current = paths.parse(candidate).root;
   let pending = candidate.slice(current.length).split(separator);
   let symlinks = 0;
-
-  const inspect = async (path: string): Promise<InspectedPath> => {
-    const entry = { path, stat: await fs.lstat(path) };
-    if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories, requireRootOwnership);
-    inspected.set(process.platform === "win32" ? win32.normalize(path) : path, entry);
-    return entry;
-  };
 
   let entry = await inspect(current);
   if (!entry.stat.isDirectory()) throw new CodexExecutableLocationError("Executable ancestor is not a directory");
@@ -375,7 +367,7 @@ async function inspectPathRoute(
         throw new CodexExecutableLocationError("Runtime directory must not be a symbolic link");
       }
       if (++symlinks > MAX_SYMLINKS) throw new CodexExecutableLocationError("Executable path has too many symbolic links");
-      const target = await fs.readlink(entry.path);
+      const target = await readLink(entry);
       if (/[\u0000-\u001f\u007f]/.test(target)) throw new CodexExecutableLocationError("Executable path is invalid");
       if (paths.isAbsolute(target)) {
         assertAbsolutePath(target);
@@ -385,6 +377,7 @@ async function inspectPathRoute(
         pending = [...target.slice(current.length).split(separator), ...pending];
       } else {
         pending = [...target.split(separator), ...pending];
+        if (pending.every(part => part === "" || part === ".")) entry = await inspect(current);
       }
       continue;
     }
@@ -394,6 +387,21 @@ async function inspectPathRoute(
     }
   }
   return entry;
+}
+
+/** Capture a route's link hops and final entry before admitting its ownership and location. */
+export async function capturePosixPathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string }>(
+  path: string, capture: (path: string) => Entry,
+): Promise<{ links: readonly Entry[]; leaf: Entry }> {
+  assertAbsolutePath(path);
+  const links: Entry[] = [];
+  const leaf = await inspectPathRoute(path, capture, entry => {
+    const target = entry.target;
+    if (target === undefined) throw new CodexExecutableLocationError("Executable link target is unavailable");
+    links.push(entry);
+    return target;
+  }, false);
+  return { links, leaf };
 }
 
 function aclOutputBytes(inspected: readonly { readonly path: string }[]): number {
@@ -747,8 +755,15 @@ async function inspectLocation(
   requireRootOwnership = false,
 ): Promise<InspectedPath> {
   assertAbsolutePath(candidate);
-  await inspectPathRoute(candidate, inspected, privateDirectory, groupWritableDirectories, requireRootOwnership);
-  return inspectPathRoute(await fs.realpath(candidate), inspected, false, groupWritableDirectories, requireRootOwnership);
+  const inspect = async (path: string): Promise<InspectedPath> => {
+    const entry = { path, stat: await fs.lstat(path) };
+    if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories, requireRootOwnership);
+    inspected.set(process.platform === "win32" ? win32.normalize(path) : path, entry);
+    return entry;
+  };
+  const readLink = (entry: InspectedPath) => fs.readlink(entry.path);
+  await inspectPathRoute(candidate, inspect, readLink, privateDirectory);
+  return inspectPathRoute(await fs.realpath(candidate), inspect, readLink, false);
 }
 
 // Batch deduplicated routes; native sources may name exact group-writable directories while private paths remain strict.

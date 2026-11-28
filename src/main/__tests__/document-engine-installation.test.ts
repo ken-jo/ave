@@ -2,7 +2,7 @@
 // and installs, verifies and removes only its own part, the pinned HWP import extension. The cases set the platform to
 // macOS, the only one offered; discovery checks execute permission with access(X_OK), which a Windows host also answers,
 // and the cases also run with no-follow opens absent, as on a Windows host.
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -464,4 +464,37 @@ describe("Linux document engine admission", () => {
     fixtures.linuxFilter.mockReturnValue(false);
     expect(() => installed?.assertCurrent()).toThrow(expect.objectContaining({ code: "linux-socket-filter-unavailable" }));
   });
+
+  it.runIf(HOST_PLATFORM !== "win32").each(["target", "intermediate link"])(
+    "readmits after replacing the symlink %s and refuses the old launch", async (replaced) => {
+      const app = await linuxApp();
+      const target = join(app.root, "program", "engine");
+      const hop = join(app.root, "program", "engine-link");
+      await rename(app.executable, target);
+      await symlink("engine", hop);
+      await symlink("engine-link", app.executable);
+      const link = await lstat(app.executable, { bigint: true });
+      const signal = new AbortController().signal;
+      await installer.installDocumentEngine(() => {}, signal);
+      const previous = await installer.getVerifiedDocumentEngineInstallation(signal);
+      expect(previous?.version).toBe("24.2.7.2");
+
+      const replacement = join(app.root, "program", "replacement");
+      if (replaced === "target") {
+        await writeFile(replacement, "updated engine", { mode: 0o755 });
+        await rename(replacement, target);
+      } else {
+        await symlink("engine", replacement);
+        await rename(replacement, hop);
+      }
+      expect(await lstat(app.executable, { bigint: true })).toMatchObject({ ino: link.ino, ctimeNs: link.ctimeNs });
+      fixtures.system.mockResolvedValue("LibreOffice 24.2.7.3 420(Build:3)\n");
+
+      await expect.soft(previous!.verifyBeforeSpawn(signal)).rejects.toMatchObject({ code: "integrity-failed" });
+      const updated = await installer.getVerifiedDocumentEngineInstallation(signal);
+      expect(updated?.version).toBe("24.2.7.3");
+      expect(fixtures.system).toHaveBeenCalledTimes(2);
+      await expect(updated!.verifyBeforeSpawn(signal)).resolves.toBeUndefined();
+    },
+  );
 });

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, lstatSync, promises as fs, readlinkSync, type BigIntStats } from "node:fs";
+import { constants, lstatSync, promises as fs, readlinkSync, statSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { DocumentEngineInstallationError, DocumentEngineInstallationState } from "../shared/document-engine.js";
@@ -7,7 +7,7 @@ import { fetchPublicHttpResponse } from "../core/network-guard.js";
 import { isLinuxSocketFilterActive } from "../permissions/asrt-sandbox.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
-import { assertCodexLocations } from "./codex-executable-location.js";
+import { assertCodexLocations, capturePosixPathRoute } from "./codex-executable-location.js";
 import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
 import { DOCUMENT_ENGINE_IMPORT_EXTENSION } from "./document-engine-release-pins.js";
 import { verifyDocumentEngineAppSignature } from "./document-engine-signature.js";
@@ -47,7 +47,7 @@ interface InstalledApp { readonly root: string; readonly executable: string; rea
 interface InstallationReceipt { schema: 2 | 3; slot: string }
 interface Admission { readonly promise: Promise<VerifiedDocumentEngineInstallation>; settled: boolean }
 interface DownloadPin { url: string; bytes: number; sha256?: string }
-interface PathIdentity { readonly path: string; readonly stat: BigIntStats; readonly target?: string }
+interface PathIdentity { readonly path: string; readonly stat: BigIntStats; readonly target?: string; readonly follow?: true }
 
 const namespace = openFeatureNamespace("document-engine");
 /** Per app identity and slot; a failed admission stays failed until the app, the slot or the lifecycle changes. */
@@ -125,7 +125,7 @@ function captureIdentity(path: string): PathIdentity {
 
 function assertIdentities(identities: readonly PathIdentity[]): void {
   for (const identity of identities) {
-    const current = lstatSync(identity.path, { bigint: true });
+    const current = (identity.follow ? statSync : lstatSync)(identity.path, { bigint: true });
     const before = identity.stat;
     if (before.dev !== current.dev || before.ino !== current.ino || before.size !== current.size || before.mode !== current.mode
       || before.mtimeNs !== current.mtimeNs || before.ctimeNs !== current.ctimeNs
@@ -135,12 +135,17 @@ function assertIdentities(identities: readonly PathIdentity[]): void {
   }
 }
 
-/** The app's identity as found: an update or a replacement makes it a different app, admitted afresh. */
-function appKey(app: InstalledApp): string {
-  return [app.root, app.executable, app.unopkg].map(path => {
-    const stat = lstatSync(path, { bigint: true });
-    return `${path}\0${stat.dev}\0${stat.ino}\0${stat.mtimeNs}\0${stat.ctimeNs}`;
-  }).join("\n");
+async function captureAppIdentities(app: InstalledApp): Promise<readonly PathIdentity[]> {
+  const paths = [app.root, app.executable, app.unopkg];
+  const original = paths.map(captureIdentity);
+  if (process.platform !== "linux") return original;
+  const routes = await Promise.all(paths.map(async path => {
+    const { links, leaf } = await capturePosixPathRoute(path, captureIdentity);
+    return { links, leaf, path };
+  }));
+  // Pin each observed hop and verify that the original spelling still reaches the captured leaf.
+  return [...original, ...routes.flatMap(({ links, leaf, path }): PathIdentity[] =>
+    links.length === 0 ? [] : [...links, leaf, { path, stat: leaf.stat, follow: true }])];
 }
 
 async function readAppVersion(app: InstalledApp, signal: AbortSignal): Promise<string> {
@@ -171,10 +176,13 @@ async function assertLinuxAppLocation(app: InstalledApp): Promise<void> {
  * paths directly in the canonical root's Contents/MacOS), and the publisher's seal (TDF Developer ID and Gatekeeper) is
  * verified over that whole bundle, so neither executable nor the version it reports comes from outside it.
  */
-async function admitInstalledApp(app: InstalledApp, signal: AbortSignal): Promise<string> {
+async function admitInstalledApp(app: InstalledApp, identities: readonly PathIdentity[], signal: AbortSignal): Promise<string> {
   if (process.platform === "linux") {
     await assertLinuxAppLocation(app);
-    const output = await runDocumentEngineSystemCommand(app.executable, ["--version"], signal, assertEngineSupported);
+    const output = await runDocumentEngineSystemCommand(app.executable, ["--version"], signal, () => {
+      assertEngineSupported();
+      assertIdentities(identities);
+    });
     const version = /^LibreOffice (\d+(?:\.\d+){1,3})(?:\s|$)/mu.exec(output)?.[1];
     if (version === undefined) throw new Error("Document engine version is unreadable");
     return version;
@@ -274,7 +282,7 @@ function stateFor(phase: DocumentEngineInstallationState["phase"], version = "")
   return { phase, version, downloadBytes: bytes, downloadedBytes: phase === "ready" ? bytes : 0, installedBytes: bytes };
 }
 
-function bindInstallation(app: InstalledApp, version: string, slot: string): {
+function bindInstallation(app: InstalledApp, version: string, slot: string, key: string, appIdentities: readonly PathIdentity[]): {
   installation: VerifiedDocumentEngineInstallation; markAdmitted(): void;
 } {
   const generation = lifecycleGeneration;
@@ -282,7 +290,6 @@ function bindInstallation(app: InstalledApp, version: string, slot: string): {
   const extensionPath = join(slot, DOCUMENT_ENGINE_IMPORT_EXTENSION.filename);
   let anchors: readonly PathIdentity[] | undefined;
   let failure: DocumentEngineInstallError | undefined;
-  const key = admissionKey(app, slot);
   const current = (): boolean => generation === lifecycleGeneration && namespace.dir === namespaceRoot && !uninstalling;
   /** A change found at execution invalidates this admission, so later uses fail with it instead of trusting it. */
   const invalidate = (error: DocumentEngineInstallError): DocumentEngineInstallError => {
@@ -322,18 +329,20 @@ function bindInstallation(app: InstalledApp, version: string, slot: string): {
   return {
     installation,
     markAdmitted() {
-      anchors = Object.freeze([app.root, app.executable, app.unopkg, slot, extensionPath].map(captureIdentity));
+      anchors = Object.freeze([...appIdentities, captureIdentity(slot), captureIdentity(extensionPath)]);
     },
   };
 }
 
-function admissionKey(app: InstalledApp, slot: string): string {
-  return `${appKey(app)}\n${slot}`;
-}
-
-function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Admission {
+async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Promise<Admission> {
   const slot = join(namespace.dir, receipt.slot);
-  const key = admissionKey(app, slot);
+  let identities: readonly PathIdentity[];
+  try { identities = await captureAppIdentities(app); }
+  catch (error) {
+    throw new DocumentEngineInstallError("integrity-failed", "Document engine installation could not be verified", { cause: error });
+  }
+  const key = JSON.stringify([slot, ...identities.map(({ path, stat, target, follow }) =>
+    [path, String(stat.dev), String(stat.ino), String(stat.size), String(stat.mode), String(stat.mtimeNs), String(stat.ctimeNs), target, follow])]);
   const existing = installations.get(key);
   if (existing) return existing;
   const signal = new AbortController().signal;
@@ -343,8 +352,8 @@ function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Admissio
       await assertCodexLocations([{ path: slot, kind: "private-directory", routeKind: "native" }]);
       await verifyFile(join(slot, DOCUMENT_ENGINE_IMPORT_EXTENSION.filename), DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes,
         DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
-      const version = await admitInstalledApp(app, signal);
-      const bound = bindInstallation(app, version, slot);
+      const version = await admitInstalledApp(app, identities, signal);
+      const bound = bindInstallation(app, version, slot, key, identities);
       bound.markAdmitted();
       bound.installation.assertCurrent();
       return bound.installation;
@@ -382,7 +391,7 @@ export async function getVerifiedDocumentEngineInstallation(signal: AbortSignal)
   if (receipt?.schema !== 3 || installing || uninstalling || generation !== lifecycleGeneration) return null;
   assertEngineSupported();
   let installation: VerifiedDocumentEngineInstallation;
-  try { installation = await awaitAdmission(admissionFor(app, receipt).promise, signal); }
+  try { installation = await awaitAdmission((await admissionFor(app, receipt)).promise, signal); }
   catch (error) {
     signal.throwIfAborted();
     // A lifecycle change invalidates the admission it raced; the installation is then absent, not corrupt.
@@ -432,7 +441,7 @@ async function readSupportedInstallationState(): Promise<DocumentEngineInstallat
   if (receipt?.schema !== 3) return process.platform === "linux" && receipt?.schema === 2
     ? { ...stateFor("absent"), legacyPayload: true } : stateFor("absent");
   assertEngineSupported();
-  const admission = admissionFor(app, receipt);
+  const admission = await admissionFor(app, receipt);
   if (!admission.settled) return stateFor("verifying-installation");
   const installation = await admission.promise;
   installation.assertCurrent();
@@ -557,7 +566,7 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
     await downloadArtifact(namespace, `${slotName}/${DOCUMENT_ENGINE_IMPORT_EXTENSION.filename}`, DOCUMENT_ENGINE_IMPORT_EXTENSION, onBytes, controller.signal);
     state.phase = "verifying"; publish();
     const receipt: InstallationReceipt = { schema: 3, slot: slotName };
-    const admission = admissionFor(app, receipt);
+    const admission = await admissionFor(app, receipt);
     const installation = await awaitAdmission(admission.promise, controller.signal);
     state.version = installation.version;
     const assertCanCommit = (): void => {
