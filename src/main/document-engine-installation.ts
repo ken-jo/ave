@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, lstatSync, promises as fs, readlinkSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
+import { accessSync, constants, lstatSync, promises as fs, readlinkSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { DocumentEngineInstallationError, DocumentEngineInstallationState } from "../shared/document-engine.js";
@@ -206,6 +206,13 @@ async function assertLinuxAppLocation(app: InstalledApp): Promise<void> {
   }
 }
 
+function assertLinuxAppExecutables(app: InstalledApp, identities: readonly PathIdentity[]): void {
+  accessSync(app.executable, constants.X_OK);
+  accessSync(app.unopkg, constants.X_OK);
+  // Compare the protected route, leaf mode and owner against the snapshot taken before probing access.
+  assertIdentities(identities);
+}
+
 /**
  * Admit the app once per identity. On macOS both executables must be the bundle's own (their real
  * paths directly in the canonical root's Contents/MacOS), and the publisher's seal (TDF Developer ID and Gatekeeper) is
@@ -214,9 +221,10 @@ async function assertLinuxAppLocation(app: InstalledApp): Promise<void> {
 async function admitInstalledApp(app: InstalledApp, identities: readonly PathIdentity[], signal: AbortSignal): Promise<string> {
   if (process.platform === "linux") {
     await assertLinuxAppLocation(app);
+    assertLinuxAppExecutables(app, identities);
     const output = await runDocumentEngineSystemCommand(app.executable, ["--version"], signal, () => {
       assertEngineSupported();
-      assertIdentities(identities);
+      assertLinuxAppExecutables(app, identities);
     });
     const version = /^LibreOffice (\d+(?:\.\d+){1,3})(?:\s|$)/mu.exec(output)?.[1];
     if (version === undefined) throw new Error("Document engine version is unreadable");
@@ -372,7 +380,10 @@ function bindInstallation(app: InstalledApp, version: string, extensionPath: str
     assertEngineSupported();
     if (!current()) throw new DocumentEngineInstallError("integrity-failed", "Document engine installation is no longer current");
     if (failure) throw failure;
-    try { assertIdentities(anchors); }
+    try {
+      if (process.platform === "linux") assertLinuxAppExecutables(app, anchors);
+      else assertIdentities(anchors);
+    }
     catch (error) {
       throw invalidate(new DocumentEngineInstallError("integrity-failed", "Document engine changed after verification", { cause: error }));
     }

@@ -18,13 +18,18 @@ const fixtures = vi.hoisted(() => ({
  * A Windows host has no `O_NOFOLLOW`. These cases simulate macOS through `process.platform` on any host, so the suite
  * also runs them with that constant absent, which reproduces a Windows host on this one.
  */
-const host = vi.hoisted(() => ({ noFollow: true }));
+const host = vi.hoisted(() => ({ noFollow: true, inaccessibleExecutable: undefined as string | undefined }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const constants = { ...actual.constants };
   Object.defineProperty(constants, "O_NOFOLLOW", { enumerable: true,
     get: () => host.noFollow ? actual.constants.O_NOFOLLOW : undefined });
-  return { ...actual, constants, default: { ...actual, constants } };
+  return { ...actual, constants, default: { ...actual, constants },
+    accessSync: (...args: Parameters<typeof actual.accessSync>) => {
+      if (args[0] === host.inaccessibleExecutable && args[1] === constants.X_OK) throw new Error("Execute access denied");
+      return actual.accessSync(...args);
+    },
+  };
 });
 // With macOS simulated on a host without no-follow opens, the production opener refuses, fail-closed. The installer's
 // opener is therefore replaced on such a host only, by one doing what the opener does on Windows: links refused by
@@ -85,6 +90,7 @@ async function installApp(layout = "Contents/MacOS") {
 
 beforeEach(async () => {
   host.noFollow = true;
+  host.inaccessibleExecutable = undefined;
   vi.resetModules();
   vi.clearAllMocks();
   fixtures.linuxFilter.mockReturnValue(false);
@@ -533,6 +539,43 @@ describe("Linux document engine admission", () => {
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({
       phase: "unsupported", error: "linux-socket-filter-unavailable",
     });
+  });
+
+  it.runIf(HOST_PLATFORM !== "win32")("refuses Linux admission when unopkg loses execute mode during download", async () => {
+    const app = await linuxApp();
+    fixtures.fetch.mockImplementationOnce(async () => {
+      await chmod(app.unopkg, 0o644);
+      return new Response(fixtures.extension);
+    });
+    const phases: string[] = [];
+    await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+      .rejects.toMatchObject({ code: "integrity-failed" });
+    expect.soft(phases).not.toContain("ready");
+    expect(fixtures.system).not.toHaveBeenCalled();
+  });
+
+  it("rechecks Linux execute access at publication with unchanged identity metadata", async () => {
+    const app = await linuxApp();
+    const namespace = join(home, "document-engine");
+    const receipt = join(namespace, "installation.json");
+    const { promises: fs } = await import("node:fs");
+    const open = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (args[0] === receipt) {
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+          await close();
+          host.inaccessibleExecutable = app.unopkg;
+        });
+      }
+      return handle;
+    });
+    const phases: string[] = [];
+    await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+      .rejects.toMatchObject({ code: "integrity-failed" });
+    expect.soft(phases).not.toContain("ready");
+    expect(await readdir(namespace)).toEqual([]);
   });
 
   it("refuses to publish an extension replaced during the app version probe", async () => {

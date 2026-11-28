@@ -115,7 +115,9 @@ without blocking status reads (`verifying-installation`):
 - Linux requires root ownership and no group or world write permission on
   each component of the installation and executable paths. The resolved
   executables must remain in the installation's `program` directory. Ave
-  checks the paths again before launching a document-engine process.
+  captures both executable identities before checking execute access for
+  admission, rechecks access and identity before publishing ready state,
+  and checks the paths again before launching a document-engine process.
 
 The admission is bound to the app's identity (device, inode, mode, owner, group,
 size, mtime and ctime of its root and executables). On Linux and macOS the
