@@ -45,6 +45,7 @@ import { UNREACHABLE_OFFICIAL } from "../../marketplace/__tests__/fixtures/offic
 
 const AT = "2026-10-01T00:00:00.000Z";
 const INSTALLATION = "3f1c2b8e-6a4d-4e2f-9b1a-0c5d7e8f9a0b";
+const REPO_NAME = "process-market";
 const RELEASE_PATH = "/acme/alpha/releases/download/v1.0.0/alpha-1.0.0.zip";
 
 const authority: PluginAuthority = { capabilities: [], requires: { minAppVersion: "0.14.0", hostProtocol: "5" } };
@@ -62,17 +63,27 @@ function processZip(): Buffer {
   return zip.toBuffer();
 }
 
+function publishRelease(repo: FixtureRepo, zip: Buffer): void {
+  const described = `${JSON.stringify({
+    schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5",
+    platforms: ["darwin", "linux"],
+    payload: { authority, artifact: { release: { repo: "acme/alpha", sha256: sha(zip) } } },
+  })}\n`;
+  repo.commit({
+    "ave-package.json": described,
+    "marketplace.json": `${JSON.stringify({ schemaVersion: 2, name: "acme", displayName: "Acme", packages: [{ kind: "plugin", name: "alpha", path: "plugins/alpha" }] })}\n`,
+    "plugins/alpha/ave-package.json": described,
+  }, "publish alpha");
+}
+
 function createAdmissionFixture(zip: Buffer) {
-  let serverRoot: string;
   let server: GitHttpServer;
   let git: TestGitRunner;
-  const repos: FixtureRepo[] = [];
   const dirs = createTmpDirTracker();
   const fixtureWork: Promise<unknown>[] = [];
   let closing: Promise<void> | undefined;
 
-  async function open() {
-    serverRoot = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-admission-served-")));
+  async function open(serverRoot: string) {
     server = await startGitHttpServer({ root: serverRoot });
     server.file(RELEASE_PATH, zip);
     git = await createTestGitRunner();
@@ -89,7 +100,6 @@ function createAdmissionFixture(zip: Buffer) {
     await Promise.allSettled(fixtureWork);
     await cleanupAfterClosing([() => server?.close()], [
       () => git?.cleanup(),
-      ...repos.map((repo) => () => removeFixtureRepo(repo)),
       () => dirs.cleanup(),
     ]);
   }
@@ -100,27 +110,14 @@ function createAdmissionFixture(zip: Buffer) {
     return work;
   }
 
-  /** Serve the same descriptor through catalog and direct sources; staging uses the real artifact ladder. */
-  async function publish(origin: "custom" | "direct") {
-    const repoName = `process-market-${origin}`;
-    const repo = createFixtureRepo(serverRoot, repoName);
-    repos.push(repo);
+  async function syncRelease(origin: "custom" | "direct") {
     const sourceDir = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-source-")));
-    const described = `${JSON.stringify({
-      schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5",
-      platforms: ["darwin", "linux"],
-      payload: { authority, artifact: { release: { repo: "acme/alpha", sha256: sha(zip) } } },
-    })}\n`;
-    repo.commit(origin === "direct" ? { "ave-package.json": described } : {
-      "marketplace.json": `${JSON.stringify({ schemaVersion: 2, name: "acme", displayName: "Acme", packages: [{ kind: "plugin", name: "alpha", path: "plugins/alpha" }] })}\n`,
-      "plugins/alpha/ave-package.json": described,
-    }, "publish alpha");
     const policy = policySource({});
     const gate = new NetworkGate({ policy, allowLoopback: true, transport: createPinnedFetch() });
     const marketplaces = join(sourceDir, "marketplaces");
     await mkdir(marketplaces, { recursive: true });
     const registry = await SourceRegistry.open({ root: marketplaces, policy, official: UNREACHABLE_OFFICIAL });
-    await registry.add({ id: "acme", origin, url: server.url(repoName), auth: { kind: "none" } });
+    await registry.add({ id: "acme", origin, url: server.url(REPO_NAME), auth: { kind: "none" } });
     const syncer = new SourceSyncer({ registry, gate, runner: git.runner, root: marketplaces, now: () => new Date(AT), retainedCommits: async () => new Set(), folders: nodeFolders() });
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok" });
     const snapshot = (await syncer.readSnapshot("acme"))!;
@@ -154,7 +151,7 @@ function createAdmissionFixture(zip: Buffer) {
     return { plan, stage };
   }
 
-  function installer(release: Awaited<ReturnType<typeof publish>>) {
+  function installer(release: Awaited<ReturnType<typeof syncRelease>>) {
     const rootDir = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-admission-")));
     const pluginsDir = join(rootDir, "plugins");
     const cacheRoot = join(pluginsDir, ".cache");
@@ -165,36 +162,50 @@ function createAdmissionFixture(zip: Buffer) {
     return { plan: release.plan, stage, rootDir, pluginsDir, cacheRoot, registryPath, service, runtime };
   }
 
-  return { open, close, publish, installer, run };
+  return { open, close, syncRelease, installer, run };
 }
 
 describe("a process entry from a pinned git release (§9.7 P4)", () => {
   const zip = processZip();
+  const sharedDirs = createTmpDirTracker();
+  const installedFixture = createAdmissionFixture(zip);
+  const refusedFixture = createAdmissionFixture(zip);
+  let serverRoot: string;
+  let repo: FixtureRepo | undefined;
   let priorDev: string | undefined;
 
   beforeAll(() => {
     setIsPackaged(false);
     priorDev = process.env.AVE_DEV;
     process.env.AVE_DEV = "1";
+    serverRoot = sharedDirs.track(mkdtempSync(join(tmpdir(), "ave-process-admission-served-")));
+    repo = createFixtureRepo(serverRoot, REPO_NAME);
+    publishRelease(repo, zip);
   });
-  afterAll(() => {
-    if (priorDev === undefined) delete process.env.AVE_DEV;
-    else process.env.AVE_DEV = priorDev;
-    _resetForTest();
+  afterAll(async () => {
+    try {
+      await cleanupAfterClosing([installedFixture.close, refusedFixture.close], [
+        () => repo && removeFixtureRepo(repo),
+        () => sharedDirs.cleanup(),
+      ]);
+    } finally {
+      if (priorDev === undefined) delete process.env.AVE_DEV;
+      else process.env.AVE_DEV = priorDev;
+      _resetForTest();
+    }
   });
 
   describe("installed artifact", () => {
-    const fixture = createAdmissionFixture(zip);
-    let release: Awaited<ReturnType<typeof fixture.publish>>;
+    const fixture = installedFixture;
+    let release: Awaited<ReturnType<typeof fixture.syncRelease>>;
     let server: GitHttpServer;
 
     beforeAll(async () => {
       await fixture.run(async () => {
-        server = await fixture.open();
-        release = await fixture.publish("custom");
+        server = await fixture.open(serverRoot);
+        release = await fixture.syncRelease("custom");
       });
     });
-    afterAll(() => fixture.close());
 
     it("installs it with a receipt at the release rung, and boot admits it through the provenance gate", async ({ onTestFinished }) => {
       const reachedActivation = deferred<string>();
@@ -252,24 +263,23 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
   });
 
   describe("refused artifacts", () => {
-    const fixture = createAdmissionFixture(zip);
-    let catalogRelease: Awaited<ReturnType<typeof fixture.publish>>;
+    const fixture = refusedFixture;
+    let catalogRelease: Awaited<ReturnType<typeof fixture.syncRelease>>;
     beforeAll(async () => {
       await fixture.run(async () => {
-        await fixture.open();
-        catalogRelease = await fixture.publish("custom");
+        await fixture.open(serverRoot);
+        catalogRelease = await fixture.syncRelease("custom");
       });
     });
-    afterAll(() => fixture.close());
 
     describe("direct source", () => {
-      let directRelease: Awaited<ReturnType<typeof fixture.publish>>;
+      let directRelease: Awaited<ReturnType<typeof fixture.syncRelease>>;
       beforeAll(async () => {
-        directRelease = await fixture.run(() => fixture.publish("direct"));
+        directRelease = await fixture.run(() => fixture.syncRelease("direct"));
       });
       it("refuses a source that serves its own descriptor with the same pinned release", () => fixture.run(async () => {
         const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = fixture.installer(directRelease);
-        expect(plan).toMatchObject({ sourceOrigin: "direct", packagePath: "" });
+        expect(plan).toMatchObject({ sourceOrigin: "direct", packagePath: "", versionCommit: catalogRelease.plan.versionCommit });
         await mkdir(pluginsDir, { recursive: true });
         await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
         const live = runtime();
