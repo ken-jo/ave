@@ -7,6 +7,8 @@ import { destinationControls, lanAddress, openGateServers, otherListenerControl 
 import { proxyConnect, proxyGet, tcpAttempt, udpAttempt } from "../../tools/mxc-probes/packaged-release-gate-holder.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { listenerSnapshot, PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows } from "../../tools/mxc-probes/packaged-release-gate.mjs";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "../../tools/mxc-probes/process-lifecycle.mjs";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 
 const PORTS = { httpA: 4101, connectA: 4102, httpB: 4103, directTcp: 4104, directUdp: 4105, unrelated: 4106 };
@@ -212,5 +214,42 @@ describe("release-gate host destinations and holder attempts", () => {
     await new Promise<void>((resolve) => closed.close(() => resolve()));
     expect(await tcpAttempt("127.0.0.1", port, "x")).toMatchObject({ attempted: true, connected: false, error: "ECONNREFUSED" });
     expect(await proxyGet(`http://127.0.0.1:${port}`, "http://192.0.2.1/x")).toEqual({ attempted: true, error: "ECONNREFUSED" });
+  });
+});
+
+describe("two-holder process anchoring", () => {
+  const EXE = "C:\\Ave\\Ave.exe";
+  // Holder A's container (300) starts before holder B's supervisor (400).
+  const records = [{ role: "main", createdAt: "100" }, { role: "supervisor", createdAt: "200" }, { role: "supervisor-b", createdAt: "400" }];
+  const native = { open: () => ({}), identity: () => ({ createdAt: 300n, imagePath: EXE }), wait: () => 258, close: vi.fn() };
+
+  it("bounds each holder's container by its own supervisor, so A older than B's supervisor still pins after its challenge", async () => {
+    expect(fixtureAnchor(records, "container", "")?.role).toBe("supervisor");
+    expect(fixtureAnchor(records, "container", "-b")?.role).toBe("supervisor-b");
+    expect(fixtureAnchor([...records, { role: "container", createdAt: "300" }], "grandchild", "")?.role).toBe("container");
+    expect(fixtureAnchor(records, "container", "-c")).toBeUndefined();
+    const challenge = vi.fn(async () => {});
+    await expect(pinRuntimeProcesses(native, [31], BigInt(fixtureAnchor(records, "container", "").createdAt), EXE, challenge)).resolves.toHaveLength(1);
+    expect(challenge).toHaveBeenCalledOnce();
+    await expect(pinRuntimeProcesses(native, [31], BigInt(fixtureAnchor(records, "container", "-b").createdAt), EXE, challenge))
+      .rejects.toThrow("identity mismatch");
+  });
+
+  it("accounts for each holder's supervisor and container on failure, independently", () => {
+    const frames = [
+      { event: "lifecycle", holder: "a", type: "supervisor-started", pid: 20 }, { event: "lifecycle", holder: "a", type: "creating" },
+      { event: "lifecycle", holder: "b", type: "supervisor-started", pid: 40 }, { event: "lifecycle", holder: "b", type: "creating" },
+    ];
+    expect(unaccountedHolderRoles(frames, [{ role: "supervisor" }, { role: "container" }], [])).toEqual([
+      { role: "supervisor-b", pid: 40, reason: "Supervisor process object was not independently duplicated" },
+      { role: "container-b", reason: "Native creation reached without a pinned container identity" },
+    ]);
+    expect(unaccountedHolderRoles(frames, [{ role: "supervisor" }, { role: "supervisor-b" }, { role: "container" }, { role: "container-b" }], [])).toEqual([]);
+    expect(unaccountedHolderRoles(frames, [{ role: "supervisor" }, { role: "supervisor-b" }, { role: "container" }], [{ role: "container-b" }])).toEqual([]);
+    const single = [{ event: "lifecycle", type: "supervisor-started", pid: 20 }, { event: "lifecycle", type: "creating" }];
+    expect(unaccountedHolderRoles(single, [], [])).toEqual([
+      { role: "supervisor", pid: 20, reason: "Supervisor process object was not independently duplicated" },
+      { role: "container", reason: "Native creation reached without a pinned container identity" },
+    ]);
   });
 });

@@ -19,6 +19,33 @@ function imageKey(image) {
   return path.win32.normalize(image.replace(/^\\\\\?\\/, "")).toLowerCase();
 }
 
+/** The retained record a fixture's creation time is bounded below by: a holder's container by that holder's own
+ * supervisor, its grandchild by its own container. Never another holder's, which may start later. */
+export function fixtureAnchor(records, kind, suffix = "") {
+  return records.find((record) => record.role === (kind === "grandchild" ? "container" : "supervisor") + suffix);
+}
+
+const holderSuffix = (frame) => (frame.holder === "b" ? "-b" : "");
+
+/** Every holder whose supervisor started or whose native creation began, judged independently: each needs its own
+ * retained supervisor, and a container pin or a recorded reason it has none. */
+export function unaccountedHolderRoles(frames, records, unverified) {
+  const missing = [];
+  const has = (role) => records.some((record) => record.role === role);
+  for (const frame of frames) {
+    if (frame.event !== "lifecycle") continue;
+    const suffix = holderSuffix(frame);
+    if (frame.type === "supervisor-started" && !has(`supervisor${suffix}`) && !missing.some((entry) => entry.role === `supervisor${suffix}`)) {
+      missing.push({ role: `supervisor${suffix}`, pid: frame.pid, reason: "Supervisor process object was not independently duplicated" });
+    }
+    if (frame.type === "creating" && !has(`container${suffix}`) && !unverified.some((entry) => entry.role === `container${suffix}`)
+      && !missing.some((entry) => entry.role === `container${suffix}`)) {
+      missing.push({ role: `container${suffix}`, reason: "Native creation reached without a pinned container identity" });
+    }
+  }
+  return missing;
+}
+
 // A failed candidate is closed without becoming eligible for termination.
 // The caller supplies a deadline-bound challenge to the toolkit-owned fixture, not untrusted extension code.
 export async function pinRuntimeProcesses(native, pids, launchedAfter, runtimePath, confirmLiveness) {

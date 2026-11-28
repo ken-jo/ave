@@ -6,7 +6,7 @@ import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
-import { pinRuntimeProcesses } from "./process-lifecycle.mjs";
+import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
@@ -142,10 +142,12 @@ async function main(result) {
       const entries = [await journal(run, "process.json", wait, directory)];
       if (includeGrandchild) entries.push(await journal(run, "grandchild.json", wait, directory));
       for (let index = 0; index < entries.length; index++) {
-        const value = entries[index], role = (index ? "grandchild" : "container") + suffix;
+        const kind = index ? "grandchild" : "container", value = entries[index], role = kind + suffix;
         if (!value) { run.unverifiedProcesses.push({ role, reason: "No independently observable fixture identity before native teardown" }); continue; }
+        const anchor = fixtureAnchor(run.records, kind, suffix);
+        if (!anchor) { run.unverifiedProcesses.push({ role, pid: value.pid, reason: "No retained process bounds this fixture's creation" }); continue; }
         try {
-          const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(run.records.at(-1).createdAt), copiedExecutable, async () => {
+          const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(anchor.createdAt), copiedExecutable, async () => {
             const nonce = randomUUID(); await writeProbeJson(directory, `challenge-${value.pid}.json`, { nonce });
             const until = Date.now() + budgets.windowsAclHostStartupMs;
             while (Date.now() < until) {
@@ -335,11 +337,8 @@ async function main(result) {
     result.unverifiedProcesses = [];
     for (const run of processes) {
       if (run.child.exitCode === null && run.child.signalCode === null) { run.child.kill(); try { await run.finish(); } catch { cleanupVerified = false; } }
-      const started = run.frames.find((frame) => frame.event === "lifecycle" && frame.type === "supervisor-started");
       if (!run.records.some((record) => record.role === "main")) run.unverifiedProcesses.push({ role: "main", pid: run.child.pid, reason: "Main identity challenge did not complete" });
-      if (started && !run.records.some((record) => record.role === "supervisor")) run.unverifiedProcesses.push({ role: "supervisor", pid: started.pid, reason: "Supervisor process object was not independently duplicated" });
-      if (run.frames.some((frame) => frame.event === "lifecycle" && frame.type === "creating") && !run.records.some((record) => record.role === "container")
-        && !run.unverifiedProcesses.some((record) => record.role === "container")) run.unverifiedProcesses.push({ role: "container", reason: "Native creation reached without a pinned container identity" });
+      run.unverifiedProcesses.push(...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses));
       result.unverifiedProcesses.push(...run.unverifiedProcesses.map((record) => ({ runDirectory: run.directory, ...record })));
       for (const record of run.records) {
         const survived = native.wait(record.handle, 0) !== 0;
