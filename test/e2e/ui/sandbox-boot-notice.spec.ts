@@ -63,7 +63,7 @@ test('the boot gate outcome reaches settings, and the notice matches it', async 
     await settingsPage.screenshot({ path: test.info().outputPath('sandbox-settings.png') });
 
     await closeInlineSettings(app, settingsPage);
-    const chatStatus = mainWindow.locator('[data-testid="iab-status-row"] [data-testid="sandbox-off-status"]').first();
+    const chatStatus = mainWindow.locator('[data-testid="iab-sandbox-row"] [data-testid="sandbox-off-status"]').first();
     if (sandboxed) {
       await expect(chatStatus).toHaveCount(0);
     } else {
@@ -91,7 +91,7 @@ test.describe('persistent sandbox-off status', () => {
       const label = t('sandboxStatus.off');
       const reason = t('sandboxStatus.disabled');
 
-      const chatStatus = mainWindow.locator('[data-testid="iab-status-row"] [data-testid="sandbox-off-status"]').first();
+      const chatStatus = mainWindow.locator('[data-testid="iab-sandbox-row"] [data-testid="sandbox-off-status"]').first();
       await expect(chatStatus).toHaveText(label);
       expect(await chatStatus.getAttribute('aria-description')).toContain(reason);
       await expect(chatStatus).toBeVisible();

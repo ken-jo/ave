@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
-import { ComposerStatusRow, InputActionBar } from "../InputActionBar.js";
+import { ComposerSandboxRow, ComposerStatusRow, InputActionBar } from "../InputActionBar.js";
 import { SessionGoalPanel } from "../SessionGoalPanel.js";
 import { SessionTasksPanel } from "../SessionTasksPanel.js";
 import { MAIN_WINDOW_MIN_WIDTH } from "../../../../shared/shell-geometry.js";
@@ -126,7 +126,6 @@ const flattenItems = (items: NativeMenuItem[]): NativeMenuItem[] =>
 type BarProps = Parameters<typeof InputActionBar>[0];
 type RowProps = Parameters<typeof ComposerStatusRow>[0];
 
-// The dock draws the action row inside the box and the status row under it; the tests render the same pair so every assertion keeps addressing one tree.
 function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number) {
   const barProps: BarProps = {
     plugins: [],
@@ -162,10 +161,10 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number)
   }
   return render(
     <TooltipProvider>
-      <InputActionBar {...barProps} />
-      <div style={{ width }}>
-        <ComposerStatusRow {...rowProps} />
+      <div data-testid="composer-frame" style={{ width }}>
+        <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
       </div>
+      <ComposerSandboxRow statusRow={rowProps.statusRow} />
     </TooltipProvider>,
   );
 }
@@ -206,14 +205,13 @@ describe("InputActionBar (unified bar)", () => {
     expect(leading.querySelector("[data-testid='ring-slot']")).toBeNull();
   });
 
-  it("trailing cluster order is [?] → [send] (reasoning moved to the status row)", () => {
+  it("trailing cluster order is [?] → [send], after the status controls", () => {
     const { getByTestId } = renderBar();
     const trailing = getByTestId("iab-trailing");
     const help = trailing.querySelector("[data-testid='composer-shortcuts-button']");
     const send = trailing.querySelector("[data-testid='composer-send-button']");
     expect(help && send).toBeTruthy();
     expect(help!.compareDocumentPosition(send!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Reasoning/thinking is no longer in the trailing cluster; it is the status sub-row chip after the model cell (and opens the model card).
     expect(trailing.querySelector("[data-testid='thinking-button']")).toBeNull();
     const statusRow = getByTestId("iab-status-row");
     expect(statusRow.querySelector("[data-testid='iab-status-reasoning']")).toBeTruthy();
@@ -435,7 +433,13 @@ describe("InputActionBar (unified bar)", () => {
     expect(model.getAttribute("aria-label")).toBe("OpenAI · gpt-5.4");
   });
 
-  it("reserves the sandbox warning text at minimum width with a long task, a goal and approvals", async () => {
+  it("keeps task, mode and model controls on one line before help at the minimum width", async () => {
+    getSettings.mockResolvedValue({
+      llm: {
+        provider: "openai",
+        activeChatRuntime: { kind: "subscription", provider: "chatgpt-plan", model: "gpt-5.4" },
+      },
+    });
     const taskTitle = "Review and verify every outstanding item in the release checklist before handing off";
     const taskAndGoalApi = {
       listSessionTasks: async () => [{ id: "task", status: "in_progress", content: taskTitle }],
@@ -470,16 +474,40 @@ describe("InputActionBar (unified bar)", () => {
     const taskChip = await findByTestId("session-tasks-panel");
     const row = getByTestId("iab-status-row");
     const warning = getByTestId("sandbox-off-status");
-    expect(row.parentElement).toHaveStyle({ width: `${MAIN_WINDOW_MIN_WIDTH}px` });
-    expect(row).toHaveClass("flex-nowrap");
+    const actionBar = getByTestId("input-action-bar");
+    const help = getByTestId("composer-shortcuts-button");
+    const send = getByTestId("composer-send-button");
+    expect(actionBar).toContainElement(row);
+    expect(actionBar.closest('[data-testid="composer-frame"]')).toHaveStyle({ width: `${MAIN_WINDOW_MIN_WIDTH}px` });
+    expect(actionBar).toHaveClass("flex-nowrap");
+    expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    const plan = await findByTestId("iab-status-plan-speed");
+    const mode = getByTestId("iab-status-permission");
+    const model = getByTestId("iab-status-model");
+    expect(taskChip).toHaveAccessibleName(expect.stringContaining(taskTitle));
+    expect(mode).toHaveAccessibleName(mode.title);
+    expect(plan).toHaveAccessibleName(expect.stringContaining("ChatGPT"));
+    expect(model).toHaveAccessibleName("OpenAI · gpt-5.4");
+    for (const control of [taskChip, mode, plan, model]) {
+      expect(row).toContainElement(control);
+      expect(control.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      control.focus();
+      expect(control).toHaveFocus();
+    }
+    expect(help.nextElementSibling).toBe(send);
+    expect(help).toHaveClass("shrink-0");
+    expect(send).toHaveClass("shrink-0");
     expect(taskChip.parentElement).toBe(row);
-    expect(taskChip).toHaveClass("min-w-0", "shrink");
+    expect(taskChip).toHaveClass("min-w-10", "shrink");
     expect(taskChip).not.toHaveClass("shrink-0");
     expect(getByTestId("session-tasks-collapsed-active")).toHaveClass("min-w-0", "truncate");
     expect(getByTestId("session-tasks-collapsed-active")).toHaveAttribute("title", taskTitle);
     expect(row).toContainElement(getByTestId("session-goal-panel"));
     expect(row).toContainElement(getByTestId("iab-status-pending"));
-    expect(warning.parentElement?.parentElement).toBe(row);
+    const badgeRow = getByTestId("iab-sandbox-row");
+    expect(badgeRow).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    expect(actionBar.closest('[data-testid="composer-frame"]')?.nextElementSibling).toBe(badgeRow);
+    expect(warning.parentElement?.parentElement).toBe(badgeRow);
     expect(warning.parentElement).toHaveClass("shrink-0");
     expect(warning).toHaveTextContent(/^샌드박스 꺼짐$/);
     expect(warning).toHaveAccessibleDescription(expect.stringContaining("설정에서 비활성화됨"));

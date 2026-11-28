@@ -124,14 +124,14 @@ export function PlanUsageComposerControls() {
           data-testid="iab-status-plan-speed"
           data-speed={state.speed}
           aria-label={`${planLabel} · ${title}: ${t(SPEED_LABEL_KEYS[state.speed])}`}
-          className="inline-flex min-w-0 shrink items-center gap-1 transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="inline-flex min-w-4 shrink items-center gap-1 transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         >
           <Gauge className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
-          <span className="min-w-0 truncate" data-testid="iab-status-plan-in-use">
-            {planLabel}
+          <span className="min-w-0 truncate">
+            <span data-testid="iab-status-plan-in-use">{planLabel}</span>
+            <span className="opacity-30" aria-hidden="true"> · </span>
+            <span className={applies ? undefined : "line-through opacity-60"}>{t(SPEED_LABEL_KEYS[state.speed])}</span>
           </span>
-          <span className="shrink-0 opacity-30" aria-hidden="true">·</span>
-          <span className={applies ? "shrink-0" : "shrink-0 line-through opacity-60"}>{t(SPEED_LABEL_KEYS[state.speed])}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" side="top" sideOffset={6} className="w-72 p-0" data-testid="plan-speed-picker">

@@ -12,7 +12,7 @@ import type { WorkspaceChanges } from "../preview/workspace-changes.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { NoticeLiveRegion, StatusBar, type StatusBarProps } from "./StatusBar.js";
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
-import { ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
+import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
@@ -385,11 +385,7 @@ export function ChatComposerDock({
         </div>
       ) : null}
       <div className={`${dockColumnClass} flex flex-col overflow-x-hidden pb-1`}>
-        {/* ONE input box: textarea + the single InputActionBar (action row).
-            The session line — model / permission / active / ring — is drawn
-            UNDER the box by ComposerStatusRow, not inside it: what is inside
-            the box is about the message being written. Window notifications
-            stay in the bell.
+        {/* The frame contains the draft and its single action row.
             The shared surface paints the edge as an inset hairline so
             the dock's overflow handling cannot clip the composer edge. */}
         <div className={`relative mx-3 mb-2 ${hasApiKey === false || (emptyConversation && onNewChatForProject) ? "pt-9" : ""}`}>
@@ -468,7 +464,31 @@ export function ChatComposerDock({
             subscriptionPending: runtimePending,
           })}
         />
+        {draftImagesRejectedByModel ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-4 mt-1 text-xs text-warning"
+            data-testid="composer-vision-unsupported-hint"
+          >
+            {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
+          </div>
+        ) : null}
         <InputActionBar
+          statusSlot={
+            <ComposerStatusRow
+              statusRow={inputStatusRow}
+              ringSlot={ringSlot}
+              tasksSlot={<SessionTasksPanel api={workflowApi} sessionId={currentSessionId} />}
+              goalSlot={<SessionGoalPanel api={workflowApi} sessionId={currentSessionId} />}
+              onOpenModelSettings={onOpenModelSettings}
+              onOpenPermissions={onOpenPermissions}
+              onOpenApprovalQueue={onOpenApprovalQueue}
+              enableThinkingChat={enableThinkingChat}
+              reasoningAvailable={reasoningAvailable}
+              onToggleThinking={onToggleThinking}
+            />
+          }
           helpSlot={<ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
           plugins={plugins}
           onSelectPlugin={onSelectPlugin}
@@ -508,37 +528,7 @@ export function ChatComposerDock({
           }}
         />
           </ComposerFrame>
-          {/* Says why the send button went quiet, directly under the box that
-              holds the images it is talking about. Without it a disabled send
-              button is the whole message, and the composer stops responding to
-              Enter for a reason nothing on screen states. */}
-          {draftImagesRejectedByModel ? (
-            <div
-              role="status"
-              aria-live="polite"
-              className="mx-4 mt-1 text-xs text-warning"
-              data-testid="composer-vision-unsupported-hint"
-            >
-              {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
-            </div>
-          ) : null}
-          <ComposerStatusRow
-            statusRow={inputStatusRow}
-            ringSlot={ringSlot}
-            // The session's task list is a chip on this row, next to the
-            // ring: it describes the work this conversation is doing, which
-            // is what the row is for. Up in the queue dock it floated over an
-            // empty toast reserve whenever there was nothing to notify.
-            tasksSlot={<SessionTasksPanel api={workflowApi} sessionId={currentSessionId} />}
-            /** The goal sits next to the plan for the same reason the plan sits here: it describes what this conversation is doing. */
-            goalSlot={<SessionGoalPanel api={workflowApi} sessionId={currentSessionId} />}
-            onOpenModelSettings={onOpenModelSettings}
-            onOpenPermissions={onOpenPermissions}
-            onOpenApprovalQueue={onOpenApprovalQueue}
-            enableThinkingChat={enableThinkingChat}
-            reasoningAvailable={reasoningAvailable}
-            onToggleThinking={onToggleThinking}
-          />
+          <ComposerSandboxRow statusRow={inputStatusRow} />
         </div>
       </div>
       <QuestionOverlay

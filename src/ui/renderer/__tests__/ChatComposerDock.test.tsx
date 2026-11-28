@@ -32,6 +32,8 @@ it("places only the compact five-file summary above the composer and its status 
   const frame = container.querySelector('[data-testid="composer-frame"]')!;
   const status = container.querySelector('[data-testid="iab-status-row"]')!;
   expect(queue.contains(summary)).toBe(true);
+  expect(frame).toContainElement(status);
+  expect(frame.nextElementSibling).toBe(screen.getByTestId("iab-sandbox-row"));
   expect(summary.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(summary.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(summary).getAllByTestId("latest-turn-summary-file")).toHaveLength(5);

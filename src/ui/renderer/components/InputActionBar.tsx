@@ -1,5 +1,4 @@
-/** Keep message actions inside the composer and session status below it; send becomes stop only while running with empty input.
- * Permission and model cells open their own cards (docs/blueprints/composer-redesign-message-queue.md). */
+/** Main composer actions and session controls share one line. */
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Brain, Check, ChevronRight, HelpCircle, Lightbulb, Paperclip, Square } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
@@ -42,6 +41,7 @@ import { ShellTaskCommands, useShellTasks } from "./ShellTasksPanel.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
+  statusSlot?: ReactNode;
   // Leading; slash/command picker (folds plugins/mcp/skills inside its own categories, so
   // there is no separate plugin grid button: the sidebar already surfaces plugins + marketplace).
   plugins: PluginEntry[];
@@ -116,6 +116,7 @@ const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
 
 export function InputActionBar({
   helpSlot,
+  statusSlot,
   plugins,
   onSelectPlugin,
   onInsertSlashCommand,
@@ -144,9 +145,7 @@ export function InputActionBar({
       data-tour-anchor="input-action-bar"
       className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
     >
-      {/* Leading cluster — [command/slash] → [attach]. The persona is the
-          command menu's first submenu, not a button of its own. The token ring
-          lives in the status row under the box. */}
+      {/* The command menu includes the persona selector. */}
       <div className="flex shrink-0 flex-nowrap items-center gap-0.5" data-testid="iab-leading">
         <SlashPicker
           personas={rolePresets}
@@ -170,13 +169,14 @@ export function InputActionBar({
         />
       </div>
 
-      {/* Trailing cluster — turn controls (? · thinking · send/stop). */}
+      {statusSlot}
+
+      {/* Help and the turn control keep their width while the labels shrink. */}
       <div
-        className="ml-auto flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-1.5 overflow-hidden pr-2"
+        className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
         {helpSlot ?? <ShortcutsButton />}
-        {/* Reasoning control lives in the status row (between model and dot). */}
         <TurnControlButton
           isBusy={isBusy}
           hasDraft={hasDraft}
@@ -279,8 +279,7 @@ export function AttachButton({
   );
 }
 
-/** Status sub-row; compact single line at the bottom of the unified bar: [● active] · [model] · [permission; per-mode text color] · [ring] Permission is plain text colored per-mode (no
- * pill/outline). The TokenProgressRing widget sits at the END (after permission); the usage % / cost detail is surfaced on the ring's hover/click; there is no separate context-percent text cell. */
+/** Session controls in the main composer's action row. */
 export interface ComposerStatusRowProps {
   /** Resolved model / permission / active fields (from useInputStatusRow). */
   statusRow: InputStatusRow;
@@ -303,7 +302,6 @@ export interface ComposerStatusRowProps {
   onToggleThinking: (next: boolean) => void | Promise<void>;
 }
 
-/** The session line under the input box; see the module header for why it is outside. */
 export function ComposerStatusRow({
   statusRow,
   ringSlot,
@@ -328,97 +326,81 @@ export function ComposerStatusRow({
   return (
     <div
       data-testid="iab-status-row"
-      className="flex min-w-0 flex-nowrap items-center gap-1.5 whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground"
+      className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap py-0.5 text-caption text-muted-foreground [scrollbar-width:none]"
     >
-      {/* Status sub-row order (user): ring on the LEFT; then a right-aligned
-          cluster — [대기 승인 N] · permission(mode only) · model 추론 slider. */}
-
-      {/* Token progress ring — leftmost. */}
       <span className="shrink-0" data-testid="iab-status-ring">
         {ringSlot}
       </span>
       {tasksSlot}
       {goalSlot}
-      {/* macOS and Linux keep the composer badge limited to warnings. */}
+      <span className="mr-auto" aria-hidden="true" />
+      {pendingApprovals > 0 && (onOpenApprovalQueue ? (
+        <button
+          type="button"
+          onClick={onOpenApprovalQueue}
+          data-testid="iab-status-pending"
+          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          title={t("permissionModeBadge.queueButtonLabel", {
+            pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
+          })}
+        >
+          <span data-testid="permission-pending-badge">
+            {t("permissionModeBadge.queueLabelCount", { count: pendingApprovals })}
+          </span>
+        </button>
+      ) : (
+        <span
+          data-testid="iab-status-pending"
+          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning"
+          title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
+        >
+          <span data-testid="permission-pending-badge">
+            {t("permissionModeBadge.queueLabelCount", { count: pendingApprovals })}
+          </span>
+        </span>
+      ))}
+
+      <PermissionQuickPicker permissionMode={permissionMode} onOpenPermissions={onOpenPermissions} />
+      {noActiveModel ? (
+        <button
+          type="button"
+          data-testid="iab-status-model-setup"
+          data-tour-anchor="model-picker"
+          onClick={onOpenModelSettings}
+          className="inline-flex min-w-4 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+        >
+          <Brain className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">{t("bottomActionRow.setUpProvider")}</span>
+        </button>
+      ) : (
+        <>
+          <PlanUsageComposerControls />
+          <ModelQuickPicker
+            vendorModel={vendorModel}
+            displayModel={displayModel}
+            enableThinking={enableThinkingChat}
+            reasoningAvailable={reasoningAvailable}
+            onToggleThinking={onToggleThinking}
+            onOpenModelSettings={onOpenModelSettings}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ComposerSandboxRow({ statusRow }: Pick<ComposerStatusRowProps, "statusRow">) {
+  return (
+    <div
+      data-testid="iab-sandbox-row"
+      className="flex min-w-0 flex-nowrap items-center whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground empty:hidden"
+    >
       <SandboxStatusBadge
         showAllStates={statusRow.sandboxCapability?.platform === "win32"}
         capability={statusRow.sandboxCapability}
         statusQueryFailed={statusRow.sandboxStatusQueryFailed}
         onRetry={statusRow.refreshSandboxStatus}
       />
-
-      <div className="ml-auto flex min-w-0 flex-nowrap items-center gap-1.5">
-        {/* Pending approvals — its OWN button, BEFORE the permission cell. */}
-        {pendingApprovals > 0 && (
-          <>
-            {onOpenApprovalQueue ? (
-              <button
-                type="button"
-                onClick={onOpenApprovalQueue}
-                data-testid="iab-status-pending"
-                className="min-w-0 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
-                title={t("permissionModeBadge.queueButtonLabel", {
-                  pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
-                })}
-              >
-                <span data-testid="permission-pending-badge">
-                  {t("permissionModeBadge.queueLabelCount", { count: pendingApprovals })}
-                </span>
-              </button>
-            ) : (
-              <span
-                data-testid="iab-status-pending"
-                className="min-w-0 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning"
-                title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
-              >
-                <span data-testid="permission-pending-badge">
-                  {t("permissionModeBadge.queueLabelCount", { count: pendingApprovals })}
-                </span>
-              </span>
-            )}
-            <span className="shrink-0 opacity-30" aria-hidden="true">·</span>
-          </>
-        )}
-
-        {/* Permission — mode label ONLY, per-mode color. Clicking it opens the
-            permission card: the modes (the current one marked) and the way to
-            Settings → Permissions. The pending-approval count is its own
-            button before this cell, never appended to the label text. */}
-        <PermissionQuickPicker permissionMode={permissionMode} onOpenPermissions={onOpenPermissions} />
-
-        <span className="shrink-0 opacity-30" aria-hidden="true">·</span>
-
-        {/* Model — brain icon + the model name alone. Which vendor serves it
-            shows in the card this opens, beside the model it belongs to.
-            Clicking it, or the reasoning chip after it, opens the model card:
-            the models (the current one among them, marked), the reasoning
-            level, and the way to the full catalogue. Settings is one more
-            click away, not the first thing a model click does. */}
-        {noActiveModel ? (
-          <button
-            type="button"
-            data-testid="iab-status-model-setup"
-            data-tour-anchor="model-picker"
-            onClick={onOpenModelSettings}
-            className="inline-flex min-w-0 shrink items-center gap-1 text-left text-input-bar-action transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
-          >
-            <Brain className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 truncate">{t("bottomActionRow.setUpProvider")}</span>
-          </button>
-        ) : (
-          <>
-            <PlanUsageComposerControls />
-            <ModelQuickPicker
-              vendorModel={vendorModel}
-              displayModel={displayModel}
-              enableThinking={enableThinkingChat}
-              reasoningAvailable={reasoningAvailable}
-              onToggleThinking={onToggleThinking}
-              onOpenModelSettings={onOpenModelSettings}
-            />
-          </>
-        )}
-      </div>
     </div>
   );
 }
@@ -472,7 +454,7 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`min-w-0 truncate transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`min-w-4 truncate transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
           {permissionLabel}
@@ -857,7 +839,7 @@ function ModelQuickPicker({
           // carries the whole route; it still contains the visible text, so name-in-label holds and voice control can still say the model.
           aria-label={vendorModel}
           onClick={() => { openedByChipRef.current = false; }}
-          className="inline-flex min-w-0 shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="inline-flex min-w-4 shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={vendorModel}
         >
           <Brain className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
@@ -878,7 +860,7 @@ function ModelQuickPicker({
             openedByChipRef.current = !open;
             setPickerOpen(!open);
           }}
-          className={`-m-1.5 flex shrink-0 cursor-pointer items-center p-1.5 transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
+          className={`flex shrink-0 cursor-pointer items-center transition-colors duration-(--motion-fast) ease-(--motion-ease-standard) hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
         >
           <ReasoningGauge level={level} />
         </button>
