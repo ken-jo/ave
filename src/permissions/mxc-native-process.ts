@@ -82,8 +82,8 @@ export class MxcNativeProcess {
   get warnings(): readonly string[] { return this.native.warnings; }
 
   /** Resolves only after terminal settlement, output drain and successful disposal. */
-  dispose(options: { drainOutput?: boolean; onNativeKill?: () => void } = {}): Promise<void> {
-    this.cleanup ??= this.stop(options.drainOutput !== false, options.onNativeKill);
+  dispose(options: { drainOutput?: boolean } = {}): Promise<void> {
+    this.cleanup ??= this.stop(options.drainOutput !== false);
     return this.cleanup;
   }
 
@@ -91,7 +91,7 @@ export class MxcNativeProcess {
     void this.dispose().catch(() => {});
   };
 
-  private async stop(drainOutput: boolean, onNativeKill?: () => void): Promise<void> {
+  private async stop(drainOutput: boolean): Promise<void> {
     const failures: unknown[] = [];
     const terminal = this.phase === "terminated";
     if (!terminal) this.phase = "stopping";
@@ -105,10 +105,7 @@ export class MxcNativeProcess {
       ]);
       void drained.catch(() => {});
       this.stdin.end();
-      if (!terminal) {
-        onNativeKill?.();
-        this.native.kill();
-      }
+      if (!terminal) this.native.kill();
       await Promise.race([
         Promise.all([this.completion, drained]),
         new Promise<never>((_, reject) => {

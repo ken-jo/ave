@@ -19,7 +19,6 @@ export interface MxcSupervisorRuntime {
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
   auditModules(): string[];
-  processClock?(): bigint;
 }
 
 interface BootstrapDependencies {
@@ -167,11 +166,6 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules,
-    processClock() {
-      const time = [0n];
-      kernel.func("void __stdcall GetSystemTimePreciseAsFileTime(_Out_ uint64_t *)")(time);
-      return BigInt(time[0]);
-    },
     holdExecutable: command => holdMxcSupervisorImage(kernel, command, machineInstallRoot(ffi, system, process.execPath), readImageDacl, mxcBootDrive(kernel)),
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     pinProcess(id) {

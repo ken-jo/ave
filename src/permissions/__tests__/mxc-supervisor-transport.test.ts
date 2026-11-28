@@ -553,19 +553,24 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
   });
 
-  it("reports the native kill time through managed completion for a live disposal", async () => {
+  it("kills and drains the native process even with a throwing clock collector on the runtime", async () => {
     const f = transportFixture();
-    f.runtime.processClock = vi.fn(() => {
-      expect(f.fixture.native.kill).not.toHaveBeenCalled();
-      return 134000000000000000n;
+    const processClock = vi.fn(() => { throw new Error("Diagnostic collector failed"); });
+    Object.assign(f.runtime, { processClock });
+    f.fixture.native.kill.mockImplementation(() => {
+      f.fixture.resolve({ exitCode: 1, timedOut: false });
+      f.fixture.stdout.end();
     });
     const owned = await f.launch();
-    await owned.dispose();
-    expect(f.runtime.processClock).toHaveBeenCalledOnce();
-    expect(f.fixture.native.kill).toHaveBeenCalledOnce();
-    await expect(owned.completion).resolves.toEqual({
-      exitCode: 1, timedOut: false, nativeKillStartedAt: "134000000000000000",
-    });
+    const disposed = owned.dispose();
+    void disposed.catch(() => {});
+    await vi.waitFor(() => expect(f.fixture.native.kill).toHaveBeenCalledOnce());
+    expect(f.fixture.native.dispose).not.toHaveBeenCalled();
+    f.fixture.stderr.end();
+    await disposed;
+    await expect(owned.completion).resolves.toEqual({ exitCode: 1, timedOut: false });
+    expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
+    expect(processClock).not.toHaveBeenCalled();
   });
 
   it("forwards binary stdin, stdout, stderr and terminal status, omitting telemetry", async () => {

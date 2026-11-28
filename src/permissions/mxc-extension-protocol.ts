@@ -49,7 +49,7 @@ type ShellCwdVerifiedFrame = { type: "shell-cwd-verified"; id: number };
 type ShellReadyFrame = { type: "shell-ready"; id: number };
 type ReadyFrame = { type: "ready"; id: number; nodeVersion: string; nativeModules: string[]; nativeModuleCount: number; nativeModulesTruncated: boolean; ownerHandle: string;
   requestDigest: string; startEvidence: MxcExtensionStartEvidence };
-type ExitFrame = { type: "exit"; exitCode: number; timedOut: boolean; nativeKillStartedAt?: string };
+type ExitFrame = { type: "exit"; exitCode: number; timedOut: boolean };
 type FailureFrame = { type: "error"; message: string } & (
   { code: "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost" | "cwd-changed"; backendLoss?: "extension" | "common" }
   | { code: "image-path-unverified" }
@@ -143,11 +143,6 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
     case "exit":
       if (!Number.isInteger(frame.exitCode) || typeof frame.timedOut !== "boolean") fail();
       fields = ["exitCode", "timedOut"];
-      if (protocol === "windows-extension" && frame.nativeKillStartedAt !== undefined) {
-        if (typeof frame.nativeKillStartedAt !== "string" || !/^[1-9][0-9]{0,19}$/u.test(frame.nativeKillStartedAt)
-          || BigInt(frame.nativeKillStartedAt) > 0xffffffffffffffffn) fail();
-        fields.push("nativeKillStartedAt");
-      }
       break;
     case "error":
       if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak"].includes(String(frame.code))

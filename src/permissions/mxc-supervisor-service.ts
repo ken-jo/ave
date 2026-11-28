@@ -29,8 +29,6 @@ function nativeLaunchRejection(error: unknown): MxcLaunchRejection | undefined {
 export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness: Readable,
   bootstrap: () => Promise<MxcSupervisorRuntime>, onFatal: () => void, requireRelease = false): Promise<void> {
   let owned: MxcNativeProcess | undefined;
-  let processClock: MxcSupervisorRuntime["processClock"];
-  let nativeKillStartedAt: string | undefined;
   let processPin: ReturnType<MxcSupervisorRuntime["pinProcess"]> | undefined;
   let releaseImage: (() => void) | undefined;
   let admissionAuthorization: { resolve(authorized: boolean | MxcReleaseProof): void } | undefined;
@@ -56,9 +54,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
     stopping = true;
     admissionAuthorization?.resolve(false); admissionAuthorization = undefined;
     watchdog = setTimeout(onFatal, TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs);
-    if (owned) void owned.dispose({ drainOutput: !forwarding, onNativeKill: () => {
-      nativeKillStartedAt = processClock?.().toString();
-    } }).catch(rejectTerminal);
+    if (owned) void owned.dispose({ drainOutput: !forwarding }).catch(rejectTerminal);
     else if (!starting) resolveTerminal(null);
   };
   const handleOwnerLoss = (): void => {
@@ -93,7 +89,6 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
           assertMxcExtensionRequest(frame.request);
           starting = (async () => {
             const runtime = await bootstrap();
-            processClock = runtime.processClock;
             if (stopping) return null;
             // Hold the admitted image before either SDK call and through native creation.
             let image: ReturnType<MxcSupervisorRuntime["holdExecutable"]>;
@@ -246,7 +241,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
   void controls.catch(fail);
   try {
     const result = await terminal;
-    if (result) await channel.send({ type: "exit", ...result, ...(nativeKillStartedAt !== undefined && { nativeKillStartedAt }) });
+    if (result) await channel.send({ type: "exit", ...result });
     else await channel.send({ type: "stopped", spawnPendingAtCancellation });
     await channel.end();
   } catch (cause) {

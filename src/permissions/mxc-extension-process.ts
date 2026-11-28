@@ -23,7 +23,7 @@ import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
-interface ProcessResult { exitCode: number; timedOut: boolean; nativeKillStartedAt?: string }
+interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
   | { type: "native-created"; id: number; processHandle: string; supervisorPid: number }
   | { type: "creating"; imageChain: readonly MxcHeldImageEntry[] }
@@ -191,8 +191,7 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
           (error) => error ? reject(error) : resolve()));
       } else if (frame.type === "exit") {
         if (!this.id) throw new MxcProcessContractError("Supervisor exit preceded readiness");
-        this.result = { exitCode: frame.exitCode, timedOut: frame.timedOut,
-          ...(frame.nativeKillStartedAt !== undefined && { nativeKillStartedAt: frame.nativeKillStartedAt }) };
+        this.result = { exitCode: frame.exitCode, timedOut: frame.timedOut };
       } else if (frame.type === "stopped") {
         if (!this.stopping || this.id) throw new MxcProcessContractError("Unexpected supervisor stop receipt");
         this.stopped = true;
