@@ -85,6 +85,11 @@ function assertEngineSupported(): void {
 /** The app's standard locations. Discovery is independent of the current boot's execution gate. */
 function appCandidates(): readonly InstalledApp[] {
   if (candidatesForTest !== undefined) return candidatesForTest;
+  if (process.platform === "linux") {
+    return ["/usr/lib/libreoffice", "/usr/lib64/libreoffice"].map(root => ({
+      root, executable: join(root, "program", "soffice"), unopkg: join(root, "program", "unopkg"),
+    }));
+  }
   if (process.platform !== "darwin") return [];
   return ["/Applications/LibreOffice.app", join(homedir(), "Applications", "LibreOffice.app")].map(root => ({
     root, executable: join(root, "Contents", "MacOS", "soffice"), unopkg: join(root, "Contents", "MacOS", "unopkg"),
@@ -97,10 +102,11 @@ async function isExecutableFile(path: string): Promise<boolean> {
   return stat?.isFile() === true && await fs.access(path, constants.X_OK).then(() => true, () => false);
 }
 
-/** The first candidate whose engine and package tool both exist, canonicalised; undefined when none is installed. */
+/** Find the first complete app. Linux keeps the original spelling so admission also checks symbolic link routes. */
 async function findInstalledApp(): Promise<InstalledApp | undefined> {
   for (const candidate of appCandidates()) {
     if (!await isExecutableFile(candidate.executable) || !await isExecutableFile(candidate.unopkg)) continue;
+    if (process.platform === "linux") return candidate;
     return { root: await fs.realpath(candidate.root), executable: await fs.realpath(candidate.executable),
       unopkg: await fs.realpath(candidate.unopkg) };
   }
@@ -144,12 +150,35 @@ async function readAppVersion(app: InstalledApp, signal: AbortSignal): Promise<s
   return version;
 }
 
+/** Verify the install and both program routes before executing the installed app. */
+async function assertLinuxAppLocation(app: InstalledApp): Promise<void> {
+  await assertCodexLocations([
+    { path: app.root, kind: "directory" },
+    { path: app.executable, kind: "executable" },
+    { path: app.unopkg, kind: "executable" },
+  ], { requireRootOwnership: true });
+  const [root, executable, unopkg] = await Promise.all([
+    fs.realpath(app.root), fs.realpath(app.executable), fs.realpath(app.unopkg),
+  ]);
+  const program = join(root, "program");
+  if (dirname(executable) !== program || dirname(unopkg) !== program) {
+    throw new Error("Document engine executables are outside the system installation");
+  }
+}
+
 /**
- * Admission of the app the user installed, once per app identity: both executables must be the bundle's own (their real
+ * Admit the app once per identity. On macOS both executables must be the bundle's own (their real
  * paths directly in the canonical root's Contents/MacOS), and the publisher's seal (TDF Developer ID and Gatekeeper) is
  * verified over that whole bundle, so neither executable nor the version it reports comes from outside it.
  */
 async function admitInstalledApp(app: InstalledApp, signal: AbortSignal): Promise<string> {
+  if (process.platform === "linux") {
+    await assertLinuxAppLocation(app);
+    const output = await runDocumentEngineSystemCommand(app.executable, ["--version"], signal, assertEngineSupported);
+    const version = /^LibreOffice (\d+(?:\.\d+){1,3})(?:\s|$)/mu.exec(output)?.[1];
+    if (version === undefined) throw new Error("Document engine version is unreadable");
+    return version;
+  }
   const macos = join(app.root, "Contents", "MacOS");
   if (dirname(app.executable) !== macos || dirname(app.unopkg) !== macos) {
     throw new DocumentEngineInstallError("signature-failed", "Document engine executables are outside the signed app bundle");
@@ -277,6 +306,7 @@ function bindInstallation(app: InstalledApp, version: string, slot: string): {
     async verifyBeforeSpawn(signal: AbortSignal): Promise<void> {
       try {
         assertCurrent();
+        if (process.platform === "linux") await assertLinuxAppLocation(app);
         await verifyFile(extensionPath, DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes, DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
         assertCurrent();
       } catch (error) {

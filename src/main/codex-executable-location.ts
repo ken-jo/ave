@@ -114,6 +114,8 @@ function mayIgnoreForeignSubdirectoryCreation(kind: CodexLocationRouteKind, role
 }
 
 export interface CodexLocationTrustInputs {
+  /** System-installed POSIX software requires root ownership throughout its path. */
+  readonly requireRootOwnership?: boolean;
   readonly capSidPath?: string;
   readonly readCapSidFile?: (path: string) => Promise<string | null>;
   // Exact package-layout directories only; the caller must authenticate the sealed native bytes before execution.
@@ -323,15 +325,15 @@ function assertAbsolutePath(candidate: string): void {
   if (!absolute) throw new CodexExecutableLocationError("Executable path must be absolute");
 }
 
-function assertPosixOwnership(path: InspectedPath, groupWritableDirectories: ReadonlySet<string>): void {
-  const uid = process.getuid?.();
+function assertPosixOwnership(path: InspectedPath, groupWritableDirectories: ReadonlySet<string>, requireRootOwnership: boolean): void {
+  const uid = requireRootOwnership ? 0 : process.getuid?.();
   if (uid === undefined || (path.stat.uid !== 0 && path.stat.uid !== uid)) {
     throw new CodexExecutableLocationError("Executable path has an untrusted owner");
   }
   const stickyRootDirectory = path.stat.isDirectory() && path.stat.uid === 0 && (path.stat.mode & 0o1000) !== 0;
   const admittedGroupDirectory = path.stat.isDirectory() && groupWritableDirectories.has(path.path)
     && (path.stat.mode & 0o002) === 0;
-  if (!path.stat.isSymbolicLink() && (path.stat.mode & 0o022) !== 0 && !stickyRootDirectory && !admittedGroupDirectory) {
+  if (!path.stat.isSymbolicLink() && (path.stat.mode & 0o022) !== 0 && (requireRootOwnership || (!stickyRootDirectory && !admittedGroupDirectory))) {
     throw new CodexExecutableLocationError("Executable path is writable by another account");
   }
 }
@@ -341,6 +343,7 @@ async function inspectPathRoute(
   inspected: Map<string, InspectedPath>,
   privateDirectory = false,
   groupWritableDirectories: ReadonlySet<string> = new Set(),
+  requireRootOwnership = false,
 ): Promise<InspectedPath> {
   const paths = process.platform === "win32" ? win32 : posix;
   const separator = process.platform === "win32" ? /[\\/]/ : /\//;
@@ -350,7 +353,7 @@ async function inspectPathRoute(
 
   const inspect = async (path: string): Promise<InspectedPath> => {
     const entry = { path, stat: await fs.lstat(path) };
-    if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories);
+    if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories, requireRootOwnership);
     inspected.set(process.platform === "win32" ? win32.normalize(path) : path, entry);
     return entry;
   };
@@ -741,10 +744,11 @@ async function inspectLocation(
   inspected: Map<string, InspectedPath>,
   privateDirectory = false,
   groupWritableDirectories: ReadonlySet<string> = new Set(),
+  requireRootOwnership = false,
 ): Promise<InspectedPath> {
   assertAbsolutePath(candidate);
-  await inspectPathRoute(candidate, inspected, privateDirectory, groupWritableDirectories);
-  return inspectPathRoute(await fs.realpath(candidate), inspected, false, groupWritableDirectories);
+  await inspectPathRoute(candidate, inspected, privateDirectory, groupWritableDirectories, requireRootOwnership);
+  return inspectPathRoute(await fs.realpath(candidate), inspected, false, groupWritableDirectories, requireRootOwnership);
 }
 
 // Batch deduplicated routes; native sources may name exact group-writable directories while private paths remain strict.
@@ -773,7 +777,7 @@ async function inspectCodexLocations(requests: readonly CodexLocationRequest[], 
     }
     const route = new Map<string, InspectedPath>();
     const leaf = await inspectLocation(candidate, route, kind === "private-directory",
-      kind === "executable" && routeKind === "native" ? trustInputs.groupWritableSourceDirectories : undefined);
+      kind === "executable" && routeKind === "native" ? trustInputs.groupWritableSourceDirectories : undefined, trustInputs.requireRootOwnership);
     for (const [key, entry] of route) {
       inspected.set(key, entry);
       const role: ComponentRole = !entry.stat.isDirectory() || key === win32.normalize(candidate)

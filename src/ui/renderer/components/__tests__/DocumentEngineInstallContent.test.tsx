@@ -136,11 +136,10 @@ describe("optional document engine installation", () => {
     }
   });
 
-  // Windows and Linux are not offered: they keep main's copy and main's unsupported payload, word for word.
   const UNSUPPORTED: DocumentEngineInstallationState = { phase: "unsupported", version: "26.8.1", downloadBytes: 611_297,
     downloadedBytes: 0, installedBytes: 0 };
 
-  it("keeps main's Korean copy and disabled retry off macOS", async () => {
+  it("keeps the Korean unsupported-platform copy and disables retry", async () => {
     setLocale("ko");
     const { api, install } = installation({ ...UNSUPPORTED, error: "unsupported-platform" });
     render(<DocumentEngineInstallContent darwin={false} api={api} />);
@@ -149,11 +148,23 @@ describe("optional document engine installation", () => {
     expect(install).not.toHaveBeenCalled();
   });
 
-  it("offers only removal, with main's uninstall label, for a payload an earlier build left on Linux", async () => {
-    const { api, install, uninstall } = installation({ ...UNSUPPORTED, legacyPayload: true });
+  it.each([
+    ["en", "The filter could not be verified for this Ave session.", "Retry setup"],
+    ["ko", "이번 Ave 세션에서 필터를 확인하지 못했습니다.", "다시 설정"],
+  ] as const)("shows the Linux socket filter refusal in %s and disables retry", async (locale, reason, retry) => {
+    setLocale(locale);
+    const { api, install } = installation({ ...UNSUPPORTED, error: "linux-socket-filter-unavailable" });
+    render(<DocumentEngineInstallContent darwin={false} api={api} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+    expect(screen.getByRole("button", { name: retry })).toBeDisabled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it("offers only removal for a payload an earlier build left on Linux", async () => {
+    const { api, install, uninstall } = installation({ ...UNSUPPORTED, error: "linux-socket-filter-unavailable", legacyPayload: true });
     render(<DocumentEngineInstallContent darwin={false} api={api} />);
     const remove = await screen.findByRole("button", { name: "Uninstall engine" });
-    expect(screen.getByRole("button", { name: "Download and install" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry setup" })).toBeDisabled();
     fireEvent.click(remove);
     await waitFor(() => expect(uninstall).toHaveBeenCalledTimes(1));
     expect(install).not.toHaveBeenCalled();

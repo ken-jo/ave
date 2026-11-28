@@ -18,9 +18,9 @@ const INSTALLED_APP_COPY: ReadonlySet<string> = new Set(["busy", "cancelled", "d
   "previewUnavailable", "ready", "retry", "signatureFailed", "size", "title", "uninstall", "verifying",
   "verifyingInstallation"].map(name => `documentEngine.${name}`));
 
-/** The copy key to show: on macOS the installed-app wording, elsewhere the key as it is. */
-export function documentEngineCopyKey(key: string, darwin: boolean): string {
-  return darwin && INSTALLED_APP_COPY.has(key) ? key.replace("documentEngine.", "documentEngine.app.") : key;
+/** Use the installed-app wording where the OS installation supplies the engine. */
+export function documentEngineCopyKey(key: string, installedApp: boolean): string {
+  return installedApp && INSTALLED_APP_COPY.has(key) ? key.replace("documentEngine.", "documentEngine.app.") : key;
 }
 
 const ACTIVE_INSTALL_PHASES: readonly DocumentEngineInstallationState["phase"][] = Object.freeze([
@@ -47,12 +47,15 @@ function installationErrorKey(error: DocumentEngineApiError): string {
 export function DocumentEngineInstallContent({ onDismiss, api = getApi().documentEngine, darwin = isDarwin() }: {
   onDismiss?: () => void;
   api?: DocumentEngineApi;
-  /** macOS runs the LibreOffice the user installed; other platforms keep main's copy. */
   darwin?: boolean;
 }) {
   const { t: translate } = useTranslation();
-  const t = (key: string, vars?: Parameters<typeof translate>[1]): string => translate(documentEngineCopyKey(key, darwin), vars);
   const [state, setState] = useState<DocumentEngineInstallationState>();
+  const linux = !darwin && state !== undefined
+    && (state.phase !== "unsupported" || state.error === "linux-socket-filter-unavailable");
+  const installedApp = darwin || linux;
+  const t = (key: string, vars?: Parameters<typeof translate>[1]): string =>
+    translate(documentEngineCopyKey(key, installedApp), vars);
   const [error, setError] = useState<DocumentEngineApiError>();
   const [statusReadFailed, setStatusReadFailed] = useState(false);
   const [sourceOpenFailed, setSourceOpenFailed] = useState(false);
@@ -116,6 +119,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
 
   const working = state !== undefined && ACTIVE_INSTALL_PHASES.includes(state.phase);
   const ready = state?.phase === "ready";
+  const uninstallLabel = state?.legacyPayload ? translate("documentEngine.uninstall") : t("documentEngine.uninstall");
   const appMissing = state?.phase === "app-missing";
   const supported = state?.phase !== "unsupported";
   const percent = state && state.downloadBytes > 0
@@ -133,10 +137,10 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
     : cancellable
       ? [{ label: t("documentEngine.cancel"), disabled: acting || state?.phase === "cancelling", run: () => { void handleAction("cancel"); } }]
       : working ? []
-        : ready ? [{ label: t("documentEngine.uninstall"), disabled: acting, run: () => { void handleAction("uninstall"); } }]
+        : ready ? [{ label: uninstallLabel, disabled: acting, run: () => { void handleAction("uninstall"); } }]
           : [{ label: t(error ? "documentEngine.retry" : "documentEngine.install"), disabled: acting || (!state && !error) || !supported, run: () => { void handleAction("install"); } }];
   if (!statusReadFailed && !working && !ready && (error === "integrity-failed" || error === "signature-failed" || state?.legacyPayload === true)) {
-    historyActions.push({ label: t("documentEngine.uninstall"), disabled: acting, run: () => { void handleAction("uninstall"); } });
+    historyActions.push({ label: uninstallLabel, disabled: acting, run: () => { void handleAction("uninstall"); } });
   }
   const announcedByHistory = useBannerNotice("banner:document-engine", onDismiss ? {
     severity: error && error !== "cancelled" ? "error" : "info",
@@ -157,7 +161,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
     </div>
     {state ? <p className="text-xs text-muted-foreground" data-testid="document-engine-size">{t("documentEngine.size", {
       download: mebibytes(state.downloadBytes), installed: mebibytes(state.installedBytes), version: state.version,
-    })}{darwin && state.version ? ` · LibreOffice ${state.version}` : ""}</p> : <p role="status" className="text-xs text-muted-foreground">{t("documentEngine.loading")}</p>}
+    })}{installedApp && state.phase !== "unsupported" && state.version ? ` · LibreOffice ${state.version}` : ""}</p> : <p role="status" className="text-xs text-muted-foreground">{t("documentEngine.loading")}</p>}
     <p className="text-xs text-muted-foreground">{t("documentEngine.localOnly")}</p>
     <p className="text-xs text-muted-foreground">{t("documentEngine.hwpRuntime")}</p>
     <div className="flex flex-wrap gap-3 text-xs">
@@ -167,7 +171,7 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
         onClick={(event) => { event.preventDefault(); void handleOpenProvenance(DOCUMENT_ENGINE_IMPORTER.license); }}>{t("documentEngine.importerLicense")}</a>
     </div>
     {sourceOpenFailed ? <p role="alert" className="text-xs text-destructive">{t("documentEngine.sourceOpenFailed")}</p> : null}
-    <p className="text-xs text-muted-foreground">{t("documentEngine.platformAvailability")}</p>
+    <p className="text-xs text-muted-foreground">{t(linux ? "documentEngine.linuxPlatformAvailability" : "documentEngine.platformAvailability")}</p>
     {working && <div className="space-y-1" role="status" aria-live="polite">
       <div className="flex items-center gap-1.5 text-xs"><Loader size={12} />
         {t(phaseKey)}{state?.phase === "downloading" ? ` · ${percent}%` : ""}</div>
@@ -179,9 +183,10 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
     {statusReadFailed && error === "integrity-failed" ? <p className="text-xs text-muted-foreground">{t("documentEngine.repairRequired")}</p> : null}
     {!supported && !error && <p role="status" className="text-xs text-muted-foreground">{t("documentEngine.unsupported")}</p>}
     {appMissing && !error ? <p role="status" className="text-xs text-muted-foreground" data-testid="document-engine-app-missing">
+      {linux ? t("documentEngine.linuxAppMissing") : <>
       {t("documentEngine.appMissing")}{" "}
       <a className="underline underline-offset-2" href={LIBREOFFICE_DOWNLOAD_URL} rel="noreferrer"
-        onClick={(event) => { event.preventDefault(); void handleOpenProvenance(LIBREOFFICE_DOWNLOAD_URL); }}>{t("documentEngine.getLibreOffice")}</a>
+        onClick={(event) => { event.preventDefault(); void handleOpenProvenance(LIBREOFFICE_DOWNLOAD_URL); }}>{t("documentEngine.getLibreOffice")}</a></>}
     </p> : null}
     <div className="flex flex-wrap gap-2">
       {statusReadFailed || appMissing ? <Button type="button" size="sm" variant="outline" disabled={acting} onClick={() => void refresh()}>
@@ -190,12 +195,12 @@ export function DocumentEngineInstallContent({ onDismiss, api = getApi().documen
         onClick={() => void handleAction("cancel")}>{t("documentEngine.cancel")}</Button>
         : working ? null
         : ready ? <Button type="button" size="sm" variant="outline" disabled={acting} onClick={() => void handleAction("uninstall")}>
-          <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{t("documentEngine.uninstall")}</Button>
+          <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{uninstallLabel}</Button>
           : <Button type="button" size="sm" disabled={acting || (!state && !error) || !supported} onClick={() => void handleAction("install")}>
             {t(error ? "documentEngine.retry" : "documentEngine.install")}</Button>}
       {!statusReadFailed && !working && !ready && (error === "integrity-failed" || error === "signature-failed" || state?.legacyPayload === true)
         ? <Button type="button" size="sm" variant="outline" disabled={acting} onClick={() => void handleAction("uninstall")}>
-          <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{t("documentEngine.uninstall")}</Button> : null}
+          <Trash2 aria-hidden="true" className="mr-1 h-3.5 w-3.5" />{uninstallLabel}</Button> : null}
       {onDismiss ? <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>{t("documentEngine.later")}</Button> : null}
     </div>
   </section>;

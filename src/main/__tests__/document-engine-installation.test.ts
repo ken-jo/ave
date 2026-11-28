@@ -46,7 +46,11 @@ vi.mock("../codex-executable-artifact.js", async (original) => {
 });
 vi.mock("../../permissions/asrt-sandbox.js", () => ({ isLinuxSocketFilterActive: fixtures.linuxFilter }));
 vi.mock("../../core/network-guard.js", () => ({ fetchPublicHttpResponse: fixtures.fetch }));
-vi.mock("../codex-executable-location.js", async (original) => ({ ...await original<typeof import("../codex-executable-location.js")>(), assertCodexLocations: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../codex-executable-location.js", async (original) => ({ ...await original<typeof import("../codex-executable-location.js")>(), assertCodexLocations: async (...args: Parameters<typeof import("../codex-executable-location.js").assertCodexLocations>) => {
+  if (args[1]?.requireRootOwnership) {
+    await (await original<typeof import("../codex-executable-location.js")>()).assertCodexLocations(...args);
+  }
+} }));
 vi.mock("../document-engine-release-pins.js", async () => {
   const { createHash } = await import("node:crypto");
   return { DOCUMENT_ENGINE_IMPORT_EXTENSION: { filename: "H2Orestart.oxt", bytes: fixtures.extension.length,
@@ -63,11 +67,11 @@ let previousHome: string | undefined;
 let installer: typeof import("../document-engine-installation.js");
 
 /** A LibreOffice.app the way the user installs it: the engine and its package tool, executable. */
-async function installApp() {
+async function installApp(layout = "Contents/MacOS") {
   const root = join(apps, "LibreOffice.app");
-  const executable = join(root, "Contents", "MacOS", "soffice");
-  const unopkg = join(root, "Contents", "MacOS", "unopkg");
-  await mkdir(join(root, "Contents", "MacOS"), { recursive: true });
+  const executable = join(root, layout, "soffice");
+  const unopkg = join(root, layout, "unopkg");
+  await mkdir(join(root, layout), { recursive: true });
   for (const [path, text] of [[executable, "engine"], [unopkg, "package manager"]] as const) {
     await writeFile(path, text);
     await chmod(path, 0o755);
@@ -357,5 +361,37 @@ describe("Linux document engine availability", () => {
       .rejects.toMatchObject({ code: "linux-socket-filter-unavailable" });
     expect(fixtures.fetch).not.toHaveBeenCalled();
     expect(fixtures.system).not.toHaveBeenCalled();
+  });
+});
+
+describe("Linux document engine admission", () => {
+  it.each([true, false])("admits a system-owned Linux installation only if its path is protected (%s)", async (protectedPath) => {
+    const app = await installApp("program");
+    installer._setDocumentEngineAppCandidatesForTest([app]);
+    const { promises: fs } = await import("node:fs");
+    const lstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation((async (path: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) => {
+      const stat = await lstat(path, options);
+      if (typeof path === "string" && !path.startsWith(home) && typeof stat.mode === "number") {
+        Object.assign(stat, { uid: 0, mode: (stat.mode & ~0o022) | (path === app.root && !protectedPath ? 0o022 : 0) });
+      }
+      return stat;
+    }) as typeof fs.lstat);
+    setProcessPlatform("linux");
+    fixtures.linuxFilter.mockReturnValue(true);
+    fixtures.system.mockResolvedValue("LibreOffice 24.2.7.2 420(Build:2)\n");
+    const install = installer.installDocumentEngine(() => {}, new AbortController().signal);
+    if (!protectedPath) {
+      await expect(install).rejects.toMatchObject({ code: "integrity-failed" });
+      expect(fixtures.system).not.toHaveBeenCalled();
+      return;
+    }
+    await install;
+    expect(fixtures.verifyPlatform).not.toHaveBeenCalled();
+    expect(fixtures.system).toHaveBeenCalledWith(app.executable, ["--version"], expect.any(AbortSignal), expect.any(Function));
+    const installed = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
+    expect(installed?.version).toBe("24.2.7.2");
+    fixtures.linuxFilter.mockReturnValue(false);
+    expect(() => installed?.assertCurrent()).toThrow(expect.objectContaining({ code: "linux-socket-filter-unavailable" }));
   });
 });

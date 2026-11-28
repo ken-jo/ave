@@ -212,22 +212,22 @@ describe("banner notification history", () => {
         <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
       </NotificationHistoryContext.Provider>);
     });
-    const installButton = screen.getByRole("button", { name: t("documentEngine.install") });
+    const installButton = screen.getByRole("button", { name: t("documentEngine.app.install") });
     expect(installButton).toBeEnabled();
     const installAction = required(required(history.getSnapshot()[0]).actions?.[0]);
     api.status.mockResolvedValueOnce({ ok: true, state: { ...ABSENT, phase: "ready" } });
     // Flush status promises and history effects before inspecting the saved actions.
     await act(async () => { fireEvent.click(installButton); });
     expect(api.install).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: t("documentEngine.uninstall") })).toBeEnabled();
+    expect(screen.getByRole("button", { name: t("documentEngine.app.uninstall") })).toBeEnabled();
     const uninstallAction = required(required(history.getSnapshot()[0]).actions?.[0]);
-    expect(uninstallAction).toMatchObject({ label: t("documentEngine.uninstall"), disabled: false });
+    expect(uninstallAction).toMatchObject({ label: t("documentEngine.app.uninstall"), disabled: false });
     await act(async () => { installAction.run(); });
     expect(api.install).toHaveBeenCalledOnce();
     expect(api.uninstall).not.toHaveBeenCalled();
     await act(async () => { uninstallAction.run(); });
     expect(api.uninstall).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: t("documentEngine.install") })).toBeEnabled();
+    expect(screen.getByRole("button", { name: t("documentEngine.app.install") })).toBeEnabled();
   });
 
   it("mirrors the install action and disables it in both places while an installation is in flight", async () => {
@@ -238,13 +238,13 @@ describe("banner notification history", () => {
     render(<NotificationHistoryContext.Provider value={history}>
       <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
     </NotificationHistoryContext.Provider>);
-    const button = await screen.findByRole("button", { name: t("documentEngine.install") });
+    const button = await screen.findByRole("button", { name: t("documentEngine.app.install") });
     await waitFor(() => expect(button).toBeEnabled());
     expect(screen.getByTestId("document-engine-install")).toBeVisible();
     const record = required(history.getSnapshot()[0]);
     expect(record).toMatchObject({ source: "banner", severity: "info" });
-    expect(record.message).toContain(t("documentEngine.title"));
-    expect(record.message).toContain(t("documentEngine.description"));
+    expect(record.message).toContain(t("documentEngine.app.title"));
+    expect(record.message).toContain(t("documentEngine.app.description"));
     expect(record.actions?.[0]).toMatchObject({ label: button.textContent, disabled: false });
     expect(api.install).not.toHaveBeenCalled();
     act(() => { history.markRead(); required(record.actions?.[0]).run(); });
@@ -266,7 +266,7 @@ describe("banner notification history", () => {
     const { unmount } = render(<NotificationHistoryContext.Provider value={history}>
       <DocumentEngineInstallContent api={api} onDismiss={vi.fn()} />
     </NotificationHistoryContext.Provider>);
-    await waitFor(() => expect(screen.getByRole("button", { name: t("documentEngine.install") })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: t("documentEngine.app.install") })).toBeEnabled());
     const record = required(history.getSnapshot()[0]);
     const runInstall = required(record.actions?.[0]).run;
     unmount();
@@ -297,7 +297,7 @@ describe("banner notification history", () => {
     render(<NotificationHistoryContext.Provider value={history}>
       <DocumentEngineInstallContent api={installation()} />
     </NotificationHistoryContext.Provider>);
-    await waitFor(() => expect(screen.getByRole("button", { name: t("documentEngine.install") })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: t("documentEngine.app.install") })).toBeEnabled());
     expect(screen.getByTestId("document-engine-install")).toBeVisible();
     expect(history.getSnapshot()).toEqual([]);
   });
