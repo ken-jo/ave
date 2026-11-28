@@ -382,7 +382,7 @@ async function main(result) {
         const roles = Object.fromEntries(RELEASE_GATE_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
         const { reparse } = results.holder;
         const receipts = {
-          ...(accounting.childDiagnostics && { diagnosticMain: { exit: accounting.exit, childDiagnostics: accounting.childDiagnostics } }),
+          diagnosticMain: { exit: accounting.exit, childDiagnostics: accounting.childDiagnostics },
           plan, standardUser: !elevated, controls, arrivals: servers.arrivals, leaseArrivals: results.leaseArrivals, inbound,
           holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
           attestation: { candidate, copyBefore,
