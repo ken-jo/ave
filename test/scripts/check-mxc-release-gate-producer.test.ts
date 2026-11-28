@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { checkMxcReleaseGateProducer, MXC_RELEASE_GATE_PRODUCER_WORKFLOW, parseArguments } from "../../scripts/check-mxc-release-gate-producer.mjs";
 
 const SHA = "a".repeat(40);
-const REPO = "example/ave";
+const REPO = "example/project";
 const run = (edit: Record<string, unknown> = {}) => ({
   id: 42, status: "completed", conclusion: "success", path: MXC_RELEASE_GATE_PRODUCER_WORKFLOW, head_sha: SHA,
   repository: { full_name: REPO }, head_repository: { full_name: REPO }, ...edit,
@@ -17,8 +17,8 @@ describe("release-gate producer run", () => {
   it.each([
     ["another workflow's run with an identically named artifact", { path: ".github/workflows/ci.yml" }, "another workflow"],
     ["another run", { id: 43 }, "another run"],
-    ["a run from a fork", { head_repository: { full_name: "someone/ave" } }, "another repository"],
-    ["a run in another repository", { repository: { full_name: "someone/ave" } }, "another repository"],
+    ["a run from a fork", { head_repository: { full_name: "someone/project" } }, "another repository"],
+    ["a run in another repository", { repository: { full_name: "someone/project" } }, "another repository"],
     ["a failed run", { conclusion: "failure" }, "not a successful completed run"],
     ["a run still in progress", { status: "in_progress", conclusion: null }, "not a successful completed run"],
     ["a run at another commit", { head_sha: "b".repeat(40) }, "another commit"],

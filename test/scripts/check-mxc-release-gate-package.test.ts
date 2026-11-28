@@ -87,7 +87,8 @@ describe("post-package release-gate check", () => {
     await expect(check(resources, false)).resolves.toEqual({ status: "unverified", file });
   });
 
-  it.each([true])("fails a malformed, stale, wrong-arch or unobserved record in verified mode (verified: %s)", async (verified) => {
+  it("fails a malformed, stale, wrong-arch or unobserved record in verified mode", async () => {
+    const verified = true;
     const resources = packageResources();
     const file = await shipRecord(resources);
     keyed = await digest(resources);
