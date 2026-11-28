@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { cleanupAfterClosing } from "../../__tests__/support/fixture-cleanup.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import {
@@ -61,47 +62,41 @@ function processZip(): Buffer {
   return zip.toBuffer();
 }
 
-describe("a process entry from a pinned git release (§9.7 P4)", () => {
+function createAdmissionFixture(zip: Buffer) {
   let serverRoot: string;
   let server: GitHttpServer;
   let git: TestGitRunner;
-  let catalogRelease: Awaited<ReturnType<typeof publish>>;
   const repos: FixtureRepo[] = [];
   const dirs = createTmpDirTracker();
-  const repositoryWork: Promise<unknown>[] = [];
-  const zip = processZip();
-  let priorDev: string | undefined;
+  const fixtureWork: Promise<unknown>[] = [];
+  let closing: Promise<void> | undefined;
 
-  beforeAll(async () => {
-    setIsPackaged(false);
-    priorDev = process.env.AVE_DEV;
-    process.env.AVE_DEV = "1";
+  async function open() {
     serverRoot = dirs.track(mkdtempSync(join(tmpdir(), "ave-process-admission-served-")));
     server = await startGitHttpServer({ root: serverRoot });
     server.file(RELEASE_PATH, zip);
     git = await createTestGitRunner();
-    // Both catalog admission cases use the same published source and separate install roots.
-    catalogRelease = await trackRepositoryWork(publish("custom"));
-  });
+    return server;
+  }
 
-  afterAll(async () => {
-    // Vitest's deadline does not cancel an in-flight fetch or release a Git child cwd.
-    try {
-      await Promise.allSettled(repositoryWork);
-      await cleanupAfterClosing([() => server?.close()], [
-        () => git?.cleanup(),
-        ...repos.map((repo) => () => removeFixtureRepo(repo)),
-        () => dirs.cleanup(),
-      ]);
-    } finally {
-      if (priorDev === undefined) delete process.env.AVE_DEV;
-      else process.env.AVE_DEV = priorDev;
-      _resetForTest();
-    }
-  });
+  function close() {
+    closing ??= drainAndClose();
+    return closing;
+  }
 
-  function trackRepositoryWork<T>(work: Promise<T>): Promise<T> {
-    repositoryWork.push(work);
+  async function drainAndClose() {
+    // A Vitest deadline ends the wait while fixture owners can still be running.
+    await Promise.allSettled(fixtureWork);
+    await cleanupAfterClosing([() => server?.close()], [
+      () => git?.cleanup(),
+      ...repos.map((repo) => () => removeFixtureRepo(repo)),
+      () => dirs.cleanup(),
+    ]);
+  }
+
+  function run<T>(scenario: () => Promise<T>): Promise<T> {
+    const work = Promise.resolve().then(scenario);
+    fixtureWork.push(work);
     return work;
   }
 
@@ -138,7 +133,7 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
     const plan = planPluginInstall(row!);
     const stage = (installDir: string, forPlan: PluginInstallPlan) => {
       const workRoot = join(installDir, "ladder-work");
-      return trackRepositoryWork(syncer.withRepository("acme", async ({ repo: bare, remote, source }) => {
+      return syncer.withRepository("acme", async ({ repo: bare, remote, source }) => {
         await mkdir(workRoot, { recursive: true });
         return runPluginLadder(forPlan, {
           ...gitAccess(bare, remote, source.origin === "direct"),
@@ -154,7 +149,7 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
           workRoot,
           artifacts: NO_ARTIFACT_CACHE,
         });
-      }));
+      });
     };
     return { plan, stage };
   }
@@ -167,67 +162,140 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
     const service = new TestPluginMarketplaceService(makeTestPluginPaths({ rootDir, cacheRoot }));
     const runtime = () => makeTestPluginRuntime({ rootDir, pluginsRoot: pluginsDir, registryPath }, { installReceiptCacheRoot: cacheRoot });
     const stage = (plan: PluginInstallPlan) => release.stage(rootDir, plan);
-    return { plan: release.plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime };
+    return { plan: release.plan, stage, rootDir, pluginsDir, cacheRoot, registryPath, service, runtime };
   }
 
-  it("installs it with a receipt at the release rung, and boot admits it through the provenance gate", async () => {
-    const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = installer(catalogRelease);
-    await mkdir(pluginsDir, { recursive: true });
-    await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
+  return { open, close, publish, installer, run };
+}
 
-    const installed = await service.installGitPlugin(plan, { stage, activatePreparedArtifact: activateAndCommitPreparedPluginForTest });
-    expect(installed).toMatchObject({ pluginId: "alpha", installed: true, staged: { rung: "release", artifactSha256: sha(zip) } });
-    expect(await verifyInstallReceipt(cacheRoot, "alpha", join(pluginsDir, "alpha"))).toMatchObject({
-      ok: true,
-      receipt: { installSource: "git", artifactSha256: sha(zip), git: { rung: "release", rungs: [{ rung: "release", outcome: "used" }] } },
+describe("a process entry from a pinned git release (§9.7 P4)", () => {
+  const zip = processZip();
+  let priorDev: string | undefined;
+
+  beforeAll(() => {
+    setIsPackaged(false);
+    priorDev = process.env.AVE_DEV;
+    process.env.AVE_DEV = "1";
+  });
+  afterAll(() => {
+    if (priorDev === undefined) delete process.env.AVE_DEV;
+    else process.env.AVE_DEV = priorDev;
+    _resetForTest();
+  });
+
+  describe("installed artifact", () => {
+    const fixture = createAdmissionFixture(zip);
+    let release: Awaited<ReturnType<typeof fixture.publish>>;
+    let server: GitHttpServer;
+
+    beforeAll(async () => {
+      await fixture.run(async () => {
+        server = await fixture.open();
+        release = await fixture.publish("custom");
+      });
     });
+    afterAll(() => fixture.close());
 
-    const booted = runtime();
-    await booted.startAll();
-    expect(booted.listPluginCards().find((card) => card.id === "alpha")).toMatchObject({
-      loadStatus: "failed",
-      installFailureKind: "process-entry-unconfined",
+    it("installs it with a receipt at the release rung, and boot admits it through the provenance gate", async ({ onTestFinished }) => {
+      const reachedActivation = deferred<string>();
+      const resumeActivation = deferred<void>();
+      onTestFinished(() => resumeActivation.resolve());
+
+      const serverClose = vi.spyOn(server, "close");
+      const scenario = fixture.run(async () => {
+        const { plan, stage, rootDir, pluginsDir, cacheRoot, registryPath, service, runtime } = fixture.installer(release);
+        await mkdir(pluginsDir, { recursive: true });
+        await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
+
+        const installed = await service.installGitPlugin(plan, {
+          stage,
+          activatePreparedArtifact: async (prepared) => {
+            reachedActivation.resolve(rootDir);
+            await resumeActivation.promise;
+            return activateAndCommitPreparedPluginForTest(prepared);
+          },
+        });
+        expect(installed).toMatchObject({ pluginId: "alpha", installed: true, staged: { rung: "release", artifactSha256: sha(zip) } });
+        expect(await verifyInstallReceipt(cacheRoot, "alpha", join(pluginsDir, "alpha"))).toMatchObject({
+          ok: true,
+          receipt: { installSource: "git", artifactSha256: sha(zip), git: { rung: "release", rungs: [{ rung: "release", outcome: "used" }] } },
+        });
+
+        const booted = runtime();
+        await booted.startAll();
+        expect(booted.listPluginCards().find((card) => card.id === "alpha")).toMatchObject({
+          loadStatus: "failed",
+          installFailureKind: "process-entry-unconfined",
+        });
+      });
+      let cleanup: Promise<void> | undefined;
+      let installRoot: string | undefined;
+      try {
+        // Once activation is reached the ladder has returned, but install still uses the fixture.
+        installRoot = await Promise.race([
+          reachedActivation.promise,
+          scenario.then(() => { throw new Error("Install finished before prepared activation"); }),
+        ]);
+        cleanup = fixture.close();
+        await afterQueuedCallbacks();
+        expect(serverClose).not.toHaveBeenCalled();
+        expect(existsSync(installRoot)).toBe(true);
+      } finally {
+        resumeActivation.resolve();
+        await Promise.allSettled([scenario, cleanup]);
+      }
+      await scenario;
+      await cleanup;
+      expect(serverClose).toHaveBeenCalledOnce();
+      expect(existsSync(installRoot)).toBe(false);
     });
   });
 
-  describe("direct source", () => {
-    let directRelease: Awaited<ReturnType<typeof publish>>;
-
+  describe("refused artifacts", () => {
+    const fixture = createAdmissionFixture(zip);
+    let catalogRelease: Awaited<ReturnType<typeof fixture.publish>>;
     beforeAll(async () => {
-      directRelease = await trackRepositoryWork(publish("direct"));
+      await fixture.run(async () => {
+        await fixture.open();
+        catalogRelease = await fixture.publish("custom");
+      });
     });
+    afterAll(() => fixture.close());
 
-    it("refuses a source that serves its own descriptor with the same pinned release", async () => {
-      const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = installer(directRelease);
-      expect(plan).toMatchObject({ sourceOrigin: "direct", packagePath: "" });
+    describe("direct source", () => {
+      let directRelease: Awaited<ReturnType<typeof fixture.publish>>;
+      beforeAll(async () => {
+        directRelease = await fixture.run(() => fixture.publish("direct"));
+      });
+      it("refuses a source that serves its own descriptor with the same pinned release", () => fixture.run(async () => {
+        const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = fixture.installer(directRelease);
+        expect(plan).toMatchObject({ sourceOrigin: "direct", packagePath: "" });
+        await mkdir(pluginsDir, { recursive: true });
+        await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
+        const live = runtime();
+        await expect(service.installGitPlugin(plan, {
+          stage,
+          activatePreparedArtifact: (prepared) => live.activatePreparedArtifact(prepared),
+        })).rejects.toMatchObject({ code: "process-entry-requires-pinned-artifact" });
+        expect((await readPluginRegistry(registryPath)).plugins).toEqual([]);
+        expect(existsSync(installReceiptPath(cacheRoot, "alpha"))).toBe(false);
+        expect(existsSync(join(pluginsDir, "alpha", "plugin.json"))).toBe(false);
+      }));
+    });
+    it("reaches the factory through the runtime's own prepared activation, and is refused only for confinement", () => fixture.run(async () => {
+      const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = fixture.installer(catalogRelease);
       await mkdir(pluginsDir, { recursive: true });
       await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
       const live = runtime();
-
       await expect(service.installGitPlugin(plan, {
         stage,
         activatePreparedArtifact: (prepared) => live.activatePreparedArtifact(prepared),
-      })).rejects.toMatchObject({ code: "process-entry-requires-pinned-artifact" });
+      })).rejects.toBeInstanceOf(ProcessEntryUnconfinedError);
+      // A pre-commit refusal leaves no registry, receipt or payload; runtime directories are separate.
       expect((await readPluginRegistry(registryPath)).plugins).toEqual([]);
       expect(existsSync(installReceiptPath(cacheRoot, "alpha"))).toBe(false);
       expect(existsSync(join(pluginsDir, "alpha", "plugin.json"))).toBe(false);
-    });
-  });
-
-  it("reaches the factory through the runtime's own prepared activation, and is refused only for confinement", async () => {
-    const { plan, stage, pluginsDir, cacheRoot, registryPath, service, runtime } = installer(catalogRelease);
-    await mkdir(pluginsDir, { recursive: true });
-    await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [] }), "utf-8");
-    const live = runtime();
-
-    await expect(service.installGitPlugin(plan, {
-      stage,
-      activatePreparedArtifact: (prepared) => live.activatePreparedArtifact(prepared),
-    })).rejects.toBeInstanceOf(ProcessEntryUnconfinedError);
-    // A pre-commit refusal leaves no registry, receipt or payload; runtime directories are separate.
-    expect((await readPluginRegistry(registryPath)).plugins).toEqual([]);
-    expect(existsSync(installReceiptPath(cacheRoot, "alpha"))).toBe(false);
-    expect(existsSync(join(pluginsDir, "alpha", "plugin.json"))).toBe(false);
-    expect(existsSync(join(pluginsDir, "alpha", "bin"))).toBe(false);
+      expect(existsSync(join(pluginsDir, "alpha", "bin"))).toBe(false);
+    }));
   });
 });
