@@ -58,7 +58,7 @@ it("summarizes running commands inside composer help and keeps management reacha
   expect(await within(help).findByText(
     t("shellTasks.runningCount", { count: 1 }), { exact: false }, SUMMARY_SETTLE,
   )).toBeInTheDocument();
-  const commands = within(help).getByLabelText(t("shellTasks.title"), { selector: "summary" });
+  const commands = within(help).getByRole("button", { name: t("shellTasks.title") });
   commands.focus();
   expect(commands).toHaveFocus();
   fireEvent.click(commands);

@@ -1016,23 +1016,37 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
   const { t } = useTranslation();
   const { open, setOpen, ...commands } = useShellTasks(props);
   const runningCount = commands.tasks.filter((task) => task.status === "running").length;
-  const runningStatusId = useId();
   return (
     <ShortcutsButton open={open} onOpenChange={setOpen}>
       <div className="mt-1 min-w-0 border-t border-border pt-1">
         <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
-        <details className="space-y-2 px-1 text-caption">
-          <summary className="cursor-pointer rounded focus-visible:ring-1 focus-visible:ring-input-bar-focus"
-            aria-label={t("shellTasks.title")} aria-describedby={runningStatusId}>
-            {t("shellTasks.title")} · <span id={runningStatusId}>{runningCount > 0
-              ? t("shellTasks.runningCount", { count: runningCount })
-              : t("shellTasks.noneRunning")}</span>
-          </summary>
+        <ComposerCommandDisclosure status={runningCount > 0
+          ? t("shellTasks.runningCount", { count: runningCount })
+          : t("shellTasks.noneRunning")}>
           <ShellTaskCommands {...commands} />
-        </details>
+        </ComposerCommandDisclosure>
         {commands.error && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
       </div>
     </ShortcutsButton>
+  );
+}
+
+function ComposerCommandDisclosure({ status, children }: { status: string; children: ReactNode }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const statusId = useId();
+  const contentId = useId();
+  const title = t("shellTasks.title");
+  return (
+    <div className="space-y-2 px-1 text-caption">
+      <button type="button" className="group flex w-full items-center gap-1 rounded text-left focus-visible:ring-1 focus-visible:ring-input-bar-focus"
+        aria-expanded={expanded} aria-controls={contentId} aria-label={title} aria-describedby={statusId}
+        onClick={() => setExpanded(!expanded)}>
+        <ChevronRight className="size-3 shrink-0 group-aria-expanded:rotate-90" aria-hidden="true" />
+        <span>{title} · <span id={statusId}>{status}</span></span>
+      </button>
+      <div id={contentId} hidden={!expanded}>{children}</div>
+    </div>
   );
 }
 

@@ -2,7 +2,8 @@
 import "../../../../../test/renderer/setup.ts";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { ShellTasksPanel } from "../ShellTasksPanel.js";
+import { TooltipProvider } from "../../../../components/ui/tooltip.js";
+import { ComposerShellTasksHelp } from "../InputActionBar.js";
 import type { AveApi } from "../../types.js";
 import { t } from "../../../../i18n/index.js";
 
@@ -18,11 +19,12 @@ describe("command tasks", () => {
     const composerRef = { current: { textarea: () => own, focus: () => {}, insertAtCursor: () => {},
       insertFileReference: () => ({ inserted: false }), insertFileMention: () => ({ inserted: false }),
       dropZone: { onDragEnter: () => {}, onDragOver: () => {}, onDragLeave: () => {}, onDrop: () => {} } } };
-    render(<ShellTasksPanel api={api} sessionId="session" composerRef={composerRef} />);
+    render(<TooltipProvider><ComposerShellTasksHelp api={api} sessionId="session" composerRef={composerRef} /></TooltipProvider>);
     fireEvent.keyDown(other, { key: "b", ctrlKey: true });
     expect(api.chatControlShellTask).not.toHaveBeenCalled();
     fireEvent.keyDown(own, { key: "b", ctrlKey: true });
     await waitFor(() => expect(api.chatControlShellTask).toHaveBeenCalledWith("session", "background", undefined));
+    fireEvent.click(await screen.findByRole("button", { name: t("shellTasks.title") }));
     expect(await screen.findByText("sleep 8")).toBeVisible();
     fireEvent.click(screen.getByText(t("shellTasks.output")));
     expect(screen.getByText("ready")).toBeVisible();

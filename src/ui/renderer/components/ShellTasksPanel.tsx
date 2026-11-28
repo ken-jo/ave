@@ -1,8 +1,6 @@
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { Terminal } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
-import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ShellTask, ShellTaskAction } from "../../../shared/shell-tasks.js";
 import type { AveApi } from "../types.js";
@@ -83,25 +81,6 @@ export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelPr
   }, [composerRef, handleAction]);
 
   return { open, setOpen, tasks, error, working, handleAction };
-}
-
-export function ShellTasksPanel(props: ShellTasksPanelProps) {
-  const { t } = useTranslation();
-  const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
-  const { open, setOpen, ...commands } = useShellTasks(props);
-  return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger asChild>
-      <Button variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs" data-testid="shell-tasks-trigger" aria-label={t("shellTasks.title")} title={t("shellTasks.shortcut", { shortcut: backgroundHint })}>
-        <Terminal className="h-3 w-3" aria-hidden="true" />{t("shellTasks.title")}
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent className="w-96 max-w-[90vw] space-y-3" aria-label={t("shellTasks.title")}>
-      <h3 className="text-sm font-semibold">{t("shellTasks.title")}</h3>
-      <p className="text-xs text-muted-foreground">{t("shellTasks.shortcut", { shortcut: backgroundHint })}</p>
-      {commands.error && <p role="alert" className="text-xs text-destructive">{t("shellTasks.unavailable")}</p>}
-      <ShellTaskCommands {...commands} />
-    </PopoverContent>
-  </Popover>;
 }
 
 export function ShellTaskCommands({ tasks, working, handleAction }: Pick<
