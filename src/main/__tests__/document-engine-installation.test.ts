@@ -2,6 +2,7 @@
 // and installs, verifies and removes only its own part, the pinned HWP import extension. The cases set the platform to
 // macOS, the only one offered; discovery checks execute permission with access(X_OK), which a Windows host also answers,
 // and the cases also run with no-follow opens absent, as on a Windows host.
+import { ok } from "node:assert/strict";
 import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -153,15 +154,18 @@ describe.each([
     await installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal);
     expect(phases.at(-1)).toBe("ready");
     expect(fixtures.fetch).toHaveBeenCalledOnce();
-    const options = fixtures.fetch.mock.calls[0]![1];
+    const [call] = fixtures.fetch.mock.calls;
+    ok(call);
+    const options = call[1];
     expect(options).toMatchObject({ credentials: "omit" });
     await expect(options.authorizeTarget(new URL("https://download.documentfoundation.org/libreoffice/stable/26.8.1/x.dmg"))).rejects.toMatchObject({ code: "download-failed" });
     expect(fixtures.verifyPlatform).toHaveBeenCalledWith(app.root, expect.anything());
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
+    ok(installation);
     expect(installation).toMatchObject({ executable: app.executable, unopkg: app.unopkg, version: "26.8.3.1" });
-    expect(await readFile(installation!.extensionPath)).toEqual(Buffer.from(fixtures.extension));
+    expect(await readFile(installation.extensionPath)).toEqual(Buffer.from(fixtures.extension));
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready", version: "26.8.3.1" });
-    await expect(installation!.verifyBeforeSpawn(new AbortController().signal)).resolves.toBeUndefined();
+    await expect(installation.verifyBeforeSpawn(new AbortController().signal)).resolves.toBeUndefined();
   });
 
   it("refuses an app whose publisher signature fails, publishing nothing", async () => {
@@ -197,13 +201,14 @@ describe.each([
     const app = await installApp();
     await installer.installDocumentEngine(() => {}, new AbortController().signal);
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
+    ok(installation);
     const marker = join(home, "document-engine", "keep.txt");
     await writeFile(marker, "unrelated");
     await installer.uninstallDocumentEngine();
     expect(await readFile(marker, "utf8")).toBe("unrelated");
     expect(await readFile(app.executable, "utf8")).toBe("engine");
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "absent" });
-    expect(() => installation!.assertCurrent()).toThrow("no longer current");
+    expect(() => installation.assertCurrent()).toThrow("no longer current");
   });
 
   it("replaces an engine an earlier Ave installed into its namespace with the user's app", async () => {
@@ -223,11 +228,12 @@ describe.each([
     const app = await installApp();
     await installer.installDocumentEngine(() => {}, new AbortController().signal);
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
+    ok(installation);
     // An update in place: new bytes under the same name.
     await rm(app.executable);
     await writeFile(app.executable, "engine, updated");
     await chmod(app.executable, 0o755);
-    expect(() => installation!.assertCurrent()).toThrow(expect.objectContaining({ code: "integrity-failed" }));
+    expect(() => installation.assertCurrent()).toThrow(expect.objectContaining({ code: "integrity-failed" }));
     fixtures.system.mockResolvedValue("26.8.4.1\n");
     const updated = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     expect(updated).toMatchObject({ executable: app.executable, version: "26.8.4.1" });
@@ -238,8 +244,9 @@ describe.each([
     await installApp();
     await installer.installDocumentEngine(() => {}, new AbortController().signal);
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
-    await writeFile(installation!.extensionPath, "changed extension bytes");
-    await expect(installation!.verifyBeforeSpawn(new AbortController().signal)).rejects.toMatchObject({ code: "integrity-failed" });
+    ok(installation);
+    await writeFile(installation.extensionPath, "changed extension bytes");
+    await expect(installation.verifyBeforeSpawn(new AbortController().signal)).rejects.toMatchObject({ code: "integrity-failed" });
     await vi.waitFor(async () => {
       await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "integrity-failed" });
     });
@@ -304,10 +311,10 @@ it.each([true, false])("reports an engine integrity error on the first conversio
   const signal = new AbortController().signal;
   await installer.installDocumentEngine(() => {}, signal);
   const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
-  expect(admitted).not.toBeNull();
+  ok(admitted);
   await writeFile(sealed, "changed");
   // The sealed resource has its own identity, outside the recorded path anchors.
-  expect(() => admitted!.assertCurrent()).not.toThrow();
+  expect(() => admitted.assertCurrent()).not.toThrow();
   if (readStatus) {
     await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "signature-failed" });
   }
@@ -321,7 +328,7 @@ it.each([true, false])("reports an engine integrity error on the first conversio
     });
     expect.soft(spawnManaged).not.toHaveBeenCalled();
     await expect.soft(installer.getVerifiedDocumentEngineInstallation(signal)).rejects.toMatchObject({ code: "signature-failed" });
-    expect(() => admitted!.assertCurrent()).toThrow(expect.objectContaining({ code: "signature-failed" }));
+    expect(() => admitted.assertCurrent()).toThrow(expect.objectContaining({ code: "signature-failed" }));
   } finally {
     await engine.dispose?.();
   }
@@ -337,12 +344,12 @@ it("refuses macOS readiness when a sealed resource changes during the private sl
   const signal = new AbortController().signal;
   await installer.installDocumentEngine(() => {}, signal);
   const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
-  expect(admitted).not.toBeNull();
+  ok(admitted);
   const slot = join(home, "document-engine", "slot-");
   fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
     if (entry.path.startsWith(slot)) {
       await writeFile(sealed, "changed");
-      admitted!.assertCurrent();
+      admitted.assertCurrent();
     }
   });
 
@@ -668,9 +675,10 @@ describe("Linux document engine admission", () => {
     const namespace = join(home, "document-engine");
     fixtures.system.mockImplementationOnce(async () => {
       const [slot] = await readdir(namespace);
+      ok(slot);
       const replacement = join(home, "replacement.oxt");
       await writeFile(replacement, "other extension!");
-      await rename(replacement, join(namespace, slot!, "H2Orestart.oxt"));
+      await rename(replacement, join(namespace, slot, "H2Orestart.oxt"));
       return "LibreOffice 24.2.7.2 420(Build:2)\n";
     });
 
@@ -724,11 +732,12 @@ describe("Linux document engine admission", () => {
     const signal = new AbortController().signal;
     await installer.installDocumentEngine(() => {}, signal);
     const installation = await installer.getVerifiedDocumentEngineInstallation(signal);
+    ok(installation);
     expect(installation?.version).toBe("24.2.7.2");
 
     await chmod(join(app.root, "program"), 0o775);
 
-    expect.soft(() => installation!.assertCurrent()).toThrow(expect.objectContaining({ code: "integrity-failed" }));
+    expect.soft(() => installation.assertCurrent()).toThrow(expect.objectContaining({ code: "integrity-failed" }));
     await vi.waitFor(async () => {
       await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "integrity-failed" });
     });
@@ -880,6 +889,7 @@ describe("Linux document engine admission", () => {
       const signal = new AbortController().signal;
       await installer.installDocumentEngine(() => {}, signal);
       const previous = await installer.getVerifiedDocumentEngineInstallation(signal);
+      ok(previous);
       expect(previous?.version).toBe("24.2.7.2");
 
       const replacement = join(app.root, "program", "replacement");
@@ -893,11 +903,12 @@ describe("Linux document engine admission", () => {
       expect(await lstat(app.executable, { bigint: true })).toMatchObject({ ino: link.ino, ctimeNs: link.ctimeNs });
       fixtures.system.mockResolvedValue("LibreOffice 24.2.7.3 420(Build:3)\n");
 
-      await expect.soft(previous!.verifyBeforeSpawn(signal)).rejects.toMatchObject({ code: "integrity-failed" });
+      await expect.soft(previous.verifyBeforeSpawn(signal)).rejects.toMatchObject({ code: "integrity-failed" });
       const updated = await installer.getVerifiedDocumentEngineInstallation(signal);
+      ok(updated);
       expect(updated?.version).toBe("24.2.7.3");
       expect(fixtures.system).toHaveBeenCalledTimes(2);
-      await expect(updated!.verifyBeforeSpawn(signal)).resolves.toBeUndefined();
+      await expect(updated.verifyBeforeSpawn(signal)).resolves.toBeUndefined();
     },
   );
 });
