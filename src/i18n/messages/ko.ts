@@ -5947,7 +5947,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "subscriptionProvidersSection.startingLogin": "로그인 시작 중…",
   "subscriptionProvidersSection.signOut": "로그아웃",
   "subscriptionProvidersSection.signingOut": "로그아웃 중…",
-  "subscriptionProvidersSection.methodChatgptPlan": "{plan} 플랜 (ChatGPT로 로그인)",
+  "subscriptionProvidersSection.methodPlanSignIn": "{plan} 플랜 ({plan}로 로그인)",
   "subscriptionProvidersSection.chatgptPlanDisclosure": "Ave의 해당 요청은 Codex CLI 없이 ChatGPT로 로그인을 통해 ChatGPT 플랜을 사용합니다. API 키 요금과는 별개이며, Ave는 로그인 정보를 이 컴퓨터에 암호화해 보관합니다.",
   "subscriptionProvidersSection.chatgptPlanContinue": "ChatGPT로 계속하기",
   "subscriptionProvidersSection.chatgptPlanWelcomeTitle": "ChatGPT 플랜을 사용하고 있습니다",

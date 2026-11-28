@@ -5945,7 +5945,7 @@ export const en = {
   "subscriptionProvidersSection.startingLogin": "Starting sign-in…",
   "subscriptionProvidersSection.signOut": "Sign out",
   "subscriptionProvidersSection.signingOut": "Signing out…",
-  "subscriptionProvidersSection.methodChatgptPlan": "{plan} plan (Sign in with ChatGPT)",
+  "subscriptionProvidersSection.methodPlanSignIn": "{plan} plan (Sign in with {plan})",
   "subscriptionProvidersSection.chatgptPlanDisclosure": "Eligible requests in Ave use your ChatGPT plan through Sign in with ChatGPT, with no Codex CLI. This is separate from API-key charges; Ave keeps the sign-in encrypted on this computer.",
   "subscriptionProvidersSection.chatgptPlanContinue": "Continue with ChatGPT",
   "subscriptionProvidersSection.chatgptPlanWelcomeTitle": "You're using your ChatGPT plan",

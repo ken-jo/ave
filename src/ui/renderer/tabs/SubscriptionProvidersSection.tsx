@@ -643,7 +643,7 @@ export function SignInMethodChoice({
   const optionId = (method: ProviderSignInMethod) => `${labelId}-${method}`;
   const options = [
     { method: "subscription", labelKey: "subscriptionProvidersSection.methodSubscription", planName: subscriptionPlanName },
-    { method: "plan", labelKey: "subscriptionProvidersSection.methodChatgptPlan", planName: pairedPlanName },
+    { method: "plan", labelKey: "subscriptionProvidersSection.methodPlanSignIn", planName: pairedPlanName },
   ] as const;
   return (
     <div className="space-y-2" data-testid={`llm-tab:sign-in-method:${rowId}`}>

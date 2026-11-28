@@ -2,7 +2,7 @@ import "../../../../../test/renderer/setup.js";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { assert, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { assert, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { installMockAveApi, makeMockAveNamespace, mockJudgeGet, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { deferred } from "../../../../../test/renderer/helpers.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -1475,9 +1475,14 @@ describe("LlmTab provider cards", () => {
   });
 
   it.each([
-    ["ChatGPT", "ChatGPT"],
-    ["Primary Example", "Paired Example"],
-  ])("offers sign-ins for %s and %s on the subscription row", async (subscriptionPlanName, pairedPlanName) => {
+    ["en", "ChatGPT", "ChatGPT", "ChatGPT subscription", "ChatGPT plan (Sign in with ChatGPT)"],
+    ["ko", "ChatGPT", "ChatGPT", "ChatGPT 구독", "ChatGPT 플랜 (ChatGPT로 로그인)"],
+    ["en", "Primary Example", "Paired Example", "Primary Example subscription", "Paired Example plan (Sign in with Paired Example)"],
+    ["ko", "Primary Example", "Paired Example", "Primary Example 구독", "Paired Example 플랜 (Paired Example로 로그인)"],
+  ])("offers %s sign-ins for %s and %s on the subscription row", async (locale, subscriptionPlanName, pairedPlanName, subscriptionLabel, planLabel) => {
+    const previousLocale = getLocale();
+    onTestFinished(() => setLocale(previousLocale));
+    setLocale(locale);
     const subscription = codexView({
       status: { runtime: "ready", connection: "connected", models: [] },
     });
@@ -1498,13 +1503,9 @@ describe("LlmTab provider cards", () => {
     expect(screen.queryByTestId("llm-tab:sign-in-method:codex:api")).not.toBeInTheDocument();
     const subscriptionOption = within(chooser).getByTestId("llm-tab:sign-in-method:codex:subscription");
     const planOption = within(chooser).getByTestId("llm-tab:sign-in-method:codex:plan");
-    expect(subscriptionOption).toHaveAccessibleName(
-      t("subscriptionProvidersSection.methodSubscription", { plan: subscriptionPlanName }),
-    );
+    expect(subscriptionOption).toHaveAccessibleName(subscriptionLabel);
     expect(subscriptionOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: subscriptionPlanName }));
-    expect(planOption).toHaveAccessibleName(
-      t("subscriptionProvidersSection.methodChatgptPlan", { plan: pairedPlanName }),
-    );
+    expect(planOption).toHaveAccessibleName(planLabel);
     expect(planOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: pairedPlanName }));
     fireEvent.click(planOption);
     expect(screen.getByTestId("subscription-provider:chatgpt-plan:login-browser"))
