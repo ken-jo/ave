@@ -67,6 +67,37 @@ describe("command tasks", () => {
     expect(help.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("keeps the focused command control through a failed poll and recovery", async () => {
+    setHelpLocale("en");
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const list = vi.fn<AveApi["chatListShellTasks"]>()
+      .mockResolvedValueOnce([runningCommand])
+      .mockRejectedValueOnce(new Error("list failed"))
+      .mockResolvedValue([{ ...runningCommand, command: "recovered-command" }]);
+    const trigger = renderHelp(list);
+    await act(async () => { fireEvent.click(trigger); });
+    const help = within(screen.getByTestId("composer-shortcuts-popover"));
+    const disclosure = help.getByRole("button", { name: "Commands" });
+    fireEvent.click(disclosure);
+    const stop = help.getByRole("button", { name: "Stop command" });
+    act(() => { stop.focus(); });
+    expect(stop).toHaveFocus();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect.soft(help.queryByText("Could not load commands.")).not.toBeInTheDocument();
+    expect.soft(help.queryByText("wait-for-work")).toBeVisible();
+    expect.soft(stop).toHaveFocus();
+    expect(disclosure).toHaveAccessibleDescription("Running: 1 Showing the last loaded list.");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(help.getByText("recovered-command")).toBeVisible();
+    expect(help.getByRole("button", { name: "Stop command" })).toBe(stop);
+    expect(stop).toHaveFocus();
+    expect(disclosure).toHaveAccessibleDescription("Running: 1");
+  });
+
   it("keeps the running state visible when a command action fails", async () => {
     setHelpLocale("en");
     const control = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: false, error: "shell-not-found" }));

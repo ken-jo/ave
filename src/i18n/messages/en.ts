@@ -5577,6 +5577,7 @@ export const en = {
   "shellTasks.limits": "Some commands must finish in the foreground to keep their isolation and approval limits. Background commands stop when their session ends. Commands transferred with {shortcut} also keep their original timeout.",
   "shellTasks.listLoading": "Loading commands…",
   "shellTasks.listFailed": "Could not load commands.",
+  "shellTasks.listStale": "Showing the last loaded list.",
   "shellTasks.empty": "No managed commands in this conversation.",
   "shellTasks.unavailable": "This command cannot be moved or stopped here. It may have finished, or its execution limits require it to stay in the foreground.",
   "shellTasks.running": "Running",

@@ -5579,6 +5579,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shellTasks.limits": "격리 및 승인 범위를 유지해야 하는 명령은 포그라운드에서 완료됩니다. 백그라운드 명령은 세션이 종료되면 중지됩니다. {shortcut}로 전환한 명령은 원래 제한 시간도 유지됩니다.",
   "shellTasks.listLoading": "실행 명령을 불러오는 중…",
   "shellTasks.listFailed": "실행 명령을 불러오지 못했습니다.",
+  "shellTasks.listStale": "마지막으로 불러온 목록입니다.",
   "shellTasks.empty": "이 대화에서 관리 중인 명령이 없습니다.",
   "shellTasks.unavailable": "여기서는 이 명령을 전환하거나 중지할 수 없습니다. 이미 완료되었거나 실행 범위에 따라 포그라운드에 유지해야 할 수 있습니다.",
   "shellTasks.running": "실행 중",

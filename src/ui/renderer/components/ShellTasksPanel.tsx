@@ -14,7 +14,7 @@ interface ShellTasksPanelProps {
 }
 
 type ShellTaskList = { sessionId: string } & (
-  | { status: "ready"; tasks: ShellTask[] }
+  | { status: "ready" | "stale"; tasks: ShellTask[] }
   | { status: "failed" }
 );
 
@@ -39,14 +39,20 @@ export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelPr
   const refresh = useCallback(async () => {
     if (!sessionId) return;
     const request = ++generation.current;
-    const apply = (next: ShellTaskList) => {
-      if (sessionId === currentSession.current && request === generation.current) setList(next);
+    const apply = (tasks: ShellTask[] | undefined) => {
+      if (sessionId !== currentSession.current || request !== generation.current) return;
+      setList((previous) => {
+        if (tasks !== undefined) return { sessionId, status: "ready", tasks };
+        if (previous?.sessionId === sessionId && previous.status !== "failed") {
+          return previous.status === "stale" ? previous : { ...previous, status: "stale" };
+        }
+        return { sessionId, status: "failed" };
+      });
     };
     try {
-      const tasks = await api.chatListShellTasks(sessionId);
-      apply({ sessionId, status: "ready", tasks });
+      apply(await api.chatListShellTasks(sessionId));
     } catch {
-      apply({ sessionId, status: "failed" });
+      apply(undefined);
     }
   }, [api, sessionId]);
 

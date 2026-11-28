@@ -1014,18 +1014,20 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
 export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
   const { t } = useTranslation();
   const { open, handleOpenChange, list, actionError, working, handleAction } = useShellTasks(props);
+  const tasks = list && list.status !== "failed" ? list.tasks : null;
   let status = t("shellTasks.listLoading");
   if (list?.status === "failed") status = t("shellTasks.listFailed");
-  if (list?.status === "ready") {
-    const runningCount = list.tasks.filter((task) => task.status === "running").length;
+  if (tasks) {
+    const runningCount = tasks.filter((task) => task.status === "running").length;
     status = runningCount > 0 ? t("shellTasks.runningCount", { count: runningCount }) : t("shellTasks.noneRunning");
+    if (list?.status === "stale") status = `${status} ${t("shellTasks.listStale")}`;
   }
   return (
     <ShortcutsButton open={open} onOpenChange={handleOpenChange}>
       <div className="mt-1 min-w-0 border-t border-border pt-1">
         <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
         <ComposerCommandDisclosure status={status}>
-          {list?.status === "ready" && <ShellTaskCommands tasks={list.tasks} working={working} handleAction={handleAction} />}
+          {tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} />}
         </ComposerCommandDisclosure>
         {actionError && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
       </div>
