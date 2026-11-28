@@ -33,31 +33,6 @@ export function isWindowsHomeRootSafe(facts: WindowsDaclFacts): boolean {
     && rules.every(rule => rule.sid === facts.currentUserSid || isWindowsHomeRootForeignTraversal(rule));
 }
 
-/**
- * Describes the legacy plain-mkdir shape that the boot helper may repair.
- */
-const ROOT_REPAIR_REMOVABLE = new Set(["S-1-5-18", "S-1-5-32-544"]);
-
-export function isWindowsHomeRootRepairable(facts: WindowsDaclFacts): boolean {
-  const dacl = facts.dacl;
-  if (facts.exists !== true || !facts.directory || facts.reparseTag !== 0 || (facts.attributes & 0x400) !== 0) return false;
-  if (!dacl || dacl.nullDacl) return false;
-  // Owned by the token user (an Administrators-owned root never qualifies, elevated or not), and never a protected DACL:
-  // a protected root, safe or not, is left exactly as it is.
-  if (dacl.owner !== facts.currentUserSid || dacl.protected) return false;
-  let userEntry = false;
-  for (const ace of dacl.aces) {
-    const own = ace.sid === facts.currentUserSid;
-    const inherited = (ace.flags & 0x10) !== 0;
-    if (!inherited && (!own || ace.type !== 0)) return false;
-    // The repair may drop only inherited SYSTEM and Administrators entries (owner decision 2026-11-02); any other inherited
-    // principal (Users, Authenticated Users, Everyone, CREATOR OWNER, a domain group, another user) is refused with the command.
-    if (!own && (ace.sid === null || !ROOT_REPAIR_REMOVABLE.has(ace.sid))) return false;
-    if (own) userEntry = true;
-  }
-  return userEntry;
-}
-
 /** Host-managed executables (uv, Python installs, venvs, the uv cache). A protected boundary that Repair never copies into: a
  * nonconforming one is set aside and created empty, and its contents are rebuilt on demand. Defined here, beside the Repair source
  * that reads it, and re-exported by ave-home.ts. */
@@ -619,13 +594,6 @@ public static class HomeDirectoryDacl {
       if (!OwnerOnly(Read(handle), user, false)) throw new InvalidOperationException("Runtime ownership claim protection is unverified");
     }
   }
-  // The one root shape Ave repairs: what a plain mkdir under a user profile produced before the protection helper created the home.
-  // Owned by the current user (an Administrators-owned root never qualifies, even elevated), not a link, an unprotected DACL whose
-  // every non-owner entry is inherited, and an entry for the user. Checked and repaired on the pinned home handle, then read back
-  // through RootSafe and OwnerOnly unchanged. Any other shape is left exactly as it is and refused by the caller.
-  public static bool RootRepairable(DirectorySecurity security, SecurityIdentifier user) {
-    return LegacyRootRepairable(new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0), user);
-  }
   private static System.Collections.Generic.List<int> ForeignAllows(RawSecurityDescriptor descriptor, SecurityIdentifier user) {
     if (descriptor.Owner != user || descriptor.DiscretionaryAcl == null ||
         (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) return null;
@@ -649,14 +617,16 @@ public static class HomeDirectoryDacl {
   private static bool LegacyRootRepairable(RawSecurityDescriptor descriptor, SecurityIdentifier user) {
     if (descriptor.Owner != user || descriptor.DiscretionaryAcl == null ||
         (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) return false;
-    bool ownerGrant = false;
+    bool userEntry = false;
     foreach (GenericAce entry in descriptor.DiscretionaryAcl) {
       var ace = entry as CommonAce;
-      if (ace == null || ace.IsCallback || ace.AceType != AceType.AccessAllowed || ((int)ace.AceFlags & ~0x1f) != 0) return false;
-      if (ace.SecurityIdentifier == user) ownerGrant = true;
+      if (ace == null || ace.IsCallback || ((int)ace.AceFlags & ~0x1f) != 0 ||
+          (ace.AceType != AceType.AccessAllowed && ace.AceType != AceType.AccessDenied)) return false;
+      if (!ace.IsInherited && (ace.SecurityIdentifier != user || ace.AceType != AceType.AccessAllowed)) return false;
+      if (ace.SecurityIdentifier == user) userEntry = true;
       else if (!ace.IsInherited || (ace.SecurityIdentifier.Value != "S-1-5-18" && ace.SecurityIdentifier.Value != "S-1-5-32-544")) return false;
     }
-    return ownerGrant;
+    return userEntry;
   }
   private static int RepairRoot(SafeFileHandle home, SecurityIdentifier user) {
     var previous = ReadHomeDescriptor(home);

@@ -921,12 +921,15 @@ public static class NativeShortPath {
     // A home made by a plain mkdir under a user profile: owned by the user, unprotected, every entry inherited from the parent.
     // The parent is given its own protected DACL of exactly SYSTEM, Administrators and the user, so the home's inherited shape
     // never depends on the host's test folder (native run 3: the peer's carried an explicit sandbox-group entry).
-    function inheritedHome(): string {
+    function inheritedHome(systemDeny = false): string {
       const dir = home();
       const parent = join(dirname(dir), "profile");
       // The whole DACL in one write (CI run 41443259329: `icacls /inheritance:r /grant:r` left the runner's inherited
       // Users and CREATOR OWNER entries on the parent).
       const user = explicitParent(parent);
+      if (systemDeny) {
+        native("$s=Get-Acl -LiteralPath $env:AVE_TEST_TARGET; $s.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new([System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'), 'DeleteSubdirectoriesAndFiles', 'ContainerInherit,ObjectInherit', 'None', 'Deny')); [System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET, $s)", parent);
+      }
       const homeDir = join(parent, "home");
       mkdirSync(homeDir);
       setFixtureOwner(homeDir);
@@ -942,6 +945,16 @@ public static class NativeShortPath {
       const dir = inheritedHome();
       const privacy = ensureAveHomePrivate(dir);
       expect(privacy, JSON.stringify(privacy)).toMatchObject({ enforcement: "win32-dacl", repairs: expect.arrayContaining([dir]) });
+      expectBoundary(dir);
+    });
+    it("repairs the legacy root with an inherited SYSTEM deny", () => {
+      const dir = inheritedHome(true);
+      expect(rootOf(dir).rules).toContainEqual(expect.objectContaining({
+        sid: "S-1-5-18", accessControlType: 1, isInherited: true,
+      }));
+      expect(ensureAveHomePrivate(dir)).toMatchObject({
+        enforcement: "win32-dacl", repairs: expect.arrayContaining([dir]),
+      });
       expectBoundary(dir);
     });
     it("re-inherits the workspace from the repaired root, keeping its explicit entries; other children keep their stale entries", () => {
