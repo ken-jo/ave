@@ -2,9 +2,12 @@ import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-a
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-path-kind-launcher.js";
@@ -451,43 +454,43 @@ describe("native repository read controls", () => {
 
   it("prevents a real loopback HTTP request after lazy-fetch metadata changes", control(async () => {
     const marker = join(root, "http-request.marker");
-    const server = spawn("node", ["-e", `
-      const fs = require("node:fs");
-      const http = require("node:http");
-      const server = http.createServer((_request, response) => {
-        fs.writeFileSync(process.argv[1], "request\\n");
-        response.writeHead(404); response.end("synthetic missing repository");
-      });
-      server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port) + "\\n"));
-    `, marker], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
+    const server = createServer((_request, response) => {
+      writeFileSync(marker, "request\n");
+      response.writeHead(404).end("synthetic missing repository");
+    });
+    const runGit = promisify(execFile);
+    const options = { cwd, timeout: 10_000, maxBuffer: 1024 * 1024 };
+    const loopback = { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" };
     try {
-      const port = await new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Native HTTP control did not start")), 5_000);
-        server.once("error", (error) => { clearTimeout(timer); reject(error); });
-        server.stdout!.once("data", (data: Buffer) => { clearTimeout(timer); resolve(Number(data.toString().trim())); });
-      });
-      expect(port).toBeGreaterThan(0);
+      const listening = once(server, "listening");
+      server.listen(0, "127.0.0.1");
+      await listening;
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("HTTP control has no TCP address");
       const plan = checked(["show", "--no-patch", "HEAD"]);
       const object = succeed(native(["rev-parse", "HEAD"])).trim();
       configure("core.repositoryformatversion", "1");
       configure("extensions.partialClone", "origin");
-      configure("remote.origin.url", `http://127.0.0.1:${port}/synthetic`);
+      configure("remote.origin.url", `http://127.0.0.1:${address.port}/synthetic`);
       configure("remote.origin.promisor", "true");
       // Git for Windows stores loose objects read-only; unlink clears that attribute.
       unlinkSync(join(cwd, ".git", "objects", object.slice(0, 2), object.slice(2)));
-      native(["show", "--no-patch", "HEAD"], { NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+      // The HTTP server must keep servicing requests while Git is running.
+      await expect(runGit("git", ["show", "--no-patch", "HEAD"], { ...options, env: { ...environment, ...loopback } }))
+        .rejects.toMatchObject({ code: expect.any(Number) });
       expect(readFileSync(marker, "utf8")).toBe("request\n");
       rmSync(marker);
-      const result = guarded(plan, {
-        GIT_NO_LAZY_FETCH: "0", GIT_ALLOW_PROTOCOL: "http", NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1",
+      const invocation = guardedInvocation(plan, {
+        GIT_NO_LAZY_FETCH: "0", GIT_ALLOW_PROTOCOL: "http", ...loopback,
       });
-      expect(result.error).toBeUndefined();
-      expect(result.status).not.toBe(0);
+      const before = metadataState();
+      await expect(runGit("git", invocation.args, { ...options, env: invocation.env }))
+        .rejects.toMatchObject({ code: expect.any(Number) });
+      expect(metadataState()).toEqual(before);
+      expect(existsSync(invocation.env.GIT_INDEX_FILE!)).toBe(false);
       expect(existsSync(marker)).toBe(false);
     } finally {
-      if (server.pid !== undefined && server.exitCode === null && server.signalCode === null) {
-        await new Promise<void>((resolve) => { server.once("exit", () => resolve()); server.kill(); });
-      }
+      if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   }));
 

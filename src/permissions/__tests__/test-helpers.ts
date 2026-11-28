@@ -48,30 +48,28 @@ export async function windowsSandboxCanSpawn(): Promise<boolean> {
   if (_winSpawnProbe === undefined) {
     _winSpawnProbe = (async () => {
       const previousCwd = process.cwd();
+      let phase = "locate-runtime";
       try {
         // The srt-sandbox probe inherits cwd. Test worktrees can be user-only, while the provisioned runtime directory is explicitly group-readable.
         const runtimeEntry = createRequire(import.meta.url).resolve(
           "@anthropic-ai/sandbox-runtime",
         );
+        phase = "enter-runtime";
         process.chdir(dirname(runtimeEntry));
+        phase = "load-runtime";
         const mod = await import("@anthropic-ai/sandbox-runtime");
         // ASRT 0.0.67: verifyWindowsWfpEgress needs an EXPLICIT srt-win spawn descriptor — the argless resolve throws (no implicit vendored fallback).
-        await mod.verifyWindowsWfpEgress({
-          proxyPortRange: DEFAULT_WINDOWS_PROXY_PORT_RANGE,
-          srtWin: mod.resolveSrtWin({ path: getVendoredSrtWinExePath() }),
-        });
+        phase = "resolve-helper";
+        const srtWin = mod.resolveSrtWin({ path: getVendoredSrtWinExePath() });
+        phase = "verify-egress";
+        await mod.verifyWindowsWfpEgress({ proxyPortRange: DEFAULT_WINDOWS_PROXY_PORT_RANGE, srtWin });
         return true;
-      } catch {
-        // Loud, not silent: the sandbox provisioned but cannot actually spawn (CreateProcessWithLogonW access-denied) — the live-init tests are SKIPPED (not hard-failed, so the push is not blocked), but the box is NOT getting OS isolation. Anyone who wants the sandbox on can recover.
-        console.warn(
-          "[asrt-sandbox] Windows OS sandbox cannot spawn as `srt-sandbox` " +
-            "(CreateProcessWithLogonW access-denied, 0x80070005): NOT providing " +
-            "isolation on this machine — live-init tests SKIPPED (not run). Fix: " +
-            "grant srt-sandbox read+execute on the ASRT backend — `icacls " +
-            "node_modules\\@anthropic-ai\\sandbox-runtime /grant " +
-            '"sandbox-runtime-users:(OI)(CI)(RX)" /T /C`. See README → ' +
-            "'ASRT sandbox access denied' recovery.",
-        );
+      } catch (error) {
+        // The probe can fail at lookup, bind, spawn or fence verification. Only report bounded error identifiers.
+        const failure = error instanceof Error ? error as NodeJS.ErrnoException : undefined;
+        const code = failure?.code;
+        const kind = typeof code === "string" && /^[a-z0-9_-]{1,64}$/i.test(code) ? code : "unknown";
+        console.warn(`[windows-sandbox-probe] capability unverified phase=${phase} code=${kind} errno=${failure?.errno ?? "unknown"}`);
         return false;
       } finally {
         process.chdir(previousCwd);

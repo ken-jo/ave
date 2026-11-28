@@ -109,6 +109,11 @@ export const TOOL_TIMEOUT_POLICY = {
   windowsContainerConfirmationMinIntervalMs: 60_000,
   windowsContainerConfirmationMaxIntervalMs: 900_000,
   windowsInferenceChildConnectMs: 30_000,
+  // Let a completed child leave its launcher naturally before escalating to a managed tree kill.
+  windowsInferenceLauncherExitGraceMs: 1_000,
+  windowsInferenceLauncherPipeDrainMs: 1_000,
+  // Includes the graceful exit, managed tree kill, pipe drain and HOME removal budget.
+  windowsInferenceLauncherStopMs: 15_000,
   // The child listener outlasts the host's announce and connect deadline.
   windowsInferenceChildAcceptMs: 60_000,
   windowsInferenceChildHandshakeMs: 10_000,

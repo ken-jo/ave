@@ -54,6 +54,7 @@ it('finishes an already confined inference without rereading readiness', async (
   const child = Object.assign(new EventEmitter(), {
     stdout, stdin, stderr: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
   });
+  child.kill.mockImplementation(() => child.emit('close'));
   state.connect.mockResolvedValue(transport);
   state.confinedSpawn.mockImplementation(async () => {
     readsAtSpawn = state.assertReady.mock.calls.length;
@@ -61,6 +62,7 @@ it('finishes an already confined inference without rereading readiness', async (
     setImmediate(() => {
       const destination = process.platform === 'win32' ? peer : stdout;
       destination.write('{"kind":"result","value":"fixture-result"}\n');
+      if (process.platform === 'win32') child.emit('close');
     });
     return { child };
   });

@@ -333,6 +333,17 @@ describe("the child accepts exactly one authenticated host", () => {
 });
 
 describe("the host connects to the child it spawned", () => {
+  it("cancels a pending announce and releases the stdout reader", async () => {
+    const stdout = new PassThrough();
+    const controller = new AbortController();
+    const outcome = expect(connectToAnnouncedChild({
+      stdout, exited: NEVER, timeoutMs: 5_000, signal: controller.signal,
+    })).rejects.toThrow("The child connection was cancelled");
+    controller.abort();
+    await outcome;
+    expect(stdout.listenerCount("data")).toBe(0);
+  });
+
   it("withholds the handshake proof when admission expires after dialing", async () => {
     const stdout = new PassThrough();
     const announce = announced();

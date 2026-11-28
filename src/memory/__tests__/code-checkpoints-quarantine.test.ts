@@ -36,7 +36,9 @@ beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isP
 
 describe("checkpoint quarantine storage", () => {
   it("preserves the on-disk quarantine set and bounds total bytes after large later edits", async () => {
-    await writeFile(file, "x".repeat(512 * 1024));
+    const imageBytes = CODE_CHECKPOINT_POLICY.maxFileBytes / 2;
+    const editCount = Math.ceil(CODE_CHECKPOINT_POLICY.maxStorageBytes / imageBytes) + 2;
+    await writeFile(file, "x".repeat(imageBytes));
     await turn("old", () => edit());
     const image = (await readdir(storage)).find((name) => name.startsWith("image-"))!;
     const orphan = `image-${randomUUID()}.json`;
@@ -45,9 +47,10 @@ describe("checkpoint quarantine storage", () => {
     await turn("quarantine", async () => {});
     const backup = await backupName();
     const manifest = `${backup}.images.json`;
-    for (let i = 0; i < 200; i++) {
-      await writeFile(file, String(i).padEnd(512 * 1024, "x"));
-      await turn(`large-${i}`, () => edit());
+    // Exceed the storage budget before the turn-count limit can evict any images.
+    for (let index = 0; index < editCount; index++) {
+      await writeFile(file, String(index).padEnd(imageBytes, "x"));
+      await turn(`large-${index}`, () => edit());
       expect(await namespaceBytes()).toBeLessThanOrEqual(CODE_CHECKPOINT_POLICY.maxStorageBytes * 2);
     }
     expect(JSON.parse(await readFile(join(storage, manifest), "utf8")).sort()).toEqual([image, orphan].sort());
@@ -55,6 +58,8 @@ describe("checkpoint quarantine storage", () => {
     expect((await readdir(storage))).toContain(image);
     expect(await readFile(join(storage, orphan), "utf8")).toBe('"evidence"\n');
     const index = JSON.parse(await readFile(join(storage, "turns.json"), "utf8"));
+    expect(index.turns).not.toContainEqual(expect.objectContaining({ messageId: "large-0" }));
+    expect(index.turns).toContainEqual(expect.objectContaining({ messageId: `large-${editCount - 1}` }));
     const referenced = index.turns.flatMap((item: { changes: { before: string | null }[] }) => item.changes.map((change) => change.before));
     const activeBytes = (await stat(join(storage, "turns.json"))).size + (await Promise.all(
       [...new Set<string>(referenced)].filter(Boolean).map(async (name) => (await stat(join(storage, name))).size),

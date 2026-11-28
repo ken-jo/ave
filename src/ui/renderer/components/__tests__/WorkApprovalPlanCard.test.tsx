@@ -9,6 +9,7 @@ import "../../../../../test/renderer/setup.js";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 import { WorkApprovalStack, type WorkApprovalActions } from "../work-approvals/WorkApprovalStack.js";
 import { splitPlanSections } from "../work-approvals/PlanDecisionControls.js";
 import type { AveApi } from "../../types.js";
@@ -83,7 +84,7 @@ function okList(items: WorkApprovalView[], total = items.filter((i) => i.kind !=
   return { ok: true, items, total, projects: PROJECTS };
 }
 
-function stubApi(result: WorkApprovalListResult | ((request: unknown) => WorkApprovalListResult), decide?: AveApi["decideWorkPlan"]) {
+function stubApi(result: WorkApprovalListResult | ((request: unknown) => WorkApprovalListResult | Promise<WorkApprovalListResult>), decide?: AveApi["decideWorkPlan"]) {
   let changed: (() => void) | null = null;
   const list = vi.fn(async (request: unknown) => (typeof result === "function" ? result(request) : result));
   const decideWorkPlan = vi.fn(decide ?? (async () => ({ ok: true as const, status: "approved" as const, redactedCount: 0 })));
@@ -528,10 +529,11 @@ it("keeps a navigation-only replanning row in the replanning section and out of 
 it("focuses the replanning row in the destination project alongside a pending approval", async () => {
   const replanning = plan({ key: "plan:5", itemId: 5, title: "Revise refund handling", phase: "replanning" });
   const { key, scope, title } = replanning;
+  const destination = deferred<WorkApprovalListResult>();
   const { api, list } = stubApi(request => (
     request && typeof request === "object" && "allProjects" in request
       ? okList([{ kind: "navigation", targetKind: "plan", key, scope, title, phase: "replanning" }], 0)
-      : okList([plan(), replanning])
+      : destination.promise
   ));
   const onCountChange = vi.fn();
   const onOpenApproval = vi.fn();
@@ -543,11 +545,12 @@ it("focuses the replanning row in the destination project alongside a pending ap
   fireEvent.click(waiting.getByRole("button", { name: t("workApprovals.openApproval") }));
   expect(onOpenApproval).toHaveBeenCalledExactlyOnceWith(key, CHECKOUT.projectRoot);
   rerender(<WorkApprovalStack api={api} actions={actions()} project={CHECKOUT} focusKey={key} onCountChange={onCountChange} />);
-  expect(await screen.findByText("Retry failed payment webhooks.", { exact: false })).toBeVisible();
   expect(list).toHaveBeenLastCalledWith({ projectRoot: CHECKOUT.projectRoot });
+  await act(async () => { destination.resolve(okList([plan(), replanning])); });
+  expect(screen.getByText("Retry failed payment webhooks.", { exact: false })).toBeVisible();
   const row = within(screen.getByTestId("work-approvals-replanning")).getByRole("listitem");
   expect(row).toHaveTextContent(title);
   expect(row).toHaveTextContent(t("workApprovals.replanningFooter"));
-  await waitFor(() => expect(onCountChange).toHaveBeenLastCalledWith(1));
+  expect(onCountChange).toHaveBeenLastCalledWith(1);
   await waitFor(() => expect(row).toHaveFocus());
 });

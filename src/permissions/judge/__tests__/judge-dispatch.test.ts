@@ -35,6 +35,7 @@ import { collectJudgeEvents, judgeRecords, judgeSettings, scriptedStage } from "
 
 const resources = new PermissionTestResources();
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
@@ -791,11 +792,15 @@ describe("builtin reviewer parity through real dispatch lanes", () => {
         subject.manager.setMode("auto");
       }
       wire(judged, [builtin(configured.classifier)]);
+      // The configured stage's wall-clock budget includes the fresh verdict's cache write.
+      // Keep the clock fixed while exercising the actual cache and decision paths.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       for (let call = 0; call < 2; call++) {
         const before = await dispatch(baseline, lane);
         const after = await dispatch(judged, lane);
         expect(before.decision).toBe(decisions[lane][level]);
-        expect(after.decision).toBe(before.decision);
+        const audit = judgeRecords(judged.audit).at(-1);
+        expect(after.decision, `[judge-parity] call=${call + 1} baseline=${before.decision} baselineReviewer=${before.reviewer?.outcome ?? "none"} reason=${after.reasonCode} reviewer=${after.reviewer?.outcome ?? "none"} fallback=${audit?.fallback ?? "none"} providerCalls=${configured.calls()}`).toBe(before.decision);
         expect(after.reviewer?.verdict).toEqual(before.reviewer?.verdict);
         expect(after.reviewer?.outcome).toBe(call === 0 ? "fresh" : "cache");
         expect((await judged.queue.list())).toEqual([]);

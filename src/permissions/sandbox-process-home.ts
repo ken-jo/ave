@@ -174,7 +174,8 @@ export async function readSandboxHomeOwner(homePath: string): Promise<SandboxHom
 export interface SandboxProcessHome {
   readonly path: string;
   readonly env: Readonly<Record<string, string>>;
-  cleanup(): void;
+  /** Await removal and its bounded retries when the caller owns teardown. */
+  cleanup(options?: { readonly waitForRemoval: true }): void | Promise<void>;
 }
 
 export function sandboxProcessProfileEnvironment(
@@ -296,21 +297,23 @@ export function createSandboxProcessHome(
   let cleaned = false;
   let failedAttempts = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let cleanupOutcome: Promise<boolean> | undefined;
+  let resolveCleanup: ((removed: boolean) => void) | undefined;
+  const settleCleanup = (removed: boolean): void => {
+    resolveCleanup?.(removed);
+    resolveCleanup = undefined;
+    cleanupOutcome = undefined;
+  };
   const attemptCleanup = (): void => {
     try {
       removeHome(homePath, { recursive: true, force: true });
+      // Remove the marker after the HOME, so the sweep never encounters an unmarked HOME.
+      if (platform === "win32") rmSync(`${homePath}${SANDBOX_HOME_OWNER_SUFFIX}`, { force: true });
       cleaned = true;
       liveHomes.delete(homePath);
       forgetIssuedContainerHome(homePath);
       failedAttempts = 0;
-      // After the HOME, so a crash between the two leaves an orphan marker the sweep drops, never an unmarked HOME.
-      if (platform === "win32") {
-        try {
-          rmSync(`${homePath}${SANDBOX_HOME_OWNER_SUFFIX}`, { force: true });
-        } catch (err) {
-          log.debug({ err: errorMessage(err) }, "sandbox process HOME owner marker not removed");
-        }
-      }
+      settleCleanup(true);
     } catch (err) {
       failedAttempts += 1;
       log.warn(
@@ -318,34 +321,50 @@ export function createSandboxProcessHome(
         "sandbox process HOME cleanup failed",
       );
       const delay = CLEANUP_RETRY_DELAYS_MS[failedAttempts - 1];
-      if (delay === undefined) return;
+      if (delay === undefined) {
+        settleCleanup(false);
+        return;
+      }
       retryTimer = setTimeout(() => {
         retryTimer = null;
         attemptCleanup();
       }, delay);
       const nodeTimer = retryTimer as ReturnType<typeof setTimeout> & { unref?: () => void };
-      nodeTimer.unref?.();
+      if (cleanupOutcome === undefined) nodeTimer.unref?.();
     }
+  };
+  const cleanup = (): void => {
+    if (cleaned) return;
+    drainAgentObservationHome(homePath);
+    if (
+      dirname(homePath) !== parentRoot ||
+      !basename(homePath).startsWith(SANDBOX_HOME_PREFIX)
+    ) {
+      log.error({ homePath }, "sandbox process HOME cleanup refused unsafe path");
+      settleCleanup(false);
+      return;
+    }
+    // A later definitive lifecycle event may arrive before the scheduled retry. Let that call retry immediately instead of waiting for backoff.
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    attemptCleanup();
+  };
+  const waitForRemoval = async (): Promise<void> => {
+    if (cleaned) return;
+    cleanupOutcome ??= new Promise<boolean>(resolve => { resolveCleanup = resolve; });
+    const outcome = cleanupOutcome;
+    if (retryTimer === null) cleanup();
+    else retryTimer.ref?.();
+    if (!await outcome) throw new Error("Sandbox process HOME removal failed");
   };
   return Object.freeze({
     path: homePath,
     env,
-    cleanup(): void {
-      if (cleaned) return;
-      drainAgentObservationHome(homePath);
-      if (
-        dirname(homePath) !== parentRoot ||
-        !basename(homePath).startsWith(SANDBOX_HOME_PREFIX)
-      ) {
-        log.error({ homePath }, "sandbox process HOME cleanup refused unsafe path");
-        return;
-      }
-      // A later definitive lifecycle event may arrive before the scheduled retry. Let that call retry immediately instead of waiting for backoff.
-      if (retryTimer !== null) {
-        clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      attemptCleanup();
+    cleanup(options?: { readonly waitForRemoval: true }): void | Promise<void> {
+      if (options?.waitForRemoval) return waitForRemoval();
+      cleanup();
     },
   });
 }
