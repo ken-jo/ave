@@ -85,16 +85,31 @@ adding secrets to this unsigned workflow.
 
 ## Windows release gates
 
-- **Extension containers.** Run the packaged probe on the packaged x64 build
-  (the probe runs only on x64; arm64 ships without a record). Then run
-  `node scripts/write-mxc-release-gate-record.mjs --arch x64 --probe-output <file> --package <resources>`
-  against that package's resources folder and rebuild the package; the record
-  is accepted only if the rebuilt containment payload is byte-identical. Without
-  that record the package confines no extension in a container. After the
-  rebuild, `node scripts/check-mxc-release-gate-package.mjs --package <resources>
-  --arch x64 --verified` fails on a missing, malformed, stale or other-arch
-  record; the installer workflow runs it whenever a record is in the source
-  tree, and without `--verified` it reports a record-less build as ungated. See the
+- **Extension containers.** No release job is wired; an operator runs the
+  native verification on a Windows x64 host (the probe runs only on x64; arm64
+  ships without a record):
+  1. Run the packaged probe on the candidate x64 package, then
+     `node scripts/write-mxc-release-gate-record.mjs --arch x64 --probe-output <file> --package <resources>`
+     against that package's resources folder.
+  2. `node scripts/check-mxc-release-gate-package.mjs --package <resources> --arch x64`
+     checks the record against that package and prints the payload manifest
+     digest it is keyed to.
+  3. Upload the record folder as the workflow artifact
+     `mxc-release-gate-x64-<payload digest>` holding exactly `x64.json`. Never
+     commit a record: `resources/mxc-release-gate/` is ignored, and a verified
+     build refuses one already in the tree.
+  4. Dispatch Build Installers with `mxc_release_gate_run_id` (the run that holds
+     the artifact) and `mxc_release_gate_payload_sha256`. The Windows job fails
+     on a half-filled input, then fetches the artifact and runs
+     `--supplied <folder> --arch x64 --payload-sha256 <digest>`, which refuses a
+     missing, extra, malformed, stale, other-arch, unobserved or other-payload
+     record. After packaging,
+     `--package <resources> --arch x64 --verified --payload-sha256 <digest>`
+     re-measures the packed bytes and fails unless they match the digest and the
+     record.
+
+  Without those inputs the Windows build reports itself ungated and does not
+  fail; it confines no extension in a container. See the
   [extension policy contract](../design/windows-extension-policy-contract.md),
   "Current delivery status".
 - **Toast cleanup.** Withhold any all-profile cleanup claim until the release

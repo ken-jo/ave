@@ -33,15 +33,22 @@ const sameKeys = (left, right) => {
   return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key));
 };
 
-/** `build.payloadIdentity` is always compared; `build.payload`, the full manifest, only when the caller measured it. */
-export function parseMxcReleaseGateRecord(text, build) {
+/** Shape only: no build is compared. */
+export function readMxcReleaseGateRecordShape(text) {
   let value;
   try { value = JSON.parse(text); } catch { return { ok: false, reason: "malformed" }; }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "malformed" };
   if (value.schema !== MXC_RELEASE_GATE_RECORD_SCHEMA) return { ok: false, reason: "wrong-schema" };
   const parsed = RecordSchema.safeParse(value);
   if (!parsed.success || !sameKeys(parsed.data.payload, parsed.data.payloadIdentity.sizes)) return { ok: false, reason: "malformed" };
-  const record = parsed.data;
+  return { ok: true, record: parsed.data };
+}
+
+/** `build.payloadIdentity` is always compared; `build.payload`, the full manifest, only when the caller measured it. */
+export function parseMxcReleaseGateRecord(text, build) {
+  const shape = readMxcReleaseGateRecordShape(text);
+  if (!shape.ok) return shape;
+  const { record } = shape;
   if (record.arch !== build.arch) return { ok: false, reason: "wrong-arch" };
   if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256
       || !sameMxcReleasePayloadIdentity(record.payloadIdentity, build.payloadIdentity)

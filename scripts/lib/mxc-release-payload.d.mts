@@ -21,5 +21,6 @@ export declare function mxcReleasePayloadRoots(arch: string): MxcReleasePayloadR
 export declare function deriveMxcReleasePayloadRoots(build: unknown, arch: string): MxcReleasePayloadRoots;
 export declare function measureMxcReleasePayload(resources: string, arch: string, fs?: MxcReleasePayloadFs): Promise<Record<string, string>>;
 export declare function measureMxcReleasePayloadIdentity(resources: string, arch: string, fs?: MxcReleasePayloadFs): Promise<MxcReleasePayloadIdentity>;
+export declare function mxcReleasePayloadSha256(payload: MxcReleasePayload): string;
 export declare function sameMxcReleasePayload(left: MxcReleasePayload, right: MxcReleasePayload): boolean;
 export declare function sameMxcReleasePayloadIdentity(left: MxcReleasePayloadIdentity, right: MxcReleasePayloadIdentity): boolean;

@@ -20,6 +20,22 @@ export type MxcReleaseGateRecordParse =
   | { readonly ok: true; readonly evidence: MxcReleaseGateRecordEvidence }
   | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch" };
 
+export interface MxcReleaseGateRecord {
+  readonly schema: 3;
+  readonly platform: "win32";
+  readonly arch: string;
+  readonly appVersion: string;
+  readonly launcherSha256: string;
+  readonly payload: MxcReleasePayload;
+  readonly payloadIdentity: MxcReleasePayloadIdentity;
+  readonly observationsSha256: string;
+  readonly evidence: MxcReleaseGateRecordEvidence;
+}
+export type MxcReleaseGateRecordShape =
+  | { readonly ok: true; readonly record: MxcReleaseGateRecord }
+  | { readonly ok: false; readonly reason: "malformed" | "wrong-schema" };
+
 export declare const MXC_RELEASE_GATE_RECORD_SCHEMA: 3;
+export declare function readMxcReleaseGateRecordShape(text: string): MxcReleaseGateRecordShape;
 export declare const MXC_RELEASE_GATE_RECORD_MAX_BYTES: number;
 export declare function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateRecordBuild): MxcReleaseGateRecordParse;

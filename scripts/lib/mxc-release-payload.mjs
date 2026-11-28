@@ -127,6 +127,12 @@ export function sameMxcReleasePayloadIdentity(left, right) {
 }
 
 /** Exact equality: the same paths, each with the same digest. */
+/** The digest that keys a record artifact to one payload: sha256 over the manifest entries in path order. */
+export function mxcReleasePayloadSha256(payload) {
+  const entries = Object.entries(payload).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+
 export function sameMxcReleasePayload(left, right) {
   const keys = Object.keys(left);
   return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && right[key] === left[key]);
