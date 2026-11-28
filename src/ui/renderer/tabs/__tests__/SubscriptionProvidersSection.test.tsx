@@ -614,6 +614,16 @@ describe("SubscriptionAuthControls for ChatGPT plan usage", () => {
     expect(beginLogin).toHaveBeenCalledWith("chatgpt-plan", "browser");
   });
 
+  it.each([
+    ["en", "Using Example plan"],
+    ["ko", "Example 플랜 사용 중"],
+  ])("uses the runtime's plan name in the %s signed-in status", (locale, label) => {
+    setLocale(locale);
+    const plan = planView({ runtime: "ready", connection: "connected", capabilities: runtimeCapabilities({ images: false }) });
+    renderProviders([{ ...plan, descriptor: { ...plan.descriptor, planName: "Example" } }], {});
+    expect(screen.getByTestId("subscription-provider:chatgpt-plan:plan-in-use").textContent).toBe(label);
+  });
+
   it("shows the plan in use with Manage usage once signed in", () => {
     const manageUsage = vi.fn();
     const logout = vi.fn();

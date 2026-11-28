@@ -2955,7 +2955,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     return (
       <>
         {row.subscription ? badge("subscription", t("llmTab.modeSubscription")) : null}
-        {row.planSubscription ? badge("plan", t("llmTab.modeChatgptPlan")) : null}
+        {row.planSubscription
+          ? badge("plan", t("subscriptionProvidersSection.planLabel", { planName: row.planSubscription.descriptor.planName }))
+          : null}
         {row.apiVendorId ? badge("api", t("llmTab.modeApiKey")) : null}
       </>
     );

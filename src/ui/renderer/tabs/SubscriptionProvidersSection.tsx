@@ -364,7 +364,7 @@ export function SubscriptionAuthControls({
           className="flex flex-wrap items-center gap-2 text-xs"
           data-testid={`subscription-provider:${descriptor.id}:plan-in-use`}
         >
-          <span className="font-medium">{t("subscriptionProvidersSection.chatgptPlanInUse")}</span>
+          <span className="font-medium">{t("subscriptionProvidersSection.planInUse", { planName: descriptor.planName })}</span>
           {actions.manageUsage ? (
             <Button
               type="button"

@@ -89,7 +89,7 @@ export function PlanUsageComposerControls() {
   const descriptor = subscriptionRuntimeDescriptor(state.runtime.provider);
   const model = state.runtime.model;
   const applies = planSpeedOutcome(model, state.speed) !== null;
-  const planLabel = t("llmTab.modeChatgptPlan");
+  const planLabel = t("subscriptionProvidersSection.planLabel", { planName: descriptor.planName });
   const title = t("bottomActionRow.planSpeed");
 
   const pick = async (speed: SubscriptionReasoningSpeed) => {

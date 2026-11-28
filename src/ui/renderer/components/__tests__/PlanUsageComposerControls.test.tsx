@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
+import * as subscriptionRuntime from "../../../../shared/subscription-runtime.js";
 import type { AppSettings } from "../../types.js";
 import { PlanUsageComposerControls } from "../PlanUsageComposerControls.js";
 
@@ -40,7 +41,10 @@ function openPicker() {
 }
 
 const initialLocale = getLocale();
-afterEach(() => setLocale(initialLocale));
+afterEach(() => {
+  vi.restoreAllMocks();
+  setLocale(initialLocale);
+});
 beforeEach(() => {
   getSettings.mockReset();
   updateSettings.mockReset();
@@ -51,10 +55,17 @@ beforeEach(() => {
 
 describe("PlanUsageComposerControls", () => {
   it.each([
-    ["en", "ChatGPT plan"],
-    ["ko", "ChatGPT 플랜"],
-  ])("shows the %s plan name on the speed trigger and in the picker", async (locale, label) => {
+    ["en", "ChatGPT", "ChatGPT plan"],
+    ["ko", "ChatGPT", "ChatGPT 플랜"],
+    ["en", "Example", "Example plan"],
+    ["ko", "Example", "Example 플랜"],
+  ])("shows the %s plan label for %s on the speed trigger and in the picker", async (locale, planName, label) => {
     setLocale(locale);
+    const resolveDescriptor = subscriptionRuntime.subscriptionRuntimeDescriptor;
+    vi.spyOn(subscriptionRuntime, "subscriptionRuntimeDescriptor").mockImplementation((id) => {
+      const descriptor = resolveDescriptor(id);
+      return id === "chatgpt-plan" ? { ...descriptor, planName } : descriptor;
+    });
     getSettings.mockResolvedValue(planSettings("gpt-6.1-sol"));
     render(<PlanUsageComposerControls />);
     const planLabel = await screen.findByTestId("iab-status-plan-in-use");
