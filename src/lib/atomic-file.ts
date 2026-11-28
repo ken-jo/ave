@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pid, platform } from "node:process";
 import { observeDirectoryMutation } from "./directory-mutation-observer.js";
 import {
@@ -54,6 +55,25 @@ export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) 
 
 let atomicWriteGuard: AtomicWriteGuard | undefined;
 let atomicWritePhaseGuard: ((path: string) => void) | undefined;
+const boundAtomicWrite = new AsyncLocalStorage<{ path: string; admit: () => void }>();
+
+/** Bind the logical destination once so staging paths and retries use the store's admission. */
+export function withBoundAtomicWrite<T>(path: string, admit: () => void, write: () => T): T {
+  if (platform !== "win32") return write();
+  admit();
+  return boundAtomicWrite.run({ path: resolve(path).toLowerCase(), admit }, write);
+}
+
+function boundWriteAdmission(path: string): (() => void) | undefined {
+  const bound = boundAtomicWrite.getStore();
+  return bound && bound.path === resolve(path).toLowerCase() ? bound.admit : undefined;
+}
+
+export function assertBoundAtomicWrite(path: string): void {
+  if (platform === "win32" && boundWriteAdmission(path) === undefined) {
+    throw new Error("Atomic authority destination is not bound");
+  }
+}
 
 /** The home content trust manifest registers here, once boot has evaluated it: `lib/` sits below it and cannot import it. */
 export function setAtomicWriteGuard(
@@ -66,7 +86,8 @@ export function setAtomicWriteGuard(
 
 /** Check immediately before a filesystem mutation, including each attempt after a retry delay. */
 export function assertAtomicWritePhase(path: string): void {
-  atomicWritePhaseGuard?.(path);
+  const admit = boundWriteAdmission(path) ?? atomicWritePhaseGuard;
+  admit?.(path);
 }
 
 export function guardAtomicWritePhase<T>(path: string, write: () => T): T {
@@ -76,6 +97,7 @@ export function guardAtomicWritePhase<T>(path: string, write: () => T): T {
 
 /** Run one whole-file write under the registered guard. A write whose rename landed but whose directory sync failed counts as committed. */
 export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Array, write: () => T): T {
+  boundWriteAdmission(filePath)?.();
   const ticket = atomicWriteGuard?.(filePath, content);
   if (ticket === undefined) return write();
   let result: T;

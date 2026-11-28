@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
+import { requireAveHomeEffectSeal } from "../shared/ave-home.js";
 
 // Keep ownership until the OS process exits, including after a cleanup timeout.
 let processLock: Database.Database | undefined;
@@ -16,6 +17,7 @@ export function isHostInstanceLockHeld(): boolean {
 // A kernel-backed exclusive transaction survives event-loop pauses.
 export async function acquireHostInstanceLock(): Promise<void> {
   if (processLock) throw new Error("host-already-running");
+  if (process.platform === "win32") requireAveHomeEffectSeal();
   const namespace = openFeatureNamespace("host-runtime");
   const directory = await namespace.childDir(".");
   if (process.platform !== "win32" && (statSync(directory).mode & 0o777) !== PRIVATE_DIR_MODE) {

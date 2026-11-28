@@ -3,11 +3,11 @@ import { withLocalityDecision } from "../shared/local-path-io.js";
 import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { resolve as pathResolve } from "node:path";
-import { isCommittedAtomicWriteError, replaceUtf8FileAtomicSyncIf, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
 import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent } from "../shared/ave-home.js";
 import { parseConfigurationObject } from "../shared/configuration-document.js";
-import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite } from "../shared/ave-home-configuration-access.js";
+import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, replaceOwnerConfigurationFileIf, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { isExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
@@ -471,7 +471,7 @@ export async function writePermissionSettings(
       additionalDirectories: nextDirs,
       reviewer: nextReviewer,
     });
-    writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
+    writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
   });
 }
 
@@ -517,7 +517,7 @@ export async function beginPermissionModeChangePersist(
       additionalDirectories: Array.isArray(existingPerm.additionalDirectories) ? (existingPerm.additionalDirectories as string[]) : [],
       reviewer,
     });
-    writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
+    writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
   });
   return operationId;
 }
@@ -544,7 +544,7 @@ export async function finishPermissionModeChangePersist(
         reviewer: validateReviewerPatch({ ...normalizeReviewerBlock(existingPerm.reviewer), mode: restoreReviewerMode }),
       }),
     });
-    writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
+    writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
   });
 }
 
@@ -641,7 +641,7 @@ function persistJudgeSubtree(
   const nextDocument = { ...document };
   if (keepPermissionsContainer || Object.keys(nextPermissions).length > 0) nextDocument.permissions = nextPermissions;
   else delete nextDocument.permissions;
-  writeUtf8FileAtomicSync(filePath, JSON.stringify(nextDocument, null, 2), 0o600);
+  writeOwnerConfigurationFile(filePath, JSON.stringify(nextDocument, null, 2), 0o600);
 }
 
 // Atomically merge a user patch and retain its exact host-owned rollback state.
@@ -762,11 +762,11 @@ async function mutateAllowedDirectoriesPersist(
     const body = JSON.stringify(merged, null, 2);
     assertWorkspaceAuthorityWritable(filePath);
     if (authority) {
-      if (!replaceUtf8FileAtomicSyncIf(filePath, body, authority.isCurrent, 0o600)) {
+      if (!replaceOwnerConfigurationFileIf(filePath, body, authority.isCurrent, 0o600)) {
         throw new ApprovalPersistenceError();
       }
     } else {
-      writeUtf8FileAtomicSync(filePath, body, 0o600);
+      writeOwnerConfigurationFile(filePath, body, 0o600);
     }
   });
   return result;
@@ -879,7 +879,7 @@ export async function beginWorkspaceRootRemovalPersist(
     });
     assertWorkspaceAuthorityWritable(filePath);
     try {
-      writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
+      writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
     } catch (error: unknown) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       const verified = readPermissionSettings(filePath).permissions;
@@ -937,7 +937,7 @@ export async function completeWorkspaceRootRemovalPersist(
     };
     assertWorkspaceAuthorityWritable(filePath);
     try {
-      writeUtf8FileAtomicSync(filePath, JSON.stringify(merged, null, 2), 0o600);
+      writeOwnerConfigurationFile(filePath, JSON.stringify(merged, null, 2), 0o600);
     } catch (error: unknown) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       const verified = readPermissionSettings(filePath).permissions;

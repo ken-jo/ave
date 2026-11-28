@@ -126,6 +126,19 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
   throw new AveHomeConfigurationRefusedWriteError(path, action, aveHomeRefusalReason(home) ?? "permissions");
 }
 
+/** The host sets this requirement before its provisional instance-lock filesystem work. */
+export function requireAveHomeEffectSeal(): void {
+  requireEffectSeal = true;
+}
+
+export function assertAveHomeAuthorityEffect(home: string, path: string): void {
+  if (process.platform !== "win32") return;
+  if (requireEffectSeal && (bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home))) {
+    throw new AveHomeConfigurationRefusedWriteError(path);
+  }
+  assertAveHomeRootWritable(home, path);
+}
+
 function describeWindowsHomeWriteFailure(home: string, root: WindowsDaclFacts): Extract<AveHomePrivacy, { enforcement: "none" }> {
   if (!admitWindowsReparse(root, "evidence")) {
     return { enforcement: "none", home, category: "reparse-point", reason: "Home root is a link or junction" };
@@ -818,6 +831,7 @@ ${WINDOWS_HOME_BOUNDARY_SOURCE}
 }
 
 let bootHomePrivacy: AveHomePrivacy | undefined;
+let requireEffectSeal = false;
 let homePrivacyWriteFailure: Extract<AveHomePrivacy, { enforcement: "none" }> | undefined;
 let reportPrivacyRefusal: ((message: string) => void) | undefined;
 
@@ -887,6 +901,7 @@ export function _resetAveHomePrivacyForTest(): void {
   committedConfigurationHomes.clear();
   windowsConfigurationLocations.clear();
   bootHomePrivacy = undefined;
+  requireEffectSeal = false;
   homePrivacyWriteFailure = undefined;
   reportPrivacyRefusal = undefined;
 }

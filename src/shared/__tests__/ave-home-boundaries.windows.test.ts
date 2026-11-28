@@ -4,7 +4,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useScratchLinks, useTempPaths } from "../../__tests__/test-helpers.js";
@@ -15,8 +15,10 @@ import { NotificationService } from "../../main/notification-service.js";
 import { notifyHomeBoundaryRepairs } from "../../boot/steps/home-privacy-notice.js";
 import { windowsPowerShellEnv } from "../windows-powershell-env.js";
 import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
+import { replaceOwnerConfigurationFileIf, withAveHomeConfigurationWrite } from "../ave-home-configuration-access.js";
 import { permissionSettingsPath, readPermissionSettings } from "../../permissions/permission-settings-store.js";
-import { loadPolicy, userPolicyPath } from "../../permissions/policy-store.js";
+import { loadPolicy, savePolicy, userPolicyPath } from "../../permissions/policy-store.js";
+import * as adminPolicyFile from "../../lib/admin-policy-file.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { permissionsFilePath, updatePermissionsFile } from "../../permissions/permissions-store.js";
 import { WINDOWS_HOME_BOUNDARY_SOURCE } from "../windows-home-boundary.js";
@@ -259,6 +261,64 @@ describe.runIf(process.platform === "win32")("protected home boundaries", () => 
     mkdirSync(project);
     await expect(new PermissionManager().prunePathGrantsUnderRoot(project)).rejects.toMatchObject({ reason: "permissions" });
     expect(existsSync(join(dir, "permissions.json"))).toBe(false);
+  });
+
+  it("preserves policy when a root-only grant appears during the policy read", async () => {
+    const dir = fixture();
+    vi.stubEnv("AVE_HOME", dir);
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(dir));
+    migrateAveHomeConfiguration(dir);
+    const policy = join(dir, "config", "policy.json");
+    writeFileSync(policy, DEFAULT_POLICY);
+    const before = readdirSync(dirname(policy));
+    const adminPath = join(dirname(dir), "admin-policy.json");
+    const readAdminPolicy = adminPolicyFile.readAdminPolicyFile;
+    const readAdmin = vi.spyOn(adminPolicyFile, "readAdminPolicyFile").mockImplementationOnce(async (path) => {
+      grant(dir, "RX");
+      return readAdminPolicy(path);
+    });
+    try {
+      await expect(savePolicy({ requireExplicitApproval: false }, policy, adminPath)).rejects.toMatchObject({ reason: "permissions" });
+      expect(readFileSync(policy, "utf8")).toBe(DEFAULT_POLICY);
+      expect(readdirSync(dirname(policy))).toEqual(before);
+      expect(await loadPolicy(policy, adminPath)).toMatchObject({ source: "user", requireExplicitApproval: true });
+    } finally {
+      readAdmin.mockRestore();
+    }
+  });
+
+  it("refuses before creating an absent policy file under a restamped root", async () => {
+    const dir = fixture();
+    vi.stubEnv("AVE_HOME", dir);
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(dir));
+    migrateAveHomeConfiguration(dir);
+    const policy = userPolicyPath();
+    unlinkSync(policy);
+    const before = readdirSync(dirname(policy));
+    grant(dir, "RX");
+
+    await expect(savePolicy({ requireExplicitApproval: false }, policy, join(dirname(dir), "admin-policy.json")))
+      .rejects.toMatchObject({ reason: "permissions" });
+    expect(existsSync(policy)).toBe(false);
+    expect(readdirSync(dirname(policy))).toEqual(before);
+  });
+
+  it("refuses a policy replacement if the root changes after staging", async () => {
+    const dir = fixture();
+    vi.stubEnv("AVE_HOME", dir);
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(dir));
+    migrateAveHomeConfiguration(dir);
+    const policy = userPolicyPath();
+    writeFileSync(policy, DEFAULT_POLICY);
+    const before = readdirSync(dirname(policy));
+
+    await expect(withAveHomeConfigurationWrite(policy, async (path) => replaceOwnerConfigurationFileIf(path, "candidate", () => {
+      expect(readdirSync(dirname(path))).toHaveLength(before.length + 1);
+      grant(dir, "RX");
+      return true;
+    }, 0o600))).rejects.toMatchObject({ reason: "permissions" });
+    expect(readFileSync(policy, "utf8")).toBe(DEFAULT_POLICY);
+    expect(readdirSync(dirname(policy))).toEqual(before);
   });
 
   it("does not create a permissions file while an ordinary rule update is still preparing", async () => {

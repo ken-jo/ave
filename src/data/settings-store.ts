@@ -9,12 +9,12 @@ import {
   DEFAULT_CORP_CA_COMMON_NAME,
   normalizeCorpCaCommonName,
 } from "../shared/corp-ca-common-name.js";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
 import {
@@ -925,7 +925,7 @@ export class SettingsService {
 
   constructor(options: SettingsServiceOptions) {
     const dir = resolve(options.userDataPath);
-    mkdirSync(dir, { recursive: true });
+    prepareAppSettingsDirectory(dir);
     this.settingsPath = settingsFilePath(options.userDataPath);
     this.secretsPath = resolve(dir, "ave-secrets.json");
     this.secretStore = new SecretDocumentStore({
@@ -2004,7 +2004,7 @@ export class SettingsService {
     const skillMemoryGeneration = isOff && !wasOff
       ? randomUUID()
       : this.savedSkillMemoryGeneration ?? (wasOff || isOff ? randomUUID() : undefined);
-    writeUtf8FileAtomicSync(this.settingsPath, JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2));
+    writeAveHomeAuthorityFile(this.settingsPath, JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2));
     this.savedSkillMemoryGeneration = skillMemoryGeneration;
   }
 

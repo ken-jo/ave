@@ -56,6 +56,7 @@ import { readUserEditableFile, saveUserFileEdit, type UserFileEditError } from "
 import { decodeEditableText, encodeEditableText, type EditableTextRefusal } from "../../shared/editable-text.js";
 import { isWindowsNetworkOrDevicePath } from "../../shared/shell-native-path.js";
 import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import {
   searchWorkspaceFiles,
   WORKSPACE_FILE_QUERY_MAX_CHARS,
@@ -764,6 +765,8 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
         (candidate) => caseFoldForMatch(canonicalizePathForMatch(candidate)) === runtimeKey,
       ));
       if (alreadyRegistered) return current;
+      const admitWorkspaceAuthority = bindAveHomeAuthority();
+      admitWorkspaceAuthority();
       const preserveRoots = retainedDescendantWorkspaceRoots(runtimeRoot, current);
       await pruneWorkspaceRootGrants(runtimeRoot, source, preserveRoots);
       assertApprovalPersistenceCurrent(authority);
@@ -782,6 +785,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
       const persisted = authority
         ? await addAllowedDirectoryPersist(runtimeRoot, undefined, authority)
         : await addAllowedDirectoryPersist(runtimeRoot);
+      admitWorkspaceAuthority();
       allowWorkspaceRoot(runtimeRoot, source);
       return persisted;
     });

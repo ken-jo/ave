@@ -4,7 +4,8 @@ import { sameFileIdentity } from "../lib/file-identity.js";
 import { createSerialQueue, type SerialQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
 import { assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_TRUST_MANIFEST, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, configurationHomeForFile, isAveHomeConfigurationAuthorityAbsent, isAveHomeConfigurationRefused, verifyAveHomeConfiguration } from "./ave-home.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { assertBoundAtomicWrite, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { bindAveHomeAuthority } from "./ave-home-authority.js";
 import { isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { admitWindowsReparse, isOwnerOnlyDacl, pinWindowsPaths, readWindowsDacls, windowsObjectKey, windowsOwnerRules, type WindowsDaclFacts, type WindowsPathFacts } from "./windows-path-facts.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandles } from "./windows-configuration-handles.js";
@@ -70,6 +71,26 @@ function verifyWriteBoundary(home: string, path: string): void {
   }
 }
 
+function withConfigurationEffects<T>(home: string, path: string, callback: (path: string) => T): T {
+  const resolvedPath = resolveConfigurationFile(path);
+  const recovery = isAveHomeConfigurationRefused(home)
+    && !isAveHomeConfigurationAuthorityAbsent(home)
+    && dirname(resolvedPath) === aveHomeConfigurationDirectory(home);
+  const admit = recovery ? assertOwner : bindAveHomeAuthority(resolvedPath, configurationHomeForFile(path));
+  return withBoundAtomicWrite(resolvedPath, admit, () => callback(resolvedPath));
+}
+
+/** Write inside the owning configuration queue and its bound atomic effect. */
+export function writeOwnerConfigurationFile(path: string, content: string, mode: number): void {
+  assertBoundAtomicWrite(path);
+  writeUtf8FileAtomicSync(path, content, mode);
+}
+
+export function replaceOwnerConfigurationFileIf(path: string, content: string, current: () => boolean, mode: number): boolean {
+  assertBoundAtomicWrite(path);
+  return replaceUtf8FileAtomicSyncIf(path, content, current, mode);
+}
+
 export function withAveHomeConfigurationMigration<T>(home: string, callback: () => T): T {
   assertOwner();
   if (busyHomes.has(homeKey(home))) throw new AveHomeConfigurationUntrustedError(home, "Configuration mutation is in progress");
@@ -84,7 +105,7 @@ export function tryWithAveHomeConfigurationWrite(path: string, callback: (path: 
   let active = true;
   try {
     withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
-      () => callback(resolveConfigurationFile(path)));
+      () => withConfigurationEffects(home, path, callback));
   } finally { active = false; }
   return true;
 }
@@ -102,7 +123,7 @@ export async function withAveHomeConfigurationWrite<T>(path: string, callback: (
       let active = true;
       try {
         return await withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
-          () => callback(resolveConfigurationFile(path)));
+          () => withConfigurationEffects(home, path, callback));
       } finally { active = false; }
     });
   } finally {
@@ -146,7 +167,7 @@ export function writeAveHomeTrustManifestSync(home: string, content: string): vo
   let active = true;
   try {
     withDirectoryMutationObserver((directory) => active ? observeOwnerDirectoryMutation(directory) : () => {},
-      () => writeUtf8FileAtomicSync(path, content, 0o600));
+      () => withConfigurationEffects(home, path, (filePath) => writeOwnerConfigurationFile(filePath, content, 0o600)));
   } finally { active = false; }
 }
 
