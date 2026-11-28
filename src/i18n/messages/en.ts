@@ -1174,6 +1174,7 @@ export const en = {
   "be_mxcExtensionErrors.workerTransportUnsupported": "This extension's worker uses a connection a Windows extension container cannot carry: workers need stdio control v1. Update the extension ({code})",
   "be_mxcExtensionErrors.nativeEntryRequired": "This process type has not been updated for extension containers yet, so it was not started ({code})",
   "be_mxcExtensionErrors.readinessRefused": "No extension backend has admitted this start, so it was refused; it does not run unconfined ({code})",
+  "be_mxcExtensionErrors.writableDenyAncestor": "Start refused by the writable-deny-ancestor rule: denied path {denied} lies inside writable grant {grant}, where the process could move it out of its deny ({code})",
   "be_mxcRuntimeRoot.elevatedOwned": "the folder {path} was created while Ave ran as administrator, so a normal run cannot use it. Delete that folder and restart Ave, or run Ave as administrator again if that is how you set it up",
 
   // be_confinementState

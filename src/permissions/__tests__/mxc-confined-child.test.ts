@@ -275,6 +275,18 @@ describe("native confined holder admission", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
+  it("names the denied path and its covering write grant in the refusal", async () => {
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: ["D:\\work\\nested\\private"], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const refusal = await spawnMxcConfinedChild(spec()).then(() => undefined, (error: unknown) => error as Error);
+    expect(refusal).toMatchObject({ code: "writable-deny-ancestor", denied: "D:\\work\\nested\\private", grant: "D:\\work" });
+    expect(refusal?.message).toContain("D:\\work\\nested\\private");
+    expect(refusal?.message.endsWith("(writable-deny-ancestor)")).toBe(true);
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
   it("refuses the required protected name underneath an otherwise empty write grant", async () => {
     const deny = "D:\\work\\.agents";
     state.missing.add(deny);

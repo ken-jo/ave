@@ -1,4 +1,5 @@
 import { t } from "../i18n/index.js";
+import { boundedPathDisplay } from "./bounded-path-display.js";
 
 export class MxcProcessContractError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -7,10 +8,18 @@ export class MxcProcessContractError extends Error {
   }
 }
 
+// Each path shown within this many UTF-8 bytes, so a 500-byte cut of the longest template keeps the code.
+const DENY_ANCESTOR_DISPLAY_BYTES = 120;
+
+/** A denied path lies beneath a writable grant: a writer there could move the denied object away from its name. */
 export class MxcWritableDenyAncestorError extends MxcProcessContractError {
   readonly code = "writable-deny-ancestor";
-  constructor() {
-    super("Container denied path lies beneath a writable grant");
+  constructor(readonly denied: string, readonly grant: string) {
+    super(t("be_mxcExtensionErrors.writableDenyAncestor", {
+      denied: boundedPathDisplay(denied, DENY_ANCESTOR_DISPLAY_BYTES),
+      grant: boundedPathDisplay(grant, DENY_ANCESTOR_DISPLAY_BYTES),
+      code: "writable-deny-ancestor",
+    }));
     this.name = "MxcWritableDenyAncestorError";
   }
 }

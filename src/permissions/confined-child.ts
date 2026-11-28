@@ -358,10 +358,12 @@ function assertNoWritableDenyAncestor(
     if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
     return [path, target];
   };
-  const writes = grants.readwrite.flatMap(forms);
-  // A path deny protects the name. A writable ancestor can move the object away from that name.
-  if (grants.denied.flatMap(forms).some(deny => writes.some(write => strictlyUnder(deny, write)))) {
-    throw new MxcWritableDenyAncestorError();
+  // A path deny protects the name. A writable ancestor can move the object away from that name. The refusal names the
+  // policy spellings, even when the overlap shows only through an admitted target.
+  const writes = grants.readwrite.map(write => ({ write, forms: forms(write) }));
+  for (const [deny, denyForms] of grants.denied.map(deny => [deny, forms(deny)] as const)) {
+    const grant = writes.find(write => write.forms.some(form => denyForms.some(denied => strictlyUnder(denied, form))));
+    if (grant !== undefined) throw new MxcWritableDenyAncestorError(deny, grant.write);
   }
 }
 
