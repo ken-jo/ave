@@ -1,10 +1,12 @@
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { en } from "../../../i18n/messages/en.js";
+import * as managedChildren from "../../../main/managed-child-processes.js";
 import { canonicalWorkflowJson } from "../../../shared/workflow-template-output.js";
 import { configuredWorkflowPush, createHostGit, executeWorkflowPush, type HostGit, HostGitError } from "../host-git.js";
 import { runBranch } from "../workspace-layout.js";
@@ -208,18 +210,21 @@ interface AccountObservation {
 }
 
 it.each([
-  { title: "a stalled push reaches the ref-lock deadline without an authentication receipt", timeoutMs: GIT_TIMEOUT_MS, delayMs: GIT_TIMEOUT_MS, completes: false },
-  { title: "a delayed transport exhausts the previous ref-lock deadline", timeoutMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, delayMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: false },
-  { title: "the current ref-lock budget lets the same delayed transport push the bound SHA", timeoutMs: GIT_TIMEOUT_MS, delayMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: true },
-])("$title", async ({ timeoutMs, delayMs, completes }) => {
+  { title: "a stalled push reaches the ref-lock deadline without an authentication receipt", timeoutMs: GIT_TIMEOUT_MS, completes: false, stallsCleanup: false },
+  { title: "a delayed transport exhausts the previous ref-lock deadline", timeoutMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: false, stallsCleanup: false },
+  { title: "the ref-lock deadline settles when the lock child keeps its pipes open", timeoutMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: false, stallsCleanup: true },
+  { title: "the current ref-lock budget lets the same delayed transport push the bound SHA", timeoutMs: GIT_TIMEOUT_MS, completes: true, stallsCleanup: false },
+])("$title", async ({ timeoutMs, completes, stallsCleanup }) => {
+  const finishBy = Date.now() + ACCOUNT_TEST_TIMEOUT_MS - 2_000;
   let transportReached!: (respond: () => void) => void;
   const transport = new Promise<() => void>(resolve => { transportReached = resolve; });
   const authorizationHeaders: boolean[] = [];
+  let stalledSocket: Socket | undefined;
   await withPushEndpoint(async fixture => {
     const remote = join(fixture.base, "repo.git");
     fixture.userGit(fixture.base, "init", "-q", "--bare", remote);
     fixture.userGit(remote, "config", "http.receivepack", "true");
-    const runner = createHostGit({ env: fixture.env, timeoutMs });
+    const runner = createHostGit({ env: fixture.env, timeoutMs, teardownMs: stallsCleanup ? 100 : undefined });
     const binding = await bind(runner, fixture.repo);
     let lockFailure: HostGitError["reason"] | undefined;
     const observed: HostGit = {
@@ -233,33 +238,62 @@ it.each([
         }
       },
     };
-    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    let stalledLock: ChildProcess | undefined;
+    let lockPipesWereOpen = false;
+    const forceKill = managedChildren.forceKillManagedChildProcess;
+    const kill = stallsCleanup ? vi.spyOn(managedChildren, "forceKillManagedChildProcess").mockImplementation((child, reason) => {
+      if (reason === "host git timeout" && child.spawnargs.includes("update-ref")) {
+        stalledLock = child;
+        lockPipesWereOpen = child.stdin?.destroyed === false && child.stdout?.destroyed === false;
+        return;
+      }
+      return forceKill(child, reason);
+    }) : undefined;
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<never>((_resolve, reject) => {
+      budgetTimer = setTimeout(() => reject(new Error("The push did not settle within the fixture budget")), Math.max(0, finishBy - Date.now()));
+    });
     try {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
       const result = executeWorkflowPush(observed, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
       const respond = await Promise.race([transport, result.then(outcome => {
         throw new Error(`Push finished before reaching the delayed transport: ${outcome.detail}`);
-      })]);
-      // Start the clock once the Git child is waiting for its first transport response.
-      await vi.advanceTimersByTimeAsync(delayMs);
+      }), budget]);
+      // Fire the ref-lock deadline while Git is waiting for the first response. Restore
+      // native timers before the timeout callback's asynchronous tree kill and teardown.
+      vi.advanceTimersByTime(completes ? PREVIOUS_REF_LOCK_TIMEOUT_MS : timeoutMs);
       if (completes) {
         respond();
-        const outcome = await result;
+        const outcome = await Promise.race([vi.waitFor(() => result, { timeout: Math.max(0, finishBy - Date.now()) }), budget]);
         expect(lockFailure).toBeUndefined();
         expect(outcome.status, outcome.detail).toBe("done");
         expect(JSON.parse(outcome.detail)).toMatchObject({ sha: binding?.sha, exit: "ok" });
         expect(fixture.userGit(remote, "rev-parse", REF)).toBe(binding?.sha);
       } else {
-        expect(await result).toEqual({ status: "failed", detail: "push-ref-changed" });
+        vi.useRealTimers();
+        expect(await Promise.race([result, budget])).toEqual({ status: "failed", detail: "push-ref-changed" });
         expect(lockFailure).toBe("timeout");
         expect(authorizationHeaders).toHaveLength(1);
+        if (stallsCleanup) {
+          expect(lockPipesWereOpen).toBe(true);
+          expect(stalledLock?.stdin?.destroyed).toBe(true);
+          expect(stalledLock?.stdout?.destroyed).toBe(true);
+        }
       }
       expect(authorizationHeaders).not.toContain(true);
     } finally {
       vi.useRealTimers();
+      clearTimeout(budgetTimer);
+      kill?.mockRestore();
+      stalledLock?.stdin?.destroy();
     }
   }, (fixture, request, response) => {
     authorizationHeaders.push(request.headers.authorization !== undefined);
-    if (authorizationHeaders.length === 1) transportReached(() => receive(fixture, request, response));
-    else receive(fixture, request, response);
+    if (authorizationHeaders.length === 1) {
+      stalledSocket = request.socket;
+      transportReached(() => receive(fixture, request, response));
+    } else receive(fixture, request, response);
   });
+  expect(vi.isFakeTimers()).toBe(false);
+  expect(stalledSocket?.destroyed).toBe(true);
 }, ACCOUNT_TEST_TIMEOUT_MS);
