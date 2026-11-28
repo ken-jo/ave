@@ -50,7 +50,7 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
   const record = loadPackagedMxcReleaseGateRecord();
   if (!record.ok) {
     const fields = { mxcReleaseGateState: "unavailable", mxcReleaseGateReason: record.reason };
-    if (record.reason === "missing" || record.reason === "not-packaged") log.info(fields, "boot: no release-gate record (%s)", record.reason);
+    if (record.reason === "missing" || record.reason === "not-packaged" || record.reason === "ineligible-runtime") log.info(fields, "boot: no release-gate record (%s)", record.reason);
     else log.warn(fields, "boot: release-gate record refused (%s); extension containers stay unavailable", record.reason);
     return;
   }

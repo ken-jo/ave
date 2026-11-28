@@ -1681,6 +1681,7 @@ describe("release-gate record at boot", () => {
   it.each([
     ["missing", "info"],
     ["not-packaged", "info"],
+    ["ineligible-runtime", "info"],
     ["malformed", "warn"],
     ["build-mismatch", "warn"],
   ] as const)("keeps extension containers unavailable with a %s record", async (reason, level) => {

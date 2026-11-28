@@ -28,8 +28,15 @@ export interface MxcReleaseGateProcess {
   readonly resourcesPath?: string;
 }
 
+/** Facts about how this process was entered, independent of its packaging facts. */
+export interface MxcReleaseGateRuntime {
+  readonly env: NodeJS.ProcessEnv;
+  /** A test runner loaded this process. */
+  readonly testRunner: boolean;
+}
+
 export type MxcReleaseGateRecordFailure =
-  | "not-packaged" | "missing" | "unreadable" | "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch";
+  | "not-packaged" | "ineligible-runtime" | "missing" | "unreadable" | "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch";
 
 export type MxcReleaseGateRecordResult =
   | { readonly ok: true; readonly evidence: MxcExtensionReleaseGateEvidence }
@@ -114,12 +121,26 @@ export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuil
   return parseMxcReleaseGateRecord(text, build);
 }
 
+function currentRuntime(): MxcReleaseGateRuntime {
+  return { env: process.env, testRunner: "__vitest_worker__" in globalThis };
+}
+
+/** A test runner, a test or end-to-end environment, or a resources-folder override never reads a record, whatever the
+ * packaging facts say. */
+export function isMxcReleaseGateIneligibleRuntime(runtime: MxcReleaseGateRuntime): boolean {
+  const { env } = runtime;
+  return runtime.testRunner || env.VITEST !== undefined || env.NODE_ENV === "test" || env.AVE_E2E !== undefined
+    || env.AVE_RESOURCES_DIR !== undefined;
+}
+
 /** Only a packaged Windows process reads its own install's resources folder; dev, tests and headless resource overrides get
  * no evidence. Every check can only withhold evidence. */
 export function loadPackagedMxcReleaseGateRecord(
   proc: MxcReleaseGateProcess = process,
   pin: MxcReleaseGatePathPin = (path) => pinWindowsPaths([path])[0],
+  runtime: MxcReleaseGateRuntime = currentRuntime(),
 ): MxcReleaseGateRecordResult {
+  if (isMxcReleaseGateIneligibleRuntime(runtime)) return { ok: false, reason: "ineligible-runtime" };
   const resources = getConfiguredHostResources();
   const target = containerTarget("win32", proc.arch);
   if (proc.platform !== "win32" || !isPackagedElectronProcess(proc) || typeof proc.resourcesPath !== "string" || proc.resourcesPath.length === 0
