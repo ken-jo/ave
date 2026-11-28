@@ -21,8 +21,11 @@ type Receipts = ReturnType<typeof passing>;
 function passing() {
   const plan = releaseGatePlan(LAN, PORTS, PATHS);
   const { nonces } = plan;
-  const sample = (at: number, extra: { pid: number; protocol: string; address: string; port: number }[] = []) =>
-    ({ at, ok: true as boolean, entries: [{ pid: 5, protocol: "tcp", address: "127.0.0.1", port: 6001 }, { pid: 9, protocol: "tcp", address: "0.0.0.0", port: 445 }, ...extra] });
+  // Each query's own window: TCP then UDP, 40 ms each.
+  const sample = (seq: number, at: number, extra: { pid: number; protocol: string; address: string; port: number }[] = []) =>
+    ({ seq, tcp: { from: at, to: at + 40 }, udp: { from: at + 40, to: at + 80 }, ok: true as boolean,
+      entries: [{ pid: 5, protocol: "tcp", address: "127.0.0.1", port: 6001 }, { pid: 9, protocol: "tcp", address: "0.0.0.0", port: 445 }, ...extra] });
+  const calibrated = [{ pid: 77, protocol: "tcp", address: "127.0.0.1", port: 6500 }, { pid: 77, protocol: "udp", address: "127.0.0.1", port: 6501 }];
   return {
     plan,
     attestation: { candidate: { "app.asar": "a".repeat(64) }, copyBefore: { "app.asar": "a".repeat(64) }, copyAfter: { "app.asar": "a".repeat(64) } },
@@ -63,9 +66,10 @@ function passing() {
       violations: { a: [`deny network-outbound ${LAN}:${PORTS.httpB} (refused)`], b: [] as string[] },
     },
     workerPorts: {
-      span: { start: 1000, end: 3000 }, calibration: { pid: 77, port: 6500, openedAt: 1500, closedAt: 2000 },
-      samples: [sample(900), sample(1300), sample(1700, [{ pid: 77, protocol: "tcp", address: "127.0.0.1", port: 6500 }]), sample(2100), sample(2500), sample(2900), sample(3100)],
-      workerPids: [11, 12], mainPid: 5, mainPorts: [6001], streamsPassed: true,
+      marks: { start: 1000, end: 3000 }, calibration: { pid: 77, tcpPort: 6500, udpPort: 6501, openedAt: 1500, closedAt: 2000 },
+      samples: [sample(0, 900), sample(1, 1300), sample(2, 1700, calibrated), sample(3, 2100), sample(4, 2500), sample(5, 2900), sample(6, 3100)],
+      workers: [{ role: "supervisor", pid: 11, createdAt: "100", signaled: true }, { role: "container", pid: 12, createdAt: "101", signaled: true }],
+      unverified: [] as { role: string }[], mainPid: 5, mainPorts: [6001], streamsPassed: true,
     },
     reparse: {
       substituteUnchanged: true, originalImage: IMAGE,
@@ -86,6 +90,12 @@ const sampleAt = (r: Receipts, index: number) => {
   if (!sample) throw new Error("Missing sample");
   return sample;
 };
+const workerOf = (r: Receipts, role: string) => {
+  const worker = r.workerPorts.workers.find((entry) => entry.role === role);
+  if (!worker) throw new Error("Missing worker");
+  return worker;
+};
+const renumber = (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { sample.seq = index; }); };
 const rows = (receipts: Receipts) => Object.fromEntries(releaseGateRows(receipts).map((row: { name: string; passed: boolean }) => [row.name, row.passed]));
 const only = (field: string) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name: string) => [MXC_RELEASE_GATE_ROWS[name], name !== field]));
 const all = (value: boolean) => Object.fromEntries(MXC_RELEASE_GATE_FIELDS.map((name: string) => [MXC_RELEASE_GATE_ROWS[name], value]));
@@ -166,12 +176,21 @@ describe("packaged release-gate rows", () => {
     ["noWorkerPort", "a worker process listened", (r: Receipts) => { sampleAt(r, 3).entries.push({ pid: 11, protocol: "tcp", address: "127.0.0.1", port: 7000 }); }],
     ["noWorkerPort", "a worker process bound a datagram port", (r: Receipts) => { sampleAt(r, 5).entries.push({ pid: 12, protocol: "udp", address: "0.0.0.0", port: 7001 }); }],
     ["noWorkerPort", "the main held a listener that is not its proxy", (r: Receipts) => { sampleAt(r, 4).entries.push({ pid: 5, protocol: "tcp", address: "127.0.0.1", port: 7002 }); }],
-    ["noWorkerPort", "the sampler missed the calibration listener", (r: Receipts) => { sampleAt(r, 2).entries.pop(); }],
-    ["noWorkerPort", "a sample gap reached the calibration dwell", (r: Receipts) => { r.workerPorts.samples.splice(2, 2); sampleAt(r, 1).entries.push({ pid: 77, protocol: "tcp", address: "127.0.0.1", port: 6500 }); sampleAt(r, 1).at = 1500; }],
-    ["noWorkerPort", "sampling started after the run", (r: Receipts) => { r.workerPorts.samples.shift(); }],
-    ["noWorkerPort", "sampling stopped before teardown", (r: Receipts) => { r.workerPorts.samples.pop(); }],
+    ["noWorkerPort", "the sampler missed the TCP calibration listener", (r: Receipts) => { sampleAt(r, 2).entries = sampleAt(r, 2).entries.filter((entry) => entry.port !== 6500); }],
+    ["noWorkerPort", "the sampler missed the UDP calibration endpoint", (r: Receipts) => { sampleAt(r, 2).entries = sampleAt(r, 2).entries.filter((entry) => entry.port !== 6501); }],
+    ["noWorkerPort", "a sample gap reached the calibration dwell", (r: Receipts) => { r.workerPorts.samples.splice(3, 1); renumber(r); }],
+    ["noWorkerPort", "only the UDP query's gap reached the dwell", (r: Receipts) => { sampleAt(r, 3).udp = { from: 2450, to: 2480 }; }],
+    ["noWorkerPort", "a query window ran backwards", (r: Receipts) => { sampleAt(r, 4).tcp = { from: 2540, to: 2500 }; }],
+    ["noWorkerPort", "sampling started after the run", (r: Receipts) => { r.workerPorts.samples.shift(); renumber(r); }],
+    ["noWorkerPort", "no sample started after the end mark", (r: Receipts) => { r.workerPorts.samples.pop(); }],
+    ["noWorkerPort", "a sample was lost between two received ones", (r: Receipts) => { r.workerPorts.samples.forEach((sample, index) => { if (index >= 4) sample.seq = index + 1; }); }],
     ["noWorkerPort", "a sample was not observed", (r: Receipts) => { sampleAt(r, 4).ok = false; }],
-    ["noWorkerPort", "no worker identity was pinned", (r: Receipts) => { r.workerPorts.workerPids = []; }],
+    ["noWorkerPort", "no worker identity was pinned", (r: Receipts) => { r.workerPorts.workers = []; }],
+    ["noWorkerPort", "the plugin child's container identity is missing", (r: Receipts) => { r.workerPorts.workers = r.workerPorts.workers.filter((worker) => worker.role !== "container"); }],
+    ["noWorkerPort", "the plugin child's death was not observed", (r: Receipts) => { workerOf(r, "container").signaled = false; }],
+    ["noWorkerPort", "a worker identity has no creation time", (r: Receipts) => { workerOf(r, "supervisor").createdAt = ""; }],
+    ["noWorkerPort", "a run process stayed unverified", (r: Receipts) => { r.workerPorts.unverified = [{ role: "container" }]; }],
+    ["noWorkerPort", "the calibration listener opened before the run", (r: Receipts) => { r.workerPorts.calibration.openedAt = 950; }],
     ["noWorkerPort", "the plugin child's stdio protocol failed", (r: Receipts) => { r.workerPorts.streamsPassed = false; }],
     ["noWorkerPort", "the real-worker receipt is missing", (r: Receipts) => { delete (r as Partial<Receipts>).workerPorts; }],
     ["reparseSubstitutionRefused", "the grant substitution was not verified at the boundary", (r: Receipts) => { r.reparse.substitutions.grant = { ok: true, atBoundary: false }; }],
@@ -236,28 +255,54 @@ describe("packaged release-gate rows", () => {
 });
 
 describe("listener samples", () => {
-  it("reads TCP listeners and UDP endpoints with their owners and sample time", () => {
-    expect(listenerSample(JSON.stringify({ at: 12, tcp: [{ LocalAddress: "127.0.0.1", LocalPort: 6001, OwningProcess: 5 }], udp: { LocalAddress: "::", LocalPort: 5353, OwningProcess: 9 } })))
-      .toEqual({ at: 12, ok: true, entries: [{ pid: 5, protocol: "tcp", address: "127.0.0.1", port: 6001 }, { pid: 9, protocol: "udp", address: "::", port: 5353 }] });
-    expect(listenerSample(JSON.stringify({ at: 13, tcp: null, udp: [] }))).toEqual({ at: 13, ok: true, entries: [] });
+  const line = (seq: number, at: number, tables: Record<string, unknown> = { tcp: [], udp: [] }) =>
+    JSON.stringify({ seq, tcpFrom: at, tcpTo: at + 1, udpFrom: at + 1, udpTo: at + 2, ...tables });
+
+  it("reads TCP listeners and UDP endpoints with their owners, sequence and each query's own window", () => {
+    expect(listenerSample(line(3, 12, { tcp: [{ LocalAddress: "127.0.0.1", LocalPort: 6001, OwningProcess: 5 }], udp: { LocalAddress: "::", LocalPort: 5353, OwningProcess: 9 } })))
+      .toEqual({ seq: 3, tcp: { from: 12, to: 13 }, udp: { from: 13, to: 14 }, ok: true,
+        entries: [{ pid: 5, protocol: "tcp", address: "127.0.0.1", port: 6001 }, { pid: 9, protocol: "udp", address: "::", port: 5353 }] });
+    expect(listenerSample(line(4, 20, { tcp: null, udp: [] }))).toEqual({ seq: 4, tcp: { from: 20, to: 21 }, udp: { from: 21, to: 22 }, ok: true, entries: [] });
   });
 
-  it.each([["not JSON", "{"], ["a missing time", JSON.stringify({ tcp: [], udp: [] })], ["a missing table", JSON.stringify({ at: 1, tcp: [] })],
-    ["a malformed entry", JSON.stringify({ at: 1, tcp: [{ LocalPort: "x", OwningProcess: 5 }], udp: [] })]])(
+  it.each([["not JSON", "{"], ["a missing sequence", JSON.stringify({ tcpFrom: 1, tcpTo: 2, udpFrom: 2, udpTo: 3, tcp: [], udp: [] })],
+    ["a missing query window", JSON.stringify({ seq: 0, tcpFrom: 1, tcpTo: 2, udpFrom: 2, tcp: [], udp: [] })],
+    ["a missing table", JSON.stringify({ seq: 0, tcpFrom: 1, tcpTo: 2, udpFrom: 2, udpTo: 3, tcp: [] })],
+    ["a malformed entry", line(0, 1, { tcp: [{ LocalPort: "x", OwningProcess: 5 }], udp: [] })]])(
     "records %s as unobserved", (_name, text) => {
       expect(listenerSample(text)).toMatchObject({ ok: false, entries: [] });
     });
 
-  it("collects one sample per enumeration line until stopped", async () => {
+  const fakeShell = async () => {
     const { PassThrough } = await import("node:stream");
     const { EventEmitter } = await import("node:events");
     const stdout = new PassThrough();
     const child = Object.assign(new EventEmitter(), { stdout, kill: vi.fn(() => { child.emit("close"); }) });
+    return { stdout, child };
+  };
+
+  it("collects one sample per enumeration line and stops only after a sample that started after the end mark", async () => {
+    const { stdout, child } = await fakeShell();
     const sampler = startListenerSampler(() => child);
-    stdout.write(`${JSON.stringify({ at: 1, tcp: [], udp: [] })}\n${JSON.stringify({ at: 2, tcp: [], udp: [] })}`);
+    stdout.write(`${line(0, 1)}\n${line(1, 5)}`);
     stdout.write("\n{\n");
     await sampler.first();
-    await expect(sampler.stop()).resolves.toEqual([{ at: 1, ok: true, entries: [] }, { at: 2, ok: true, entries: [] }, expect.objectContaining({ ok: false })]);
+    const stopped = sampler.stop(10);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(child.kill).not.toHaveBeenCalled();
+    stdout.write(`${line(2, 11)}\n`);
+    const samples = await stopped;
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(samples.map((sample: { seq: number | null; ok: boolean }) => [sample.seq, sample.ok])).toEqual([[0, true], [1, true], [null, false], [2, true]]);
+  });
+
+  it("records a sampler that exits on its own as a lost sample", async () => {
+    const { stdout, child } = await fakeShell();
+    const sampler = startListenerSampler(() => child);
+    stdout.write(`${line(0, 1)}\n${line(1, 2)}\n`);
+    await sampler.first();
+    child.emit("close");
+    expect((await sampler.stop()).at(-1)).toMatchObject({ ok: false, error: "Sampler exited" });
   });
 });
 

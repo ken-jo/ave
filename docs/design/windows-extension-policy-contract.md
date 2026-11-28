@@ -163,12 +163,18 @@ the owner accepted proxy mode, and same-host inbound is same-user and trusted
 per the owner's decision; gating inbound would be its own field with its own
 owner decision; 11, a request
 carrying the other holder's label is attributed to the holder and refused, while
-the other holder reaches the same destination with its own permission; 12, a
-continuous listener sampler runs across the real packaged plugin child's whole
-run, a host calibration listener held for a fixed dwell must appear, every gap
-between samples must stay below that dwell, and no sample shows a socket owned
-by a supervisor or container or a main-process socket other than its egress
-listener (a listener shorter than the dwell is the residual); 13, after launch
+the other holder reaches the same destination with its own permission; 12, the
+real packaged plugin child completes its stdio protocol while one numbered
+listener sampler polls the TCP listener and UDP endpoint tables, each query with
+its own window, from a sample taken before launch to one started after every
+retained supervisor and container identity of that run was seen to die; no
+sample may be lost, the widest span between two consecutive snapshots of either
+table must stay below a calibration dwell for which a host TCP listener and UDP
+endpoint must both appear, no run process may stay unverified, and no sample
+may show an endpoint owned by a retained identity or a main-process endpoint
+other than its egress listener. The source is polling, because a socket event
+trace session is not available to the standard user: an endpoint that opens and closes within
+one sample span is the residual this row cannot see; 13, after launch
 stamps them, the host replaces the grant root, the working directory and a
 denied folder with junctions to a canary folder, and before native creation it
 retargets the executable's image junction to a decoy; each substitution must be

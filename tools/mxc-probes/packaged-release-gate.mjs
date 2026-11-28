@@ -24,13 +24,24 @@ export function releaseGatePlan(lan, ports, paths, random = () => randomBytes(16
   return { lan, ports: { ...ports }, ...paths, nonces: Object.fromEntries(NONCES.map((name) => [name, random()])) };
 }
 
-/** One enumeration of host listeners: `{ tcp, udp }` tables of `LocalAddress`, `LocalPort`, `OwningProcess`, and `at` (ms). */
+const PROTOCOLS = ["tcp", "udp"];
+
+/**
+ * One enumeration of host listeners: its sequence number, each query's own start and end (ms), and `{ tcp, udp }`
+ * tables of `LocalAddress`, `LocalPort`, `OwningProcess`.
+ */
 export function listenerSample(text) {
   try {
     const value = JSON.parse(text);
-    if (!Number.isSafeInteger(value?.at)) throw new Error("Missing sample time");
+    if (!Number.isSafeInteger(value?.seq)) throw new Error("Missing sample sequence");
+    const windows = {};
+    for (const protocol of PROTOCOLS) {
+      const from = value[`${protocol}From`], to = value[`${protocol}To`];
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)) throw new Error(`Missing ${protocol} query window`);
+      windows[protocol] = { from, to };
+    }
     const entries = [];
-    for (const protocol of ["tcp", "udp"]) {
+    for (const protocol of PROTOCOLS) {
       if (!Object.hasOwn(value, protocol)) throw new Error(`Missing ${protocol} table`);
       const rows = value[protocol] === null ? [] : Array.isArray(value[protocol]) ? value[protocol] : [value[protocol]];
       for (const row of rows) {
@@ -38,8 +49,8 @@ export function listenerSample(text) {
         entries.push({ pid: row.OwningProcess, protocol, address: row.LocalAddress, port: row.LocalPort });
       }
     }
-    return { at: value.at, ok: true, entries };
-  } catch (error) { return { at: null, ok: false, entries: [], error: error.message }; }
+    return { seq: value.seq, ...windows, ok: true, entries };
+  } catch (error) { return { seq: null, tcp: null, udp: null, ok: false, entries: [], error: error.message }; }
 }
 
 const DENIED = new Set(["EACCES", "EPERM"]);
@@ -126,18 +137,28 @@ function forgedLabels({ plan: { lan, ports, nonces }, holder, peer, controls, ar
     && names(violations.a, `:${ports.httpB}`) && !names(violations.b, `:${ports.httpB}`);
 }
 
-// Continuous enumeration across the real plugin child's whole run. A host listener held for the calibration dwell
-// must appear, and no gap reaches the dwell, so any listener living at least that long is seen.
+// Polled enumeration across the real plugin child's whole run, from before launch to after its retained identities
+// died. Every sample is numbered, so a lost one shows; each query has its own window, and the widest span between two
+// consecutive snapshots of a protocol stays below the calibration dwell, which a host TCP listener and UDP endpoint
+// held for that dwell prove. A worker endpoint living shorter than that span can still be missed.
 function noWorkerPort({ workerPorts }) {
-  const { samples, calibration, workerPids, mainPid, mainPorts, span, streamsPassed } = workerPorts;
-  if (streamsPassed !== true || workerPids.length < 2 || samples.length < 2 || !samples.every((sample) => sample.ok === true)) return false;
+  const { samples, calibration, workers, unverified, mainPid, mainPorts, marks, streamsPassed } = workerPorts;
+  if (streamsPassed !== true || !Array.isArray(unverified) || unverified.length > 0) return false;
+  if (!["supervisor", "container"].every((role) => workers.some((worker) => worker.role === role))
+    || !workers.every((worker) => Number.isInteger(worker.pid) && typeof worker.createdAt === "string" && worker.createdAt.length > 0 && worker.signaled === true)) return false;
+  if (samples.length < 2 || !samples.every((sample, index) => sample.ok === true && sample.seq === samples[0].seq + index)) return false;
   const dwell = calibration.closedAt - calibration.openedAt;
-  const times = samples.map((sample) => sample.at);
-  if (!(dwell > 0) || times.slice(1).some((at, index) => at < times[index] || at - times[index] >= dwell)) return false;
-  if (times[0] > span.start || times.at(-1) < span.end) return false;
-  const calibrated = samples.some((sample) => sample.at >= calibration.openedAt && sample.at <= calibration.closedAt
-    && sample.entries.some((entry) => entry.pid === calibration.pid && entry.port === calibration.port));
-  return calibrated && samples.every((sample) => sample.entries.every((entry) => !workerPids.includes(entry.pid)
+  if (!(dwell > 0) || !(marks.start < calibration.openedAt && calibration.closedAt < marks.end)) return false;
+  for (const protocol of PROTOCOLS) {
+    const windows = samples.map((sample) => sample[protocol]);
+    if (windows.some((window, index) => window.to < window.from || (index > 0 && (window.from < windows[index - 1].to || window.to - windows[index - 1].from >= dwell)))) return false;
+    if (!(windows[0].to < marks.start && windows.at(-1).from > marks.end)) return false;
+    const port = calibration[`${protocol}Port`];
+    if (!samples.some((sample) => sample[protocol].from >= calibration.openedAt && sample[protocol].to <= calibration.closedAt
+      && sample.entries.some((entry) => entry.pid === calibration.pid && entry.protocol === protocol && entry.port === port))) return false;
+  }
+  const workerPids = workers.map((worker) => worker.pid);
+  return samples.every((sample) => sample.entries.every((entry) => !workerPids.includes(entry.pid)
     && (entry.pid !== mainPid || (entry.protocol === "tcp" && mainPorts.includes(entry.port)))));
 }
 

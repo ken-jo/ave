@@ -17,7 +17,7 @@ import { rawSocketAttempt, tcpAttempt } from "./packaged-release-gate-holder.mjs
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 
 // Longer than any expected gap between listener samples; the row measures the actual gaps against it.
-const CALIBRATION_MS = 2000;
+const CALIBRATION_MS = 3000;
 
 function imageKey(file) { return path.win32.normalize(file).toLowerCase(); }
 
@@ -203,6 +203,7 @@ async function main(result) {
         const sampler = mode === "plugin" ? startListenerSampler() : undefined;
         try {
           await sampler?.first();
+          await pause(1);
           const start = Date.now();
           const run = await launch(mode, mode);
           const owned = await run.waitFor((frame) => frame.event === "owned");
@@ -212,9 +213,11 @@ async function main(result) {
           const streams = await run.waitFor((frame) => frame.event === "plugin-streams");
           const accounting = await finishRun(run);
           if (sampler) {
-            const span = { start, end: Date.now() };
-            workerPorts = { span, calibration: await calibration, samples: await sampler.stop(), mainPid: run.child.pid, mainPorts: [owned.proxyPort],
-              workerPids: run.records.filter((record) => /^(supervisor|container)/u.test(record.role)).map((record) => record.pid), streamsPassed: streams.passed === true };
+            // The end mark follows verified death of every retained identity; the sampler stops only after a later sample.
+            const calibrated = await calibration, end = Date.now();
+            workerPorts = { marks: { start, end }, calibration: calibrated, samples: await sampler.stop(end), mainPid: run.child.pid, mainPorts: [owned.proxyPort],
+              workers: accounting.processObservations.filter((record) => record.role !== "main").map(({ role, pid, createdAt, signaled }) => ({ role, pid, createdAt, signaled })),
+              unverified: accounting.unverifiedProcesses, streamsPassed: streams.passed === true };
           }
           return { ...streams, ...accounting, diagnostics: owned.diagnostics,
             passed: streams.passed === true && accounting.processDeathVerified && accounting.exit.code === 0 && !accounting.exit.signal };

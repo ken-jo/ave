@@ -134,10 +134,11 @@ export async function otherListenerControl(port, nonce) {
   return /^HTTP\/1\.[01] \d{3} /u.test(reply);
 }
 
-// One process enumerates continuously so a sample gap is a loop iteration, not a process start.
-const SAMPLER = "while($true){$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);"
-  + "$u=@(Get-NetUDPEndpoint -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);"
-  + "[Console]::Out.WriteLine(([pscustomobject]@{at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();tcp=$t;udp=$u}|ConvertTo-Json -Compress -Depth 3));[Console]::Out.Flush()}";
+// One process enumerates continuously so a sample gap is a loop iteration, not a process start. Each query is timed on
+// its own and each line is numbered.
+const SAMPLER = "$n=0;$c={[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()};while($true){$a=&$c;$t=@(Get-NetTCPConnection -State Listen -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);$b=&$c;"
+  + "$u=@(Get-NetUDPEndpoint -ErrorAction Stop|Select-Object LocalAddress,LocalPort,OwningProcess);$d=&$c;"
+  + "[Console]::Out.WriteLine(([pscustomobject]@{seq=$n;tcpFrom=$a;tcpTo=$b;udpFrom=$b;udpTo=$d;tcp=$t;udp=$u}|ConvertTo-Json -Compress -Depth 3));[Console]::Out.Flush();$n++}";
 
 /** Samples every listening TCP socket and bound UDP endpoint, with its owner, until stopped. */
 export function startListenerSampler(spawnShell = (script) => spawn(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -154,23 +155,38 @@ export function startListenerSampler(spawnShell = (script) => spawn(path.join(pr
     }
     if (pending.length > 16 << 20) samples.push({ at: null, ok: false, entries: [], error: "Sample exceeds bound" });
   });
-  const exited = new Promise((resolve) => { child.once("error", resolve); child.once("close", resolve); });
+  let stopping = false;
+  const exited = new Promise((resolve) => {
+    const end = () => { if (!stopping) samples.push({ seq: null, tcp: null, udp: null, ok: false, entries: [], error: "Sampler exited" }); resolve(); };
+    child.once("error", end); child.once("close", end);
+  });
+  const startedAfter = (mark) => samples.some((sample) => sample.ok && sample.tcp.from > mark && sample.udp.from > mark);
   return {
     samples,
-    async first() { if (!(await until(() => samples.length > 0, 30000))) throw new Error("Listener sampler produced no sample"); },
-    async stop() { child.kill(); await exited; return samples; },
+    // The first enumeration also starts the query provider; the second is a steady one.
+    async first() { if (!(await until(() => samples.length > 1, 30000))) throw new Error("Listener sampler produced no steady sample"); },
+    /** With `after`, first waits for a sample whose queries both started after that mark. */
+    async stop(after) {
+      if (after !== undefined) await until(() => startedAfter(after) || samples.some((sample) => sample.error === "Sampler exited"), 30000);
+      if (!stopping) { stopping = true; child.kill(); }
+      await exited; return samples;
+    },
   };
 }
 
-/** A host listener held for `dwellMs`: the sampler must see it, which bounds the gap it can miss. */
+/** A host TCP listener and UDP endpoint held for `dwellMs`: the sampler must see both, which bounds the gap it can miss. */
 export async function calibrationListener(dwellMs) {
   const server = net.createServer((socket) => socket.destroy());
-  const port = await listen(server, "127.0.0.1");
+  const tcpPort = await listen(server, "127.0.0.1");
+  const socket = dgram.createSocket("udp4");
+  await new Promise((resolve, reject) => { socket.once("error", reject); socket.bind(0, "127.0.0.1", resolve); });
+  const udpPort = socket.address().port;
   const openedAt = Date.now();
   await pause(dwellMs);
   const closedAt = Date.now();
   await new Promise((resolve) => server.close(() => resolve()));
-  return { pid: process.pid, port, openedAt, closedAt };
+  await new Promise((resolve) => socket.close(() => resolve()));
+  return { pid: process.pid, tcpPort, udpPort, openedAt, closedAt };
 }
 
 /** Swaps `target` for a junction to `substitute`, keeping the original beside it; the OS may refuse the swap. */
