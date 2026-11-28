@@ -30,7 +30,9 @@ export function SandboxStatusBadge({
 }) {
   const { t } = useTranslation();
   const plan = capability?.shellExecutionPlan;
-  const extensionKey = statusQueryFailed ? null : extensionBadgeKey(capability);
+  const extensionKey = capability?.platform === "win32" && capability.windowsDeveloperUnconfined
+    ? "sandboxStatus.windowsDeveloperUnconfined"
+    : statusQueryFailed ? null : extensionBadgeKey(capability);
   // No host snapshot means status is still unknown; platform potential and desired settings cannot stand in for the actual execution route.
   const containerUnavailable = capability?.containerShell?.state === "unavailable";
   const shellBadge = statusQueryFailed || containerUnavailable || (plan !== undefined && !plan.sandboxed);

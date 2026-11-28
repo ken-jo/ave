@@ -1,3 +1,4 @@
+import { readDevelopmentEnvVar } from "../boot/dev-flags.js";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
@@ -58,6 +59,25 @@ export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGate
 
 export function getMxcReleaseGateState(): Exclude<WindowsExtensionMxcState, { state: "checking" }> | undefined {
   return releaseGateEvidence === undefined ? undefined : classifyMxcReleaseGate(releaseGateEvidence);
+}
+
+let windowsDeveloperOptIn: boolean | undefined;
+
+/** Take the switch from the trusted host's boot environment. Release evidence is still checked on each decision. */
+export function configureWindowsNoRecordPolicy(packaged: boolean, env: NodeJS.ProcessEnv = process.env): void {
+  if (process.platform !== "win32") return;
+  windowsDeveloperOptIn = readDevelopmentEnvVar("AVE_DEV_WINDOWS_UNCONFINED", env, packaged) === "1";
+}
+
+export function getWindowsNoRecordPolicy(): "ask" | "developer-unconfined" | "refused" | undefined {
+  if (process.platform !== "win32" || windowsDeveloperOptIn === undefined) return undefined;
+  const release = getMxcReleaseGateState();
+  if (release !== undefined) return release.state === "available" ? undefined : "refused";
+  return windowsDeveloperOptIn ? "developer-unconfined" : "ask";
+}
+
+export function _resetWindowsNoRecordPolicyForTest(): void {
+  windowsDeveloperOptIn = undefined;
 }
 
 export function hasMxcReleaseGateEvidence(): boolean {

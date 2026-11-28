@@ -34,6 +34,7 @@ import {
   type MxcHolderProcess,
   type MxcConfinedChildSpec,
 } from "../permissions/confined-child.js";
+import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
@@ -242,6 +243,7 @@ export async function spawnWindowsBundledProcess(input: {
   readonly assertStillValid?: () => void;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
+  readonly userHookShellPlan?: HostShellExecutionPlan;
   /** The owner also runs ASRT's per-command cleanup with the hold. */
   readonly ownsCommandSandbox?: boolean;
 }): Promise<WindowsBundledSpawn> {
@@ -286,6 +288,7 @@ export async function spawnWindowsBundledProcess(input: {
       windowsStdio: "relay",
       // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
       cwd: input.cwd ?? sandboxHome.path,
+      ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),
       refreshStillValid: input.refreshStillValid,
       assertStillValid: () => {
         held.assertAlive();

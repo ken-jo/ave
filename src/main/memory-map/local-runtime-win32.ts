@@ -3,7 +3,7 @@ import {
   getWindowsConfinementRoute,
   isOfflineProcessConfinementActive,
 } from "../../permissions/asrt-sandbox.js";
-import { getMxcReleaseGateGeneration } from "../../permissions/mxc-extension-admission.js";
+import { getMxcReleaseGateGeneration, getWindowsNoRecordPolicy } from "../../permissions/mxc-extension-admission.js";
 import { getExtensionBackendPlan } from "../../permissions/sandbox-capability.js";
 import { windowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
 import {
@@ -22,11 +22,12 @@ function confinedLocalInferenceRoute(): Exclude<LocalInferenceRoute, "unconfined
   const plan = windowsExtensionPlan(getExtensionBackendPlan());
   if (isWindowsBackgroundFeatureReleaseEnabled() && plan?.selectedBackend === "mxc" && plan.readiness === "ready" && isAveHomePrivacyVerifiedAtBoot()) return "mxc";
   const planRefuses = plan !== undefined && (plan.readiness === "checking" || plan.readiness === "rejected" || plan.selectedBackend === "mxc");
-  if (!planRefuses && isOfflineProcessConfinementActive()) return "offline-sandbox";
+  if (getWindowsNoRecordPolicy() === undefined && !planRefuses && isOfflineProcessConfinementActive()) return "offline-sandbox";
   return undefined;
 }
 
 export function refreshLocalInferenceAdmission(scope?: "switches"): Promise<WindowsBackgroundAdmission> {
+  if (getWindowsNoRecordPolicy() === "developer-unconfined") return refreshWindowsBackgroundAdmission("developer-inference");
   if (scope === "switches") return refreshWindowsBackgroundAdmission("switches");
   const route = confinedLocalInferenceRoute();
   return refreshWindowsBackgroundAdmission(route === "mxc" ? "extension" : route === "offline-sandbox" ? "account" : "switches");
@@ -41,6 +42,8 @@ export function assertLocalEmbeddingRuntime(preference = DEFAULT_LOCAL_INFERENCE
     throw new MemoryMapHostError("local-runtime-unavailable");
   }
 
+  const noRecord = getWindowsNoRecordPolicy();
+  if (noRecord === "ask" || noRecord === "refused") throw new MemoryMapHostError("local-runtime-unavailable");
   if (admission.areSwitchesAvailable()) {
     if (!preference) throw new MemoryMapHostError("local-inference-disabled");
     return "unconfined";

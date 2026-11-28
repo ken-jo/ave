@@ -131,15 +131,22 @@ of an admitted holder does not call selection again. Internal contract errors
 propagate; externally reported capability unavailability can select the
 already-ready fallback. Cancellation rejects without fallback.
 
-Current delivery status: boot reports `native-validation-required` for
-extension requests.
-It retains an already-ready pinned fallback or reports no extension substrate.
-Per-start evidence exists only after a start, so it cannot let boot publish an
-MXC plan. The native release gate must produce the release-gate record on the
-packaged build, bound to that build, and boot must register it before MXC
-extension activation; until then nothing registers a record and the pin stays. The capability snapshot never turns proxy-only startup
-into process-wide confinement. Per-process markers still require a completed
-native spawn and transport setup, and are removed when authority is revoked.
+The native release gate produces the install record and binds it to the
+packaged build. Boot can publish a ready holder plan only after the record
+has been registered and the host prerequisites hold. The holder still needs
+its own native-start and transport evidence before it receives a process
+marker. Proxy-only startup confers no process-wide confinement.
+
+Without a release record, Windows extension starts require per-start consent.
+A start with no approver waits, and local inference is unavailable. Source
+runs can explicitly set `AVE_DEV_WINDOWS_UNCONFINED=1` before startup. That
+allows extension starts and local inference without OS isolation, subject to
+the existing home privacy checks and the local inference preference. Chat
+and Settings > Permissions show the warning while the switch is active.
+Packaged releases ignore the switch. An invalid registered record refuses
+starts. The account route for an already provisioned user hook remains
+available during the transition to certified holders, subject to that hook's
+shell admission and the account runtime still being active.
 `assertExtensionStartAllowed()` rejects checking/rejected starts before legacy
 adapters can create an unconfined or account-backed process. A selected MXC
 plan rejects a legacy adapter by its declared holder role, never a plugin ID:

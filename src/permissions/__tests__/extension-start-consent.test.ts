@@ -6,7 +6,9 @@ import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
-import { assertExtensionStartAllowed, probeExtensionStart } from "../asrt-sandbox.js";
+import { _resetWindowsNoRecordPolicyForTest, configureWindowsNoRecordPolicy, registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
+import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
+import { assertExtensionStartAllowed, isPluginWorkerConfinementActive, probeExtensionStart } from "../asrt-sandbox.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import {
@@ -56,10 +58,48 @@ beforeEach(() => {
 });
 afterEach(() => {
   setProcessPlatform(HOST_PLATFORM);
+  _resetWindowsNoRecordPolicyForTest();
   __resetExtensionStartsForTest();
   __resetSandboxRequestedAtBootForTest();
   __resetWindowsSandboxSubstrateForTest();
   _resetAveHomePrivacyForTest();
+});
+
+describe("Windows starts without an install record", () => {
+  it.each([
+    { packaged: false, value: undefined },
+    { packaged: false, value: "true" },
+    { packaged: true, value: "1" },
+  ])("requires consent with packaged=$packaged and switch=$value", async ({ packaged, value }) => {
+    configureWindowsNoRecordPolicy(packaged, { AVE_DEV_WINDOWS_UNCONFINED: value });
+    __resetSandboxRequestedAtBootForTest();
+    const asker = fakeAsker(["yes"]);
+    setExtensionStartAsker(asker);
+    const key = "plugin-child:a";
+    const spawn = vi.fn(async () => "unconfined");
+    const run = async (authority: ExtensionStartAuthority | undefined) => {
+      assertExtensionStartAllowed({ start: { key, identity: ID, authority, spend: true } });
+      return spawn();
+    };
+    await expect(runExtensionStart(start(key), HEADLESS, run)).rejects.toMatchObject({ code: EXTENSION_START_CONSENT_REQUIRED_CODE });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(asker.ask).not.toHaveBeenCalled();
+    await expect(runExtensionStart(start(key), ATTENDED, run)).resolves.toBe("unconfined");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(asker.ask).toHaveBeenCalledOnce();
+  });
+
+  it("honors the exact source switch only while no record is registered", () => {
+    configureWindowsNoRecordPolicy(false, { AVE_DEV_WINDOWS_UNCONFINED: "1" });
+    expect(() => assertExtensionStartAllowed()).not.toThrow();
+    expect(isPluginWorkerConfinementActive()).toBe(false);
+    const unregister = registerMxcReleaseGateEvidence({ ...MXC_RELEASE_GATE_EVIDENCE, noWorkerPort: false });
+    try {
+      expect(() => assertExtensionStartAllowed()).toThrow();
+    } finally {
+      unregister();
+    }
+  });
 });
 
 describe("extension start with no backend", () => {

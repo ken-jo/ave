@@ -5271,6 +5271,7 @@ export const en = {
   "sandboxStatus.extensionsChecking": "Extensions refused · container check running",
   "sandboxStatus.extensionsRejected": "Extensions refused · no backend admitted",
   "sandboxStatus.extensionsFallback": "Extensions on srt-win fallback",
+  "sandboxStatus.windowsDeveloperUnconfined": "Developer override active · extensions and local inference can run without OS isolation",
   "sandboxStatus.extensionsUnavailable": "Extensions not isolated",
 
   // savedToast

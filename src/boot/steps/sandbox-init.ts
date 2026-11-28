@@ -6,6 +6,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
+import { configureWindowsNoRecordPolicy, getWindowsNoRecordPolicy } from "../../permissions/mxc-extension-admission.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
@@ -48,6 +49,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
   // before anything can ask for a HOME; a root that cannot be proved private leaves every HOME refused.
   // The sweep is not awaited: the in-use set and live owner markers keep this process's HOMEs, and a slow probe must not hold boot.
   if (process.platform === "win32") {
+    configureWindowsNoRecordPolicy(ctx.host.isPackaged);
+    if (getWindowsNoRecordPolicy() === "developer-unconfined") {
+      log.warn("boot: Windows developer override active; extensions and local inference may run without OS isolation");
+    }
     const { establishMxcSandboxHomesParent } = await import("../../permissions/mxc-runtime-root.js");
     try {
       establishMxcSandboxHomesParent();

@@ -5273,6 +5273,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxStatus.extensionsChecking": "익스텐션 거부됨 · 컨테이너 확인 중",
   "sandboxStatus.extensionsRejected": "익스텐션 거부됨 · 허용된 백엔드 없음",
   "sandboxStatus.extensionsFallback": "익스텐션 srt-win 대체 경로",
+  "sandboxStatus.windowsDeveloperUnconfined": "개발자 옵션 활성화 · 익스텐션과 로컬 추론을 OS 격리 없이 실행할 수 있음",
   "sandboxStatus.extensionsUnavailable": "익스텐션 격리 안 됨",
 
   // savedToast

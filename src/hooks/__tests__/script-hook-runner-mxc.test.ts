@@ -42,6 +42,7 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
   isPluginWorkerConfinementActive: () => true,
+  isWindowsUserHookAccountRouteActive: () => capabilityState.getWindowsSandboxSubstrate()?.srtWinReady === true,
   assertExtensionStartAllowed: (...args: unknown[]) => state.startAllowed(...args),
   cleanupAsrtSandboxAfterCommand: async () => undefined,
 }));
@@ -59,6 +60,7 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
   };
 });
 
+const capabilityState = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
 const { runOneHookScript } = await import("../script-hook-runner.js");
 const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
 const { FORWARD_ENV_KEYS } = await import("../../tools/safe-env.js");
@@ -314,6 +316,7 @@ describe("user hook follows its admitted host-shell plan", () => {
           expect(state.holderSpawn).not.toHaveBeenCalled();
           expect(state.legacySpawn).not.toHaveBeenCalled();
         }
+        expect(state.plainSpawn).not.toHaveBeenCalled();
       } finally {
         unregister?.();
         capability.__resetActiveSandboxCapabilityForTest();

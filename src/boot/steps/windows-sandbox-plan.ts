@@ -8,7 +8,7 @@ import {
   type SandboxWindowsSubstrateInfo,
 } from "../../shared/sandbox-capability-info.js";
 
-import { getMxcReleaseGateState } from "../../permissions/mxc-extension-admission.js";
+import { getMxcReleaseGateState, getWindowsNoRecordPolicy } from "../../permissions/mxc-extension-admission.js";
 import SRT_WIN_PINS from "../../permissions/srt-win-pins.json" with { type: "json" };
 import {
   planWindowsExtensionHolder,
@@ -75,7 +75,7 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
     mxc: extensionMxcFor(input),
-    fallback: { version: input.fallbackVersion ?? SRT_WIN_PINS.version, ready: started === "srt-win" && input.srtWinReady },
+    fallback: { version: input.fallbackVersion ?? SRT_WIN_PINS.version, ready: started === "srt-win" && input.srtWinReady && getWindowsNoRecordPolicy() === undefined },
     ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });
   const extensions = started === "none" ? "none" : extensionPlan.selectedBackend;

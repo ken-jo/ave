@@ -49,10 +49,10 @@ import { dirname, resolve } from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
-import { getHostShellExecutionPlan, getWindowsSandboxSubstrate, isIssuedHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import {
-  assertExtensionStartAllowed, isPluginWorkerConfinementActive,
+  assertExtensionStartAllowed, isPluginWorkerConfinementActive, isWindowsUserHookAccountRouteActive,
 } from "../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
@@ -327,7 +327,7 @@ export async function runOneHookScript(
       && (process.platform === "win32" ? isMxcExtensionBackendSelected() : process.platform === "darwin");
   // Retain the provisioned account route during boot's transition to certified holders.
   const hasProvisionedHookRoute = () => getMxcReleaseGateState() === undefined
-    && getWindowsSandboxSubstrate()?.extensions === "srt-win" && isPluginWorkerConfinementActive();
+    && isWindowsUserHookAccountRouteActive();
   const provisionedHookRoute = process.platform === "win32" && userHook && containerShellPlan
     && !containedRoute && hasProvisionedHookRoute();
   if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute && !provisionedHookRoute) {
@@ -342,18 +342,19 @@ export async function runOneHookScript(
       return deny(`sandbox unavailable: ${error.message}`);
     }
   }
-  if (confinement && !containedRoute) {
+  const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
+  if (extensionPluginId !== undefined && !containedRoute) {
     try {
       try {
         assertExtensionStartAllowed();
       } catch (error) {
         if (!isExtensionStartConsentRequired(error)) throw error;
         // Nothing confines this hook: its own session is asked for this one run.
-        const key = pluginHookStartKey(confinement.pluginId, runnable.id);
+        const key = pluginHookStartKey(extensionPluginId, runnable.id);
         // The command this run spawns is what the person answers for.
-        const identity = extensionStartIdentity({ pluginId: confinement.pluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
+        const identity = extensionStartIdentity({ pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
         const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
-          label: `${confinement.pluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
+          label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
         if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`);
         assertExtensionStartAllowed({ start: { key, identity, authority, spend: true } });
       }
@@ -432,6 +433,7 @@ export async function runOneHookScript(
         egressOwner: hookEgressOwner,
         refreshStillValid: refreshCommandAllowed,
         assertStillValid: assertHookStillAdmitted,
+        ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,
       });
     } catch (error) {

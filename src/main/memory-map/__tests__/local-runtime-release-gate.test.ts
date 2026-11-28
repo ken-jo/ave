@@ -8,7 +8,7 @@ import { deferred } from '../../../__tests__/support/deferred.js';
 import { MXC_RELEASE_GATE_EVIDENCE } from '../../../__tests__/support/mxc-supervisor.js';
 import { setProcessPlatform } from '../../../__tests__/support/process-platform.js';
 import { createTmpDirTracker } from '../../../__tests__/support/tmp-dir-teardown.js';
-import { registerMxcReleaseGateEvidence } from '../../../permissions/mxc-extension-admission.js';
+import { _resetWindowsNoRecordPolicyForTest, configureWindowsNoRecordPolicy, registerMxcReleaseGateEvidence } from '../../../permissions/mxc-extension-admission.js';
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from '../../../permissions/windows-background-features.js';
 import { invalidateWindowsBackendEvidence, observeWindowsBackend, onWindowsContainerEvidenceChanged, reportWindowsBackendLoss } from '../../../permissions/windows-confinement-evidence.js';
 import { runInferenceChild } from '../inference-child-win32.js';
@@ -80,6 +80,7 @@ beforeEach(() => {
     srtWinReady: false, accountBackendAbsent: true, shells: 'none' };
 });
 afterEach(async () => {
+  _resetWindowsNoRecordPolicyForTest();
   vi.unstubAllEnvs();
   unregister?.();
   unregister = undefined;
@@ -88,6 +89,27 @@ afterEach(async () => {
 });
 
 describe('Windows local inference release gate', () => {
+  it.each([
+    { packaged: false, value: undefined }, { packaged: true, value: '1' },
+  ])('refuses inference on a provisioned PC without a record with packaged=$packaged and switch=$value',
+    async ({ packaged, value }) => {
+      state.confined = true;
+      state.substrate = ACCOUNT_ROUTE;
+      configureWindowsNoRecordPolicy(packaged, { AVE_DEV_WINDOWS_UNCONFINED: value });
+      await expect(runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+    });
+
+  it('runs opt-in source inference unconfined while retaining the local preference and home privacy', async () => {
+    configureWindowsNoRecordPolicy(false, { AVE_DEV_WINDOWS_UNCONFINED: '1' });
+    state.confined = true;
+    state.substrate = ACCOUNT_ROUTE;
+    await expect(runtime(true)).resolves.toBe('unconfined');
+    await expect(runtime(false)).rejects.toMatchObject({ code: 'local-inference-disabled' });
+    expect((await refreshWindowsBackgroundAdmission('switches')).areSwitchesAvailable()).toBe(false);
+    state.homeVerified = false;
+    await expect(runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+  });
+
   it('keeps the local inference switch unavailable until release evidence is registered', async () => {
     expect((await refreshLocalInferenceAdmission('switches')).areSwitchesAvailable()).toBe(false);
     await expect(runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
