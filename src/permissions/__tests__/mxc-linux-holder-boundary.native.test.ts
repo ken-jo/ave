@@ -12,8 +12,8 @@ import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { captureLinuxHolderRows } from "../holder-admission-linux.js";
 import { holdMxcLinuxPlaceholders, installMxcLinuxWatchedPlaceholderOccupant } from "../mxc-linux-placeholders.js";
 import {
-  establishLinuxCaptureFolder, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
-  translateLinuxHolderRequest,
+  checkBwrapCall, establishLinuxCaptureFolder, linuxHolderLaunchDigest, linuxHolderReplay, startLinuxHolder, type StartLinuxHolderOptions,
+  translateLinuxHolderRequest, type LinuxHolderCall,
 } from "../mxc-linux-holder-launch.js";
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { randomBytes } from "node:crypto";
@@ -34,6 +34,42 @@ import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
 const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
 const BWRAP = "/usr/bin/bwrap";
 
+
+function expectPinnedHolderCall(call: LinuxHolderCall): void {
+  const names = call.options.filter(word => word.startsWith("--"));
+  // A host resolver snapshot adds its file and read-only remount. The rest of the sequence is fixed for this request.
+  const resolverOptions = call.resolver === undefined ? [] : ["--file", "--remount-ro"];
+  expect([...new Set(names)]).toEqual([
+    "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
+    "--symlink", "--ro-bind-try", "--dev", "--proc", "--tmpfs", "--dir", ...resolverOptions, "--ro-bind", "--bind",
+    "--chdir", "--clearenv", "--seccomp",
+  ]);
+  expect(call.command).toEqual(["sh", "-c", "/bin/echo holder"]);
+  expect(call.seccomp.length).toBeGreaterThan(0);
+}
+
+it.each([false, true])("accepts the pinned holder option sequence with resolver snapshot %s", (hasResolver) => {
+  const commandLine = "/bin/echo holder";
+  const resolverOptions = hasResolver
+    ? ["--file", "11", "/run/systemd/resolve/stub-resolv.conf", "--remount-ro", "/run/systemd/resolve"]
+    : [];
+  const descriptors = new Map([[10, Buffer.from("filter-bytes")]]);
+  if (hasResolver) descriptors.set(11, Buffer.from("nameserver 127.0.0.53\n"));
+  const call = checkBwrapCall({
+    words: [
+      "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
+      "--symlink", "usr/bin", "/bin", "--ro-bind-try", "/usr/lib", "/usr/lib", "--dev", "/dev", "--proc", "/proc",
+      "--tmpfs", "/tmp", "--dir", "/work", ...resolverOptions, "--ro-bind", "/usr", "/usr", "--bind", "/work", "/work",
+      "--chdir", "/work", "--clearenv", "--seccomp", "10", "--", "sh", "-c", commandLine,
+    ],
+    descriptors,
+  }, {
+    process: { commandLine },
+    filesystem: { readwritePaths: ["/work"], readonlyPaths: ["/usr"], deniedPaths: [] },
+  });
+  expect(call.resolver).toEqual(descriptors.get(11));
+  expectPinnedHolderCall(call);
+});
 
 describe.runIf(NATIVE)("native Linux holder translation", () => {
   const resources = { resourcePath: resolve("resources"), isPackaged: false };
@@ -70,15 +106,7 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
 
   it("records the pinned launcher's call through the helper on an inherited socket, with the measured option sequence", async () => {
     const call = await translate("/bin/echo holder");
-    const names = call.options.filter(word => word.startsWith("--"));
-    // Golden: a pin update that changes this sequence fails here, where a person reads the new shape.
-    expect([...new Set(names)]).toEqual([
-      "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
-      "--symlink", "--ro-bind-try", "--dev", "--proc", "--tmpfs", "--dir", "--file", "--remount-ro", "--ro-bind", "--bind",
-      "--chdir", "--clearenv", "--seccomp",
-    ]);
-    expect(call.command).toEqual(["sh", "-c", "/bin/echo holder"]);
-    expect(call.seccomp.length).toBeGreaterThan(0);
+    expectPinnedHolderCall(call);
   });
 
   it("translates the holder request Ave builds, with its proxy socket as a read-only row", async () => {
