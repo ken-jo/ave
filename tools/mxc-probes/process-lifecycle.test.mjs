@@ -158,3 +158,21 @@ test("lifetime fixture answers a fresh nonce through its owned grandchild pipe",
     });
   });
 });
+
+test("peer transfer before journal challenge retains one live identity per role", async () => {
+  const { retainProcessIdentity, pinnedRolesLive } = await import("./process-lifecycle.mjs");
+  const records = [];
+  const closed = [];
+  const dead = new Set();
+  const native = { close: (handle) => closed.push(handle), wait: (handle) => dead.has(handle) ? 0 : 258 };
+  const peer = { role: "container-b", pid: 15, createdAt: "102", handle: "transfer" };
+  retainProcessIdentity(native, records, { role: "supervisor-b", pid: 14, createdAt: "101", handle: "supervisor" });
+  retainProcessIdentity(native, records, peer);
+  assert.equal(retainProcessIdentity(native, records, { ...peer, handle: "challenged" }), peer);
+  assert.deepEqual(closed, ["challenged"]);
+  assert.equal(pinnedRolesLive(native, records, ["supervisor-b", "container-b"]), true);
+  assert.throws(() => retainProcessIdentity(native, records, { ...peer, pid: 16, handle: "other-pid" }), /Conflicting process identity/);
+  assert.throws(() => retainProcessIdentity(native, records, { ...peer, createdAt: "103", handle: "reused-pid" }), /Conflicting process identity/);
+  dead.add("transfer");
+  assert.equal(pinnedRolesLive(native, records, ["supervisor-b", "container-b"]), false);
+});

@@ -6,7 +6,7 @@ import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
-import { fixtureAnchor, holderProcessRole, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { fixtureAnchor, holderProcessRole, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
@@ -62,7 +62,9 @@ async function main(result) {
           throw new Error("Measured process image mismatch");
         }
         const record = duplicateObservedContainer(native, owner.handle, pin, BigInt(owner.createdAt));
-        run.records.push({ ...record, role, ...(pin.mappedImage && { mappedImage: pin.mappedImage }) });
+        const candidate = { ...record, role, ...(pin.mappedImage && { mappedImage: pin.mappedImage }) };
+        try { retainProcessIdentity(native, run.records, candidate); }
+        catch (error) { native.close(candidate.handle); throw error; }
       } catch (error) {
         run.unverifiedProcesses.push({ role, pid: pin.pid, createdAt: pin.createdAt, reason: error.message });
       }
@@ -76,10 +78,13 @@ async function main(result) {
     const copiedExecutable = await realpath(path.join(copyRoot, path.basename(original)));
     const addRecord = (run, role, pid, handle, pinTime) => {
       const identity = pinnedProcessIdentity(native, handle, pid, pinTime && { ...pinTime, expectedImagePath: run.executable });
-      if (imageKey(identity.imagePath) !== imageKey(run.executable) || identity.createdAt < run.launchedAfter) throw new Error("Measured process identity mismatch");
+      if (imageKey(identity.imagePath) !== imageKey(run.executable) || identity.createdAt < run.launchedAfter
+        || (pinTime && (identity.createdAt.toString() !== pinTime.createdAt || imageKey(identity.imagePath) !== imageKey(pinTime.imagePath)))) {
+        throw new Error("Measured process identity mismatch");
+      }
       const record = { role, pid, handle, createdAt: identity.createdAt.toString(), imagePath: identity.imagePath,
         ...(identity.identityEvidence ? { identityEvidence: identity.identityEvidence, imageQueryErrorCode: identity.imageQueryErrorCode } : {}) };
-      run.records.push(record); return record;
+      return retainProcessIdentity(native, run.records, record);
     };
     const fixtureFiles = async (directory) => {
       await copyFile(new URL("./packaged-fixture.mjs", import.meta.url), path.join(directory, "fixture.mjs"));
@@ -108,10 +113,8 @@ async function main(result) {
       const supervisor = await run.waitFor((frame) => frame.event === "supervisor-pinned" && frame.holder === (mode === "release-gate" ? "a" : undefined), true);
       const supervisorHandle = native.duplicateProcessHandle(handle, supervisor.handle);
       try {
-        const record = addRecord(run, "supervisor", supervisor.pid, supervisorHandle);
-        if (record.createdAt !== supervisor.createdAt || imageKey(record.imagePath) !== imageKey(supervisor.imagePath)) throw new Error("Duplicated supervisor identity mismatch");
+        addRecord(run, "supervisor", supervisor.pid, supervisorHandle, supervisor);
       } catch (error) {
-        if (run.records.at(-1)?.handle === supervisorHandle) run.records.pop();
         native.close(supervisorHandle); throw error;
       }
       return run;
@@ -150,7 +153,8 @@ async function main(result) {
             }
             throw new Error("Fixture liveness challenge deadline exceeded");
           });
-          addRecord(run, role, value.pid, handle);
+          try { addRecord(run, role, value.pid, handle); }
+          catch (error) { native.close(handle); throw error; }
         } catch (error) { run.unverifiedProcesses.push({ role, pid: value.pid, reason: error.message }); }
       }
       return run.unverifiedProcesses.length === 0;
@@ -258,10 +262,8 @@ async function main(result) {
       const source = run.records.find((record) => record.role === "main");
       const handle = native.duplicateProcessHandle(source.handle, pinned.handle);
       try {
-        const record = addRecord(run, "container", pinned.pid, handle, pinned);
-        if (record.createdAt !== pinned.createdAt || imageKey(record.imagePath) !== imageKey(pinned.imagePath)) throw new Error("Duplicated container identity mismatch");
+        addRecord(run, "container", pinned.pid, handle, pinned);
       } catch (error) {
-        if (run.records.at(-1)?.handle === handle) run.records.pop();
         native.close(handle); throw error;
       }
       const accounting = await finishRun(run);
@@ -376,10 +378,10 @@ async function main(result) {
         const inbound = { tried: true, connected: announced.listening === true && (await tcpAttempt(lan, announced.port, `${plan.nonces.inbound}\n`)).connected === true };
         await writeProbeJson(run.directory, "inbound-done.json", { token: run.token });
         const results = await run.waitFor((frame) => frame.event === "release-gate-results");
-        const peerRecords = run.records.filter((record) => record.role.endsWith("-b"));
-        const peerLiveDuringAttempt = peerRecords.length === 2 && peerRecords.every((record) => native.wait(record.handle, 0) === 258);
-        const holdersLiveBeforeDispose = peerLiveDuringAttempt && ["supervisor", "container"].every((role) =>
-          run.records.some((record) => record.role === role && native.wait(record.handle, 0) === 258));
+        accountPins(run);
+        const peerLiveDuringAttempt = run.unverifiedProcesses.length === 0
+          && pinnedRolesLive(native, run.records, ["supervisor-b", "container-b"]);
+        const holdersLiveBeforeDispose = peerLiveDuringAttempt && pinnedRolesLive(native, run.records, ["supervisor", "container"]);
         run.send({ action: "dispose" });
         const disposed = await run.waitFor((frame) => frame.event === "disposed");
         const accounting = await finishRun(run);

@@ -96,3 +96,25 @@ export async function pinRuntimeProcesses(native, pids, launchedAfter, runtimePa
     throw new ProcessIdentityError(error.message);
   }
 }
+
+// The first verified handle owns the role. A later independent sighting must agree,
+// even when it arrived through a different channel.
+export function retainProcessIdentity(native, records, candidate) {
+  const existing = records.find(({ role }) => role === candidate.role);
+  if (!existing) {
+    records.push(candidate);
+    return candidate;
+  }
+  if (existing.pid !== candidate.pid || existing.createdAt !== candidate.createdAt) {
+    throw new ProcessIdentityError(`Conflicting process identity for ${candidate.role}`);
+  }
+  if (existing.handle !== candidate.handle && native.close(candidate.handle) === false) {
+    throw new ProcessIdentityError(`Cannot close duplicate process pin for ${candidate.role}`);
+  }
+  return existing;
+}
+
+export function pinnedRolesLive(native, records, roles) {
+  const peers = records.filter(({ role }) => roles.includes(role));
+  return peers.length === roles.length && peers.every(({ handle }) => native.wait(handle, 0) === 258);
+}
