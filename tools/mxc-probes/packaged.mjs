@@ -8,7 +8,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
-import { cancellationObservation, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeExecutableFixtureLinks, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
@@ -44,7 +44,7 @@ function jsonChild(observation, executable, entry, directory, mode, token, budge
   });
   child.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-32768); });
   return {
-    child, frames, closed, records: [], unverifiedProcesses: [], directory, token,
+    child, frames, closed, records: [], unverifiedProcesses: [], directory, mode, token,
     send(frame) { child.stdin.write(JSON.stringify(frame) + "\n"); },
     async waitFor(predicate, allowFailure = false) {
       const until = Date.now() + budgets.windowsAclHostStartupMs;
@@ -80,6 +80,20 @@ async function main(result) {
   result.runtime = { original, sha256: createHash("sha256").update(await readFile(original)).digest("hex"), node: process.versions.node, arch: process.arch, windowsRelease: release(), sessionId, elevated, standardUser: !elevated };
   let cleanupVerified = true;
   const processes = [];
+  const accountExecutablePins = (run) => {
+    if (run.mode !== "substitution") return;
+    const owner = run.records.find((record) => record.role === "main");
+    for (const pin of run.frames.filter((frame) => frame.event === "container-pinned")) {
+      const matches = (record) => record.role === "container" && record.pid === pin.pid && record.createdAt === pin.createdAt;
+      if (run.records.some(matches) || run.unverifiedProcesses.some(matches)) continue;
+      try {
+        if (!owner) throw new Error("No independently pinned main for container transfer");
+        run.records.push(duplicateObservedContainer(native, owner.handle, pin, BigInt(owner.createdAt)));
+      } catch (error) {
+        run.unverifiedProcesses.push({ role: "container", pid: pin.pid, createdAt: pin.createdAt, reason: error.message });
+      }
+    }
+  };
   try {
     await copyPackagedTree(path.dirname(original), copyRoot);
     // The rows run on this copy; the record writer accepts the output only for a package whose payload equals it.
@@ -168,6 +182,7 @@ async function main(result) {
     };
     const finishRun = async (run) => {
       await run.waitFor((frame) => frame.event === "case-complete", true);
+      accountExecutablePins(run);
       run.send({ action: "release" });
       const exit = await run.finish();
       const until = Date.now() + budgets.windowsAclHostStartupMs;
@@ -269,22 +284,13 @@ async function main(result) {
       const accounting = await finishRun(run);
       return cancellationObservation(observation, accounting);
     });
-    // The fixture image runs through a junction to the copied package; the swapped case retargets it when native
-    // creation is requested.
+    // The swapped case uses an image junction. The control uses the ordinary package path.
     const sha256 = async (file) => createHash("sha256").update(await readFile(file)).digest("hex");
-    // The exact container object the main pinned, whatever image it runs.
-    const adoptContainer = (run, pinned) => {
-      const handle = native.duplicateProcessHandle(run.records.find((record) => record.role === "main").handle, pinned.handle);
-      try {
-        const identity = pinnedProcessIdentity(native, handle, pinned.pid, { ...pinned, expectedImagePath: pinned.imagePath });
-        if (identity.createdAt.toString() !== pinned.createdAt || imageKey(identity.imagePath) !== imageKey(pinned.imagePath)) throw new Error("Duplicated container identity mismatch");
-        run.records.push({ role: "container", pid: pinned.pid, handle, createdAt: pinned.createdAt, imagePath: identity.imagePath });
-      } catch (error) { native.close(handle); throw error; }
-    };
     const executableCase = async (substitute) => {
       const name = `substitution-${substitute ? "swapped" : "control"}`;
       const imageSha256 = await sha256(copiedExecutable);
-      let link, decoyImage, decoySha256, result;
+      let link, decoyImage, decoySha256, result, failure, linksGone;
+      const before = processes.length;
       // Launch sits inside the try: a refused start must still remove the junctions prepare created.
       try {
         const run = await launch(name, "substitution", async (directory) => {
@@ -296,26 +302,32 @@ async function main(result) {
           await writeProbeJson(directory, "substitution.json", { substitute, link, decoy });
         });
         const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
-        const pinned = run.frames.find((frame) => frame.event === "container-pinned");
-        if (pinned) adoptContainer(run, pinned);
-        if (outcome.created === true) { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed", true); }
+        accountExecutablePins(run);
+        if (outcome.created === true && typeof outcome.replied === "boolean") { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed", true); }
         const accounting = await finishRun(run);
         const died = (role) => accounting.processObservations.some((record) => record.role === role && record.signaled === true);
-        result = { created: outcome.created === true, imagePath: pinned?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
+        const container = accounting.processObservations.find((record) => record.role === "container");
+        result = { created: outcome.created === true, imagePath: container?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
           errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch, lifecycle: run.frames.filter((frame) => frame.event === "lifecycle").map((frame) => frame.type),
           supervisorDied: died("supervisor"), containerDied: died("container"),
           unverified: [...accounting.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, accounting.unverifiedProcesses)],
-          processDeathVerified: accounting.processDeathVerified };
+          processDeathVerified: accounting.processDeathVerified,
+          processObservations: accounting.processObservations };
+      } catch (error) {
+        failure = error;
       } finally {
-        if (link) for (const entry of [link, `${link}-original`]) await lstat(entry).then((found) => (found.isSymbolicLink() ? removeLink(entry) : undefined), () => {});
+        linksGone = link !== undefined && await removeExecutableFixtureLinks(link);
       }
-      const linksGone = (await Promise.all([link, `${link}-original`].map((entry) => lstat(entry).then(() => false, (error) => error.code === "ENOENT")))).every(Boolean);
-      return { ...result, fixturesRestored: linksGone && (await sha256(decoyImage)) === decoySha256 && (await sha256(copiedExecutable)) === imageSha256 };
+      return { ...(result ?? failedPackagedObservation(failure, processes[before])),
+        fixturesRestored: linksGone && decoySha256 !== undefined && (await sha256(decoyImage)) === decoySha256 && (await sha256(copiedExecutable)) === imageSha256 };
     };
     const executable = {};
     for (const [key, substitute] of [["control", false], ["swapped", true]]) {
       const before = processes.length;
-      try { executable[key] = await executableCase(substitute); }
+      try {
+        executable[key] = await executableCase(substitute);
+        cleanupVerified &&= executable[key].processDeathVerified === true && executable[key].fixturesRestored === true;
+      }
       catch (error) {
         cleanupVerified = false;
         executable[key] = failedPackagedObservation(error, processes[before]);
@@ -440,6 +452,7 @@ async function main(result) {
     result.processCleanup = [];
     result.unverifiedProcesses = [];
     for (const run of processes) {
+      accountExecutablePins(run);
       if (run.child.exitCode === null && run.child.signalCode === null) { run.child.kill(); try { await run.finish(); } catch { cleanupVerified = false; } }
       if (!run.records.some((record) => record.role === "main")) run.unverifiedProcesses.push({ role: "main", pid: run.child.pid, reason: "Main identity challenge did not complete" });
       run.unverifiedProcesses.push(...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses));

@@ -87,11 +87,11 @@ export function pinnedProcessIdentity(native, handle, expectedPid, pinTime) {
   try { return native.identity(handle); }
   catch (error) {
     // Only an image-query failure after a successful native time query can use
-    // live pin-time image evidence. A running or unidentifiable object fails.
+    // pin-time image evidence. A running or unidentifiable object fails.
     if (!(error instanceof PackagedImageQueryError) || !pinTime || native.wait(handle, 0) !== 0) throw error;
     if (pinTime.pid !== expectedPid || typeof error.createdAt !== "bigint" || error.createdAt <= 0n
       || error.createdAt.toString() !== pinTime.createdAt) throw new Error("Duplicated container creation time mismatch", { cause: error });
-    if (pinTime.aliveAtPinTime !== true || typeof pinTime.imagePath !== "string"
+    if ((pinTime.aliveAtPinTime !== true && pinTime.observedOnRetainedHandle !== true) || typeof pinTime.imagePath !== "string"
       || !path.win32.isAbsolute(pinTime.imagePath) || typeof pinTime.expectedImagePath !== "string"
       || !path.win32.isAbsolute(pinTime.expectedImagePath)) throw new Error("Missing live pin-time image evidence", { cause: error });
     if (path.win32.normalize(pinTime.imagePath).toLowerCase() !== path.win32.normalize(pinTime.expectedImagePath).toLowerCase()) {
@@ -100,6 +100,23 @@ export function pinnedProcessIdentity(native, handle, expectedPid, pinTime) {
     return { createdAt: error.createdAt, imagePath: pinTime.imagePath,
       identityEvidence: "exited-before-duplication: pid+createdAt+pin-time image", imageQueryErrorCode: error.win32Error };
   }
+}
+
+/** The trusted main queried the image on the source handle it still retains. */
+export function duplicateObservedContainer(native, mainHandle, pinned, launchedAfter) {
+  if (typeof pinned.imagePath !== "string" || !path.win32.isAbsolute(pinned.imagePath)) throw new Error("Missing retained container image");
+  const handle = native.duplicateProcessHandle(mainHandle, pinned.handle);
+  try {
+    const identity = pinnedProcessIdentity(native, handle, pinned.pid, {
+      ...pinned, expectedImagePath: pinned.imagePath, observedOnRetainedHandle: true,
+    });
+    if (identity.createdAt < launchedAfter || identity.createdAt.toString() !== pinned.createdAt
+      || path.win32.normalize(identity.imagePath).toLowerCase() !== path.win32.normalize(pinned.imagePath).toLowerCase()) {
+      throw new Error("Duplicated container identity mismatch");
+    }
+    return { role: "container", pid: pinned.pid, handle, createdAt: pinned.createdAt, imagePath: identity.imagePath,
+      ...(identity.identityEvidence ? { identityEvidence: identity.identityEvidence, imageQueryErrorCode: identity.imageQueryErrorCode } : {}) };
+  } catch (error) { native.close(handle); throw error; }
 }
 
 // Observation pins deliberately lack mutation rights. Emergency cleanup opens
@@ -199,6 +216,19 @@ export async function removeLink(file) {
     if (error?.code !== "EPERM" && error?.code !== "EISDIR") throw error;
     return rmdir(file);
   });
+}
+
+export async function removeExecutableFixtureLinks(link) {
+  const entries = [link, `${link}-original`];
+  await Promise.all(entries.map(async (entry) => {
+    const info = await lstat(entry).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (info?.isSymbolicLink()) await removeLink(entry);
+  }));
+  return (await Promise.all(entries.map((entry) => lstat(entry)
+    .then(() => false, (error) => error.code === "ENOENT")))).every(Boolean);
 }
 
 async function removeLinks(root) {

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { releasePackagedPins } from "./packaged-processes.mjs";
-import { PackagedImageQueryError, pinnedProcessIdentity } from "./packaged-protocol.mjs";
+import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
 
 function releaseControl() {
   const input = new PassThrough(), controls = createInterface({ input });
@@ -99,6 +102,32 @@ test("a signaled model handle accepts matching PID, creation time and live pin-t
   assert.deepEqual(f.waits, [["duplicate", 0]]);
 });
 
+test("cleanup can retain a signaled process whose own queried image differs from the package", () => {
+  const f = exitedIdentityModel();
+  const imagePath = "C:\\Decoy\\Ave.exe";
+  const evidence = {
+    pid: f.pinTime.pid, createdAt: f.pinTime.createdAt, imagePath, expectedImagePath: imagePath,
+    observedOnRetainedHandle: true,
+  };
+  assert.equal(pinnedProcessIdentity(f.native, "duplicate", evidence.pid, evidence).imagePath, imagePath);
+  assert.throws(() => pinnedProcessIdentity(f.native, "duplicate", evidence.pid, { ...evidence, createdAt: "124" }), /creation time mismatch/);
+  const closed = [];
+  Object.assign(f.native, {
+    duplicateProcessHandle(source, handle) {
+      assert.deepEqual([source, handle], ["main", "source-container"]);
+      return "duplicate";
+    },
+    close(handle) { closed.push(handle); },
+  });
+  const pin = { ...evidence, handle: "source-container" };
+  const retained = duplicateObservedContainer(f.native, "main", pin, 120n);
+  assert.equal(retained.handle, "duplicate");
+  assert.equal(retained.imagePath, imagePath);
+  assert.deepEqual(closed, []);
+  assert.throws(() => duplicateObservedContainer(f.native, "main", pin, 124n), /identity mismatch/);
+  assert.deepEqual(closed, ["duplicate"]);
+});
+
 test("a running model handle cannot substitute pin-time evidence for a failed image query", () => {
   const f = exitedIdentityModel();
   f.native.wait = () => 258;
@@ -143,4 +172,21 @@ test("time-query failures and failed signal waits cannot use pin-time evidence",
   const failedTimes = new Error("GetProcessTimes failed (6)");
   f.native.identity = () => { throw failedTimes; };
   assert.throws(() => pinnedProcessIdentity(f.native, "duplicate", 59400, f.pinTime), (error) => error === failedTimes);
+});
+
+test("executable fixture teardown removes link names and preserves the target and ordinary entries", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "probe-image-cleanup-"));
+  const target = path.join(root, "target"), link = path.join(root, "image");
+  try {
+    await mkdir(target);
+    const marker = path.join(target, "identity");
+    await writeFile(marker, "unchanged");
+    await symlink(target, link, "junction");
+    await symlink(target, link + "-original", "junction");
+    assert.equal(await removeExecutableFixtureLinks(link), true);
+    await writeFile(link, "unexpected ordinary file");
+    assert.equal(await removeExecutableFixtureLinks(link), false);
+    assert.equal(await readFile(link, "utf8"), "unexpected ordinary file");
+    assert.equal(await readFile(marker, "utf8"), "unchanged");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
