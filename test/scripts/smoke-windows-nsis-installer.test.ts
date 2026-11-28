@@ -261,7 +261,7 @@ function buildShortcutCleanupFixture(cleanup: string) {
   const liveLookups = [
     /\bGetFolderPath\b|\bSpecialFolder\s*\]?\s*(?::\s*:|\.)\s*(?:Programs|ApplicationData)\b/i,
     /\[\s*ToastRegistryKey\s*\]\s*:\s*:|(?:\.\s*|:\s*:\s*)OpenCurrentUser\b|\bOpenBaseKey\b/i,
-    /\bRegistry\s*:\s*:\s*(?:CurrentUser|HKEY_CURRENT_USER)\b|\bHKCU\s*:/i,
+    /\bRegistry\s*:\s*:\s*(?:CurrentUser|HKEY_CURRENT_USER)\b|\bHKCU\s*:|\b(?:HKCU|HKEY_CURRENT_USER)\s*\\/i,
     /\bMicrosoft\s*\.\s*Win32\s*\.\s*Registry\b/i,
   ];
   if (liveLookups.some((lookup) => lookup.test(fixture))) {
@@ -289,6 +289,8 @@ it.each([
   "Get-Item 'registry :: currentuser\\Software\\Fixture'",
   "Get-Item 'Registry::HKEY_CURRENT_USER\\Software\\Fixture'",
   "Get-Item 'hkcu :\\Software\\Fixture'",
+  "rEg.ExE\tAdD\t hKcU\\Software\\Fixture",
+  "REG.EXE  DELETE  'hKeY_cUrReNt_UsEr\\Software\\Fixture'",
   "[microsoft . win32 . registry] :: CurrentUser",
 ])("installer profile guard rejects a residual shortcut lookup before launch: %s", (lookup) => {
   const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
