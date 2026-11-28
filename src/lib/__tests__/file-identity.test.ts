@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fileIdentityKey, probeBirthTimes, reportedBirthTimeNs, sameFileIdentity, type FileIdentity } from "../file-identity.js";
+import { describe, expect, it, vi } from "vitest";
+import { BirthTimeProbeError, _forgetBirthTimeProbeForTest, fileIdentityKey, probeBirthTimes, reportedBirthTimeNs, sameFileIdentity, type FileIdentity } from "../file-identity.js";
 
 describe("exact file identity", () => {
   const original = { dev: 7n, ino: 2n ** 60n };
@@ -52,10 +52,27 @@ describe("birth times in a folder's identity", () => {
     expect(probeBirthTimes(stat, touch, wait)).toBe(false);
   });
 
-  it("refuses when the change time never moved, and when no birth time is reported", () => {
+  it("refuses when the change time never moved", () => {
     const { stat, touch, wait } = host(false, false);
     expect(probeBirthTimes(stat, touch, wait)).toBe(false);
-    expect(probeBirthTimes(() => ({ ctimeNs: 1n, birthtimeNs: 0n }), () => {}, () => {})).toBe(false);
+  });
+
+  // Review #764 P3-1: a zero is statx answering for a filesystem without birth times (tmpfs before 6.6, /proc), not a
+  // host without statx, which reports the change time instead. Other filesystems keep theirs.
+  it("trusts the host's birth times when the probe's own filesystem reports none", () => {
+    expect(probeBirthTimes(() => ({ ctimeNs: 1n, birthtimeNs: 0n }), () => {}, () => {})).toBe(true);
+  });
+
+  it("names a probe that cannot make its file instead of leaking the errno", () => {
+    _forgetBirthTimeProbeForTest();
+    vi.stubEnv("TMPDIR", "/nonexistent-ave-probe-folder");
+    try {
+      expect(() => reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toThrow(BirthTimeProbeError);
+      expect(() => reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toThrow("Cannot probe this host's birth times");
+    } finally {
+      vi.unstubAllEnvs();
+      _forgetBirthTimeProbeForTest();
+    }
   });
 
   it("gives no birth for a filesystem that reports none", () => {
