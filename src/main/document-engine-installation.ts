@@ -57,7 +57,7 @@ interface PathIdentity {
 }
 
 const namespace = openFeatureNamespace("document-engine");
-/** Per app identity and slot; a failed admission stays failed until the app, the slot or the lifecycle changes. */
+/** Per app and extension identity; a failed admission stays failed until its inputs or the lifecycle change. */
 const installations = new Map<string, Admission>();
 let networkFetch: typeof fetch | undefined;
 let installing = false;
@@ -133,7 +133,7 @@ function captureIdentity(path: string): PathIdentity {
 function statIdentity(stat: BigIntStats, ancestor?: true): string {
   const protection = [stat.dev, stat.ino, stat.mode, stat.uid, stat.gid];
   // Unrelated entries under a system directory can change without changing its protection.
-  return (ancestor ? protection : [...protection, stat.size, stat.mtimeNs, stat.ctimeNs]).join(":");
+  return (ancestor ? protection : [...protection, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs]).join(":");
 }
 
 function assertIdentities(identities: readonly PathIdentity[]): void {
@@ -276,16 +276,19 @@ async function readReceipt(): Promise<InstallationReceipt | null> {
   finally { await handle.close(); }
 }
 
-async function verifyFile(path: string, bytes: number, sha256: string, signal: AbortSignal): Promise<void> {
+async function verifyFile(path: string, bytes: number, sha256: string, signal: AbortSignal): Promise<PathIdentity> {
   signal.throwIfAborted();
   const handle = await openExecutableFile(path);
+  let stat: BigIntStats;
   try {
-    const stat = await handle.stat({ bigint: true });
-    if (stat.nlink !== 1n || stat.size !== BigInt(bytes) || await hashExecutableFile(handle) !== sha256) {
+    stat = await handle.stat({ bigint: true });
+    if (stat.nlink !== 1n || stat.size !== BigInt(bytes) || await hashExecutableFile(handle) !== sha256
+      || statIdentity(stat) !== statIdentity(await handle.stat({ bigint: true }))) {
       throw new DocumentEngineInstallError("integrity-failed", "Document engine artifact hash does not match its release pin");
     }
   } finally { await handle.close(); }
   signal.throwIfAborted();
+  return { path, stat };
 }
 
 /** An unsupported platform reports exactly main's payload, so its card and status read as they did before. */
@@ -304,13 +307,10 @@ function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstalla
   return publish({ phase: "ready", version: admission.version, downloadBytes: bytes, downloadedBytes: bytes, installedBytes: bytes });
 }
 
-function bindInstallation(app: InstalledApp, version: string, slot: string, key: string, appIdentities: readonly PathIdentity[]): {
-  installation: VerifiedDocumentEngineInstallation; markAdmitted(): void;
-} {
+function bindInstallation(app: InstalledApp, version: string, extensionPath: string, key: string,
+  anchors: readonly PathIdentity[]): VerifiedDocumentEngineInstallation {
   const generation = lifecycleGeneration;
   const namespaceRoot = namespace.dir;
-  const extensionPath = join(slot, DOCUMENT_ENGINE_IMPORT_EXTENSION.filename);
-  let anchors: readonly PathIdentity[] | undefined;
   let failure: DocumentEngineInstallError | undefined;
   const current = (): boolean => generation === lifecycleGeneration && namespace.dir === namespaceRoot && !uninstalling;
   /** A change found at execution invalidates this admission, so later uses fail with it instead of trusting it. */
@@ -326,13 +326,12 @@ function bindInstallation(app: InstalledApp, version: string, slot: string, key:
     assertEngineSupported();
     if (!current()) throw new DocumentEngineInstallError("integrity-failed", "Document engine installation is no longer current");
     if (failure) throw failure;
-    if (!anchors) throw new DocumentEngineInstallError("integrity-failed", "Document engine installation was not admitted");
     try { assertIdentities(anchors); }
     catch (error) {
       throw invalidate(new DocumentEngineInstallError("integrity-failed", "Document engine changed after verification", { cause: error }));
     }
   };
-  const installation: VerifiedDocumentEngineInstallation = Object.freeze({ ...app, version, assertCurrent,
+  return Object.freeze({ ...app, version, assertCurrent,
     extensionPath, extensionSha256: DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256,
     async verifyBeforeSpawn(signal: AbortSignal): Promise<void> {
       try {
@@ -348,22 +347,21 @@ function bindInstallation(app: InstalledApp, version: string, slot: string, key:
       }
     },
   });
-  return {
-    installation,
-    markAdmitted() {
-      anchors = Object.freeze([...appIdentities, captureIdentity(slot), captureIdentity(extensionPath)]);
-    },
-  };
 }
 
 async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Promise<Admission> {
   const slot = join(namespace.dir, receipt.slot);
-  let identities: readonly PathIdentity[];
-  try { identities = await captureAppIdentities(app); }
+  const extensionPath = join(slot, DOCUMENT_ENGINE_IMPORT_EXTENSION.filename);
+  let appIdentities: readonly PathIdentity[];
+  let extension: PathIdentity;
+  try {
+    appIdentities = await captureAppIdentities(app);
+    extension = captureIdentity(extensionPath);
+  }
   catch (error) {
     throw new DocumentEngineInstallError("integrity-failed", "Document engine installation could not be verified", { cause: error });
   }
-  const key = JSON.stringify([slot, ...identities.map(({ path, stat, target, follow, ancestor }) =>
+  const key = JSON.stringify([slot, ...[...appIdentities, extension].map(({ path, stat, target, follow, ancestor }) =>
     [path, statIdentity(stat, ancestor), target, follow])]);
   const existing = installations.get(key);
   if (existing) return existing;
@@ -372,13 +370,16 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
     settled: false,
     promise: (async () => {
       await assertCodexLocations([{ path: slot, kind: "private-directory", routeKind: "native" }]);
-      await verifyFile(join(slot, DOCUMENT_ENGINE_IMPORT_EXTENSION.filename), DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes,
+      const verifiedExtension = await verifyFile(extensionPath, DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes,
         DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
-      const version = await admitInstalledApp(app, identities, signal);
-      const bound = bindInstallation(app, version, slot, key, identities);
-      bound.markAdmitted();
-      bound.installation.assertCurrent();
-      return bound.installation;
+      if (statIdentity(verifiedExtension.stat) !== statIdentity(extension.stat)) {
+        throw new Error("Document engine extension changed before verification");
+      }
+      const version = await admitInstalledApp(app, appIdentities, signal);
+      const installation = bindInstallation(app, version, extensionPath, key,
+        [...appIdentities, captureIdentity(slot), verifiedExtension]);
+      installation.assertCurrent();
+      return installation;
     })().catch((error: unknown) => {
       if (error instanceof DocumentEngineInstallError) throw error;
       throw new DocumentEngineInstallError("integrity-failed", "Document engine installation could not be verified", { cause: error });

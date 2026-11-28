@@ -228,7 +228,9 @@ describe.each([
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     await writeFile(installation!.extensionPath, "changed extension bytes");
     await expect(installation!.verifyBeforeSpawn(new AbortController().signal)).rejects.toMatchObject({ code: "integrity-failed" });
-    await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "integrity-failed" });
+    await vi.waitFor(async () => {
+      await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "integrity-failed" });
+    });
   });
 
   it("does not treat a corrupt receipt as absence", async () => {
@@ -430,6 +432,24 @@ describe("Linux document engine admission", () => {
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({
       phase: "unsupported", error: "linux-socket-filter-unavailable",
     });
+  });
+
+  it("refuses to publish an extension replaced during the app version probe", async () => {
+    await linuxApp();
+    const namespace = join(home, "document-engine");
+    fixtures.system.mockImplementationOnce(async () => {
+      const [slot] = await readdir(namespace);
+      const replacement = join(home, "replacement.oxt");
+      await writeFile(replacement, "other extension!");
+      await rename(replacement, join(namespace, slot!, "H2Orestart.oxt"));
+      return "LibreOffice 24.2.7.2 420(Build:2)\n";
+    });
+
+    const phases: string[] = [];
+    await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+      .rejects.toMatchObject({ code: "integrity-failed" });
+    expect.soft(phases).not.toContain("ready");
+    expect(await readdir(namespace)).toEqual([]);
   });
 
   it("refuses receipt publication when proof clears during the atomic write", async () => {
