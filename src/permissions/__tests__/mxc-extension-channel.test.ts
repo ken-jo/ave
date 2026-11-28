@@ -32,6 +32,21 @@ describe("launch rejection receipt", () => {
   });
 });
 
+describe("native kill timestamp", () => {
+  const encode = (nativeKillStartedAt: string, protocol: "shell" | "windows-extension") => encodeMxcFrame(
+    { type: "exit", exitCode: 1, timedOut: false, nativeKillStartedAt, version: 1, generation: GENERATION, sequence: 0 },
+    KEY, "supervisor", protocol);
+
+  it("accepts a Windows FILETIME only on the extension protocol", () => {
+    const value = "134000000000000000";
+    const decoder = new MxcFrameDecoder(GENERATION, KEY, "supervisor", "windows-extension");
+    expect([...decoder.read(encode(value, "windows-extension"))]).toEqual([expect.objectContaining({ nativeKillStartedAt: value })]);
+    expect(() => encode(value, "shell")).toThrow(MxcProcessContractError);
+    expect(() => encode("18446744073709551616", "windows-extension")).toThrow(MxcProcessContractError);
+    expect(() => encode("0", "windows-extension")).toThrow(MxcProcessContractError);
+  });
+});
+
 describe("bounded supervisor channel writer", () => {
   it("caps queued frames while a slow consumer blocks the pipe", async () => {
     const callbacks: Array<() => void> = [];

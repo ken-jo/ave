@@ -4,7 +4,7 @@ import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { once } from "node:events";
 import { pathToFileURL } from "node:url";
-import { writeProbeJson } from "./packaged-processes.mjs";
+import { UNEXPECTED_GRANDCHILD_EXIT_CODE, writeProbeJson } from "./packaged-processes.mjs";
 const [mode, token, heartbeatText] = process.argv.slice(2);
 const heartbeat = Number(heartbeatText);
 if (!Number.isSafeInteger(heartbeat) || heartbeat <= 0) throw new Error("Invalid fixture heartbeat interval");
@@ -40,7 +40,8 @@ if (mode === "plugin" || mode === "plugin-overflow") {
   let failure;
   watchLifetimeChild(child, timeoutMs, (error) => { failure = error; });
   while (failure === undefined) { await answerChallenge(); await pause(heartbeat); }
-  throw new Error(failure);
+  process.exitCode = UNEXPECTED_GRANDCHILD_EXIT_CODE;
+  process.stderr.write(failure + "\n");
 } else if (mode === "release-gate" || mode === "release-gate-peer") {
   const { ancestorRenameAttempts, holderAttempts, inboundAttempt, proxyGet, substitutionReads } = await import("./packaged-release-gate-holder.mjs");
   const plan = JSON.parse(await readFile(path.join(mode === "release-gate" ? directory : path.dirname(directory), "plan.json"), "utf8"));

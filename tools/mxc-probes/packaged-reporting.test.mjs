@@ -10,7 +10,8 @@ import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, plantedDllObservation, stdioObservation } from "./packaged-protocol.mjs";
 import { ancestorRenameContained, releaseGateRows, row13Topology, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { ancestorRenameAttempts, rawSocketAttempt } from "./packaged-release-gate-holder.mjs";
-import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { observeManagedProcess, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { confirmPackagedLifetimeDisposal, finishPackagedLifetime, UNEXPECTED_GRANDCHILD_EXIT_CODE } from "./packaged-processes.mjs";
 
 const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
   processObservations: [{ role: "container", signaled: true }] };
@@ -315,3 +316,39 @@ test("the exact planted DLL rejection cannot hide a later retained-pin close fai
     if (tail === failure) assert.deepEqual(run.completionDiagnostics(exit).childDiagnostics.finalFailureFrames, [rejection, failure]);
   }
 });
+
+const lifetimePins = ["container", "grandchild"].map((role) => ({ role, handle: role, createdAt: "10" }));
+
+for (const earlyExit of [true, false]) {
+  test(earlyExit ? "queued packaged dispose rejects early fixture completion before native stop" : "intentional packaged dispose completes a live fixture", async () => {
+    const frames = [];
+    const { promise: completion, resolve: finish } = Promise.withResolvers();
+    const owned = {
+      completion, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      async dispose() {
+        if (earlyExit) finish({ exitCode: UNEXPECTED_GRANDCHILD_EXIT_CODE, timedOut: false });
+        else finish({ exitCode: 1, timedOut: false, nativeKillStartedAt: "20" });
+        owned.stdin.destroy(); owned.stdout.end(); owned.stderr.end();
+      },
+    };
+    const run = finishPackagedLifetime(owned, async (action) => assert.equal(action, "dispose"),
+      observeManagedProcess(owned), 1000, (frame) => frames.push(frame));
+    if (earlyExit) {
+      await assert.rejects(run, /Lifetime grandchild exited unexpectedly/);
+      assert.deepEqual(frames, []);
+    } else {
+      await run;
+      assert.deepEqual(frames, [{ event: "lifetime-teardown", nativeKillStartedAt: "20" }]);
+      assert.deepEqual(confirmPackagedLifetimeDisposal(frames[0], lifetimePins, () => 21n),
+        { event: "disposed", nativeKillStartedAt: "20" });
+    }
+  });
+}
+
+for (const role of ["container", "grandchild"]) {
+  test(`rejects disposal when the pinned ${role} exited by native teardown despite clean completion`, () => {
+    const receipt = { event: "lifetime-teardown", nativeKillStartedAt: "20" };
+    assert.throws(() => confirmPackagedLifetimeDisposal(receipt, lifetimePins, (handle) => handle === role ? 20n : 21n),
+      /was live at native teardown/);
+  });
+}

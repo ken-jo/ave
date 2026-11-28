@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+// Reserved for an unexpected grandchild shutdown after its transport settles.
+export const UNEXPECTED_GRANDCHILD_EXIT_CODE = 86;
+
 // Readers see either the previous complete observation or the next complete one.
 export async function writeProbeJson(directory, name, value) {
   if (path.basename(name) !== name) throw new Error("Invalid probe journal name");
@@ -45,4 +48,29 @@ export async function finishPackagedMain(run, output, exit) {
   const code = await run();
   const flushError = await new Promise((resolve) => output.write("", resolve));
   exit(outputFailed || flushError ? 2 : code);
+}
+
+export async function finishPackagedLifetime(owned, command, finishManaged, timeoutMs, emit) {
+  const terminated = owned.completion.then(() => "exited", () => "lost");
+  owned.stdout.resume(); owned.stderr.resume();
+  const action = await Promise.race([command("dispose").then(() => "dispose"), terminated]);
+  await owned.dispose();
+  const result = await finishManaged(timeoutMs, (error) => action === "lost" && error.name === "MxcSupervisorLostError");
+  if (result?.exitCode === UNEXPECTED_GRANDCHILD_EXIT_CODE) throw new Error("Lifetime grandchild exited unexpectedly");
+  if (action === "lost") return;
+  if (action !== "dispose" || result?.nativeKillStartedAt === undefined) throw new Error("Missing native lifetime teardown receipt");
+  emit({ event: "lifetime-teardown", nativeKillStartedAt: result.nativeKillStartedAt });
+}
+
+export function confirmPackagedLifetimeDisposal(receipt, records, exitTime) {
+  const startedAt = BigInt(receipt.nativeKillStartedAt);
+  for (const role of ["container", "grandchild"]) {
+    const pin = records.find((record) => record.role === role);
+    // Windows exit times resolve the gap between queuing disposal and reaching
+    // the native kill call. Equality cannot establish that the pin was live.
+    if (!pin || BigInt(pin.createdAt) > startedAt || exitTime(pin.handle) <= startedAt) {
+      throw new Error(`Cannot prove lifetime ${role} was live at native teardown`);
+    }
+  }
+  return { event: "disposed", nativeKillStartedAt: receipt.nativeKillStartedAt };
 }

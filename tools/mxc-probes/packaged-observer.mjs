@@ -94,6 +94,11 @@ export function openPackagedObserver(executable, suppliedPins) {
     try { return { path: entry, identity: ordinaryIdentity(handle, directory) }; }
     finally { if (!close(handle)) throw new Error("Cannot close image identity handle"); }
   };
+  const processTimes = (handle) => {
+    const created = [0n], exit = [0n], kernelTime = [0n], userTime = [0n];
+    if (!getTimes(handle, created, exit, kernelTime, userTime)) throw new Error(`Cannot query measured process times: GetProcessTimes failed (${lastError()})`);
+    return { createdAt: BigInt(created[0]), exitedAt: BigInt(exit[0]) };
+  };
   const api = {
     observeMappedImage(leaf, pin, pid, createdNotBefore, creatorHandle) {
       return observeMappedImage(api, leaf, pin, pid, createdNotBefore, creatorHandle);
@@ -139,10 +144,10 @@ export function openPackagedObserver(executable, suppliedPins) {
       return copied[0];
     },
     now() { const value = [0n]; now(value); return BigInt(value[0]); },
-    creationTime(handle) {
-      const created = [0n], exit = [0n], kernelTime = [0n], userTime = [0n];
-      if (!getTimes(handle, created, exit, kernelTime, userTime)) throw new Error(`Cannot query measured process identity: GetProcessTimes failed (${lastError()})`);
-      return BigInt(created[0]);
+    creationTime(handle) { return processTimes(handle).createdAt; },
+    exitTime(handle) {
+      if (api.wait(handle, 0) !== 0) throw new Error("Measured process has not exited");
+      return processTimes(handle).exitedAt;
     },
     identity(handle) {
       const createdAt = api.creationTime(handle);

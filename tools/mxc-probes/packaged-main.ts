@@ -20,7 +20,7 @@ import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
 // @ts-expect-error native observer is bundled only into the explicit verification entry
 import { openPackagedObserver } from "./packaged-observer.mjs";
 // @ts-expect-error standalone probe argument parser is bundled with this entry
-import { finishPackagedMain, packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
+import { finishPackagedLifetime, finishPackagedMain, packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { observeManagedProcess } from "./process-lifecycle.mjs";
 import { runExecutableSubstitution, runReleaseGateHolders } from "./packaged-release-gate-main.js";
@@ -178,13 +178,7 @@ async function run(): Promise<void> {
         emit({ event: "stdio", received, expected: bytes.length, sha256: hash.digest("hex"), expectedSha256: createHash("sha256").update(bytes).digest("hex"), stderr, result });
       } finally { await owned.dispose(); }
     } else {
-      const lost = owned.completion.catch(() => "lost" as const);
-      owned.stdout.resume(); owned.stderr.resume();
-      const action = await Promise.race([command("dispose").then(() => "dispose" as const), lost]);
-      await owned.dispose();
-      await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, (error: Error) =>
-        action === "lost" && error.name === "MxcSupervisorLostError");
-      if (action === "dispose") emit({ event: "disposed" });
+      await finishPackagedLifetime(owned, command, finishManaged, TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, emit);
     }
   } catch (error) {
     const failure = error instanceof Error ? { name: error.name, message: error.message } : { name: "Error", message: String(error) };

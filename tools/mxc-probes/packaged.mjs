@@ -5,7 +5,7 @@ import path from "node:path";
 import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { openPackagedObserver } from "./packaged-observer.mjs";
-import { writeProbeJson } from "./packaged-processes.mjs";
+import { confirmPackagedLifetimeDisposal, writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, holderProcessRole, observeProcessDeath, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
@@ -238,11 +238,16 @@ async function main(result) {
         catch (error) { inheritance = { passed: false, inconclusive: error.message }; }
         const liveBeforeAction = run.records.map((record) => native.wait(record.handle, 0) === 258);
         if (!liveBeforeAction.every(Boolean)) throw new Error("Measured process exited before the lifetime action");
-        if (action === "dispose") { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed"); }
+        let teardown;
+        if (action === "dispose") {
+          run.send({ action: "dispose" });
+          teardown = await run.waitFor((frame) => frame.event === "lifetime-teardown");
+        }
         else if (!native.terminate(run.records.find((record) => record.role === (action === "main-death" ? "main" : "supervisor")).handle, 73)) throw new Error("Cannot terminate pinned measured process");
         const accounting = await finishRun(run, action !== "main-death");
+        const disposal = teardown && confirmPackagedLifetimeDisposal(teardown, descendants, native.exitTime);
         const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
-        return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
+        return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules, ...(disposal && { disposal }) };
       });
     }
     await observe("cancel-during-native-spawn", async () => {
