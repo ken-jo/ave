@@ -84,7 +84,7 @@ Readiness evidence has thirteen fields, in three groups with different owners
 | 1 verified installed payload, 2 BaseContainer support, 3 exact-request acceptance, 4 UI-enabled runtime startup, 5 query ancestors | Per-start admission | By the holder's own start, on every start, and reported on its ready frame | `admitMxcExtensionStart()` through `classifyMxcExtensionReadiness()` |
 | 6 standard-stream round trip | MCP only | When a JSON-RPC response crosses the native pipes | The MCP `windows-mxc` marker rule (see Lifetime) |
 | 7 clean termination | Teardown evidence | When the holder stops | `dispose()`: termination that cannot be established keeps the holder, its endpoint and its HOME owned |
-| 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
+| 8 own proxy succeeds, 9 other listener refused, 10 direct egress refused, 11 forged labels attributed, 12 no worker port, 13 reparse substitution of grant paths refused (`reparseSubstitutionRefused`) | Release-gate evidence | Once per release, on the packaged build, by the native release gate; shipped in the package and registered at boot | `assertMxcReleaseGateEvidence()` through `classifyMxcReleaseGate()` |
 
 Per-start admission is the holder's own start, with no separate probe start.
 The supervisor's ready frame carries the digest of the request it started and
@@ -131,13 +131,24 @@ of an admitted holder does not call selection again. Internal contract errors
 propagate; externally reported capability unavailability can select the
 already-ready fallback. Cancellation rejects without fallback.
 
-Current delivery status: boot reports `native-validation-required` for
-extension requests.
-It retains an already-ready pinned fallback or reports no extension substrate.
+Current delivery status: the release-gate record reaches an install inside the
+package. After the native release gate passes on the packaged build,
+`scripts/write-mxc-release-gate-record.mjs --arch <arch> --observations <file>`
+writes `resources/mxc-release-gate/<arch>.json` (schema 1: platform, arch, app
+version, pinned launcher sha256 and fields 8-13). It writes nothing unless all
+six fields were observed. The Windows package ships the file as
+`<resources>/mxc-release-gate/<arch>.json`. At the start of `initSandboxGate`, a
+packaged Windows process registers it through `registerMxcReleaseGateEvidence`.
+The process must pass `isPackagedElectronProcess()` and its host resources must
+be its own `process.resourcesPath`. Boot then derives `extensionMxc` from the
+registered record. A missing, unreadable, linked, oversized, malformed,
+other-schema, other-arch or other-build record registers nothing; boot logs the
+cause and keeps `native-validation-required`. A host whose container
+prerequisites are unavailable keeps that host reason, so each start asks instead
+of being refused. Dev, unpackaged and test processes never read a record.
 Per-start evidence exists only after a start, so it cannot let boot publish an
-MXC plan. The native release gate must produce the release-gate record on the
-packaged build, bound to that build, and boot must register it before MXC
-extension activation; until then nothing registers a record and the pin stays. The capability snapshot never turns proxy-only startup
+MXC plan. Boot retains an already-ready pinned fallback or reports no extension
+substrate when no record is registered. The capability snapshot never turns proxy-only startup
 into process-wide confinement. Per-process markers still require a completed
 native spawn and transport setup, and are removed when authority is revoked.
 `assertExtensionStartAllowed()` rejects checking/rejected starts before legacy
@@ -590,9 +601,10 @@ nesting and the lifetime registry stay row 2's.
     on one starts on srt-win and is refused under a selected container plan;
     the Permissions disclosure for a selected container plan says so.
 - **Readiness.** A holder start is admitted on its own ready-frame evidence
-  (fields 1-5). The install's release-gate record (fields 8-13) is registered
-  through `registerMxcReleaseGateEvidence` once the native release gate has
-  produced it. Until then every holder start fails closed with
+  (fields 1-5). The install's release-gate record (fields 8-13) ships in the
+  package as `mxc-release-gate/<arch>.json` and is registered at boot through
+  `registerMxcReleaseGateEvidence` (see "Current delivery status"). Without a
+  registered, complete record every holder start fails closed with
   `MxcCapabilityUnavailableError`.
 - **Lifetime.**
   - MCP reports `windows-mxc` (the wrapped marker) only after a JSON-RPC 2.0

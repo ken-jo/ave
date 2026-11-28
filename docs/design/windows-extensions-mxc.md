@@ -136,7 +136,7 @@ ELECTRON_RUN_AS_NODE=1 node_modules/.bin/electron -e "console.log(process.versio
 
 - **Version.** Node 24.22.2 meets `>=24.21.0 <25`.
 - **Shells.** They select the container backend. The boot start probe took 4.8–6.0 s across boots, and readiness is `available`.
-- **Extensions.** They still run on the srt-win fallback. The readiness is `fallback`, with reason `native-validation-required`. That reason is a static boot gate (`src/boot/steps/sandbox-init.ts`), not a probe that failed on this host. So the Node version no longer blocks extensions; only the separate native validation gate does.
+- **Extensions.** They still run on the srt-win fallback. The readiness is `fallback`, with reason `native-validation-required`. That reason comes from the boot gate (`src/boot/steps/sandbox-init.ts`), not a probe that failed on this host; it now holds until the install carries a release-gate record ([contract](windows-extension-policy-contract.md), "Current delivery status"). So the Node version no longer blocks extensions; only the separate native validation gate does.
 - **Confined plugin children.** They start under srt-win.
 - **Relay.** The proxy relay for their egress works: a CONNECT to the declared host returned 200, and a direct socket was refused with `EACCES`.
 
