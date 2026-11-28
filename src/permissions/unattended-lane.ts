@@ -53,6 +53,7 @@ function insideEnvelope(request: PermissionDecisionRequest, entry: UnattendedSta
   if (writes && source === "builtin" && !paths.some(path => path.effect === "write")) {
     return { inside: false, why: "Write has no verified target." };
   }
+  const windowsPaths = sep === "\\";
   if (paths.length > 0 && !withLocalityDecision(() => {
     const roots = [workspaceRoot, ...envelope.readRoots].flatMap(root => {
       const physical = isAbsolute(root) ? tryNativeRealpath(root) : undefined;
@@ -69,7 +70,7 @@ function insideEnvelope(request: PermissionDecisionRequest, entry: UnattendedSta
       if (workspace === undefined) return false;
       return [relativeLexicalPath(workspace.lexical, operand), relativeNativePath(workspace.physical, runtimePath)].every(child =>
         child !== undefined && child !== "" && envelope.writePaths.some(pattern =>
-          globMatch(child.split(sep).join("/"), pattern, { caseInsensitive: false, normalizeSeparators: sep === "\\" })));
+          globMatch(child, pattern, { caseInsensitive: windowsPaths, normalizeSeparators: windowsPaths })));
     });
   })) {
     return { inside: false, why: "Target is outside the envelope." };

@@ -126,6 +126,7 @@ it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", 
     "import { RULE_PROVENANCE } from \"./src/permissions/decision-provenance.ts\";",
     "import { join } from \"node:path\";",
     "import fs from \"node:fs\";",
+    "import crypto from \"node:crypto\";",
     "import { syncBuiltinESMExports } from \"node:module\";",
     "import { setImmediate } from \"node:timers/promises\";",
     "import { desktopApprovalCardPresenters } from \"./src/main/desktop-approval-presentation.ts\";",
@@ -163,7 +164,17 @@ it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", 
     "manager.checkDetailed = () => ({ decision: \"allow\", reason: canary, provenance: RULE_PROVENANCE });",
     "const registry = new ToolRegistry();",
     "registry.register(createDynamicTool({ name: \"allow_probe\", description: \"probe\", category: \"read\", source: \"builtin\", isReadOnly: () => true, jsonSchema: { type: \"object\" }, execute: async () => ({ output: canary, isError: false }) }));",
+    // This UUID contains a Korean mobile number after removing the hyphens.
+    "const randomUUID = crypto.randomUUID;",
+    'if (storage === "blocked") {',
+    '  crypto.randomUUID = () => "a0101234-5678-4abc-8def-abcdefabcdef";',
+    "  syncBuiltinESMExports();",
+    "}",
     "const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: toolUseId, name: \"allow_probe\", input: { nested: { command: canary } } }], { sessionId: \"permission-session\", permissionContext: { trustOrigin: \"user-keyboard\" } });",
+    'if (storage === "blocked") {',
+    "  crypto.randomUUID = randomUUID;",
+    "  syncBuiltinESMExports();",
+    "}",
     "if (result.is_error || result.content !== canary || result.tool_use_id !== toolUseId) throw new Error(\"Unexpected effect result\");",
     "await setImmediate();",
     "if (storage === \"slow\") {",
@@ -250,10 +261,11 @@ it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", 
     expect(output).not.toContain(OPAQUE_PROVIDER_ID);
     expect(output).not.toContain(CANARY);
     if (output === stdout || storage !== "blocked") expect(output).toContain('"event":"shutdown_probe"');
-    correlationIds.push(decisions[0]?.match(/"correlationId":"([a-f0-9]{32})"/)?.[1]);
+    correlationIds.push(decisions[0]?.match(/"correlationId":"([a-p]{32})"/)?.[1]);
   }
-  expect(correlationIds[0]).toMatch(/^[a-f0-9]{32}$/);
+  expect(correlationIds[0]).toMatch(/^[a-p]{32}$/);
   expect(new Set(correlationIds).size).toBe(1);
+  if (storage === "blocked") expect(correlationIds[0]).toBe("aghghijklmnokabcodefabcdefabcdef");
   if (storage === "slow") {
     const losses = stdout.split("\n").filter((line) => line.includes('"event":"app_log_loss"'));
     expect(losses).toHaveLength(1);

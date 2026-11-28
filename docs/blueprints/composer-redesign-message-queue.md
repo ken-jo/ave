@@ -5,15 +5,18 @@ message queue as they work today in the main chat and the side chat.
 
 ## Composer layout
 
-`src/ui/renderer/components/InputActionBar.tsx` draws two rows around the
-textarea (the input box frame is `ComposerFrame` in `Composer.tsx`):
+In main chat, `src/ui/renderer/components/InputActionBar.tsx` draws one
+non-wrapping action row inside `ComposerFrame` in `Composer.tsx`:
 
-- Action row, inside the box. Leading: the slash/command picker (the persona
-  picker is its first submenu), then attach. Trailing: the shortcuts help, then
-  a single turn-control button.
-- Status row, under the box: context ring, pending approvals, permission mode,
-  model, and reasoning level. These describe the session, not the message being
-  written, so they sit outside the box.
+- Leading: slash/command picker (including personas), then attach.
+- Session controls: context ring, task and goal chips, pending approvals,
+  permission mode, subscription plan speed, model, and reasoning level.
+- Trailing: shortcuts help, then a fixed-size turn-control button. Help
+  includes the background-command shortcut, running count, and command
+  management.
+
+Session labels truncate as space narrows. The sandbox badge has its own line
+below the frame. Side chat uses the shared attach, help, and turn controls.
 
 The turn-control button shows stop only while a turn is running and the draft
 is empty; it reverts to send as soon as anything is typed. Stop runs the same
@@ -52,8 +55,8 @@ notices use `chatSurface` with its quiet, flat variant: the composer's
 
 Per-turn change review ("Review latest turn changes") belongs to the stack of
 panels above the composer, alongside the queue, expanded task panel and question
-panels. It must never sit between the composer frame and its status row.
-Task/goal chips remain session metadata; their expanded panels use the upper stack.
+panels. It must never sit between the composer frame and its sandbox badge.
+Task and goal chips remain session metadata within the main action row.
 
 ## Message queue semantics
 

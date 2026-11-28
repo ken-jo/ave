@@ -1772,14 +1772,11 @@ jobs:
       - name: Show the git the regressions run against
         if: steps.docs-impact.outputs.docs_only != 'true'
         run: git --version
-      # The document engine is the LibreOffice the user installs like any app (owner decision 2026-11-28), so the runner
-      # installs it the same way. The cask carries only the current release, so the version is not pinned: the step
-      # prints it, and Ave's own admission (TDF signature and Gatekeeper) checks the app the tests use.
       - name: Install LibreOffice as a user would
         if: steps.docs-impact.outputs.docs_only != 'true'
-        run: |
-          brew install --cask libreoffice
-          /usr/bin/plutil -extract CFBundleShortVersionString raw /Applications/LibreOffice.app/Contents/Info.plist
+        working-directory: ave
+        shell: bash
+        run: bash .github/scripts/install-macos-libreoffice.sh
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
         if: steps.docs-impact.outputs.docs_only != 'true'
@@ -2067,6 +2064,7 @@ jobs:
             src/permissions/__tests__/mxc-linux-filter-helper.native.test.ts
             src/permissions/__tests__/mxc-linux-holder-boundary.native.test.ts
             src/permissions/__tests__/mxc-linux-holder-canary.native.test.ts
+            src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts
             src/permissions/__tests__/mxc-linux-holder-watch.test.ts
             src/permissions/__tests__/mxc-linux-placeholders.test.ts
           )
@@ -2098,6 +2096,7 @@ jobs:
           suites=(
             src/permissions/__tests__/mxc-linux-holder-boundary.native.test.ts
             src/permissions/__tests__/mxc-linux-holder-canary.native.test.ts
+            src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts
           )
           if [[ -n "$AVE_CI_TEST_ONLY_PLAN" ]]; then
             selected=$(node scripts/lib/ci-test-only-selection.mjs "${suites[@]}")
@@ -2110,8 +2109,9 @@ jobs:
             unset AVE_CI_TEST_ONLY_PLAN
           fi
           slirp=$(command -v slirp4netns)
-          trap 'sudo mv "$slirp.hidden" "$slirp"' EXIT
+          # The trap only after the move: a failed move must not move a missing file back over the original.
           sudo mv "$slirp" "$slirp.hidden"
+          trap 'sudo mv "$slirp.hidden" "$slirp"' EXIT
           if command -v slirp4netns; then exit 1; fi
           bun run test:vitest -- run --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/linux-holders-no-slirp.json" "${suites[@]}"
           jq -e '.numPassedTests > 0 and .numPendingTests == 0 and .numTodoTests == 0 and .numFailedTests == 0' \
@@ -2163,8 +2163,8 @@ jobs:
         if: needs.build.outputs.docs_only != 'true'
         uses: ./ave/.github/actions/linux-packages
         with:
-          packages: bubblewrap slirp4netns iptables iproute2 openssl python3 curl git
-          commands: bwrap slirp4netns iptables ip
+          packages: bubblewrap slirp4netns iptables iproute2 openssl python3 curl git socat ripgrep
+          commands: bwrap slirp4netns iptables ip socat rg
       - name: Allow unprivileged user namespaces
         if: needs.build.outputs.docs_only != 'true'
         run: |

@@ -71,9 +71,9 @@ export function _setDocumentEngineAppCandidatesForTest(candidates: readonly Inst
 
 /**
  * The standard install locations of the app; undefined where the engine is not offered. Only macOS is offered.
- * Windows: the session's readiness check knows the POSIX single-instance pipe only. Linux (lead decision 2026-11-28,
- * pending the owner): unsupported until the slice 8 flip proves that a wrapped extension cannot reach the unconfined
- * office's `/tmp` pipe, which the Linux wrap's Unix-socket allowance leaves reachable today.
+ * Windows: the session's readiness check knows the POSIX single-instance pipe only. Linux: unsupported after the
+ * slice 8 flip too, which could not prove the unconfined office's `/tmp` pipe unreachable from the host-owned
+ * processes that stay on the wrap (permission-decision-tree, document engine).
  */
 function appCandidates(platform: NodeJS.Platform = process.platform): readonly InstalledApp[] | undefined {
   if (candidatesForTest !== undefined) return candidatesForTest;

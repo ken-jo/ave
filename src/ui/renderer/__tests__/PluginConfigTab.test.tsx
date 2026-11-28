@@ -498,9 +498,9 @@ describe("PluginConfigTab", () => {
     },
     {
       kind: "process-entry-unconfined" as const,
-      title: "OS 도구 샌드박스가 필요한 익스텐션",
-      detail: /OS 도구 샌드박스 안에서만 실행합니다/,
-      remedy: /설정 > 권한 > OS 도구 샌드박스를 켠 뒤 익스텐션을 다시 시작하세요\. 다시 설치해도/,
+      title: "Ave가 실행하지 않는 익스텐션",
+      detail: /Ave 자체 익스텐션 런타임만 받는 컨테이너에서 시작됩니다\. OS 도구 샌드박스 설정을 바꾸거나 다시 설치해도 해결되지 않습니다\.$/,
+      remedy: /Ave 런타임에서 동작하는 버전의 익스텐션을 사용하세요\./,
     },
   ])("shows a localized Doctor diagnosis for a process-entry extension refused as $kind", async ({ kind, title, detail, remedy }) => {
     const broken = makePluginCard({

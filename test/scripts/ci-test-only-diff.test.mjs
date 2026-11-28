@@ -247,6 +247,7 @@ it("preserves the shell boundary report check whenever a selected suite runs", a
     "src/permissions/__tests__/mxc-linux-filter-helper.native.test.ts",
     "src/permissions/__tests__/mxc-linux-holder-boundary.native.test.ts",
     "src/permissions/__tests__/mxc-linux-holder-canary.native.test.ts",
+    "src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts",
     "src/permissions/__tests__/mxc-linux-holder-watch.test.ts",
     "src/permissions/__tests__/mxc-linux-placeholders.test.ts",
   ];
@@ -443,10 +444,11 @@ it("rejects a complete census-only Windows artifact when the build also selected
 
 const holderBoundary = "src/permissions/__tests__/mxc-linux-holder-boundary.native.test.ts";
 const holderCanary = "src/permissions/__tests__/mxc-linux-holder-canary.native.test.ts";
+const holderReady = "src/permissions/__tests__/mxc-linux-holder-ready.native.test.ts";
 const filterHelper = "src/permissions/__tests__/mxc-linux-filter-helper.native.test.ts";
 
 for (const { name, files, match, host } of [
-  { name: "Run the Linux holder suites without slirp4netns", files: [holderBoundary, holderCanary], match: "", host: "slirp" },
+  { name: "Run the Linux holder suites without slirp4netns", files: [holderBoundary, holderCanary, holderReady], match: "", host: "slirp" },
   { name: "Prove the holder bridge at ptrace_scope 0", files: [filterHelper], match: "native Linux proxy bridge", host: "ptrace" },
 ]) {
   it(`filters ${name} before changing the host and still checks the report and restores the host`, async (t) => {

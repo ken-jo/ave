@@ -1,39 +1,58 @@
 import { EmptyState } from "../../../components/ui/empty-state.js";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { Terminal } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
-import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ShellTask, ShellTaskAction } from "../../../shared/shell-tasks.js";
 import type { AveApi } from "../types.js";
 import type { ComposerHandle } from "./Composer.js";
 import { matchesShortcut, useShortcutHint } from "../hooks/use-shortcuts.js";
 
-export function ShellTasksPanel({ api, sessionId, composerRef }: {
+interface ShellTasksPanelProps {
   api: Pick<AveApi, "chatListShellTasks" | "chatControlShellTask">;
   sessionId: string;
   composerRef: RefObject<ComposerHandle | null>;
-}) {
-  const { t } = useTranslation();
-  const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
+}
+
+type ShellTaskList = { sessionId: string } & (
+  | { status: "ready" | "stale"; tasks: ShellTask[] }
+  | { status: "failed" }
+);
+
+export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelProps) {
   const [open, setOpen] = useState(false);
-  const [tasks, setTasks] = useState<ShellTask[]>([]);
-  const [error, setError] = useState(false);
+  const [list, setList] = useState<ShellTaskList | null>(null);
+  const [actionError, setActionError] = useState(false);
   const [working, setWorking] = useState(false);
   const currentSession = useRef(sessionId);
   const inflight = useRef(false);
   const generation = useRef(0);
   currentSession.current = sessionId;
 
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    if (!nextOpen) {
+      generation.current += 1;
+      setList(null);
+    }
+    setOpen(nextOpen);
+  }, []);
+
   const refresh = useCallback(async () => {
-    const requestedSession = sessionId;
+    if (!sessionId) return;
     const request = ++generation.current;
-    if (!requestedSession) return;
+    const apply = (tasks: ShellTask[] | undefined) => {
+      if (sessionId !== currentSession.current || request !== generation.current) return;
+      setList((previous) => {
+        if (tasks !== undefined) return { sessionId, status: "ready", tasks };
+        if (previous?.sessionId === sessionId && previous.status !== "failed") {
+          return previous.status === "stale" ? previous : { ...previous, status: "stale" };
+        }
+        return { sessionId, status: "failed" };
+      });
+    };
     try {
-      const next = await api.chatListShellTasks(requestedSession);
-      if (requestedSession === currentSession.current && request === generation.current) setTasks(next);
+      apply(await api.chatListShellTasks(sessionId));
     } catch {
-      if (requestedSession === currentSession.current) setError(true);
+      apply(undefined);
     }
   }, [api, sessionId]);
 
@@ -42,15 +61,15 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
     const requestedSession = sessionId;
     inflight.current = true;
     setWorking(true);
-    setError(false);
+    setActionError(false);
     setOpen(true);
     try {
       const result = await api.chatControlShellTask(requestedSession, action, shellId);
       if (requestedSession !== currentSession.current) return;
-      setError(!result.ok);
+      setActionError(!result.ok);
       await refresh();
     } catch {
-      if (requestedSession === currentSession.current) setError(true);
+      if (requestedSession === currentSession.current) setActionError(true);
     } finally {
       inflight.current = false;
       setWorking(false);
@@ -58,17 +77,25 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
   }, [api, refresh, sessionId]);
 
   useEffect(() => {
-    setTasks([]);
-    setError(false);
+    setList(null);
+    setActionError(false);
     setOpen(false);
     generation.current += 1;
   }, [sessionId]);
 
   useEffect(() => {
     if (!open) return;
-    void refresh();
-    const timer = setInterval(() => { void refresh(); }, 1000);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await refresh();
+      if (!cancelled) timer = setTimeout(() => { void poll(); }, 1000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [open, refresh]);
 
   useEffect(() => {
@@ -82,17 +109,14 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [composerRef, handleAction]);
 
-  return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger asChild>
-      <Button variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs" data-testid="shell-tasks-trigger" aria-label={t("shellTasks.title")} title={t("shellTasks.shortcut", { shortcut: backgroundHint })}>
-        <Terminal className="h-3 w-3" aria-hidden="true" />{t("shellTasks.title")}
-      </Button>
-    </PopoverTrigger>
-    <PopoverContent className="w-96 max-w-[90vw] space-y-3" aria-label={t("shellTasks.title")}>
-      <h3 className="text-sm font-semibold">{t("shellTasks.title")}</h3>
-      <p className="text-xs text-muted-foreground">{t("shellTasks.shortcut", { shortcut: backgroundHint })}</p>
+  return { open, handleOpenChange, list: list?.sessionId === sessionId ? list : null, actionError, working, handleAction };
+}
+
+export function ShellTaskCommands({ tasks, working, handleAction }: { tasks: ShellTask[] } & Pick<ReturnType<typeof useShellTasks>, "working" | "handleAction">) {
+  const { t } = useTranslation();
+  const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
+  return <>
       <p className="text-xs text-muted-foreground">{t("shellTasks.limits", { shortcut: backgroundHint })}</p>
-      {error && <p role="alert" className="text-xs text-destructive">{t("shellTasks.unavailable")}</p>}
       {tasks.length === 0 && <EmptyState role="status" className="p-0" title={t("shellTasks.empty")} />}
       <ul className="max-h-80 space-y-3 overflow-y-auto" aria-label={t("shellTasks.title")}>
         {tasks.map((task) => <li key={task.shellId} className="space-y-1 rounded border border-border p-2">
@@ -104,6 +128,5 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
           {task.outputTruncated && <p className="text-xs text-muted-foreground">{t("shellTasks.outputPreview")}</p>}
         </li>)}
       </ul>
-    </PopoverContent>
-  </Popover>;
+  </>;
 }

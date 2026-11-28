@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { join, resolve } from "node:path";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
@@ -474,6 +474,56 @@ describe("sidebar row pages", () => {
     expect(seen).toEqual([parent.id, middle.id, older.id, child.id]);
   });
 
+  it("continues scoped pages through tied histories in the real session repository", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-sidebar-scoped-cursor-"));
+    const projectRoot = realpathSync.native(process.cwd());
+    const otherProjectRoot = realpathSync.native(dir);
+    const modifiedAt = new Date("2026-11-07T00:00:00Z");
+    const idFor = (prefix: string) => `${prefix.repeat(8)}-1111-4111-8111-111111111111`;
+    const first = idFor("f");
+    const second = idFor("d");
+    const third = idFor("b");
+    try {
+      const memoryManager = new MemoryManager({ aveDir: dir });
+      for (const [id, root] of [
+        [first, projectRoot], [idFor("e"), otherProjectRoot],
+        [second, projectRoot], [idFor("c"), otherProjectRoot],
+        [third, projectRoot], [idFor("a"), otherProjectRoot],
+      ] as const) {
+        const historyPath = join(dir, "sessions", `${id}.jsonl`);
+        writeFileSync(historyPath, `${JSON.stringify({ role: "user", content: `History ${id}` })}\n`);
+        await memoryManager.sessions.saveSessionMetadata(id, { sessionKind: "main", projectRoot: root });
+        utimesSync(historyPath, modifiedAt, modifiedAt);
+      }
+      const deps = { memoryManager, conversationLoop: { getSessionId: () => first } } as unknown as IpcDeps;
+      const queries = [
+        { families: ["main", "subagent"] },
+        { families: ["main", "subagent"], sidebar: { rootLimit: 2, expandedParentIds: [] } },
+      ];
+      const seen: string[] = [];
+      let cursor: { before?: string; beforeId?: string } = {};
+      for (const expectedIds of [[first, second], [third], []]) {
+        const window = { projectRoot, limit: 2, ...cursor };
+        const main = await handleChatSessions(deps, { kind: "main", ...window });
+        const ids = main.sessions.map((row) => row.id);
+        expect(ids).toEqual(expectedIds);
+        for (const query of queries) {
+          const result = await handleChatSessions(deps, { ...query, ...window });
+          expect(result.sessions).toEqual(main.sessions);
+        }
+        seen.push(...ids);
+        const last = main.sessions.at(-1);
+        if (last) {
+          expect(last.modifiedAt).toBe(modifiedAt.toISOString());
+          cursor = { before: last.modifiedAt, beforeId: last.id };
+        }
+      }
+      expect(seen).toEqual([first, second, third]);
+    } finally {
+      await cleanupTmpDir(dir);
+    }
+  });
+
   it("loads only the same 100 summaries as the main listing among 5000 histories", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-sidebar-summary-budget-"));
     try {
@@ -483,17 +533,22 @@ describe("sidebar row pages", () => {
         writeFileSync(join(dir, "sessions", `${id}.jsonl`), `${JSON.stringify({ role: "user", content: `History ${index}` })}\n`);
       }
       const summaries = vi.spyOn(memoryManager.sessions as unknown as { readSessionSummary: (id: string) => { title: string; preview: string } }, "readSessionSummary");
+      const metadata = vi.spyOn(memoryManager.sessions, "loadSessionMetadata");
       const deps = { memoryManager, conversationLoop: { getSessionId: () => "aaaaaaaa-1111-4111-8111-111111111111" } } as unknown as IpcDeps;
-      await handleChatSessions(deps, { limit: 100 });
-      const mainCalls = summaries.mock.calls.length;
-      expect(mainCalls).toBe(100);
-      summaries.mockClear();
-      await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100 });
-      expect(summaries).toHaveBeenCalledTimes(mainCalls);
-      summaries.mockClear();
-      await handleChatSessions(deps, { families: ["main", "subagent"], limit: 100, sidebar: { rootLimit: 20, expandedParentIds: [] } });
-      expect(summaries).toHaveBeenCalledTimes(mainCalls);
+      const queries = [
+        {},
+        { families: ["main", "subagent"] },
+        { families: ["main", "subagent"], sidebar: { rootLimit: 20, expandedParentIds: [] } },
+      ];
+      for (const query of queries) {
+        await handleChatSessions(deps, { ...query, limit: 100 });
+        expect(summaries).toHaveBeenCalledTimes(100);
+        expect(metadata).toHaveBeenCalledTimes(100);
+        summaries.mockClear();
+        metadata.mockClear();
+      }
       summaries.mockRestore();
+      metadata.mockRestore();
     } finally { await cleanupTmpDir(dir); }
   });
 });

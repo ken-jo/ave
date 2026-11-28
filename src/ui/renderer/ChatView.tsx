@@ -933,21 +933,21 @@ export function ChatView({ api, appDraftSuggestion, onAsk, onRunMcpPrompt, onRun
       </div>
       </div>
       </div>
-      <InterruptedTurnBanner
-        offer={interruptedOffer}
-        onContinue={() => {
-          if (!currentSessionId || !onContinueFromLastUser) return;
-          // "resume" appends a new user row ("Continue") after the interrupted answer; "rerun" re-asks the user's own last message,
-          // already on screen.
-          void onContinueFromLastUser(
-            currentSessionId,
-            interruptedOffer === "resume" ? { userBubble: t("chatView.interruptedTurnContinue") } : undefined,
-          );
-        }}
-      />
       <ChatComposerDock
         dockColumnClass={dockColumnClass}
         notices={<>
+          <InterruptedTurnBanner
+            offer={interruptedOffer}
+            onContinue={() => {
+              if (!currentSessionId || !onContinueFromLastUser) return;
+              // "resume" appends a new user row ("Continue") after the interrupted answer; "rerun" re-asks the user's own last message,
+              // already on screen.
+              void onContinueFromLastUser(
+                currentSessionId,
+                interruptedOffer === "resume" ? { userBubble: t("chatView.interruptedTurnContinue") } : undefined,
+              );
+            }}
+          />
           {appDraftSuggestion ? <AppDraftBanner {...appDraftSuggestion}
             onReplace={() => { appDraftSuggestion.onReplace(); composerRef.current?.focus(); }}
             onDismiss={() => { appDraftSuggestion.onDismiss(); composerRef.current?.focus(); }}

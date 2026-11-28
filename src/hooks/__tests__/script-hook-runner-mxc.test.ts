@@ -1,5 +1,6 @@
 /** Hooks as extension container holders (design row 5): the user-hook shell-plan selector, bash-incompatible before admission, hook JSON in,
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,26 +10,31 @@ import { t } from "../../i18n/runtime.js";
 import type { RunnableHook } from "../script-hook-runner.js";
 import type { ScriptHookStdin } from "../script-hook-types.js";
 import { buildHostShellExecutionPlan, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
-import { mxcShellCapability, windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
+import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
+import { registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const state = vi.hoisted(() => ({
-  selected: true,
+  selected: true as boolean | undefined,
   holderSpawn: vi.fn(),
   legacySpawn: vi.fn(),
+  plainSpawn: vi.fn(),
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
 }));
 
-vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
-  ...await original<typeof import("../../sandbox/wrap-bundled-command.js")>(),
-  isMxcExtensionBackendSelected: () => state.selected,
-  spawnMxcBundledHolder: (input: unknown) => state.holderSpawn(input),
-  spawnWindowsBundledProcess: (input: unknown) => state.legacySpawn(input),
-}));
+vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
+  const actual = await original<typeof import("../../sandbox/wrap-bundled-command.js")>();
+  return {
+    ...actual,
+    isMxcExtensionBackendSelected: () => state.selected ?? actual.isMxcExtensionBackendSelected(),
+    spawnMxcBundledHolder: (input: unknown) => state.holderSpawn(input),
+    spawnWindowsBundledProcess: (input: unknown) => state.legacySpawn(input),
+  };
+});
 vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../../permissions/sandbox-capability.js")>(),
   getHostShellExecutionPlan: () => state.shellPlan,
@@ -36,6 +42,7 @@ vi.mock("../../permissions/sandbox-capability.js", async (original) => ({
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
   isPluginWorkerConfinementActive: () => true,
+  isWindowsUserHookAccountRouteActive: () => capabilityState.getWindowsSandboxSubstrate()?.srtWinReady === true,
   assertExtensionStartAllowed: (...args: unknown[]) => state.startAllowed(...args),
   cleanupAsrtSandboxAfterCommand: async () => undefined,
 }));
@@ -43,11 +50,17 @@ vi.mock("../../lib/shell-resolver.js", async (original) => ({
   ...await original<typeof import("../../lib/shell-resolver.js")>(),
   resolveShell: () => state.shell,
 }));
-vi.mock("../../main/managed-child-processes.js", async (original) => ({
-  ...await original<typeof import("../../main/managed-child-processes.js")>(),
-  assertManagedChildProcessAdmissionOpen: () => undefined,
-}));
+vi.mock("../../main/managed-child-processes.js", async (original) => {
+  const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  return {
+    ...actual,
+    assertManagedChildProcessAdmissionOpen: () => undefined,
+    spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) =>
+      process.platform === "win32" ? state.plainSpawn(...args) : actual.spawnManaged(...args),
+  };
+});
 
+const capabilityState = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
 const { runOneHookScript } = await import("../script-hook-runner.js");
 const { MxcProcessCleanupError } = await import("../../permissions/mxc-extension-errors.js");
 const { FORWARD_ENV_KEYS } = await import("../../tools/safe-env.js");
@@ -135,6 +148,8 @@ beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
   state.holderSpawn.mockReset();
+  state.plainSpawn.mockReset();
+  state.plainSpawn.mockImplementation(() => { throw new Error("unexpected plain launch"); });
   state.legacySpawn.mockReset();
   state.legacySpawn.mockRejectedValue(new Error("legacy route reached"));
   state.startAllowed.mockReset();
@@ -245,14 +260,13 @@ describe("plugin hook under a selected container backend", () => {
       expect(state.legacySpawn).not.toHaveBeenCalled();
     });
 
-  it("cannot obtain the user-hook route: never srt-win under a container plan, never the exemption under a fallback plan", async () => {
+  it("ignores user shell admission for a plugin hook and follows the extension plan", async () => {
     state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"ok"}' }).holder);
     await runOneHookScript(pluginHook(), PAYLOAD, { authorizeCommand: async () => ({ decision: "allow", reason: "x", plan: shellPlan("asrt") }) });
     expect(state.legacySpawn).not.toHaveBeenCalled();
     state.selected = false;
     await runOneHookScript(pluginHook(), PAYLOAD);
     expect(state.legacySpawn).toHaveBeenCalledTimes(1);
-    expect(state.legacySpawn.mock.calls[0]![0]).not.toHaveProperty("userHookShellPlan");
   });
 });
 
@@ -268,6 +282,53 @@ describe("pinned 0.0.80 fallback", () => {
 });
 
 describe("user hook follows its admitted host-shell plan", () => {
+  it.each(["ready", "absent", "rejected", "provisioned"] as const)(
+    "routes a container-admitted Windows user hook with %s holder evidence",
+    async (record) => {
+      const capability = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
+      const unregister = record === "ready" || record === "rejected" ? registerMxcReleaseGateEvidence({
+        ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
+        forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: record === "ready",
+      }) : undefined;
+      state.selected = undefined;
+      try {
+        const { substrate } = planWindowsSandbox({
+          shellRequested: true, workerRequested: true, srtWinReady: record === "provisioned",
+          windowsBuild: null, mxc: { state: "available" },
+        });
+        capability.setShellSandboxRequestedAtBoot(true);
+        capability.setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+        capability.setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+        const plan = capability.getHostShellExecutionPlan();
+        expect(plan).toMatchObject({ mode: "asrt", substrate: "mxc" });
+        if (record === "absent") {
+          expect(substrate.extensionPlan).toMatchObject({ selectedBackend: "none", reason: "native-validation-required" });
+        }
+        state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"holder ran"}' }).holder);
+        const result = await runOneHookScript(userHook(["powershell.exe", "-File", "C:\\hooks\\check.ps1"]), PAYLOAD, admitUnder(plan));
+        if (record === "ready") {
+          expect(result).toMatchObject({ decision: "allow", reason: "holder ran" });
+          expect(state.holderSpawn).toHaveBeenCalledOnce();
+          expect(state.legacySpawn).not.toHaveBeenCalled();
+        } else if (record === "provisioned") {
+          expect(result.reason).toBe("sandbox unavailable: legacy route reached");
+          expect(state.legacySpawn).toHaveBeenCalledOnce();
+          expect(state.holderSpawn).not.toHaveBeenCalled();
+        } else {
+          expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("container route is unavailable") });
+          expect(state.holderSpawn).not.toHaveBeenCalled();
+          expect(state.legacySpawn).not.toHaveBeenCalled();
+        }
+        expect(state.plainSpawn).not.toHaveBeenCalled();
+      } finally {
+        unregister?.();
+        capability.__resetActiveSandboxCapabilityForTest();
+        capability.__resetSandboxRequestedAtBootForTest();
+        capability.__resetWindowsSandboxSubstrateForTest();
+      }
+    },
+  );
+
   it("keeps a pending container hook approval across a late extension isolation promotion", async () => {
     const capability = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
     const input: WindowsSandboxPlanInputs = { shellRequested: true, workerRequested: true, srtWinReady: true,
@@ -318,12 +379,55 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
-  it("keeps an srt-win plan's route under a container extension backend, carrying the issued plan", async () => {
+  it("refuses a Windows user hook on an admitted non-container confinement plan", async () => {
     const options = admitUnder(shellPlan("asrt"));
-    await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
+    const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
+    expect(result.decision).toBe("deny");
     expect(state.holderSpawn).not.toHaveBeenCalled();
-    expect(state.legacySpawn).toHaveBeenCalledTimes(1);
-    expect((state.legacySpawn.mock.calls[0]![0] as { userHookShellPlan: unknown }).userHookShellPlan).toBe(state.shellPlan);
+    expect(state.plainSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
+  });
+
+  it("launches directly only after approval of the Windows host plan", async () => {
+    const inputs: WindowsSandboxPlanInputs = {
+      shellRequested: true, workerRequested: true, srtWinReady: false, windowsBuild: null,
+      mxc: { state: "unavailable", reason: "probe-failed" },
+    };
+    const substrate = windowsSubstrateFor(inputs, "proxy-only");
+    const plan = __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, shellSubstrate: "none",
+      activeCapability: windowsProxyOnlyCapability(substrate),
+    }));
+    expect(substrate.shells).toBe("approved-host");
+    expect(plan).toMatchObject({ mode: "plain", requiresExplicitUserApproval: true });
+    const options = admitUnder(plan);
+    const order: string[] = [];
+    const command = join(configDir, "check.exe");
+    state.plainSpawn.mockImplementation(() => {
+      order.push("spawn");
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        child.stdout.end('{"action":"allow","reason":"host hook ran"}');
+        child.emit("close", 0, null);
+      });
+      return child;
+    });
+    const result = await runOneHookScript(userHook([command]), PAYLOAD, {
+      ...options,
+      authorizeCommand: async () => {
+        order.push("approved");
+        return options.authorizeCommand();
+      },
+    });
+    expect(result).toMatchObject({ decision: "allow", reason: "host hook ran" });
+    expect(order).toEqual(["approved", "spawn"]);
+    expect(state.plainSpawn).toHaveBeenCalledOnce();
+    expect(state.plainSpawn.mock.calls[0]?.[0]).toBe(command);
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
   it("runs contained from its config directory with the original workspace write grant", async () => {
@@ -345,12 +449,14 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
-  it("keeps a container shell plan's hook on its existing route while the extension backend is not selected", async () => {
+  it("refuses a container-admitted hook when the extension backend cannot start it", async () => {
     state.selected = false;
     const options = admitUnder(shellPlan("mxc"));
-    await runOneHookScript(userHook(["C:\\hooks\\pre.sh"]), PAYLOAD, options);
-    expect(state.legacySpawn).toHaveBeenCalledTimes(1);
-    expect(state.legacySpawn.mock.calls[0]![0]).not.toHaveProperty("userHookShellPlan");
+    const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
+    expect(result.decision).toBe("deny");
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.plainSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 });
 
@@ -422,13 +528,44 @@ describe("macOS user hook under its admitted shell plan", () => {
     expect(state.holderSpawn).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
+});
 
-  it("refuses a macOS plan on the Windows user-hook route by name", async () => {
-    const { _isAdmittedUserHookShellRouteForTest } = await import("../../permissions/confined-child.js");
-    for (const plan of [darwinPlan(true, "mxc"), darwinPlan(true, "asrt")]) {
-      expect(() => _isAdmittedUserHookShellRouteForTest({
-        userHookShellPlan: plan, egressOwner: { kind: "worker", role: "hook", pluginId: undefined },
-      } as never)).toThrow("A macOS user hook plan never follows the Windows srt-win route");
-    }
+// Linux with its holder route on: as on macOS, a user hook admitted under a container shell plan is a holder of its own,
+// whatever the extension setting, and never falls back to the wrap.
+describe("Linux user hook under its admitted shell plan", () => {
+  function linuxPlan(shellSubstrate: "asrt" | "mxc"): HostShellExecutionPlan {
+    return __issueHostShellExecutionPlanForTest(buildHostShellExecutionPlan({
+      platform: "linux", requestedSandbox: true, shellSubstrate,
+      activeCapability: { kind: "asrt", confidence: "verified", platform: "linux", reason: "confined shell fixture",
+        confines: { filesystem: true, process: true, network: true } },
+    }));
+  }
+  const linuxHook = (command: [string, ...string[]]): RunnableHook => ({ ...userHook(command), hookPath: command[0] });
+
+  beforeEach(() => {
+    setProcessPlatform("linux");
+    state.shell = { cmd: "/bin/sh", shellArgs: (script: string) => ["-c", script], windowsFlavor: undefined as unknown as string };
+  });
+  afterEach(() => {
+    state.shell = { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" };
+  });
+
+  it("is a holder of its own on a container plan with extension isolation off", async () => {
+    state.selected = false;
+    state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"deny","reason":"linux"}' }).holder);
+    const result = await runOneHookScript(linuxHook([join(configDir, "pre.sh")]), PAYLOAD, admitUnder(linuxPlan("mxc")));
+    expect(result).toMatchObject({ decision: "deny", reason: "linux" });
+    expect(state.holderSpawn).toHaveBeenCalledTimes(1);
+    expect(state.holderSpawn.mock.calls[0]?.[0]).toMatchObject({ label: "hook:user", command: "/bin/sh", cwd: configDir,
+      allowWrite: [projectDir], egressOwner: { kind: "worker", role: "hook", pluginId: undefined } });
+    expect(state.legacySpawn).not.toHaveBeenCalled();
+  });
+
+  it("denies, never falls back to the wrap, when the Linux holder cannot start", async () => {
+    state.holderSpawn.mockRejectedValue(new Error("holder start refused"));
+    const result = await runOneHookScript(linuxHook(["/usr/bin/true"]), PAYLOAD, admitUnder(linuxPlan("mxc")));
+    expect(result).toMatchObject({ decision: "deny" });
+    expect(result.reason).toMatch(/^sandbox unavailable.*holder start refused/u);
+    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 });

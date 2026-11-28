@@ -379,7 +379,7 @@ describe("OS sandbox release at quit", () => {
         expect(rowsAtExit.filter((row) => row.sessionId === `session-${id}`)).toEqual([
           expect.objectContaining({
             decision: "deny", trustOrigin: "unknown", terminalKind: "cancelled",
-            correlationId: expect.stringMatching(/^[a-f0-9]{32}$/),
+            correlationId: expect.stringMatching(/^[a-p]{32}$/),
           }),
         ]);
       }

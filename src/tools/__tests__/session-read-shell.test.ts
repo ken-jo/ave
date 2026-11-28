@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -30,6 +31,7 @@ import { prepareSandboxFixture } from "./support/prepared-shell.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 import { TEST_WORKER_EGRESS_OWNER } from "../../__tests__/support/egress-fixture.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../__tests__/support/mac-holder-route.js";
+import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../__tests__/support/linux-holder-route.js";
 import { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 
 let root: string;
@@ -254,9 +256,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     expect(builtin.isError, builtin.output).toBe(false);
     expect(builtin.output).toContain(CONTENT.trim());
     const ordinary = join(cwd, "ordinary.txt"); writeFileSync(ordinary, "ordinary-child-fixture");
-    if (MAC_HOLDER_ROUTE) {
-      // macOS on its holder route: the confined child is a holder, granted the same reads; the session floor still holds.
-      const route = provenMacHolderRoute();
+    if (MAC_HOLDER_ROUTE || LINUX_HOLDER_ROUTE) {
+      // macOS and Linux on their holder routes: the confined child is a holder, granted the same reads; the session floor still holds.
+      const route = MAC_HOLDER_ROUTE ? provenMacHolderRoute() : await provenLinuxHolderRouteFixture();
       try {
         const holder = await spawnMxcBundledHolder({
           label: "session-read-confined-fixture", command: "/bin/cat", args: [ordinary, transcript], baseEnv: buildSafeChildEnv(), holderEnv: {},
@@ -264,10 +266,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
           egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "session-read-fixture" },
         });
         try {
-          const output: Buffer[] = [];
-          holder.process.stdout.on("data", (chunk: Buffer) => output.push(chunk));
-          const { exitCode } = await holder.process.completion;
-          const stdout = Buffer.concat(output).toString("utf8");
+          const [stdout, { exitCode }] = await Promise.all([text(holder.process.stdout), holder.process.completion]);
           expect(exitCode).toBe(1);
           expect(stdout).toContain("ordinary-child-fixture");
           expect(stdout).not.toContain(CONTENT.trim());

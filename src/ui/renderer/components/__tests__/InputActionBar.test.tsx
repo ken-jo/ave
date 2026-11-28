@@ -4,7 +4,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, fireEvent, waitFor } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
-import { ComposerStatusRow, InputActionBar } from "../InputActionBar.js";
+import { ComposerSandboxRow, ComposerStatusRow, InputActionBar } from "../InputActionBar.js";
+import { SessionGoalPanel } from "../SessionGoalPanel.js";
+import { SessionTasksPanel } from "../SessionTasksPanel.js";
+import { MAIN_WINDOW_MIN_WIDTH } from "../../../../shared/shell-geometry.js";
+import type { AveApi } from "../../types.js";
 import type { RolePreset } from "../../../../data/role-presets.js";
 import type {
   DynamicNativeMenuAction,
@@ -78,7 +82,6 @@ const defaultStatusRow: InputStatusRow = {
   vendorModel: "OpenAI · gpt-5.4",
   activeChatModel: { kind: "api", vendor: "openai", model: "gpt-5.4" },
   permissionMode: "default",
-  billingRoute: { kind: "api-key" },
   pendingApprovals: 0,
 };
 
@@ -123,8 +126,7 @@ const flattenItems = (items: NativeMenuItem[]): NativeMenuItem[] =>
 type BarProps = Parameters<typeof InputActionBar>[0];
 type RowProps = Parameters<typeof ComposerStatusRow>[0];
 
-// The dock draws the action row inside the box and the status row under it; the tests render the same pair so every assertion keeps addressing one tree.
-function renderBar(overrides: Partial<BarProps & RowProps> = {}) {
+function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number) {
   const barProps: BarProps = {
     plugins: [],
     onSelectPlugin: vi.fn(),
@@ -150,7 +152,7 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}) {
     onOpenModelSettings: vi.fn(),
   };
   const rowKeys = new Set<string>([
-    "statusRow", "ringSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
+    "statusRow", "ringSlot", "tasksSlot", "goalSlot", "onOpenModelSettings", "onOpenPermissions", "onOpenApprovalQueue",
     "enableThinkingChat", "reasoningAvailable", "onToggleThinking",
   ]);
   for (const [key, value] of Object.entries(overrides)) {
@@ -159,8 +161,10 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}) {
   }
   return render(
     <TooltipProvider>
-      <InputActionBar {...barProps} />
-      <ComposerStatusRow {...rowProps} />
+      <div data-testid="composer-frame" style={{ width }}>
+        <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+      </div>
+      <ComposerSandboxRow statusRow={rowProps.statusRow} />
     </TooltipProvider>,
   );
 }
@@ -201,14 +205,13 @@ describe("InputActionBar (unified bar)", () => {
     expect(leading.querySelector("[data-testid='ring-slot']")).toBeNull();
   });
 
-  it("trailing cluster order is [?] → [send] (reasoning moved to the status row)", () => {
+  it("trailing cluster order is [?] → [send], after the status controls", () => {
     const { getByTestId } = renderBar();
     const trailing = getByTestId("iab-trailing");
     const help = trailing.querySelector("[data-testid='composer-shortcuts-button']");
     const send = trailing.querySelector("[data-testid='composer-send-button']");
     expect(help && send).toBeTruthy();
     expect(help!.compareDocumentPosition(send!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Reasoning/thinking is no longer in the trailing cluster; it is the status sub-row chip after the model cell (and opens the model card).
     expect(trailing.querySelector("[data-testid='thinking-button']")).toBeNull();
     const statusRow = getByTestId("iab-status-row");
     expect(statusRow.querySelector("[data-testid='iab-status-reasoning']")).toBeTruthy();
@@ -381,7 +384,9 @@ describe("InputActionBar (unified bar)", () => {
   it("renders the status sub-row in reversed order: ring (left) before permission · model · dot", () => {
     const { getByTestId } = renderBar();
     const row = getByTestId("iab-status-row");
-    expect(row).toBeTruthy();
+    expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    expect(row).not.toHaveClass("flex-wrap");
+    expect(row.querySelector("[role=status]")).toBeNull();
     expect(getByTestId("iab-status-model").textContent).toContain("gpt-5.4");
     expect(getByTestId("iab-status-model").querySelector("svg")).toBeTruthy();
     // The TokenProgressRing widget now lives in the status row.
@@ -390,6 +395,32 @@ describe("InputActionBar (unified bar)", () => {
     // …positioned BEFORE the permission cell (reversed row: ring is leftmost).
     const permission = getByTestId("iab-status-permission");
     expect(permission.compareDocumentPosition(ringHost) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+  });
+
+  it.each(["darwin", "linux", "win32"] as const)("uses platform-specific composer badge visibility for an isolated shell on %s", (platform) => {
+    const { getByTestId, queryByRole } = renderBar({
+      statusRow: {
+        ...defaultStatusRow,
+        sandboxCapability: {
+          workerRestartPending: false,
+          platform, enabled: true, available: true, kind: "full", reason: "",
+          shellExecutionPlan: getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+            platform, requestedSandbox: true, shellSubstrate: "mxc",
+            activeCapability: {
+              kind: "asrt", confidence: "verified", platform, reason: "fixture",
+              confines: { filesystem: true, process: true, network: true },
+            },
+          })),
+          confines: { filesystem: true, process: true, network: true },
+          shell: { state: "on", setting: true, envForced: false, causes: [] },
+        },
+      },
+    });
+    if (platform === "win32") {
+      expect(getByTestId("sandbox-status")).toHaveTextContent(/^셸 샌드박스 켜짐$/);
+    } else {
+      expect(queryByRole("status")).toBeNull();
+    }
   });
 
   it("keeps the model route accessible without an API-key billing disclosure", () => {
@@ -402,10 +433,31 @@ describe("InputActionBar (unified bar)", () => {
     expect(model.getAttribute("aria-label")).toBe("OpenAI · gpt-5.4");
   });
 
-  it("keeps the sandbox-off warning in the persistent chat status row", () => {
-    const { getByTestId } = renderBar({
+  it("keeps task, mode and model controls on one line before help at the minimum width", async () => {
+    getSettings.mockResolvedValue({
+      llm: {
+        provider: "openai",
+        activeChatRuntime: { kind: "subscription", provider: "chatgpt-plan", model: "gpt-5.4" },
+      },
+    });
+    const taskTitle = "Review and verify every outstanding item in the release checklist before handing off";
+    const taskAndGoalApi = {
+      listSessionTasks: async () => [{ id: "task", status: "in_progress", content: taskTitle }],
+      onSessionTasksChanged: () => () => undefined,
+      getSessionGoal: async () => ({
+        text: "Complete the release checklist", status: "running", round: 1, ceiling: 50,
+        createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      onSessionGoalChanged: () => () => undefined,
+    } satisfies Pick<AveApi, "listSessionTasks" | "onSessionTasksChanged" | "getSessionGoal" | "onSessionGoalChanged">;
+    const api = taskAndGoalApi as unknown as AveApi;
+    const { findByTestId, getByTestId } = renderBar({
+      tasksSlot: <SessionTasksPanel api={api} sessionId="session" />,
+      goalSlot: <SessionGoalPanel api={api} sessionId="session" />,
+      onOpenApprovalQueue: vi.fn(),
       statusRow: {
         ...defaultStatusRow,
+        pendingApprovals: 12,
         sandboxCapability: {
           workerRestartPending: false,
           platform: "darwin", enabled: false, available: true, kind: "full", reason: "",
@@ -418,9 +470,47 @@ describe("InputActionBar (unified bar)", () => {
           shell: { state: "off", setting: false, envForced: false, causes: [] },
         },
       },
-    });
-    expect(getByTestId("iab-status-row")).toContainElement(getByTestId("sandbox-off-status"));
-    expect(getByTestId("sandbox-off-status")).toHaveTextContent("샌드박스 꺼짐");
+    }, MAIN_WINDOW_MIN_WIDTH);
+    const taskChip = await findByTestId("session-tasks-panel");
+    const row = getByTestId("iab-status-row");
+    const warning = getByTestId("sandbox-off-status");
+    const actionBar = getByTestId("input-action-bar");
+    const help = getByTestId("composer-shortcuts-button");
+    const send = getByTestId("composer-send-button");
+    expect(actionBar).toContainElement(row);
+    expect(actionBar.closest('[data-testid="composer-frame"]')).toHaveStyle({ width: `${MAIN_WINDOW_MIN_WIDTH}px` });
+    expect(actionBar).toHaveClass("flex-nowrap");
+    expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    const plan = await findByTestId("iab-status-plan-speed");
+    const mode = getByTestId("iab-status-permission");
+    const model = getByTestId("iab-status-model");
+    expect(taskChip).toHaveAccessibleName(expect.stringContaining(taskTitle));
+    expect(mode).toHaveAccessibleName(mode.title);
+    expect(plan).toHaveAccessibleName(expect.stringContaining("ChatGPT"));
+    expect(model).toHaveAccessibleName("OpenAI · gpt-5.4");
+    for (const control of [taskChip, mode, plan, model]) {
+      expect(row).toContainElement(control);
+      expect(control.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      control.focus();
+      expect(control).toHaveFocus();
+    }
+    expect(help.nextElementSibling).toBe(send);
+    expect(help).toHaveClass("shrink-0");
+    expect(send).toHaveClass("shrink-0");
+    expect(taskChip.parentElement).toBe(row);
+    expect(taskChip).toHaveClass("min-w-10", "shrink");
+    expect(taskChip).not.toHaveClass("shrink-0");
+    expect(getByTestId("session-tasks-collapsed-active")).toHaveClass("min-w-0", "truncate");
+    expect(getByTestId("session-tasks-collapsed-active")).toHaveAttribute("title", taskTitle);
+    expect(row).toContainElement(getByTestId("session-goal-panel"));
+    expect(row).toContainElement(getByTestId("iab-status-pending"));
+    const badgeRow = getByTestId("iab-sandbox-row");
+    expect(badgeRow).toHaveClass("flex-nowrap", "whitespace-nowrap");
+    expect(actionBar.closest('[data-testid="composer-frame"]')?.nextElementSibling).toBe(badgeRow);
+    expect(warning.parentElement?.parentElement).toBe(badgeRow);
+    expect(warning.parentElement).toHaveClass("shrink-0");
+    expect(warning).toHaveTextContent(/^샌드박스 꺼짐$/);
+    expect(warning).toHaveAccessibleDescription(expect.stringContaining("설정에서 비활성화됨"));
   });
 
   it("colors the permission text per mode (no pill/outline)", () => {
@@ -956,7 +1046,7 @@ describe("model card (status-row model cell)", () => {
     expect(subscriptionUseApiForChat).not.toHaveBeenCalled();
   });
 
-  it("shows only subscription billing on the card without querying API credentials", async () => {
+  it("omits billing from the model picker without querying credentials", async () => {
     getSettings.mockResolvedValue({
       ...settingsWithPins(),
       activeChatModel: { kind: "subscription", provider: "claude-code", model: null },
@@ -965,10 +1055,10 @@ describe("model card (status-row model cell)", () => {
     hasApiKey.mockClear();
     const view = renderBar();
     fireEvent.click(view.getByTestId("iab-status-model"));
-    const subscription = await view.findByTestId("model-quick-picker-option:claude-code");
+    await view.findByTestId("model-quick-picker-option:claude-code");
     const nvfp4 = await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4");
     const gguf = await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf");
-    await waitFor(() => expect(subscription).toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다."));
+    expect(view.getByTestId("model-quick-picker")).not.toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
     expect(gguf).not.toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
     expect(hasApiKey).not.toHaveBeenCalled();
     expect(nvfp4).not.toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
@@ -988,12 +1078,11 @@ describe("model card (status-row model cell)", () => {
       if (!el) throw new Error("not yet");
       return el;
     });
-    const spans = option.querySelectorAll("span");
+    const [vendorColumn, primaryColumn] = option.children;
     // The muted vendor column would otherwise be the only place the label appears, leaving the primary
     // column visually empty; the label moves there instead when the runtime has no model of its own.
-    expect(spans[0]?.textContent).toBe("");
-    expect(spans[1]?.firstElementChild?.textContent).toBe("Kimi");
-    expect(spans[1]?.lastElementChild?.textContent).toBe("API 키가 아닌 본인의 Kimi 구독으로 청구됩니다.");
+    expect(vendorColumn?.textContent).toBe("");
+    expect(primaryColumn?.textContent).toBe("Kimi");
   });
 
   it("labels an unchosen subscription model as the CLI default", async () => {
@@ -1010,10 +1099,9 @@ describe("model card (status-row model cell)", () => {
       if (!el) throw new Error("not yet");
       return el;
     });
-    const spans = option.querySelectorAll("span");
-    expect(spans[0]?.textContent).toBe("Claude");
-    expect(spans[1]?.firstElementChild?.textContent).toBe(t("llmTab.cliDefaultModel"));
-    expect(spans[1]?.lastElementChild?.textContent).toBe("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
+    const [vendorColumn, primaryColumn] = option.children;
+    expect(vendorColumn?.textContent).toBe("Claude");
+    expect(primaryColumn?.textContent).toBe(t("llmTab.cliDefaultModel"));
   });
 
   it("carries the reasoning control and the way to the full catalogue", async () => {
@@ -1292,33 +1380,13 @@ describe("permission card sandbox checkbox", () => {
   });
 });
 
-describe("current session billing disclosure", () => {
-  it.each([
-    [{ kind: "subscription", provider: "claude-code", model: null }, "API 키가 아닌 본인의 Claude 구독으로 청구됩니다."],
-  ] as const)("shows the active authentication route for %j", (activeChatModel, expected) => {
-    const { getByTestId } = renderBar({ statusRow: { ...defaultStatusRow, activeChatModel, billingRoute: activeChatModel.kind === "subscription" ? { kind: "subscription", provider: activeChatModel.provider } : { kind: "api-key" } } });
-    expect(getByTestId("iab-model-billing")).toHaveTextContent(expected);
-    expect(getByTestId("iab-status-model")).toHaveAccessibleDescription(expected);
-    expect(getByTestId("iab-status-model")).toHaveAttribute("title", expect.stringContaining(expected));
-  });
-
-  it("does not label a keyless endpoint as paid API-key usage", () => {
-    const { queryByTestId } = renderBar({ statusRow: {
-      ...defaultStatusRow,
-      activeChatModel: { kind: "api", vendor: "openai-compatible", model: "local-model" },
-      billingRoute: { kind: "keyless" },
-    } });
-    expect(queryByTestId("iab-model-billing")).toBeNull();
-  });
-});
-
 describe("localized configured route billing accessibility", () => {
   for (const locale of ["en", "ko"] as const) {
     it.each([
-      ["optional keyed endpoint", undefined, "api-key"],
-      ["keyless preset", "keyless-fixture", "keyless"],
-      ["keyed preset", "keyed-fixture", "api-key"],
-    ] as const)(`describes %s in ${locale}`, async (_label, presetId, kind) => {
+      ["optional keyed endpoint", undefined],
+      ["keyless preset", "keyless-fixture"],
+      ["keyed preset", "keyed-fixture"],
+    ] as const)(`omits billing for %s in ${locale}`, async (_label, presetId) => {
       const { getLocale, setLocale } = await import("../../../../i18n/runtime.js");
       const { loadLocaleMessages } = await import("../../../../i18n/messages/index.js");
       const previousLocale = getLocale();
@@ -1326,7 +1394,7 @@ describe("localized configured route billing accessibility", () => {
       setLocale(locale);
       try {
         const view = renderBar({ statusRow: {
-          ...defaultStatusRow, billingRoute: { kind },
+          ...defaultStatusRow,
           activeChatModel: { kind: "api", vendor: "openai-compatible", model: "fixture-model", ...(presetId ? { marketplaceProviderPresetId: presetId } : {}) },
         } });
         const button = view.getByTestId("iab-status-model");
