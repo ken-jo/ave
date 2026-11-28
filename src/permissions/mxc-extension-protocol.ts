@@ -13,7 +13,7 @@ export function isMxcLaunchRejection(value: unknown): value is MxcLaunchRejectio
   const launch = value as Record<string, unknown>;
   return Object.keys(launch).length === 4
     && typeof launch.code === "string" && /^[a-z_]{1,64}$/.test(launch.code) && launch.code !== "backend_unavailable"
-    && typeof launch.operation === "string" && /^[A-Za-z0-9_.:]{1,128}$/.test(launch.operation)
+    && typeof launch.operation === "string" && /^[!-~]{1,128}$/.test(launch.operation)
     && typeof launch.nativeCode === "string" && /^(0x[0-9a-fA-F]{1,16}|-?[0-9]{1,20})$/.test(launch.nativeCode)
     && Number.isSafeInteger(launch.ffiStatus) && launch.ffiStatus !== 0;
 }
