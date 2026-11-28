@@ -53,7 +53,7 @@ it.skipIf(process.platform === "win32")("matches scheduled write globs against n
       unattended: {
         runKey: "run", stageId: "stage", workspaceRoot: root, isolation: { proven: true },
         envelope: {
-          tools: ["write_file"], readRoots: [], writePaths: ["Output/*.txt", "literal\\backslash.txt"],
+          tools: ["write_file"], readRoots: [], writePaths: ["Reports/*.txt", "output/**", "literal\\backslash.txt"],
           commands: [], network: [], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [],
           outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 },
         },
@@ -64,9 +64,11 @@ it.skipIf(process.platform === "win32")("matches scheduled write globs against n
       const runtimePath = join(root, actualName);
       return decideUnattended({ ...request, paths: [{ lexical, canonical: runtimePath.toLowerCase(), runtimePath, effect: "write" }] }).outcome;
     };
-    expect.soft(check("Output/result.txt")).toBe("allow");
-    expect.soft(check("Output/result.txt", "output/result.txt")).toBe("deny");
-    expect.soft(check("Output\\result.txt")).toBe("deny");
+    expect.soft(check("Reports/result.txt")).toBe("allow");
+    expect.soft(check("Reports/result.txt", "reports/result.txt")).toBe("deny");
+    expect.soft(check("Reports\\result.txt")).toBe("deny");
+    expect.soft(check("output/b.txt")).toBe("allow");
+    expect.soft(check("OUTPUT/b.txt")).toBe("deny");
     expect.soft(check("literal\\backslash.txt")).toBe("allow");
     expect.soft(check("literal/backslash.txt")).toBe("deny");
     expect.soft(check("literal\\backslash.txt\n")).toBe("deny");
