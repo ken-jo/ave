@@ -9,6 +9,7 @@ import net from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { completeRun, DiagnosticCompletionTimeoutError, observeDirectChild } from "./process-lifecycle.mjs";
 import { listenerSample } from "./packaged-release-gate.mjs";
 
 const CONTROL_MS = 5000;
@@ -147,8 +148,20 @@ export function startListenerSampler(spawnShell = (script) => spawn(path.join(pr
   ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] })) {
   const samples = [];
   const child = spawnShell(SAMPLER);
-  let pending = "", stderr = "", error, closed = false, stopping = false, stopPromise;
+  let pending = "", stderr = "", error, exited = false, closed = false, stopping = false, stopPromise;
   const recordError = (message) => { error ??= message; };
+  const completion = observeDirectChild(child, {
+    onError: (source, failure) => recordError(source === "child" ? failure.message : source + ": " + failure.message),
+    onExit() {
+      exited = true;
+      if (!stopping) recordError("Sampler exited before the stop request");
+    },
+    onClose() {
+      closed = true;
+      if (!stopping) recordError("Sampler exited before the stop request");
+      if (pending.trim()) recordError("Incomplete listener sample");
+    },
+  });
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
     if (error) return;
@@ -160,39 +173,35 @@ export function startListenerSampler(spawnShell = (script) => spawn(path.join(pr
     if (pending.length > 16 << 20) recordError("Sample exceeds bound");
   });
   child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
-  for (const source of ["stdin", "stdout", "stderr"]) {
-    child[source]?.on("error", (failure) => recordError(`${source}: ${failure.message}`));
-  }
-  child.on("error", (failure) => recordError(failure.message));
-  const exited = new Promise((resolve) => {
-    child.once("close", (code, signal) => {
-      closed = true;
-      if (!stopping) recordError("Sampler exited before the stop request");
-      if (pending.trim()) recordError("Incomplete listener sample");
-      resolve({ code, signal, transportClean: error === undefined });
-    });
-  });
   const startedAfter = (mark) => samples.some((sample) => sample.ok && sample.tcp.from > mark && sample.udp.from > mark);
   const stop = async (after) => {
-    if (after !== undefined) await until(() => startedAfter(after) || closed || error, SAMPLER_MS);
-    if (!closed) {
+    if (after !== undefined) await until(() => startedAfter(after) || exited || closed || error, SAMPLER_MS);
+    if (!exited && !closed) {
       stopping = true;
       child.stdin.end();
-      if (!(await until(() => closed, SAMPLER_MS))) {
-        recordError("Sampler stop deadline exceeded");
-        child.kill();
-        if (!(await until(() => closed, SAMPLER_MS))) {
-          return { samples, exit: { code: null, signal: null, transportClean: false }, diagnostics: { error, stderr } };
-        }
+    }
+    const finish = () => completeRun({ ...completion, timeoutMs: SAMPLER_MS });
+    let final;
+    try { final = await finish(); }
+    catch (failure) {
+      if (!(failure instanceof DiagnosticCompletionTimeoutError)) throw failure;
+      recordError("Sampler stop deadline exceeded");
+      child.kill();
+      try { final = await finish(); }
+      catch (drainFailure) {
+        if (!(drainFailure instanceof DiagnosticCompletionTimeoutError)) throw drainFailure;
+        return { samples, exit: { code: null, signal: null, transportClean: false }, diagnostics: { error, stderr } };
       }
     }
-    const exit = await exited;
-    return { samples, exit, diagnostics: { error, stderr } };
+    if (final.transportError) recordError(final.transportError);
+    if (!final.processDeathVerified) recordError("Missing or conflicting sampler exit");
+    const { code, signal } = final.exit;
+    return { samples, exit: { code, signal, transportClean: error === undefined }, diagnostics: { error, stderr } };
   };
   return {
     // The first enumeration also starts the query provider; the second is a steady one.
     async first() {
-      if (!(await until(() => samples.length > 1 || closed || error, SAMPLER_MS)) || closed || error) {
+      if (!(await until(() => samples.length > 1 || exited || closed || error, SAMPLER_MS)) || exited || closed || error) {
         throw new Error(error ?? "Listener sampler produced no steady sample");
       }
     },

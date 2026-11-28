@@ -429,10 +429,16 @@ describe("listener samples", () => {
   const fakeShell = async () => {
     const { PassThrough } = await import("node:stream");
     const { EventEmitter } = await import("node:events");
-    const stdout = new PassThrough();
-    const stdin = Object.assign(new EventEmitter(), { end: vi.fn(() => { child.emit("close", 0, null); }) });
-    const child = Object.assign(new EventEmitter(), { stdout, stdin, kill: vi.fn() });
-    return { stdout, child };
+    const stdout = new PassThrough(), stderr = new PassThrough();
+    const close = () => {
+      stdin.emit("close");
+      stdout.end();
+      stderr.end();
+      child.emit("close", 0, null);
+    };
+    const stdin = Object.assign(new EventEmitter(), { end: vi.fn(() => { child.emit("exit", 0, null); close(); }) });
+    const child = Object.assign(new EventEmitter(), { stdout, stderr, stdin, kill: vi.fn() });
+    return { stdout, stderr, child, close };
   };
 
   it("collects one sample per enumeration line and stops only after a sample that started after the end mark", async () => {
@@ -453,26 +459,45 @@ describe("listener samples", () => {
   });
 
   it.each(["partial frame", "stderr failure"])("retains %s after the sampler stop request", async (failure) => {
-    const { stdout, child } = await fakeShell();
-    const stderr = new (await import("node:stream")).PassThrough();
-    const end = () => {
+    const { stdout, stderr, child, close } = await fakeShell();
+    child.stdin.end.mockImplementation(() => {
+      child.emit("exit", 0, null);
       if (failure === "partial frame") stdout.write("{");
       else stderr.emit("error", new Error("late sampler pipe error"));
-      child.emit("close", 0, null);
-    };
-    const shell = Object.assign(child, { stderr, stdin: Object.assign(new (await import("node:events")).EventEmitter(), { end }) });
-    const sampler = startListenerSampler(() => shell);
+      close();
+    });
+    const sampler = startListenerSampler(() => child);
     stdout.write(`${line(0, 1)}\n${line(1, 2)}\n`);
     await sampler.first();
     expect(await sampler.stop()).toMatchObject({ exit: { code: 0, signal: null, transportClean: false } });
   });
 
-  it("records a sampler that exits on its own as a lost sample", async () => {
-    const { stdout, child } = await fakeShell();
+  it("rejects an exit before stop even when close follows the stop request", async () => {
+    const { stdout, child, close } = await fakeShell();
     const sampler = startListenerSampler(() => child);
     stdout.write(`${line(0, 1)}\n${line(1, 2)}\n`);
     await sampler.first();
-    child.emit("close", 0, null);
+    child.stdin.end.mockImplementation(() => {});
+    child.emit("exit", 0, null);
+    const stopped = sampler.stop();
+    let published = false;
+    void stopped.then(() => { published = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(published).toBe(false);
+    close();
+    expect(await stopped).toMatchObject({
+      exit: { code: 0, signal: null, transportClean: false },
+      diagnostics: { error: "Sampler exited before the stop request" },
+    });
+  });
+
+  it("records a sampler that exits on its own as a lost sample", async () => {
+    const { stdout, child, close } = await fakeShell();
+    const sampler = startListenerSampler(() => child);
+    stdout.write(`${line(0, 1)}\n${line(1, 2)}\n`);
+    await sampler.first();
+    child.emit("exit", 0, null);
+    close();
     expect(await sampler.stop()).toMatchObject({ exit: { transportClean: false }, diagnostics: { error: "Sampler exited before the stop request" } });
   });
 });
