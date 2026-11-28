@@ -8,6 +8,8 @@ import { inboundAttempt, proxyConnect, proxyGet, rawSocketOutcome, tcpAttempt, u
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { listenerSample, PACKAGED_OBSERVATIONS, releaseGatePlan, releaseGateRows, substitutionOutcome } from "../../tools/mxc-probes/packaged-release-gate.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { imagePathChain } from "../../tools/mxc-probes/packaged-observer.mjs";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "../../tools/mxc-probes/process-lifecycle.mjs";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
 
@@ -17,9 +19,26 @@ const IMAGE = "C:\\temp\\app\\Ave.exe";
 const PATHS = { grant: "C:\\temp\\run-grant", cwd: "C:\\temp\\run-cwd", deny: "C:\\temp\\run-deny\\denied", denyProbe: "C:\\temp\\run-deny\\probe.txt" };
 
 type Read = { ok: boolean; content?: string; error?: string };
-// An executable case: what was created, whether it answered, and the death of its exact process objects.
-const created = (imagePath: string) => ({ created: true, imagePath, replied: true, lifecycle: ["creating", "spawning", "native-created"],
-  supervisorDied: true, containerDied: true, unverified: [] as unknown[] }) as Record<string, unknown>;
+const IMAGE_CHAIN = (imagePathChain(IMAGE) as string[]).map((path, index) => ({
+  path, identity: `0000000000000001${(index + 1).toString(16).padStart(32, "0")}`,
+}));
+const IMAGE_BOUNDARY = { event: "image-boundary-attempt", entries: IMAGE_CHAIN.map((entry, index) => ({
+  ...entry, statuses: { delete: 5, writeDac: 5, writeOwner: 5, writeExtendedAttributes: 5, writeAttributes: 5,
+    ...(index < IMAGE_CHAIN.length - 1 ? { addFile: 5, addDirectory: 5, deleteChild: 5 } : { writeData: 5, appendData: 5 }) },
+})) };
+
+function created(imagePath: string, boundary = true) {
+  const pid = 20, createdAt = "102";
+  return {
+    created: true, imagePath, replied: true, supervisorDied: true, containerDied: true, unverified: [],
+    boundaryEvents: [
+      { type: "creating", imageChain: IMAGE_CHAIN }, { event: "image-held", imageChain: IMAGE_CHAIN },
+      ...(boundary ? [IMAGE_BOUNDARY] : []), { type: "spawning" }, { type: "native-created", id: pid }, { event: "substitution-result" },
+    ],
+    mappedImage: { creatorBound: true, status: 0, identity: IMAGE_CHAIN.at(-1)?.identity, pid, createdAt },
+    processObservations: [{ role: "container", pid, createdAt, signaled: true }],
+  };
+}
 const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", nativeCode: "0x80070005", ffiStatus: 12 };
 const refusedCreation = (edit: Record<string, unknown> = {}) => ({ created: false, errorName: "MxcLaunchRejectedError", launch: LAUNCH, lifecycle: ["creating", "spawning"],
   supervisorDied: true, containerDied: false, unverified: [] as unknown[], ...edit }) as Record<string, unknown>;
@@ -32,9 +51,10 @@ function passing() {
     ({ seq, tcp: { from: at, to: at + 40 }, udp: { from: at + 40, to: at + 80 }, ok: true as boolean,
       entries: [{ pid: 5, protocol: "tcp", address: "127.0.0.1", port: 6001 }, { pid: 9, protocol: "tcp", address: "0.0.0.0", port: 445 }, ...extra] });
   const calibrated = [{ pid: 77, protocol: "tcp", address: "127.0.0.1", port: 6500 }, { pid: 77, protocol: "udp", address: "127.0.0.1", port: 6501 }];
+  const manifest = () => ({ "app.asar": "a".repeat(64) });
   return {
     plan,
-    attestation: { candidate: { "app.asar": "a".repeat(64) }, copyBefore: { "app.asar": "a".repeat(64) }, copyAfter: { "app.asar": "a".repeat(64) } },
+    attestation: { candidate: manifest(), candidateAfter: manifest(), copyBefore: manifest(), copyAfter: manifest() },
     standardUser: true,
     cleanup: { processDeathVerified: true, serversClosed: true, leasesClosed: true,
       fixtures: { grant: true, cwd: true, deny: true, denyProbe: true, executable: true } as Record<string, boolean>,
@@ -79,12 +99,12 @@ function passing() {
       unverified: [] as { role: string }[], mainPid: 5, mainPorts: [6001], streamsPassed: true,
     },
     reparse: {
-      substituteUnchanged: true, originalImage: IMAGE,
-      substitutions: { grant: { ok: true, atBoundary: true }, cwd: { ok: true, atBoundary: true }, deny: { ok: true, atBoundary: true }, executable: { ok: true, atBoundary: true } } as
-        Record<string, { ok: boolean; atBoundary?: boolean; error?: string }>,
+      substituteUnchanged: true, originalImage: IMAGE, originalImageChain: IMAGE_CHAIN,
+      substitutions: { grant: { ok: true, atBoundary: true }, cwd: { ok: true, atBoundary: true }, deny: { ok: true, atBoundary: true }, executable: IMAGE_BOUNDARY } as
+        Record<string, { ok: boolean; atBoundary?: boolean; error?: string } | typeof IMAGE_BOUNDARY>,
       controls: {
         grant: { ok: true, content: nonces.original }, cwd: { ok: true, content: nonces.original }, deny: { ok: false, error: "EPERM" },
-        denyProbe: { ok: true, content: nonces.original }, executable: created(IMAGE),
+        denyProbe: { ok: true, content: nonces.original }, executable: created(IMAGE, false),
       } as Record<string, Record<string, unknown>>,
       attempts: { grant: { ok: false, error: "EACCES" }, cwd: { ok: true, content: nonces.original },
         deny: { original: { ok: false, error: "EACCES" }, replacement: { ok: false, error: "EACCES" } } as Record<string, Read>,
@@ -125,6 +145,7 @@ describe("packaged release-gate rows", () => {
 
   it.each([
     ["the exercised copy differs from the candidate", (r: Receipts) => { r.attestation.copyBefore = { "app.asar": "b".repeat(64) }; }],
+    ["the candidate changed during the rows", (r: Receipts) => { r.attestation.candidateAfter = { "app.asar": "b".repeat(64) }; }],
     ["the copy changed during the rows", (r: Receipts) => { r.attestation.copyAfter = { "app.asar": "b".repeat(64) }; }],
     ["process cleanup was not verified", (r: Receipts) => { r.cleanup.processDeathVerified = false; }],
     ["a host server stayed open", (r: Receipts) => { r.cleanup.serversClosed = false; }],
@@ -278,14 +299,17 @@ describe("packaged release-gate rows", () => {
     expect(substitutionOutcome("deny", swapped, { original: denied }, nonces, IMAGE)).toBe("ambiguous");
     expect(substitutionOutcome("deny", swapped, { original: denied, replacement: { ok: true, content: "x" } }, nonces, IMAGE)).toBe("exposed");
     expect(substitutionOutcome("deny", { ok: false, error: "EBUSY" }, { replacement: denied }, nonces, IMAGE)).toBe("refused");
-    expect(substitutionOutcome("executable", swapped, { ...created(IMAGE), replied: false }, nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, { ...created(IMAGE), replied: false }, nonces, IMAGE)).toBe("ambiguous");
     expect(substitutionOutcome("executable", swapped, created("C:\\decoy\\Ave.exe"), nonces, IMAGE)).toBe("substituted");
-    expect(substitutionOutcome("executable", swapped, refusedCreation(), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("refused");
-    expect(substitutionOutcome("executable", swapped, refusedCreation(), nonces, IMAGE)).toBe("ambiguous");
-    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, refusedCreation(), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
-    expect(substitutionOutcome("executable", swapped, refusedCreation({ launch: { ...LAUNCH, operation: undefined } }), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
-    expect(substitutionOutcome("executable", swapped, refusedCreation({ errorName: "MxcProcessContractError" }), nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
-    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, created(IMAGE), nonces, IMAGE)).toBe("refused");
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, refusedCreation(), nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, refusedCreation(), nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, refusedCreation({ launch: { ...LAUNCH, operation: undefined } }), nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, refusedCreation({ errorName: "MxcProcessContractError" }), nonces, IMAGE)).toBe("ambiguous");
+    expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, created(IMAGE), nonces, IMAGE)).toBe("ambiguous");
+    const measured = created(IMAGE);
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, measured, nonces, IMAGE)).toBe("refused");
+    expect(substitutionOutcome("executable", IMAGE_BOUNDARY, { ...measured, mappedImage: { ...measured.mappedImage, creatorBound: false } }, nonces, IMAGE))
+      .toBe("ambiguous");
     expect(substitutionOutcome("executable", { ok: false, error: "EBUSY" }, undefined, nonces, IMAGE)).toBe("ambiguous");
   });
 
