@@ -1755,15 +1755,17 @@ describe("Windows job root hardening", () => {
   });
   it("removes the half-made root when hardening fails", async t => {
     const root = createJobRootFixture(t);
+    const run = queryResult();
     await assert.rejects(() => isolationAssignments({ platform: "win32", systemRoot: "C:\\Windows" }, () => root,
-      () => { throw new Error("DACL readback failed"); }, undefined, undefined,
-      process.platform !== "win32" ? queryResult() : undefined), /DACL readback failed/);
+      () => { throw new Error("DACL readback failed"); }, undefined, undefined, run), /DACL readback failed/);
+    assert.equal(run.mock.callCount(), 1);
     assert.equal(existsSync(root), false);
   });
   for (const stage of ["child directory creation", "environment publication"]) {
     it(`rolls back the new root on ${stage} failure`, async () => {
       const root = mkdtempSync(join(tmpdir(), "ave-job-publish-"));
       const error = new Error(`Could not finish ${stage}`);
+      const run = queryResult();
       const publish = mock.fn(assignments => {
         if (assignments.HOME === undefined) return;
         mkdirSync(join(root, "home"));
@@ -1771,8 +1773,8 @@ describe("Windows job root hardening", () => {
       });
       try {
         await assert.rejects(() => isolationAssignments({ platform: "win32", systemRoot: "C:\\Windows" },
-          () => root, mock.fn(), () => "1:2:3", publish,
-          process.platform !== "win32" ? queryResult() : undefined), caught => caught === error);
+          () => root, mock.fn(), () => "1:2:3", publish, run), caught => caught === error);
+        assert.equal(run.mock.callCount(), 1);
         assert.equal(publish.mock.callCount(), 2);
         assert.equal(existsSync(root), false);
       } finally { rmSync(root, { recursive: true, force: true }); }
