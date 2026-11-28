@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve, win32 } from "node:path";
 import { aveHome } from "../../shared/ave-home.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -13,6 +15,12 @@ import {
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { mxcPolicyRows, rankMxcRowsBySpelling } from "../mxc-windows.js";
 import { buildMandatorySandboxWritePolicy } from "../sandbox-write-policy.js";
+import { policyHomeAnchors } from "../../shared/policy-home.js";
+
+vi.mock("../../shared/policy-home.js", async original => ({
+  ...await original<typeof import("../../shared/policy-home.js")>(),
+  policyHomeAnchors: vi.fn(),
+}));
 
 // Admission projects the Ave home boundary, which pins a profile-child home natively.
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -65,7 +73,16 @@ afterEach(() => {
 describe("holder filesystem admission", () => {
   beforeEach(() => {
     stubSimulatedWindowsStateEnvironment();
-    return () => vi.unstubAllEnvs();
+    const home = HOST_PLATFORM === "win32"
+      ? mkdtempSync(win32.join(process.env.AVE_TEST_TMP_ROOT ?? tmpdir(), "holder-policy-home-"))
+      : "C:\\example-host\\holder-policy-home";
+    vi.mocked(policyHomeAnchors).mockReturnValue([home]);
+    // An unprojectable host home must not reach the holder fixture's profile floor.
+    vi.stubEnv("HOME", "Z:\\unprojectable:profile");
+    return () => {
+      vi.unstubAllEnvs();
+      if (HOST_PLATFORM === "win32") rmdirSync(home);
+    };
   });
 
   it("requires the native platform and explicit holder roots", () => {
