@@ -16,6 +16,10 @@ export interface MxcHeldImageEntry {
 }
 
 const VOLUME_PATH = /^\\\\\?\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\\/iu;
+const NATIVE_VOLUME_PATH = /^\\Device\\HarddiskVolume\d+\\/iu;
+const VOLUME_NAME_GUID = 1;
+const VOLUME_NAME_NT = 2;
+const GLOBAL_ROOT = "\\\\.\\GLOBALROOT";
 const SYSTEM_DEVICE_MAP = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
 
 /** Find the boot-defined drive alias and prove it names the kernel's system root. */
@@ -98,7 +102,7 @@ export function holdMxcSupervisorImage(
     let entry = root;
     const info = Buffer.alloc(8);
     const name = Buffer.alloc(32768 * 2);
-    const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = 1): string => {
+    const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = VOLUME_NAME_GUID): string => {
       if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
       const flags = info.readUInt32LE();
       if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
@@ -111,15 +115,22 @@ export function holdMxcSupervisorImage(
     const verifiedRoot = retain(SYSTEM_DEVICE_MAP + installRoot, true);
     const verifiedRootPath = ordinaryPath(verifiedRoot, true);
     const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
-    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== installRoot.slice(3).toLowerCase()) {
+    const nativeRootPath = ordinaryPath(verifiedRoot, true, VOLUME_NAME_NT);
+    const nativeVolume = NATIVE_VOLUME_PATH.exec(nativeRootPath)?.[0];
+    const installSuffix = installRoot.slice(3).toLowerCase();
+    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== installSuffix
+      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== installSuffix) {
       throw new MxcImagePathUnverifiedError();
     }
     const verifiedRootId = fileIdentity(verifiedRoot);
-    const assertOrdinary = (held: typeof handles[number]): void => {
-      const expected = volume + held.entry.slice(3);
-      if (ordinaryPath(held.handle, held.directory).toLowerCase() !== expected.toLowerCase()) {
+    const verifyOrdinary = (held: typeof handles[number]): string => {
+      const suffix = held.entry.slice(3);
+      const nativePath = ordinaryPath(held.handle, held.directory, VOLUME_NAME_NT);
+      if (ordinaryPath(held.handle, held.directory).toLowerCase() !== (volume + suffix).toLowerCase()
+        || nativePath.toLowerCase() !== (nativeVolume + suffix).toLowerCase()) {
         throw new MxcImagePathUnverifiedError();
       }
+      return nativePath;
     };
     for (const [index, component] of components.entries()) {
       entry = winPath.join(entry, component);
@@ -128,7 +139,7 @@ export function holdMxcSupervisorImage(
       const identity = fileIdentity(handle);
       const held = { handle, entry, directory, identity };
       handles.push(held);
-      assertOrdinary(held);
+      verifyOrdinary(held);
       if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
         || (entry.toLowerCase() === installRoot.toLowerCase() && !identity.equals(verifiedRootId))) {
         throw new MxcImagePathUnverifiedError();
@@ -140,15 +151,13 @@ export function holdMxcSupervisorImage(
     for (const held of [...handles].reverse()) {
       if (mxcReleaseGateWritableByOthers(readDacl(held.handle), held.directory)) throw new MxcInstallAclWeakError();
     }
-    for (const held of handles) assertOrdinary(held);
     const heldImage = handles[handles.length - 1];
-    // The native creation API accepts the normalized extended DOS spelling.
-    // Use only the boot-defined alias, which non-administrators cannot remap.
-    const sdkPath = ordinaryPath(heldImage.handle, false, 0); // VOLUME_NAME_DOS
-    if (sdkPath.toLowerCase() !== (`\\\\?\\${heldImage.entry}`).toLowerCase()) throw new MxcImagePathUnverifiedError();
+    for (const held of handles.slice(0, -1)) verifyOrdinary(held);
+    // Use the held image's current native volume name for both SDK calls.
+    const sdkPath = GLOBAL_ROOT + verifyOrdinary(heldImage);
     const sdkImage = retain(sdkPath, false);
-    if (ordinaryPath(sdkImage, false).toLowerCase() !== (volume + heldImage.entry.slice(3)).toLowerCase()
-      || !fileIdentity(sdkImage).equals(heldImage.identity)) throw new MxcImagePathUnverifiedError();
+    verifyOrdinary({ ...heldImage, handle: sdkImage });
+    if (!fileIdentity(sdkImage).equals(heldImage.identity)) throw new MxcImagePathUnverifiedError();
     return {
       command: `"${sdkPath}"${command.slice(match[0].length)}`,
       chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),

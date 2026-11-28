@@ -71,7 +71,10 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
-  it.runIf(process.platform === "win32").each(["protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive"])(
+  it.runIf(process.platform === "win32").each([
+    "protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive",
+    "missing native name", "different native volume", "different native suffix", "different native image identity",
+  ])(
     "binds SDK creation to the native image path (%s)", async (scenario) => {
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-volume-binding-")));
       const image = join(root, "image.exe");
@@ -83,20 +86,31 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         const { default: native } = await import("koffi");
         const kernel = native.load("kernel32.dll");
         let verifiedRoot: number | bigint | undefined;
+        let sdkImage: number | bigint | undefined;
         const binding = { func(signature: string) {
           const call = kernel.func(signature);
           if (signature.includes("CreateFileW")) return (...args: unknown[]) => {
             const handle = call(...args);
-            if (typeof args[0] === "string" && args[0].includes("GLOBALROOT")) verifiedRoot = handle;
+            if (typeof args[0] === "string") {
+              if (args[0].includes("GLOBAL??")) verifiedRoot = handle;
+              if (args[0].endsWith("image.exe") && args[0].startsWith(String.raw`\\.\GLOBALROOT\Device`)) sdkImage = handle;
+            }
             return handle;
           };
-          if (signature.includes("GetFinalPathNameByHandleW") && scenario === "substituted directory") {
+          if (signature.includes("GetFinalPathNameByHandleW")) {
             return (handle: number | bigint, bytes: Buffer, size: number, flags: number) => {
               const length = call(handle, bytes, size, flags);
-              if (flags !== 1 || handle === verifiedRoot || !length) return length;
+              if (!length) return length;
               const original = bytes.toString("utf16le", 0, length * 2);
-              const substituted = original.replace(/(Volume\{[^}]+\}\\)/u, "$1substituted\\");
-              return bytes.write(substituted, 0, "utf16le") / 2;
+              if (flags === 1 && handle !== verifiedRoot && scenario === "substituted directory") {
+                return bytes.write(original.replace(/(Volume\{[^}]+\}\\)/u, "$1substituted\\"), 0, "utf16le") / 2;
+              }
+              if (flags === 2 && original.endsWith("\\image.exe")) {
+                if (scenario === "missing native name") return 0;
+                if (scenario === "different native volume") return bytes.write(original.replace(/HarddiskVolume\d+/iu, "HarddiskVolume9999"), 0, "utf16le") / 2;
+                if (scenario === "different native suffix") return bytes.write(original.replace(/image\.exe$/iu, "other.exe"), 0, "utf16le") / 2;
+              }
+              return length;
             };
           }
           if (signature.includes("GetFileInformationByHandleEx")) {
@@ -106,6 +120,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
                 if (scenario === "remapped drive") bytes[0] ^= 1;
                 if (scenario === "different install identity") bytes[8] ^= 1;
               }
+              if (ok && kind === 18 && handle === sdkImage && scenario === "different native image identity") bytes[8] ^= 1;
               return ok;
             };
           }
@@ -124,7 +139,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
           try {
             await owned.promise;
             expect(f.probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-              command: expect.stringMatching(/^"\\\\\?\\[a-z]:\\.*\\image\.exe" --fixture "with spaces"$/iu),
+              command: expect.stringMatching(/^"\\\\\.\\GLOBALROOT\\Device\\HarddiskVolume\d+\\.*\\image\.exe" --fixture "with spaces"$/u),
             }));
             expect(f.spawn.mock.calls).toEqual(f.probe.mock.calls);
           } finally { await child.dispose(); }
