@@ -1305,7 +1305,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
     ].join(" "));
     expect(screen.getByTestId("os-sandbox-windows-bash-note")).toBeTruthy();
     expect(document.body.textContent).not.toContain(t("permissionsTab.osSandboxCapabilityWindows"));
-    expect(screen.getByTestId("os-sandbox-windows-substrate-extensions").textContent).toBe("익스텐션: 격리되지 않음. srt-win(1회 관리자 설치)이 준비되지 않았습니다.");
+    expect(screen.getByTestId("os-sandbox-windows-substrate-extensions").textContent).toBe("익스텐션: 사용할 수 있는 격리 백엔드가 없습니다.");
     expect(screen.queryByTestId("os-sandbox-windows-mxc-reason")).toBeNull();
     expect(screen.queryByTestId("os-sandbox-windows-shared-identity")).toBeNull();
   });
@@ -1388,7 +1388,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
     expect(extensions).toHaveAttribute("data-readiness", "unavailable");
     expect(extensions).toHaveAttribute("data-selected-backend", "none");
     expect(extensions).toHaveAttribute("data-reason", "native-validation-required");
-    expect(extensions.textContent).toBe("익스텐션은 격리되지 않습니다(이 빌드의 익스텐션 컨테이너 네이티브 검증이 아직 끝나지 않았습니다): 이번 세션에는 익스텐션에 Windows 컨테이너도 srt-win 도 쓰이지 않습니다.");
+    expect(extensions.textContent).toBe("익스텐션은 격리되지 않습니다(시작 시 사용할 수 있는 이 빌드의 인증된 익스텐션 컨테이너 기록이 없습니다): 이번 세션에는 익스텐션에 Windows 컨테이너도 srt-win 도 쓰이지 않습니다.");
     expect(screen.queryByTestId("os-sandbox-windows-extension-disclosure")).toBeNull();
     expect(screen.queryByTestId("os-sandbox-windows-shared-identity")).toBeNull();
 
@@ -1640,7 +1640,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
         ? t("permissionsTab.osSandboxWindowsExtensionsChecking")
         : t("permissionsTab.osSandboxWindowsExtensionsRejected", { reason: t(reason === "request-rejected" ? "permissionsTab.osSandboxWindowsMxcReasonRequestRejected" : "permissionsTab.osSandboxWindowsExtensionReasonAncestorAlreadyAdmitted") }));
       // The pre-row-6 copy said "not confined: srt-win is not ready", which is false for a refusing plan.
-      expect(extensions().textContent).not.toBe("익스텐션: 격리되지 않음. srt-win(1회 관리자 설치)이 준비되지 않았습니다.");
+      expect(extensions().textContent).not.toBe(t("permissionsTab.osSandboxWindowsExtensionsNone"));
       expect(extensions().textContent).not.toMatch(/not confined/u);
       expect(screen.queryByTestId("os-sandbox-windows-extension-disclosure")).toBeNull();
     });
@@ -1693,7 +1693,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
       const fixture = plan("fallback", "native-validation-required");
       assertSandboxWindowsExtensionPlan(fixture);
       await renderWithPlan(fixture, "approved-host");
-      expect(extensions().textContent).toBe("익스텐션에 Windows 컨테이너를 쓸 수 없어(이 빌드의 익스텐션 컨테이너 네이티브 검증이 아직 끝나지 않았습니다) 익스텐션은 공유 샌드박스 계정 하나로 srt-win 0.0.80 대체 경로에서 실행됩니다.");
+      expect(extensions().textContent).toBe("익스텐션에 Windows 컨테이너를 쓸 수 없어(시작 시 사용할 수 있는 이 빌드의 인증된 익스텐션 컨테이너 기록이 없습니다) 익스텐션은 공유 샌드박스 계정 하나로 srt-win 0.0.80 대체 경로에서 실행됩니다.");
       expect(screen.getByTestId("os-sandbox-windows-shared-identity")).toBeTruthy();
       expect(screen.queryByTestId("os-sandbox-windows-extension-disclosure")).toBeNull();
     });
@@ -1778,7 +1778,7 @@ describe("PermissionsTab — handleWindowsInstall error-shape robustness", () =>
     expect(screen.getByTestId("os-sandbox-windows-substrate-shells"))
       .toHaveTextContent("셸(PowerShell): 명령마다 별도 컨테이너에서 작업 공간에 허용된 파일과 전용 프록시 포트를 사용합니다. 호출이 끝나면 컨테이너의 프로세스 트리도 종료됩니다.");
     expect(screen.getByTestId("os-sandbox-windows-substrate-extensions"))
-      .toHaveTextContent("익스텐션: 격리되지 않음. srt-win(1회 관리자 설치)이 준비되지 않았습니다.");
+      .toHaveTextContent("익스텐션: 사용할 수 있는 격리 백엔드가 없습니다.");
     expect(screen.getByTestId("os-sandbox-toggle")).not.toBeDisabled();
     expect(document.querySelector('[data-settings-section="permissions-network"]')).toBeInTheDocument();
     expect(screen.queryByText("데이터를 불러오지 못했습니다.")).toBeNull();

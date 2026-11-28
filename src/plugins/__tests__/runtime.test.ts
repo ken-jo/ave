@@ -4157,13 +4157,18 @@ describe("PluginRuntime load attempts release what they own exactly once", () =>
     await f.runtime.load();
     const [orphan] = f.constructed;
     if (!orphan) throw new Error("load() constructed no instance");
+    const stopEntered = deferred<void>();
     orphan.instance.stop = () => {
       orphan.stops += 1;
+      stopEntered.resolve();
       return new Promise<void>(() => undefined);
     };
+    const restart = f.runtime.restartPlugin(ID);
     try {
-      const restart = f.runtime.restartPlugin(ID);
-      await vi.waitFor(() => expect(orphan.stops).toBe(1));
+      await Promise.race([
+        stopEntered.promise,
+        restart.then(() => { throw new Error("Restart completed before the unpublished plugin entered stop"); }),
+      ]);
       expect(await f.runtime.stopAll()).toEqual({ unfinished: [ID] });
       await expect(restart).resolves.toBe("started");
     } finally {

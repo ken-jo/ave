@@ -88,6 +88,41 @@ afterEach(async () => {
 });
 
 describe('Windows local inference release gate', () => {
+  async function createBootFixture(packaged: boolean, value: string | undefined) {
+    vi.resetModules();
+    const [admission, inference, background] = await Promise.all([
+      import('../../../permissions/mxc-extension-admission.js'),
+      import('../local-runtime-win32.js'),
+      import('../../../permissions/windows-background-features.js'),
+    ]);
+    admission.configureWindowsNoRecordPolicy(packaged, { AVE_DEV_WINDOWS_UNCONFINED: value });
+    return {
+      runtime: async (preference: boolean) => inference.assertLocalEmbeddingRuntime(preference, await inference.refreshLocalInferenceAdmission()),
+      refreshWindowsBackgroundAdmission: background.refreshWindowsBackgroundAdmission,
+    };
+  }
+
+  it.each([
+    { packaged: false, value: undefined }, { packaged: true, value: '1' },
+  ])('refuses inference on a provisioned PC without a record with packaged=$packaged and switch=$value',
+    async ({ packaged, value }) => {
+      state.confined = true;
+      state.substrate = ACCOUNT_ROUTE;
+      const fixture = await createBootFixture(packaged, value);
+      await expect(fixture.runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+    });
+
+  it('runs opt-in source inference unconfined while retaining the local preference and home privacy', async () => {
+    state.confined = true;
+    state.substrate = ACCOUNT_ROUTE;
+    const fixture = await createBootFixture(false, '1');
+    await expect(fixture.runtime(true)).resolves.toBe('unconfined');
+    await expect(fixture.runtime(false)).rejects.toMatchObject({ code: 'local-inference-disabled' });
+    expect((await fixture.refreshWindowsBackgroundAdmission('switches')).areSwitchesAvailable()).toBe(false);
+    state.homeVerified = false;
+    await expect(fixture.runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });
+  });
+
   it('keeps the local inference switch unavailable until release evidence is registered', async () => {
     expect((await refreshLocalInferenceAdmission('switches')).areSwitchesAvailable()).toBe(false);
     await expect(runtime(true)).rejects.toMatchObject({ code: 'local-runtime-unavailable' });

@@ -74,6 +74,27 @@ describe("SandboxStatusBadge", () => {
     expect(badge).toHaveFocus();
   });
 
+  it.each(["en", "ko"] as const)("keeps one short developer warning visible in %s after a failed refresh", (locale) => {
+    const snapshot = { ...capability({ platform: "win32" }), shellExecutionPlan: undefined, windowsDeveloperUnconfined: true as const };
+    const row = (failed: boolean) => (
+      <I18nProvider locale={locale} setLocale={() => undefined}>
+        <SandboxStatusBadge capability={snapshot} statusQueryFailed={failed} />
+      </I18nProvider>
+    );
+    const { rerender } = render(row(false));
+    const warning = locale === "en" ? /Developer override active.*without OS isolation/u : /개발자 옵션 활성화.*OS 격리 없이/u;
+    const label = locale === "en" ? "Developer override" : "개발자 옵션 활성화";
+    const badge = screen.getByRole("status");
+    expect(badge).toBeVisible();
+    expect(badge.textContent).toBe(label);
+    expect(badge).toHaveAccessibleDescription(warning);
+    rerender(row(true));
+    expect(screen.getByRole("status")).toBe(badge);
+    expect(badge.textContent).toBe(label);
+    expect(badge).toHaveAccessibleDescription(warning);
+    expect(badge).toHaveAccessibleDescription(locale === "en" ? /could not be retrieved/u : /가져오지 못했습니다/u);
+  });
+
   it("shows settings-off even though the platform can support isolation", () => {
     render(<SandboxStatusBadge capability={capability({ requestedSandbox: false })} />);
     expect(screen.getByTestId("sandbox-off-status")).toHaveAttribute("aria-description", expect.stringContaining("설정에서 비활성화됨"));

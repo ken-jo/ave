@@ -21,9 +21,6 @@
       "C:\\work\\repo\\.env"
     ]
   },
-  "fallback": {
-    "allowDaclMutation": false
-  },
   "network": {
     "egress": {
       "default": "deny"
