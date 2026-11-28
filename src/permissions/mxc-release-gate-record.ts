@@ -1,9 +1,9 @@
 /** The release-gate record (contract fields 8-13) shipped inside a packaged Windows build and read once at boot. It is bound
  * to the measured containment payload of the package it ships in; the installed package directory is the trust boundary. */
 import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
-import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { admitWindowsReparse, readWindowsDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { getLaunchIdentity, type LaunchIdentity } from "../main/launch-identity.js";
 import { containerTarget } from "../shared/container-platform.js";
@@ -60,56 +60,58 @@ export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBui
   return parseRecordFormat(text, build);
 }
 
-/** Native facts for one path, every component from the volume root down, read without following any link. */
-export type MxcReleaseGatePathPin = (path: string) => WindowsPathFacts | undefined;
+/** Native facts for the record: every component from the volume root down, each opened relative to its parent without
+ * following a link, on a local volume only, with the record's bytes read on that same held handle. */
+export type MxcReleaseGateRecordRead = (path: string) => WindowsDaclFacts | undefined;
 
-/** The object a pinned path names, when no component of it, the resources root and its ancestors included, is a link,
- * junction or other reparse point; otherwise undefined. */
-function pinnedRecordIdentity(pin: MxcReleaseGatePathPin, path: string): { dev: bigint; ino: bigint } | undefined {
-  const facts = pin(path);
-  if (facts?.exists !== true || facts.directory || admitWindowsReparse(facts, "evidence") !== true
-      || facts.volumeSerialNumber === null || facts.fileIndex === null) return undefined;
-  return { dev: BigInt(facts.volumeSerialNumber), ino: BigInt(facts.fileIndex) };
-}
+const readRecordNatively: MxcReleaseGateRecordRead = (path) => readWindowsDacls([path], { parent: true, content: true, access: true })[0];
+
+// On a Windows host UNC, device-namespace and relative forms never reach the native read; it refuses a drive letter
+// mapped to anything but a local volume before it opens the root.
+const DRIVE_PATH = /^[A-Za-z]:\\/u;
+const isRecordPathForm = (path: string): boolean => process.platform === "win32" ? DRIVE_PATH.test(path) : isAbsolute(path);
 
 type RecordText = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: MxcReleaseGateRecordFailure };
 
-/** Reads a regular file only, never through a link, and no more than the size cap. With `pin`, every component of the
- * path must be free of reparse points and the opened file must be the object the pin named. */
-export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuild, pin?: MxcReleaseGatePathPin): MxcReleaseGateRecordResult {
-  const read = readMxcReleaseGateRecordText(path, pin);
-  return read.ok ? parseMxcReleaseGateRecord(read.text, build) : read;
+const UNREADABLE = { ok: false, reason: "unreadable" } as const;
+
+/** Reads a regular file only, never through a link, and no more than the size cap. With `read`, the bytes come from the
+ * native read's held handle, and every component of the path must be free of reparse points. */
+export function readMxcReleaseGateRecord(path: string, build: MxcReleaseGateBuild, read?: MxcReleaseGateRecordRead): MxcReleaseGateRecordResult {
+  const text = read === undefined ? readRecordFile(path) : readPinnedRecord(path, read);
+  return text.ok ? parseMxcReleaseGateRecord(text.text, build) : text;
 }
 
-function readMxcReleaseGateRecordText(path: string, pin?: MxcReleaseGatePathPin): RecordText {
+function readPinnedRecord(path: string, read: MxcReleaseGateRecordRead): RecordText {
+  if (!isRecordPathForm(path)) return UNREADABLE;
+  let facts: WindowsDaclFacts | undefined;
+  try { facts = read(path); } catch { return UNREADABLE; }
+  if (facts === undefined || admitWindowsReparse(facts, "evidence") !== true) return UNREADABLE;
+  if (facts.exists !== true) return { ok: false, reason: "missing" };
+  const hex = facts.contentHex;
+  if (facts.directory || typeof hex !== "string" || hex.length > 2 * MAX_RECORD_BYTES) return UNREADABLE;
+  return { ok: true, text: Buffer.from(hex, "hex").toString("utf8") };
+}
+
+function readRecordFile(path: string): RecordText {
   let entry: BigIntStats | undefined;
-  try { entry = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return { ok: false, reason: "unreadable" }; }
+  try { entry = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return UNREADABLE; }
   if (entry === undefined) return { ok: false, reason: "missing" };
-  if (!entry.isFile() || entry.size > MAX_RECORD_BYTES) return { ok: false, reason: "unreadable" };
-  let pinned: { dev: bigint; ino: bigint } | undefined;
-  if (pin !== undefined) {
-    try { pinned = pinnedRecordIdentity(pin, path); } catch { return { ok: false, reason: "unreadable" }; }
-    if (pinned === undefined) return { ok: false, reason: "unreadable" };
-  }
-  let text: string;
+  if (!entry.isFile() || entry.size > MAX_RECORD_BYTES) return UNREADABLE;
   let fd: number | undefined;
   try {
     fd = openSync(path, "r");
     const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.ino !== entry.ino || opened.dev !== entry.dev || opened.size > MAX_RECORD_BYTES
-        || (pinned !== undefined && (opened.ino !== pinned.ino || opened.dev !== pinned.dev))) {
-      return { ok: false, reason: "unreadable" };
-    }
+    if (!opened.isFile() || opened.ino !== entry.ino || opened.dev !== entry.dev || opened.size > MAX_RECORD_BYTES) return UNREADABLE;
     const buffer = Buffer.alloc(MAX_RECORD_BYTES + 1);
     const length = readSync(fd, buffer, 0, buffer.length, 0);
-    if (length > MAX_RECORD_BYTES) return { ok: false, reason: "unreadable" };
-    text = buffer.subarray(0, length).toString("utf8");
+    if (length > MAX_RECORD_BYTES) return UNREADABLE;
+    return { ok: true, text: buffer.subarray(0, length).toString("utf8") };
   } catch {
-    return { ok: false, reason: "unreadable" };
+    return UNREADABLE;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-  return { ok: true, text };
 }
 
 export function currentMxcReleaseGateRuntime(testRunner = "__vitest_worker__" in globalThis): MxcReleaseGateRuntime {
@@ -132,7 +134,7 @@ export type MxcReleasePayloadMeasure = (resources: string, arch: string) => Prom
  * no evidence. Every check can only withhold evidence. */
 export async function loadPackagedMxcReleaseGateRecord(
   proc: MxcReleaseGateProcess = process,
-  pin: MxcReleaseGatePathPin = (path) => pinWindowsPaths([path])[0],
+  read: MxcReleaseGateRecordRead = readRecordNatively,
   runtime: MxcReleaseGateRuntime = currentMxcReleaseGateRuntime(),
   measure: MxcReleasePayloadMeasure = measureMxcReleasePayload,
 ): Promise<MxcReleaseGateRecordResult> {
@@ -145,9 +147,9 @@ export async function loadPackagedMxcReleaseGateRecord(
   }
   const appVersion = getAveAppVersion();
   if (appVersion === "unknown") return { ok: false, reason: "build-mismatch" };
-  const read = readMxcReleaseGateRecordText(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch), pin);
-  if (!read.ok) return read;
+  const record = readPinnedRecord(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch), read);
+  if (!record.ok) return record;
   let payload: MxcReleasePayload;
   try { payload = await measure(proc.resourcesPath, proc.arch); } catch { return { ok: false, reason: "unreadable" }; }
-  return parseMxcReleaseGateRecord(read.text, { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target), payload });
+  return parseMxcReleaseGateRecord(record.text, { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target), payload });
 }
