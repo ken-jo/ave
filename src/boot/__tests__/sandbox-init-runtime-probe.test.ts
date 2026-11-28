@@ -42,8 +42,11 @@ vi.mock("../../permissions/mxc-macos.js", () => ({
   detectHostMxcMacShellSupport: h.detectMacShell,
 }));
 
+// The Linux holder route is on: its canary has its own suites (mxc-linux-holder-canary); here it reports unproven
+// without spawning anything, so these cases see only the shell and runtime probes they drive.
 vi.mock("../../permissions/mxc-linux.js", () => ({
   detectHostMxcLinuxShellSupport: h.detectLinuxShell,
+  detectHostMxcLinuxHolderSupport: vi.fn(async () => ({ support: { state: "unavailable", reason: "binary-missing" } })),
 }));
 
 // The macOS holder route is on: its boot check has its own suites (seatbelt-holder-boot); here it reports unproven
