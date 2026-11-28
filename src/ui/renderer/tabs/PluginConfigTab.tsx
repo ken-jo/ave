@@ -837,7 +837,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         title={t("pluginConfigTab.pageTitle")}
         description={t("pluginConfigTab.pageDescription")}
       />
-      {typeof window.ave?.permission?.sandboxCapability === "function" && (
+      {window.navigator.platform === "Win32" && typeof window.ave?.permission?.sandboxCapability === "function" && (
         <HomePrivacyDoctorEntry subscribeToSettings={alertsApi?.onSettingsUpdated} />
       )}
       {/* The installed-plugin list and its detail card are one deep-link
