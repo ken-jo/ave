@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { once } from "node:events";
@@ -10,6 +10,8 @@ import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { assertOfficePipeAbsent, OfficePipeReadinessError, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
@@ -38,19 +40,36 @@ import { quoteSandboxWrappedWord as quote } from "../sandbox-wrapped-command.js"
 
 const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
 
-const OFFICE_PIPE_CLIENT = String.raw`import errno, socket, sys
+const OFFICE_PIPE_CLIENT = String.raw`import errno, json, os, socket, struct, sys, time
 try:
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 except OSError as error:
     print("socket:" + errno.errorcode[error.errno])
     sys.exit(0)
 with client:
-    client.settimeout(5)
-    client.connect(sys.argv[1])
-    greeting = b"InternalIPC::SendArguments\x00"
-    if client.makefile("rb").read(len(greeting)) != greeting:
-        raise RuntimeError("No office greeting")
-    print("connected:office")
+    if len(sys.argv) == 2:
+        print("socket:allowed")
+        sys.exit(0)
+    group = None
+    received = bytearray()
+    error = None
+    deadline = time.monotonic() + 0.25
+    try:
+        client.settimeout(0.25)
+        client.connect(sys.argv[1])
+        pid, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        group = os.getpgid(pid)
+        greeting = b"InternalIPC::SendArguments\x00"
+        if group == int(sys.argv[2]):
+            while len(received) < len(greeting):
+                client.settimeout(max(0.001, deadline - time.monotonic()))
+                chunk = client.recv(len(greeting) - len(received))
+                if not chunk:
+                    break
+                received.extend(chunk)
+    except OSError as caught:
+        error = str(caught)
+    print(json.dumps({"group": group, "bytes": received.hex(), "error": error}))
 `;
 
 /** `python3 -c` program: enter pid's user and network namespaces and exec argv[2:] with CAP_NET_ADMIN ambient. */
@@ -154,9 +173,12 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     const profile = join(root, "office-profile");
     const pipe = libreOfficeInstancePipePath(profile);
     if (pipe === undefined) throw new Error("A POSIX office pipe is required");
+    assertOfficePipeAbsent(pipe);
     const child = spawn(office, [
-      "--headless", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
-    ], { detached: true, stdio: "ignore" });
+      "--headless", "--invisible", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
+    ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8192); });
     const closed = once(child, "close");
     void closed.catch(() => undefined);
     const stopOffice = async (): Promise<void> => {
@@ -168,13 +190,34 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     };
     const args = ["-c", OFFICE_PIPE_CLIENT, pipe];
     const python = "/usr/bin/python3";
-    const checkHost = (): void => {
-      expect(execFileSync(python, args, { encoding: "utf8", timeout: 6_000 }).trim()).toBe("connected:office");
+    const officeState = () => ({ exitCode: child.exitCode, signal: child.signalCode, stderr });
+    let ownedPipe = false;
+    const checkHost = async (): Promise<void> => {
+      const group = child.pid;
+      if (group === undefined) {
+        try { await closed; }
+        catch (error) { stderr += String(error); }
+        throw new OfficePipeReadinessError(pipe, "office did not start", officeState());
+      }
+      await waitForOfficePipe({
+        pipe, group, timeoutMs: 10_000, office: officeState,
+        probe: async (remainingMs) => {
+          try {
+            const { stdout } = await promisify(execFile)(python, [...args, String(group)], {
+              encoding: "utf8", timeout: Math.min(1_000, remainingMs),
+            });
+            const observation = JSON.parse(stdout) as { group: number | null; bytes: string; error?: string };
+            if (observation.group === group) ownedPipe = true;
+            return observation;
+          } catch (error) {
+            return { group: null, bytes: "", error: String(error) };
+          }
+        },
+      });
     };
 
     try {
-      await vi.waitFor(() => expect(lstatSync(pipe).isSocket()).toBe(true), { timeout: 10_000, interval: 50 });
-      checkHost();
+      await checkHost();
 
       await initializeAsrtSandbox({ allowedDomains: [] }, async () => false);
       expect(isLinuxSocketFilterActive()).toBe(true);
@@ -215,12 +258,12 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
 
       const { launch } = await prepare([python, ...args].map(quote).join(" "));
       expect(await run(launch)).toMatchObject({ code: 0, rejected: false, stdout: "socket:EPERM\n" });
-      checkHost();
+      await checkHost();
     } finally {
       try {
         await stopOffice();
       } finally {
-        rmSync(pipe, { force: true });
+        if (ownedPipe) rmSync(pipe, { force: true });
         setProvenLinuxHolderRoute(undefined);
         await resetAsrtSandbox();
       }
