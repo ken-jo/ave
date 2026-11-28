@@ -144,6 +144,7 @@ import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdent
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
+import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
 import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -3930,6 +3931,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if ("failure" in parsed) return parsed.failure;
       commandAst = parsed;
     } catch (error) {
+      if (error instanceof UnattendedShellIsolationError) throw error;
       return { output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
         metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } };
     }
