@@ -220,8 +220,9 @@ describe("MarketplaceService", () => {
     store = await ContentStore.open({
       root: join(root, "packages"),
       activation: {
-        activate: async (_content, _entry, _previous, adopt) => {
+        activate: async (_content, _entry, _previous, adopt, _dir, _consents, beforePublish) => {
           await takeHold("activate");
+          await beforePublish?.();
           adopting.push(adopt);
           return { retired: Promise.resolve() };
         },

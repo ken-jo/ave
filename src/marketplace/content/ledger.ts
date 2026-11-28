@@ -258,7 +258,7 @@ export class ContentLedger {
     });
   }
 
-  /** Finish the prepared replacement only after activation succeeds. */
+  /** Commit the prepared replacement before the activation publishes it. */
   async finishPendingInstall(): Promise<void> {
     if (this.pendingInstall) await this.write(this.entries);
   }

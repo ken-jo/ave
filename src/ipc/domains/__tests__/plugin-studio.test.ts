@@ -40,7 +40,10 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "ave-studio-ipc-"));
   process.env.AVE_HOME = join(root, "home");
   reload = vi.fn(async () => undefined);
-  activate = vi.fn(async () => ({ retired: Promise.resolve() }));
+  activate = vi.fn<ContentActivation["activate"]>(async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
+    await beforePublish?.();
+    return { retired: Promise.resolve() };
+  });
   content = await ContentStore.open({ root: join(root, "packages"), activation: {
     activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
   } });
@@ -102,7 +105,12 @@ describe("plugin Studio IPC", () => {
     let release!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const held = new Promise<void>((resolve) => { release = resolve; });
-    vi.mocked(activate).mockImplementationOnce(async () => { entered(); await held; return { retired: Promise.resolve() }; });
+    vi.mocked(activate).mockImplementationOnce(async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
+      entered();
+      await held;
+      await beforePublish?.();
+      return { retired: Promise.resolve() };
+    });
     const pending = invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), previewId, []);
     await started;
     try {
@@ -212,7 +220,7 @@ describe("plugin Studio IPC", () => {
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), second.value.previewId, [consent]))
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });
     expect(activate).toHaveBeenCalledWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
-      expect.any(String), [consent]);
+      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function)] : []));
     const zipPath = join(root, "installed-export.zip");
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: zipPath } as never);
     expect(await invoke(CHANNELS.pluginStudio.exportInstalled, hostFrameEvent(), "team-kit", true))

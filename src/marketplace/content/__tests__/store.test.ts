@@ -65,8 +65,9 @@ describe("content package store", () => {
   let retirement: Promise<void>;
 
   const activation: ContentActivation = {
-    async activate(content, entry, previous, adopt) {
+    async activate(content, entry, previous, adopt, _dir, _consents, beforePublish) {
       if (failActivation) throw new Error("settings write failed");
+      await beforePublish?.();
       activated.push({ op: "activate", key: `${entry.kind}:${entry.name}@${entry.version}`, content, previous: previous ? previous.version : null, adopt });
       return { retired: retirement };
     },

@@ -122,8 +122,8 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
-  /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
-  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[]): Promise<{ retired: Promise<void> }>;
+  /** Complete validation, then await beforePublish when supplied before changing active state. */
+  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], beforePublish?: () => Promise<void>): Promise<{ retired: Promise<void> }>;
   /** Before the ledger drops the package; a throw leaves it installed. `content` is null when its files no longer parse. */
   deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string): Promise<void>;
   /** Publish approvals only after the store validates their binding to the installed generation. */
@@ -276,7 +276,13 @@ export class ContentStore {
         let activated: { retired: Promise<void> };
         try {
           assertAveHomeAcceptsInstalls();
-          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents);
+          const args = [staged.content, entry, previous, options.adopt === true, dir, options.componentConsents] as const;
+          if (process.platform === "win32") {
+            activated = await this.options.activation.activate(...args, () => this.ledger.finishPendingInstall());
+            if (this.ledger.hasPendingInstall) throw new Error("Content activation did not commit the pending install");
+          } else {
+            activated = await this.options.activation.activate(...args);
+          }
         } catch (error) {
           if (this.ledger.hasPendingInstall) {
             try { await this.ledger.recoverPendingInstall(); }
@@ -289,7 +295,6 @@ export class ContentStore {
           }
           throw error;
         }
-        await this.ledger.finishPendingInstall();
         if (previous) this.removeWhenRetired(previous, activated.retired);
         return { action, entry };
       } catch (error) {

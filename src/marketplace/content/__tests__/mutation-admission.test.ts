@@ -72,7 +72,10 @@ describe("installed content mutation admission", () => {
   let root: string;
   let fixtureRoot: string;
   let store: storeModule.ContentStore;
-  const activation = { activate: vi.fn(async (_content: unknown, _entry: ledgerModule.LedgerEntry) => ({ retired: Promise.resolve() })),
+  const activation = { activate: vi.fn<storeModule.ContentActivation["activate"]>(async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
+    await beforePublish?.();
+    return { retired: Promise.resolve() };
+  }),
     deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined) };
   const staged = () => stageLocalAgentPlugin([
     { path: "plugin.json", data: Buffer.from(JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "team-kit", version: "1.0.0", description: "Team tools" })) },

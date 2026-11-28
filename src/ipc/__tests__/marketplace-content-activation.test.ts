@@ -2,7 +2,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 
 useConfigurationOwner();
 
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +26,9 @@ vi.mock("electron", () => ({
 import { SettingsService } from "../../data/settings-store.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { bundledCredentialKey } from "../../mcp/bundled-credential.js";
-import type { LedgerEntry } from "../../marketplace/content/ledger.js";
+import { ContentLedger, type LedgerEntry } from "../../marketplace/content/ledger.js";
+import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
+import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { installedFontStack } from "../../shared/installed-content.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
 import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
@@ -120,6 +122,50 @@ describe("createContentActivation", () => {
     expect(settingsService.get("marketplace").installedMessagingConnections.map((item) => item.label)).toEqual(["Harbor Chat 2"]);
     await activation.deactivate(entry("messaging-connection", "harbor-chat"), null);
     expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
+  });
+
+  it.runIf(process.platform === "win32")("keeps the previous messaging connection when clearing the install marker fails", async () => {
+    const kind = "messaging-connection";
+    const name = connection.connectionId;
+    const pin = "c".repeat(40);
+    const stage = (version: string, label: string): StagedContent => {
+      const declaration = { ...connection, label };
+      const files = [{ path: "connection.json", data: Buffer.from(JSON.stringify(declaration)), executable: false }];
+      return {
+        plan: { kind, name, version, sourceId: "acme", sourceOrigin: "custom", snapshotCommit: pin, versionCommit: pin, packagePath: `connections/${name}`, minAppVersion: "0.1.0" },
+        files, contentSha256: treeDigest(files), content: { kind, connection: declaration }, minAppVersion: "0.1.0", hostProtocol: null,
+      };
+    };
+    const options = { root: join(userDataPath, "packages"), activation: createContentActivation(deps) };
+    const store = await ContentStore.open(options);
+    const first = await store.install(stage("1.0.0", connection.label));
+    sent.length = 0;
+    const clearMarker = vi.spyOn(ContentLedger.prototype, "finishPendingInstall").mockRejectedValueOnce(new Error("marker clearance failed"));
+    try {
+      await expect(store.install(stage("2.0.0", "Harbor Chat 2"))).rejects.toThrow("marker clearance failed");
+      expect(clearMarker).toHaveBeenCalledOnce();
+    } finally {
+      clearMarker.mockRestore();
+    }
+
+    const ledgerBeforeReopen = JSON.parse(readFileSync(join(options.root, "ledger.json"), "utf8"));
+    const reopened = await ContentStore.open(options);
+    const persisted = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect({
+      active: settingsService.get("marketplace").installedMessagingConnections,
+      persisted: persisted.get("marketplace").installedMessagingConnections,
+      notifications: sent,
+      liveEntries: store.list(),
+      ledgerBeforeReopen,
+      reopenedEntries: (await reopened.load()).loaded.map(({ entry }) => entry),
+    }).toEqual({
+      active: [connection],
+      persisted: [connection],
+      notifications: [],
+      liveEntries: [first.entry],
+      ledgerBeforeReopen: { version: 1, packages: [first.entry] },
+      reopenedEntries: [first.entry],
+    });
   });
 
   it("keeps a normalized retired language inert and resets a removed font", async () => {

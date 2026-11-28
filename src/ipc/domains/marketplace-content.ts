@@ -71,7 +71,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       : content.kind === "messaging-connection" && marketplace.installedMessagingConnections.some((entry) => entry.connectionId === content.connection.connectionId);
   };
 
-  const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[]) => {
+  const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[], beforePublish?: () => Promise<void>) => {
     if (!mcpRuntime || !dir) throw new Error("agent plugin MCP activation requires its installed directory and runtime");
     if (content.components.hooks.length > 0 && !hookRuntime) throw new Error("agent plugin hook activation requires its hook runner");
     const item = { name: entry.name, version: entry.version, generationId: entry.origin.contentSha256, dir, content };
@@ -81,6 +81,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     const hookConsents = componentConsents.filter((consent): consent is HookComponentConsent => "kind" in consent && consent.kind === "hook");
     const mcpConsents = componentConsents.filter((consent): consent is McpComponentConsent => !("kind" in consent));
     if (hookConsents.length > 0 && !hookRuntime) throw new Error("hook consent requires the hook runner");
+    if (beforePublish) await beforePublish();
     const hooks = hookRuntime ? await hookRuntime.activate(item, hookConsents) : { rollback: async () => undefined, retired: Promise.resolve() };
     let servers: { retired: Promise<void> };
     try { servers = await mcpRuntime.activate(item, mcpConsents); }
@@ -99,17 +100,19 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     async approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]) {
       await activateAgentPlugin(content, entry, dir, consents);
     },
-    async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = []) {
-      if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents);
+    async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], beforePublish?: () => Promise<void>) {
+      if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, beforePublish);
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
-        if (adopt) return { retired: Promise.resolve() };
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
+        if (!adopt) throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
+        if (beforePublish) await beforePublish();
+        return { retired: Promise.resolve() };
       }
       if (!previous && (content.kind === "skill" || content.kind === "agent")) {
         const held = content.kind === "skill" ? await deps.skillStore?.userSkillFile(entry.name) : await deps.agentProfileStore?.userProfileFile(entry.name);
         if (held) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${held} already defines ${content.kind} ${entry.name}; rename or remove it first`);
       }
+      if (beforePublish) await beforePublish();
       if (content.kind === "provider" && "vendor" in content) {
         // Bundled vendor configuration belongs to Settings, independent of package metadata.
         return { retired: Promise.resolve() };
