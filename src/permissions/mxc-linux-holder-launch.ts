@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { PassThrough, type Readable, type Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -348,7 +348,8 @@ export interface LinuxProcessReader {
   /** The runtime host's start identity (boot and start ticks), or null once the process is gone. */
   start(pid: number): string | null;
   parent(pid: number): number | undefined;
-  /** The pids `/proc/<pid>/task/<pid>/children` lists, or undefined when it cannot be read. */
+  /** The pids `/proc/<pid>/task/<pid>/children` lists: none for a process that is gone, undefined when the file of a
+   * live process cannot be read (a kernel without CONFIG_PROC_CHILDREN, a denied read). */
   children(pid: number): readonly number[] | undefined;
   /** The words of `/proc/<pid>/cmdline`, or undefined when it cannot be read. */
   commandLine(pid: number): readonly string[] | undefined;
@@ -363,7 +364,8 @@ const procReader: LinuxProcessReader = {
     try {
       return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/u).filter(Boolean).map(Number);
     } catch {
-      return undefined;
+      // A process that is gone has no children; a live one whose file cannot be read is unreadable.
+      return existsSync(`/proc/${pid}`) ? undefined : [];
     }
   },
   commandLine: (pid) => {
@@ -379,26 +381,28 @@ const procReader: LinuxProcessReader = {
  * that is named, never filled in: a missing member would shrink what "verified" means.
  */
 export function readLinuxResidentSet(outer: number, online: boolean, launcherCommand: readonly string[], reader: LinuxProcessReader = procReader):
-  { readonly processes: readonly ResidentProcess[]; readonly holder: ResidentProcess; readonly helper: ResidentProcess } | string {
+  { readonly processes: readonly ResidentProcess[]; readonly holder: ResidentProcess; readonly helper: ResidentProcess } | string | { readonly unreadable: string } {
   const member = (pid: number, name: string): ResidentProcess | string => {
     const start = reader.start(pid);
     return start === null ? `the ${name} is gone` : { pid, start };
   };
-  const only = (parent: ResidentProcess, name: string): ResidentProcess | string => {
+  type Failed = string | { readonly unreadable: string };
+  const failed = (entry: ResidentProcess | Failed): entry is Failed => typeof entry === "string" || "unreadable" in entry;
+  const only = (parent: ResidentProcess, name: string): ResidentProcess | Failed => {
     const children = reader.children(parent.pid);
-    if (children === undefined) return `the ${name}'s children cannot be read`;
+    if (children === undefined) return { unreadable: `the ${name}'s children cannot be read` };
     if (children.length !== 1) return `the ${name} has ${children.length} children, not one`;
     return member(children[0] as number, `child of the ${name}`);
   };
   const outerBwrap = member(outer, "outer bwrap");
   if (typeof outerBwrap === "string") return outerBwrap;
   const innerBwrap = only(outerBwrap, "outer bwrap");
-  if (typeof innerBwrap === "string") return innerBwrap;
+  if (failed(innerBwrap)) return innerBwrap;
   // The inner bwrap is its namespace's init: a holder that daemonized already has its orphans here, beside the one
   // launcher member. The launcher's shell is recognised by its exact words, `sh -c <the request's command line>`, never
   // by its name; without one, the helper is the child that started first (each orphan descends from it).
   const innerChildren = reader.children(innerBwrap.pid);
-  if (innerChildren === undefined) return "the inner bwrap's children cannot be read";
+  if (innerChildren === undefined) return { unreadable: "the inner bwrap's children cannot be read" };
   const isShell = (pid: number): boolean => {
     const words = reader.commandLine(pid);
     return words !== undefined && words.length === launcherCommand.length && words.every((word, index) => word === launcherCommand[index]);
@@ -423,11 +427,11 @@ export function readLinuxResidentSet(outer: number, online: boolean, launcherCom
   if (typeof below === "string") return below;
   const shell = shells.length === 1 ? below : undefined;
   const helper = shell === undefined ? below : only(shell, "launcher shell");
-  if (typeof helper === "string") return helper;
+  if (failed(helper)) return helper;
   const processes = [outerBwrap, innerBwrap, ...(shell === undefined ? [] : [shell]), helper];
   if (!online) return { processes, holder: helper, helper };
   const holder = only(helper, "bridge");
-  if (typeof holder === "string") return holder;
+  if (failed(holder)) return holder;
   if (reader.parent(holder.pid) !== helper.pid) return "the holder under the bridge is gone";
   return { processes, holder, helper };
 }
@@ -517,9 +521,11 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
   // below, unless the whole run already ended, which leaves nothing resident to stop.
   let set: { readonly processes: readonly ResidentProcess[]; readonly holder?: ResidentProcess; readonly helper?: ResidentProcess } = { processes: [] };
   let unread: string | undefined;
+  let unreadable: string | undefined;
   if (observation.kind === "ready") {
     const read = readLinuxResidentSet(child.pid as number, options.online, call.command, reader);
     if (typeof read === "string") unread = read;
+    else if ("unreadable" in read) unreadable = read.unreadable;
     else set = read;
   }
 
@@ -566,6 +572,12 @@ export async function startLinuxHolder(call: LinuxHolderCall, options: StartLinu
     if (observation.kind === "stalled") throw new MxcHolderStartRefusedError("holder-start-failed", "the holder did not start in time");
     const what = `the launch ended before the holder started (${observation.signal ?? `exit ${observation.code}`})`;
     throw new MxcHolderStartRefusedError("holder-start-failed", diagnostic.trim() ? `${what}: ${diagnostic.trim()}` : what);
+  }
+  // A set that cannot be read is refused whether or not the run ended (review #764 P2-1): on such a host no stop could
+  // ever be verified, so the canary's own short holder must not pass on the exemption below.
+  if (unreadable !== undefined) {
+    await dispose("holder resident set unreadable");
+    throw new MxcHolderStartRefusedError("holder-start-failed", `the holder's resident set at its ready byte cannot be read: ${unreadable}`);
   }
   if (unread !== undefined) {
     // The process's own exit, not its streams' close: a caller reads the holder's output only once the start returns.

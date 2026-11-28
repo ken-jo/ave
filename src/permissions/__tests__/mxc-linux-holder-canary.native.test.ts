@@ -9,6 +9,8 @@ import {
 
 // Paths the canary must find missing, though the host has them (review #758 P3-6).
 const missing = vi.hoisted(() => new Set<string>());
+// A kernel without CONFIG_PROC_CHILDREN, or a denied read: every live process's children file is unreadable.
+const childrenUnreadable = vi.hoisted(() => ({ on: false }));
 vi.mock("node:fs", async (actual) => {
   const fs = await actual<typeof import("node:fs")>();
   return {
@@ -17,6 +19,12 @@ vi.mock("node:fs", async (actual) => {
       if (missing.has(String(path))) throw Object.assign(new Error(`ENOENT: ${String(path)}`), { code: "ENOENT" });
       return fs.accessSync(path, mode);
     }) as typeof fs.accessSync,
+    readFileSync: ((path: Parameters<typeof fs.readFileSync>[0], options?: Parameters<typeof fs.readFileSync>[1]) => {
+      if (childrenUnreadable.on && /^\/proc\/\d+\/task\/\d+\/children$/u.test(String(path))) {
+        throw Object.assign(new Error(`EACCES: ${String(path)}`), { code: "EACCES" });
+      }
+      return fs.readFileSync(path, options);
+    }) as typeof fs.readFileSync,
   };
 });
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, requireMxcContainerStartRoot, _forgetMxcRuntimeRootForTest } from "../mxc-runtime-root.js";
@@ -99,6 +107,19 @@ describe.runIf(NATIVE)("native Linux holder canary (design 6.3)", () => {
     } finally {
       missing.delete(tool);
     }
+  });
+
+  // Review #764 P2-1: no resident set could ever be read here, so no stop could be verified; the canary's own short
+  // holder must not pass on the exemption for a run that already ended.
+  it("reports the route unavailable when a holder's resident set cannot be read", async () => {
+    establishMxcRuntimeRoot();
+    childrenUnreadable.on = true;
+    try {
+      await expect(detectHostMxcLinuxHolderSupport(resources)).resolves.toMatchObject({ support: { state: "unavailable", reason: "holder-start-failed" } });
+    } finally {
+      childrenUnreadable.on = false;
+    }
+    expect(leftovers()).toEqual([]);
   });
 
   it("is unknown when the namespace holds a second interface while it runs (N22)", async () => {

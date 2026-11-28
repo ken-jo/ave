@@ -225,8 +225,15 @@ describe("Linux holder resident set", () => {
     expect(readLinuxResidentSet(10, true, launcher, tied)).toBe("the inner bwrap has 2 children and no single first one");
   });
 
+  it("tells a set that cannot be read from one whose member is gone", () => {
+    // A kernel without CONFIG_PROC_CHILDREN, or a denied read, at either bwrap: unreadable, which the start refuses
+    // whether or not its run ended (review #764 P2-1).
+    expect(readLinuxResidentSet(10, true, launcher, reader({ 10: { children: undefined } }))).toEqual({ unreadable: "the outer bwrap's children cannot be read" });
+    expect(readLinuxResidentSet(10, true, launcher, reader({ 11: { children: undefined, parent: 10 } }))).toEqual({ unreadable: "the inner bwrap's children cannot be read" });
+    expect(readLinuxResidentSet(10, true, launcher, reader({ 11: undefined }))).toBe("the child of the outer bwrap is gone");
+  });
+
   it.each([
-    ["a kernel without /proc children", { 10: { children: undefined } }, "the outer bwrap's children cannot be read"],
     ["an inner bwrap that is gone", { 11: undefined }, "the child of the outer bwrap is gone"],
     ["an inner bwrap with two launcher shells", { 11: { children: [12, 16], parent: 10 }, 16: { children: [], parent: 11, words: launcher } },
       "the inner bwrap has 2 launcher shells, not one"],
