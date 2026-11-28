@@ -71,29 +71,29 @@ The [installation owner](../../src/main/document-engine-installation.ts) looks
 for the app only at the platform's standard locations, never on PATH:
 
 - macOS: `/Applications/LibreOffice.app`, then `~/Applications/LibreOffice.app`.
-  Only macOS is offered.
-- Windows: not offered; the session's readiness check knows only the POSIX
-  single-instance pipe.
-- Linux: not offered (lead decision 2026-11-28, pending the owner's
-  correction). Earlier builds offered a confined Linux x64 engine; Linux loses
-  it. The unconfined office's `/tmp` pipe accepts forwarded command lines, so
-  anything that can connect to it could drive the office to read files as the
-  user. The slice 8 flip made Linux extensions holders, which cannot create a
-  Unix socket, but it could not prove the pipe unreachable: its validation host
-  has no office to run, and host-owned offline processes stay on the wrap, whose
-  Unix-socket filter depends on srt finding its seccomp helper. Linux stays
-  unsupported until a native test drives a live office pipe from every
-  remaining wrap and is refused.
+- Windows remains unsupported. The session readiness check uses the POSIX single-instance pipe.
+- Linux: `/usr/lib/libreoffice` or `/usr/lib64/libreoffice`, with `soffice` and
+  `unopkg` under `program`. The owner picked “조건부로 켬” (2026-11-28) and
+  described the installed app as “크롬을 설치하는 것처럼”. Ave starts the
+  system-installed app unconfined, as on macOS. It offers the engine and starts
+  it only while this boot’s ASRT Linux runtime probe confirms that the pinned
+  AF_UNIX seccomp helper (`apply-seccomp`) is present and working. Otherwise the
+  status is `unsupported` with `linux-socket-filter-unavailable`, and Ave refuses
+  installation and launch.
 
-On Windows and Linux the status is `unsupported` with the same payload and copy
-Windows had before, and the install action returns `unsupported-platform`
-before any discovery, download or signature check. On Windows any receipt is
-refused as integrity-failed, as it always was. On Linux the payload an earlier
-build installed can still be removed. Its schema-2 receipt is validated as that
-build validated it (seven keys, release 26.8.1 linux x64, slot name, digests),
-and the slot must be a plain private directory in the namespace. The status
-then carries `legacyPayload` and the card offers "Uninstall engine". Any other
-receipt is refused.
+On aarch64 with LibreOffice 24.2.7, the live
+`/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_*` socket was refused with `EPERM` at
+`socket(AF_UNIX)` in two of two trials each from a Linux holder, an offline host
+wrap, the default wrap, and an MXC shell. The host connected and received
+`ProcessingDone`. Confined starts were refused when the filter helper was
+unavailable. Bubblewrap namespaces alone allowed the connection, so seccomp
+provides the pipe boundary. x64 relies on the same filter with its own binary
+pin. The office pipe was measured on aarch64.
+
+The old Linux x64 payload remains removable, including when the boot probe
+fails. Its schema 2 receipt must match the earlier release identity, slot name,
+and digests. The slot must be a plain private directory in the namespace.
+The status carries `legacyPayload` and the card offers "Uninstall engine".
 
 Ave admits the app it finds once per app identity, off the main thread and
 without blocking status reads (`verifying-installation`):
@@ -104,6 +104,10 @@ without blocking status reads (`verifying-installation`):
   The seal is verified over the whole bundle, and both executables must resolve
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
   in the app's `Info.plist` can come from outside the sealed bundle.
+- Linux requires root ownership and no group or world write permission on
+  each component of the installation and executable paths. The resolved
+  executables must remain in the installation's `program` directory. Ave
+  checks the paths again before launching a document-engine process.
 
 The admission is bound to the app's identity (device, inode, mtime and ctime of
 its root and executables). An update or replacement makes it a different app,

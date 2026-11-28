@@ -3763,16 +3763,9 @@ Linux. Known limits, recorded rather than closed:
   `/usr/bin/timeout` and `/usr/bin/unshare` by absolute path. A host without
   them there (NixOS) reports `tools-missing` and every extension start asks,
   as on any host where the route is unproven.
-- **Document engine.** The document engine is not a confined child on any
-  platform: LibreOffice runs as the app the user installed (owner decision
-  2026-11-28, see [document observation engine](document-observation-engine.md)).
-  It stays unsupported on Linux: the route flip could not prove its
-  `/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_*` pipe unreachable, because the
-  validation host has no office to run, and host-owned offline processes stay
-  on the wrap, whose Unix-socket filter depends on srt finding its seccomp
-  helper. As supporting evidence a holder cannot create a Unix socket at all
-  (a stand-in socket by that name, reachable from the host, is not reachable
-  from a holder).
+- **Document engine.** LibreOffice runs as the app the user installed.
+  The [document engine design](document-observation-engine.md#optional-installation)
+  records the Linux boot gate and the measurements of the office pipe boundary.
 
 ### Windows agent shells in Microsoft Execution Containers
 
