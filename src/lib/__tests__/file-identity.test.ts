@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BirthTimeProbeError, _forgetBirthTimeProbeForTest, fileIdentityKey, probeBirthTimes, reportedBirthTimeNs, sameFileIdentity, type FileIdentity } from "../file-identity.js";
 
 describe("exact file identity", () => {
@@ -65,7 +67,9 @@ describe("birth times in a folder's identity", () => {
 
   it("names a probe that cannot make its file instead of leaking the errno", () => {
     _forgetBirthTimeProbeForTest();
-    vi.stubEnv("TMPDIR", "/nonexistent-ave-probe-folder");
+    // os.tmpdir() reads TMPDIR on POSIX and TEMP/TMP on Windows.
+    const missing = join(tmpdir(), "nonexistent-ave-probe-folder", "inner");
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, missing);
     try {
       expect(() => reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toThrow(BirthTimeProbeError);
       expect(() => reportedBirthTimeNs({ ctimeNs: 5n, birthtimeNs: 7n })).toThrow("Cannot probe this host's birth times");
