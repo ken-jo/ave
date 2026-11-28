@@ -248,7 +248,7 @@ function buildShortcutCleanupFixture(cleanup: string) {
   // The shortcut fixture has no notification registration in either registry view.
   const fixtureRegistry = [
     "class FixtureRegistryKey {",
-    "  static [object] OpenCurrentUser([string]$path, [Microsoft.Win32.RegistryView]$view, [bool]$writable) {",
+    "  static [object] MissingRegistration([string]$path, [Microsoft.Win32.RegistryView]$view, [bool]$writable) {",
     "    return $null",
     "  }",
     "}",
@@ -256,9 +256,15 @@ function buildShortcutCleanupFixture(cleanup: string) {
   const fixture = cleanup
     .replace(programsLookup, "$env:AVE_FIXTURE_DIRECTORY")
     .replace(lockLookup, "$env:AVE_FIXTURE_DIRECTORY")
-    .replace(registryOpen, "[FixtureRegistryKey]::OpenCurrentUser(")
+    .replace(registryOpen, "[FixtureRegistryKey]::MissingRegistration(")
     .replace(fixtureAnchor, () => `${fixtureRegistry}\n${fixtureAnchor}`);
-  if (/\[ToastRegistryKey\]::|::GetFolderPath\(/.test(fixture)) {
+  const liveLookups = [
+    /\bGetFolderPath\b|\bSpecialFolder\s*\]?\s*(?::\s*:|\.)\s*(?:Programs|ApplicationData)\b/i,
+    /\[\s*ToastRegistryKey\s*\]\s*:\s*:|(?:\.\s*|:\s*:\s*)OpenCurrentUser\b|\bOpenBaseKey\b/i,
+    /\bRegistry\s*:\s*:\s*(?:CurrentUser|HKEY_CURRENT_USER)\b|\bHKCU\s*:/i,
+    /\bMicrosoft\s*\.\s*Win32\s*\.\s*Registry\b/i,
+  ];
+  if (liveLookups.some((lookup) => lookup.test(fixture))) {
     throw new Error("Shortcut cleanup fixture still contains a live lookup");
   }
   return fixture;
@@ -267,10 +273,30 @@ function buildShortcutCleanupFixture(cleanup: string) {
 it("installer profile guard redirects the shortcut cleanup's external lookups", () => {
   const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
   const fixture = buildShortcutCleanupFixture(cleanup);
-  expect(fixture.match(/\[FixtureRegistryKey\]::OpenCurrentUser\(/g)).toHaveLength(2);
+  expect(fixture.match(/\[FixtureRegistryKey\]::MissingRegistration\(/g)).toHaveLength(2);
   expect(fixture.match(/\$env:AVE_FIXTURE_DIRECTORY/g)).toHaveLength(2);
   expect(fixture).not.toMatch(/\[ToastRegistryKey\]::|::GetFolderPath\(/);
   expect(() => buildShortcutCleanupFixture(cleanup.replace("::ApplicationData)", "::LocalApplicationData)"))).toThrow(/lock lookup/);
+});
+
+it.each([
+  "[Environment]::getfolderpath([Environment+SpecialFolder]::Programs)",
+  "[Environment] :: GetFolderPath ( [Environment+SpecialFolder] :: ApplicationData )",
+  "[Environment+specialfolder] :: programs",
+  "[Environment+SpecialFolder] :: applicationdata",
+  "[toastregistrykey] :: opencurrentuser ('Software\\Fixture', $view, $true)",
+  "[RegistryKey] :: openbasekey ('CurrentUser', $view)",
+  "Get-Item 'registry :: currentuser\\Software\\Fixture'",
+  "Get-Item 'Registry::HKEY_CURRENT_USER\\Software\\Fixture'",
+  "Get-Item 'hkcu :\\Software\\Fixture'",
+  "[microsoft . win32 . registry] :: CurrentUser",
+])("installer profile guard rejects a residual shortcut lookup before launch: %s", (lookup) => {
+  const cleanup = readRepoFile("build/uninstall-windows-notification-artifacts.ps1");
+  const sourceWithExtraLookup = cleanup.replace(
+    "$shortcutMoved = $false",
+    () => `${lookup}\n$shortcutMoved = $false`,
+  );
+  expect(() => buildShortcutCleanupFixture(sourceWithExtraLookup)).toThrow(/still contains a live lookup/);
 });
 
 function runRegistryQueryScript(overrides: Record<string, string>) {
@@ -713,6 +739,7 @@ describe("Windows NSIS installer smoke contracts", () => {
   it.runIf(process.platform === "win32")(
     "preserves a real same-target partial-owned shortcut without aborting",
     () => {
+      // The fixture avoids live HKCU writes and write-access opens. Read-only COM class lookup is out of scope.
       const cleanup = buildShortcutCleanupFixture(
         readRepoFile("build/uninstall-windows-notification-artifacts.ps1"),
       );
