@@ -11,7 +11,7 @@ import { captureChild, cleanCapturedExit, safeEnvironment, spawnWithoutTelemetry
 import { assertEnumerationSupport, buildProbeFilesystem, filesystemObservation, recordFilesystemObservation } from "./filesystem-policy.mjs";
 import { runEgressPolicyProbe } from "./egress-policy-run.mjs";
 import { evaluateAncestorExposure } from "./ancestor-exposure-results.mjs";
-import { finishProcess, pinRuntimeProcesses, ProcessIdentityError } from "./process-lifecycle.mjs";
+import { finishProcess, observeRunStreams, pinRuntimeProcesses, ProcessIdentityError } from "./process-lifecycle.mjs";
 import { runHolderHookProbe, runHolderMcpProbe } from "./holder-probes.mjs";
 
 const { name, options, budgets, temp } = JSON.parse(process.env.MXC_PROBE_INPUT);
@@ -109,11 +109,9 @@ async function launch(config, entryVariant) {
   const stderr = processHandle.standardError;
   if (!stdin || !stdout || !stderr) { processHandle.dispose(); throw new Error("Native streams unavailable"); }
   const record = { filesystemPolicy, processHandle, stdin, stdout: "", stderr: "", disposed: false, closed: false };
+  record.transport = observeRunStreams({ stdout, stderr, stdin });
   stdout.on("data", (chunk) => { record.stdout = (record.stdout + chunk).slice(-1024 * 1024); });
   stderr.on("data", (chunk) => { record.stderr = (record.stderr + chunk).slice(-1024 * 1024); });
-  for (const [source, stream] of Object.entries({ stdout, stderr, stdin })) {
-    stream.on("error", (error) => { record.transportError ??= `${source}: ${error.message}`; });
-  }
   record.completion = processHandle.wait().then((value) => ({ value }), (error) => ({ error: error.message }));
   resources.push(record);
   await journal({ event: "container-spawned", pid: processHandle.id, command: config.command });
@@ -138,7 +136,7 @@ async function firstJson(record) {
 }
 
 async function finish(record) {
-  return finishProcess(record, bounded);
+  return finishProcess(record, deadline);
 }
 
 async function one(executable, args, uiDisabled, extraReads = []) {
@@ -176,15 +174,13 @@ async function lifetime() {
   try {
     if (handles.some((handle) => native.wait(handle, 0) !== 258)) throw new Error("Child exited before dispose");
     // Keep stdin open. Observe kernel process handles, not the disposed wait rejection, for death.
-    child.processHandle.dispose(); child.disposed = true;
+    const final = await finishProcess(child, ioBudget, { dispose: true });
     const until = Date.now() + budgets.pluginRetirementDrainMs;
     while (Date.now() < until && handles.some((handle) => native.wait(handle, 0) === 258)) await pause(pollMs);
     const signals = handles.map((handle) => native.wait(handle, 0));
-    const result = { filesystemPolicy: child.filesystemPolicy, ...ready, processDead: signals[0] === 0, grandchildDead: signals[1] === 0,
-      waitAfterDispose: await bounded(child.completion, ioBudget) };
     child.closed = signals.every((signal) => signal === 0);
-    if (child.transportError) throw new Error(child.transportError);
-    return result;
+    return { filesystemPolicy: child.filesystemPolicy, ...ready, processDead: signals[0] === 0, grandchildDead: signals[1] === 0,
+      waitAfterDispose: final.waitAfterDispose };
   } finally {
     // Only exact process handles acquired before disposal can be terminated by this cleanup.
     for (const handle of handles) { if (native.wait(handle, 0) === 258) native.terminate(handle, 2); }

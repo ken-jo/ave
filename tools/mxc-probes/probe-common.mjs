@@ -1,3 +1,4 @@
+import { completeRun, DiagnosticCompletionTimeoutError, observeDirectChild } from "./process-lifecycle.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -94,22 +95,26 @@ export function cleanCapturedExit(result) {
   return result.code === 0 && result.signal === null && result.timedOut === false && result.transportClean === true;
 }
 
-export function captureChild(child, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let stdout = "", stderr = "", timedOut = false, transportError;
-    const cap = 1024 * 1024;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
-    child.stdout?.on("data", (chunk) => { stdout = (stdout + chunk).slice(-cap); });
-    child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-cap); });
-    for (const source of ["stdin", "stdout", "stderr"]) {
-      child[source]?.on("error", (error) => { transportError ??= `${source}: ${error.message}`; });
-    }
-    child.on("error", (error) => { clearTimeout(timer); reject(error); });
-    child.once("close", (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, stdout, stderr, timedOut, transportClean: transportError === undefined, transportError });
+export async function captureChild(child, timeoutMs) {
+  let stdout = "", stderr = "", timedOut = false, final;
+  const cap = 1024 * 1024;
+  const completion = observeDirectChild(child);
+  child.stdout?.on("data", (chunk) => { stdout = (stdout + chunk).slice(-cap); });
+  child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-cap); });
+  try {
+    final = await completeRun({ ...completion, timeoutMs, onTimeout: () => child.kill() });
+  } catch (error) {
+    if (!(error instanceof DiagnosticCompletionTimeoutError)) throw error;
+    timedOut = true;
+    final = await completeRun({ ...completion, timeoutMs }).catch((failure) => {
+      if (!(failure instanceof DiagnosticCompletionTimeoutError)) throw failure;
+      return { exit: { code: null, signal: null }, transportError: failure.message };
     });
-  });
+  }
+  if (final.exit.error) throw new Error(final.exit.error);
+  return { code: final.exit.code, signal: final.exit.signal, stdout, stderr, timedOut,
+    processDeathVerified: final.processDeathVerified === true,
+    transportClean: final.transportClean === true && final.processDeathVerified === true, transportError: final.transportError };
 }
 
 export async function spawnWithoutTelemetry(sdk, request, options) {

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { classifyEchoedTemp, HOLDER_ENV_MARKER, holderLayout, runHolderHookProbe, runHolderMcpProbe } from "./holder-probes.mjs";
 import { captureChild, loadBudgets } from "./probe-common.mjs";
+import { finishProcess, observeRunStreams } from "./process-lifecycle.mjs";
 
 const payload = fileURLToPath(new URL("./holder-payload.mjs", import.meta.url));
 
@@ -32,20 +33,15 @@ async function fakeContext(temp) {
       children.set(child.pid, child);
       const record = { filesystemPolicy: null, stdin: child.stdin, stdout: "", stderr: "", disposed: false, closed: false,
         processHandle: { id: child.pid, dispose: () => child.kill("SIGKILL"), kill: () => child.kill("SIGKILL") } };
+      record.transport = observeRunStreams({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr });
       child.stdout.on("data", (chunk) => { record.stdout += chunk; });
       child.stderr.on("data", (chunk) => { record.stderr += chunk; });
-      record.completion = new Promise((resolve) => child.once("close", (code, signal) => resolve(signal
+      record.completion = new Promise((resolve) => child.once("exit", (code, signal) => resolve(signal
         ? { error: "sandbox process was disposed before completion" } : { value: { exitCode: code, timedOut: false } })));
       await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
       return record;
     },
-    async finish(record) {
-      record.stdin.end();
-      const result = await ctx.bounded(record.completion);
-      if (result.error) throw new Error(result.error);
-      record.closed = true; record.disposed = true;
-      return { ...result.value, stdout: record.stdout, stderr: record.stderr };
-    },
+    finish: (record) => finishProcess(record, budgets.windowsAclHostStartupMs),
     native: {
       now: () => 0n,
       open: (_access, _inherit, pid) => ({ pid }),

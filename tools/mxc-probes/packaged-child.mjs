@@ -1,5 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as pause } from "node:timers/promises";
+import { completeRun, observeDirectChild } from "./process-lifecycle.mjs";
 import { pendingFrame } from "./packaged-protocol.mjs";
 
 const STDOUT_BYTES = 1024 * 1024;
@@ -30,16 +31,16 @@ export function observePackagedChild(child, budgets) {
     const code = typeof error.code === "string" ? error.code.slice(0, 64) : undefined;
     retainLatest(transportErrors, { source, ...(code && { code }), message: error.message.slice(0, MESSAGE_LENGTH) });
   };
-  child.on("error", (error) => { childError ??= error; ended = true; recordError("child", error); });
-  const closed = new Promise((resolve) => {
-    // The exit event can precede trailing pipe data, including cleanup failures.
-    child.once("close", (code, signal) => {
+  const completion = observeDirectChild(child, {
+    onError(source, error) {
+      if (source === "child") { childError ??= error; ended = true; }
+      recordError(source, error);
+    },
+    onClose() {
       ended = true;
       if (!stdoutRejected && (pending || decoder.end())) recordError("stdout", new Error("Incomplete packaged probe frame"));
-      resolve({ code, signal, transportClean: failure === undefined, ...(childError && { error: childError.message }) });
-    });
+    },
   });
-  for (const source of ["stdin", "stdout", "stderr"]) child[source].on("error", (error) => recordError(source, error));
   const rejectStdout = (error) => {
     stdoutRejected = true;
     failure = error;
@@ -77,13 +78,15 @@ export function observePackagedChild(child, budgets) {
       }
       throw new Error("Packaged observation deadline exceeded");
     },
-    async finish() {
-      let timer;
-      try {
-        return await Promise.race([closed, new Promise((_, reject) => {
-          timer = setTimeout(() => { child.kill(); reject(new Error("Packaged main close deadline")); }, budgets.windowsAclHostStartupMs);
-        })]);
-      } finally { clearTimeout(timer); }
+    async finish(verifyDeath) {
+      const final = await completeRun({ ...completion, verifyDeath, timeoutMs: budgets.windowsAclHostStartupMs,
+        onTimeout: () => child.kill() });
+      const { code, signal } = final.exit;
+      if (!failure && final.transportError) recordError("stream", new Error(final.transportError));
+      if (!final.exit.processDeathVerified) recordError("child", new Error("Missing or conflicting packaged main exit"));
+      const exit = { code, signal, transportClean: failure === undefined, ...(childError && { error: childError.message }) };
+      const { processObservations, survivorsBeforeCleanup, unverifiedProcesses, processDeathVerified } = final;
+      return verifyDeath ? { exit, processObservations, survivorsBeforeCleanup, unverifiedProcesses, processDeathVerified } : exit;
     },
     completionDiagnostics(exit) {
       if (exit.transportClean && exit.code === 0 && exit.signal === null) return {};

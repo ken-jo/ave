@@ -1,15 +1,120 @@
 import path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 
-export async function finishProcess(record, wait) {
-  record.stdin.end();
-  const result = await wait(record.completion);
+// Attach before releasing the workload. Keep listening past EOF through close,
+// which can still deliver a stream error.
+export function observeRunStreams(streams, onError = () => {}) {
+  let disposing = false;
+  const entries = Object.entries(streams).filter(([, stream]) => stream != null).map(([source, stream]) => {
+    const reading = source !== "stdin";
+    let eof = reading ? stream.readableEnded === true : stream.writableFinished === true;
+    let error, closedDuringDisposal;
+    stream.once(reading ? "end" : "finish", () => { eof = true; });
+    stream.on("error", (failure) => { error ??= failure; onError(source, failure); });
+    const closed = new Promise((resolve) => {
+      const terminal = () => { closedDuringDisposal = disposing; resolve(); };
+      if (stream.closed) terminal();
+      else stream.once("close", terminal);
+    });
+    return { source, closed, outcome() {
+      if (error) return { state: "error", error: error.message };
+      if (eof) return { state: reading ? "eof" : "finished" };
+      if (closedDuringDisposal) return { state: "disposed" };
+      if (!reading) return { state: "closed" };
+      return { state: "premature-close", error: "closed before EOF" };
+    } };
+  });
+  return {
+    startDisposal() { disposing = true; },
+    drain() { return Promise.all(entries.map(({ closed }) => closed)); },
+    snapshot() { return Object.fromEntries(entries.map(({ source, outcome }) => [source, outcome()])); },
+  };
+}
+
+// Direct children have an OS-owned process object in the spawning runtime.
+// Its exit notification supplies death evidence, and close supplies the pipe barrier.
+export function observeDirectChild(child, { onExit, onClose, onError } = {}) {
+  const transport = observeRunStreams({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr }, onError);
+  let exit, error;
+  child.on("error", (failure) => { error ??= failure; onError?.("child", failure); });
+  child.once("exit", (code, signal) => { exit = { code, signal }; onExit?.(exit); });
+  const terminal = new Promise((resolve) => {
+    child.once("close", (code, signal) => {
+      onClose?.();
+      const processDeathVerified = exit !== undefined && exit.code === code && exit.signal === signal;
+      resolve({ code, signal, processDeathVerified, error: error?.message });
+    });
+  });
+  return { terminal, transport };
+}
+
+export class DiagnosticCompletionTimeoutError extends Error {}
+
+// Every receipt crosses the same final barrier. Mode-specific status and
+// refusal predicates run on this completed evidence in the caller.
+export async function completeRun({ terminal, transport, timeoutMs, onTimeout, verifyDeath }) {
+  let timer, exit;
+  try {
+    [exit] = await Promise.race([Promise.all([terminal, transport.drain()]), new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        try { onTimeout?.(); } catch (error) { reject(error); return; }
+        reject(new DiagnosticCompletionTimeoutError("Diagnostic completion deadline exceeded"));
+      }, timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+  const death = verifyDeath ? await verifyDeath() : { processDeathVerified: exit.processDeathVerified === true };
+  // Snapshot after death accounting so errors during that wait stay visible.
+  const streams = transport.snapshot();
+  const failed = Object.entries(streams).find(([, state]) => state.error);
+  const transportError = failed ? failed[0] + ": " + failed[1].error : undefined;
+  return { exit, streams, transportClean: transportError === undefined, transportError, ...death };
+}
+
+// The packaged supervisor owns the inner native pipes and reports their outcome.
+// The outer packaged controller independently accounts for the process objects.
+export function observeManagedProcess(owned) {
+  const transport = observeRunStreams({ stdin: owned.stdin, stdout: owned.stdout, stderr: owned.stderr });
+  const terminal = owned.completion.then((value) => ({ value }), (error) => ({ error }));
+  return async (timeoutMs, allowFailure = () => false) => {
+    owned.stdout.resume(); owned.stderr.resume();
+    const final = await completeRun({ terminal, transport, timeoutMs });
+    if (final.transportError) throw new Error(final.transportError);
+    if (final.exit.value?.timedOut) throw new Error("Managed process deadline exceeded");
+    if (final.exit.error && !allowFailure(final.exit.error)) throw final.exit.error;
+    return final.exit.value;
+  };
+}
+
+export async function finishProcess(record, timeoutMs, { dispose = false, verifyDeath } = {}) {
+  if (dispose) {
+    record.transport.startDisposal();
+    record.processHandle.dispose();
+    record.disposed = true;
+  } else record.stdin.end();
+  const final = await completeRun({ terminal: record.completion, transport: record.transport, timeoutMs, verifyDeath });
+  const result = final.exit;
+  if (!dispose) {
+    record.closed = !result.error;
+    record.processHandle.dispose();
+    record.disposed = true;
+  }
+  if (final.transportError) throw new Error(final.transportError);
+  if (result.value?.timedOut) throw new Error("SDK process deadline exceeded");
+  if (dispose) {
+    if (result.error !== "sandbox process was disposed before completion") throw new Error("SDK wait did not confirm intentional disposal");
+    return { ...final, waitAfterDispose: result };
+  }
   if (result.error) throw new Error(result.error);
-  record.closed = true;
-  record.processHandle.dispose();
-  record.disposed = true;
-  if (result.value.timedOut) throw new Error("SDK process deadline exceeded");
-  if (record.transportError) throw new Error(record.transportError);
   return { ...result.value, stdout: record.stdout, stderr: record.stderr };
+}
+
+export async function observeProcessDeath(native, records, unverifiedProcesses, pollMs, timeoutMs) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until && records.some(({ handle }) => native.wait(handle, 0) === 258)) await pause(pollMs);
+  const processObservations = records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
+  const survivorsBeforeCleanup = processObservations.filter(({ signaled }) => !signaled);
+  return { processObservations, survivorsBeforeCleanup, unverifiedProcesses,
+    processDeathVerified: records.length > 0 && survivorsBeforeCleanup.length === 0 && unverifiedProcesses.length === 0 };
 }
 
 export class ProcessIdentityError extends Error {

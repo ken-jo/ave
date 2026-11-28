@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
-import { pinRuntimeProcesses } from "./process-lifecycle.mjs";
+import { finishProcess, pinRuntimeProcesses } from "./process-lifecycle.mjs";
 import { safeEnvironment } from "./probe-common.mjs";
 
 export const HOLDER_ENV_MARKER = "holder-env-marker";
@@ -162,13 +162,12 @@ async function measureHolderMcp(ctx) {
     const pendingId = rpc.send("tools/call", { name: "hang", arguments: {} });
     const unanswered = (await rpc.reply(pendingId, ctx.pollMs * 4)) === undefined;
     // Cancellation is disposal of the whole container with input still open; the SDK wait rejection is not death evidence.
-    first.processHandle.dispose(); first.disposed = true;
+    const final = await finishProcess(first, ctx.ioBudget, { dispose: true });
     const until = Date.now() + ctx.budgets.pluginRetirementDrainMs;
     while (Date.now() < until && handles.some((handle) => ctx.native.wait(handle, 0) === STILL_ACTIVE)) await ctx.pause(ctx.pollMs);
     const processDead = handles.every((handle) => ctx.native.wait(handle, 0) === 0);
-    cancel = { pendingUnanswered: unanswered, processDead, waitAfterDispose: await ctx.bounded(first.completion, ctx.ioBudget) };
+    cancel = { pendingUnanswered: unanswered, processDead, waitAfterDispose: final.waitAfterDispose };
     first.closed = processDead;
-    if (first.transportError) throw new Error(first.transportError);
   } finally {
     for (const handle of handles) { if (ctx.native.wait(handle, 0) === STILL_ACTIVE) ctx.native.terminate(handle, 2); }
     first.closed = handles.every((handle) => ctx.native.wait(handle, ctx.ioBudget) === 0);

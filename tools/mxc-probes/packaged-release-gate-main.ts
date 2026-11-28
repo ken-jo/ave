@@ -17,6 +17,8 @@ import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { buildProbeFilesystem } from "./filesystem-policy.mjs";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { observeManagedProcess } from "./process-lifecycle.mjs";
 
 type Holder = "a" | "b";
 interface RetainedImageLeaf {
@@ -131,8 +133,9 @@ async function overlapAttempt(context: ReleaseGateContext, request: ContainerReq
     owned = await spawnMxcExtensionProcessForDiagnostics(request, {
       onLifecycle: (event) => { lifecycle.push(event.type); pin(event); },
     });
-    owned.stdout.resume(); owned.stderr.resume();
+    const finishManaged = observeManagedProcess(owned);
     await owned.dispose();
+    await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
     return { attempted: true, created: true, pid: owned.id, lifecycle };
   } catch (error) {
     return { attempted: true, created: owned !== undefined || lifecycle.includes("native-created"), pid: owned?.id, lifecycle,
@@ -197,6 +200,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     emit({ event: "overlap-result", ...overlap });
     owned.push(await spawnMxcExtensionProcessForDiagnostics(request("a", leaseA.url), { onLifecycle: pinningLifecycle(context, "a") }));
     owned.push(await spawnMxcExtensionProcessForDiagnostics(request("b", leaseB.url), { onLifecycle: pinningLifecycle(context, "b") }));
+    const finishHolders = owned.map((child) => observeManagedProcess(child));
     const [holderA, holderB] = owned as [OwnedMxcExtensionProcess, OwnedMxcExtensionProcess];
     for (const child of owned) child.stderr.resume();
     emit({ event: "release-gate-holders", leases: { a: leaseA.port, b: leaseB.port }, diagnostics: holderA.diagnostics });
@@ -212,6 +216,7 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
     await command("dispose");
     for (const child of owned) child.stdin.end();
     await Promise.all(owned.map((child) => child.dispose()));
+    await Promise.all(finishHolders.map((finish) => finish(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs)));
     const leasesClosed = (await Promise.allSettled(leases.splice(0).map((opened) => opened.close()))).every((result) => result.status === "fulfilled");
     for (const invocation of Object.values(invocations)) invocation?.release();
     await stopEgressRelayService();
@@ -284,6 +289,7 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
         error: String(error instanceof Error ? error.message : error) });
       return;
     }
+    const finishManaged = observeManagedProcess(owned);
     owned.stderr.resume();
     const replied = await Promise.race([firstLine(owned.stdout).then((line) => (line as { replied?: unknown })?.replied === true, () => false),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), REPLY_MS))]);
@@ -291,6 +297,7 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
     await command("dispose");
     owned.stdin.end();
     await owned.dispose();
+    await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
     emit({ event: "disposed" });
   } finally {
     try { leaf?.close(); }

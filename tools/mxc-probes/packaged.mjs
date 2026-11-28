@@ -6,7 +6,7 @@ import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
-import { fixtureAnchor, holderProcessRole, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { fixtureAnchor, holderProcessRole, observeProcessDeath, pinnedRolesLive, pinRuntimeProcesses, retainProcessIdentity, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
 import { observePackagedChild } from "./packaged-child.mjs";
 import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
@@ -159,18 +159,18 @@ async function main(result) {
       }
       return run.unverifiedProcesses.length === 0;
     };
-    const finishRun = async (run) => {
-      await run.waitFor((frame) => frame.event === "case-complete", true);
-      accountPins(run);
-      run.send({ action: "release" });
-      const exit = await run.finish();
-      const until = Date.now() + budgets.windowsAclHostStartupMs;
-      while (Date.now() < until && run.records.some((record) => native.wait(record.handle, 0) === 258)) await pause(Math.min(budgets.processGroupPollMs, 50));
-      const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
-      const survivorsBeforeCleanup = processObservations.filter((record) => !record.signaled);
-      const unverifiedProcesses = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
-      return { exit, ...run.completionDiagnostics(exit), processObservations, survivorsBeforeCleanup, unverifiedProcesses,
-        processDeathVerified: survivorsBeforeCleanup.length === 0 && unverifiedProcesses.length === 0 };
+    const finishRun = async (run, release = true) => {
+      if (release) {
+        await run.waitFor((frame) => frame.event === "case-complete", true);
+        accountPins(run);
+        run.send({ action: "release" });
+      }
+      const accounting = await run.finish(() => {
+        accountPins(run);
+        const unverified = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
+        return observeProcessDeath(native, run.records, unverified, Math.min(budgets.processGroupPollMs, 50), budgets.windowsAclHostStartupMs);
+      });
+      return { ...accounting, ...run.completionDiagnostics(accounting.exit) };
     };
     const observe = async (name, operation) => {
       const before = processes.length;
@@ -239,16 +239,7 @@ async function main(result) {
         if (!liveBeforeAction.every(Boolean)) throw new Error("Measured process exited before the lifetime action");
         if (action === "dispose") { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed"); }
         else if (!native.terminate(run.records.find((record) => record.role === (action === "main-death" ? "main" : "supervisor")).handle, 73)) throw new Error("Cannot terminate pinned measured process");
-        let accounting;
-        if (action === "main-death") {
-          const exit = await run.finish(), until = Date.now() + budgets.windowsAclHostStartupMs;
-          while (Date.now() < until && run.records.some((record) => native.wait(record.handle, 0) === 258)) await pause(Math.min(budgets.processGroupPollMs, 50));
-          const processObservations = run.records.map(({ handle, ...record }) => ({ ...record, signaled: native.wait(handle, 0) === 0 }));
-          const unverifiedProcesses = [...run.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, run.unverifiedProcesses)];
-          accounting = { exit, ...run.completionDiagnostics(exit), processObservations, unverifiedProcesses,
-            survivorsBeforeCleanup: processObservations.filter((record) => !record.signaled),
-            processDeathVerified: processObservations.every((record) => record.signaled) && unverifiedProcesses.length === 0 };
-        } else accounting = await finishRun(run);
+        const accounting = await finishRun(run, action !== "main-death");
         const exitedAsExpected = cleanDiagnosticExit(accounting.exit, action === "main-death" ? 73 : 0);
         return { ...accounting, passed: inheritance.passed && accounting.processDeathVerified && exitedAsExpected, liveBeforeAction, fd3NonInheritance: inheritance, diagnostics: owned.diagnostics, supervisorModules };
       });

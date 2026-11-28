@@ -78,6 +78,7 @@ test("capture retains a late pipe error after a valid receipt and exit zero", as
   stdout.emit("data", '{"verdict":"measured"}\n');
   child.emit("exit", 0, null);
   stderr.emit("error", new Error("pipe failed"));
+  stdout.emit("end"); stdout.emit("close"); stderr.emit("close");
   child.emit("close", 0, null);
   const result = await done;
   assert.equal(result.transportClean, false);

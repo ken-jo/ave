@@ -1,33 +1,57 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { PassThrough } from "node:stream";
 import { finalizePackagedObservation } from "./packaged-protocol.mjs";
-import { finishProcess, pinRuntimeProcesses, ProcessIdentityError, unaccountedHolderRoles } from "./process-lifecycle.mjs";
+import { finishProcess, observeRunStreams, pinRuntimeProcesses, ProcessIdentityError, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 function record(result) {
   const calls = [];
   return { calls, stdin: { end() { calls.push("end"); } },
     processHandle: { dispose() { calls.push("dispose"); } }, completion: Promise.resolve(result),
-    stdout: "output", stderr: "", closed: false, disposed: false };
+    transport: observeRunStreams({}), stdout: "output", stderr: "", closed: false, disposed: false };
 }
 
 test("an SDK deadline is an error even when the workload exit code is zero", async () => {
   const child = record({ value: { exitCode: 0, timedOut: true } });
-  await assert.rejects(finishProcess(child, (promise) => promise), /SDK process deadline exceeded/);
+  await assert.rejects(finishProcess(child, 500), /SDK process deadline exceeded/);
   assert.deepEqual(child.calls, ["end", "dispose"]);
   assert.equal(child.closed, true);
   assert.equal(child.disposed, true);
 });
 
+function pipedRecord() {
+  const child = record({ value: { exitCode: 0, timedOut: false } });
+  const streams = { stdout: new PassThrough(), stderr: new PassThrough() };
+  for (const stream of Object.values(streams)) stream.resume();
+  child.streams = streams;
+  child.transport = observeRunStreams(streams);
+  return child;
+}
+
 test("a zero exit does not hide a late SDK stream error", async () => {
-  const child = { ...record({ value: { exitCode: 0, timedOut: false } }), transportError: "stderr: pipe failed" };
-  await assert.rejects(finishProcess(child, (promise) => promise), /stderr: pipe failed/);
-  assert.deepEqual(child.calls, ["end", "dispose"]);
-  assert.equal(child.closed, true);
+  const child = pipedRecord();
+  child.streams.stdout.end('{"verdict":"measured"}\n');
+  const finishing = finishProcess(child, 500);
+  const rejected = assert.rejects(finishing, /stderr: pipe failed/);
+  await new Promise((resolve) => setImmediate(resolve));
+  child.streams.stderr.destroy(new Error("pipe failed"));
+  await rejected;
+});
+
+test("a valid SDK receipt followed by premature close fails completion", async () => {
+  const child = pipedRecord();
+  child.streams.stdout.write('{"verdict":"measured"}\n');
+  const finishing = finishProcess(child, 500);
+  const rejected = assert.rejects(finishing, /stdout: closed before EOF/);
+  await new Promise((resolve) => setImmediate(resolve));
+  child.streams.stdout.destroy();
+  child.streams.stderr.end();
+  await rejected;
 });
 
 test("terminal success retains output and disposes the owned process", async () => {
   const child = record({ value: { exitCode: 0, timedOut: false } });
-  assert.deepEqual(await finishProcess(child, (promise) => promise), {
+  assert.deepEqual(await finishProcess(child, 500), {
     exitCode: 0, timedOut: false, stdout: "output", stderr: "",
   });
 });
@@ -175,4 +199,28 @@ test("peer transfer before journal challenge retains one live identity per role"
   assert.throws(() => retainProcessIdentity(native, records, { ...peer, createdAt: "103", handle: "reused-pid" }), /Conflicting process identity/);
   dead.add("transfer");
   assert.equal(pinnedRolesLive(native, records, ["supervisor-b", "container-b"]), false);
+});
+
+test("intentional disposal waits for pipe terminal events and rejects late errors", async () => {
+  for (const failure of [undefined, new Error("late disposal failure")]) {
+    const child = pipedRecord();
+    child.completion = Promise.resolve({ error: "sandbox process was disposed before completion" });
+    const completion = finishProcess(child, 500, { dispose: true });
+    const checked = failure ? assert.rejects(completion, /stderr: late disposal failure/) : completion;
+    let done = false;
+    checked.then(() => { done = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(done, false);
+    child.streams.stdout.destroy();
+    child.streams.stderr.destroy(failure);
+    const result = await checked;
+    if (!failure) assert.equal(result.streams.stderr.state, "disposed");
+  }
+});
+
+test("a missing stream terminal event bounds SDK completion", async () => {
+  const child = pipedRecord();
+  await assert.rejects(finishProcess(child, 10), /Diagnostic completion deadline exceeded/);
+  assert.deepEqual(child.calls, ["end"]);
+  for (const stream of Object.values(child.streams)) stream.destroy();
 });

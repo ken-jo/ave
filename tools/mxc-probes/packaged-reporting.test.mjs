@@ -40,6 +40,7 @@ for (const code of [0, 1]) {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(finished, false);
     if (code !== 0) child.stderr.write(" at close");
+    child.stdin.end(); child.stdin.resume(); child.stdout.end(); child.stderr.end();
     child.emit("close", code, null);
 
     const exit = await finishing;
@@ -75,6 +76,7 @@ for (const [source, message] of [["stdout", "Incomplete packaged probe frame"], 
     child.emit("exit", 0, null);
     if (source === "stdout") child.stdout.write('{"event":');
     else child.stderr.emit("error", new Error(message));
+    child.stdin.end(); child.stdin.resume(); child.stdout.end(); child.stderr.end();
     child.emit("close", 0, null);
 
     const exit = await run.finish();

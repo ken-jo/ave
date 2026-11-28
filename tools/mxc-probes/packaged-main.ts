@@ -21,6 +21,8 @@ import { safeEnvironment, windowsQuote } from "./probe-common.mjs";
 import { openPackagedObserver } from "./packaged-observer.mjs";
 // @ts-expect-error standalone probe argument parser is bundled with this entry
 import { finishPackagedMain, packagedMainArguments, releasePackagedPins } from "./packaged-processes.mjs";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { observeManagedProcess } from "./process-lifecycle.mjs";
 import { runExecutableSubstitution, runReleaseGateHolders } from "./packaged-release-gate-main.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 
@@ -147,13 +149,14 @@ async function run(): Promise<void> {
     await command("begin");
     const owned = await spawnMxcExtensionProcessForDiagnostics(request, { signal: controller.signal, onLifecycle });
     activeProcess = owned;
+    const finishManaged = observeManagedProcess(owned);
     emit({ event: "owned", mainPid: process.pid, id: owned.id, diagnostics: owned.diagnostics, filesystemPolicy: policy, proxyPort: address.port });
     if (mode === "cancel") {
       await owned.dispose(); emit({ event: "cancel", error: "Cancellation completed after readiness", pending: false });
       process.exitCode = 2;
     } else if (mode === "plugin" || mode === "plugin-overflow") {
       await command("run");
-      emit({ event: "plugin-streams", ...await probePluginStreams(owned, runDirectory, mode === "plugin-overflow") });
+      emit({ event: "plugin-streams", ...await probePluginStreams(owned, runDirectory, mode === "plugin-overflow", finishManaged) });
     } else if (mode === "echo") {
       await command("run");
       const bytes = Buffer.alloc(4 * 1024 * 1024);
@@ -167,7 +170,7 @@ async function run(): Promise<void> {
           if (!owned.stdin.write(bytes.subarray(offset, offset + 32768))) await once(owned.stdin, "drain");
         }
         owned.stdin.end();
-        const result = await owned.completion;
+        const result = await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
         await owned.dispose();
         emit({ event: "stdio", received, expected: bytes.length, sha256: hash.digest("hex"), expectedSha256: createHash("sha256").update(bytes).digest("hex"), stderr, result });
       } finally { await owned.dispose(); }
@@ -176,6 +179,8 @@ async function run(): Promise<void> {
       owned.stdout.resume(); owned.stderr.resume();
       const action = await Promise.race([command("dispose").then(() => "dispose" as const), lost]);
       await owned.dispose();
+      await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs, (error: Error) =>
+        action === "lost" && error.name === "MxcSupervisorLostError");
       if (action === "dispose") emit({ event: "disposed" });
     }
   } catch (error) {
