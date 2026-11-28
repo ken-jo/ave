@@ -13,7 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, type TestContext } from "vitest";
+import { assertIsolatedWindowsJobProfile } from "../../.github/scripts/isolate-job-home.mjs";
 import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 import {
@@ -96,6 +97,66 @@ describe("uninstall dialog observations", () => {
 
 const WINDOWS_UNINSTALL_REGISTRY_PATH =
   "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+
+function runWithIsolatedInstallerProfile(
+  run: () => void,
+  env: NodeJS.ProcessEnv,
+  skip?: TestContext["skip"],
+) {
+  try {
+    assertIsolatedWindowsJobProfile(env);
+  } catch (error) {
+    if (skip && env.GITHUB_ACTIONS !== "true" && error instanceof Error) {
+      return skip(error.message);
+    }
+    throw error;
+  }
+  run();
+}
+
+function isolatedWindowsInstallerTest(name: string, run: (context: TestContext) => void) {
+  it.runIf(process.platform === "win32")(name, (context) => {
+    runWithIsolatedInstallerProfile(() => run(context), process.env, context.skip);
+  });
+}
+
+it("installer profile guard refuses a developer environment before launch", () => {
+  let launches = 0;
+  expect(() => runWithIsolatedInstallerProfile(() => { launches++; }, {})).toThrow(
+    /require a hosted Windows CI runner/,
+  );
+  expect(launches).toBe(0);
+});
+
+const ISOLATED_PROFILE_ENV = {
+  GITHUB_ACTIONS: "true",
+  RUNNER_ENVIRONMENT: "github-hosted",
+  RUNNER_OS: "Windows",
+  SystemRoot: "C:\\Windows",
+  AVE_CI_JOB_ROOT: "C:\\ave-ci-abc123",
+  AVE_CI_JOB_ROOT_IDENTITY: "1:2:3",
+  USERPROFILE: "C:\\ave-ci-abc123\\home",
+  HOME: "C:\\ave-ci-abc123\\home",
+  APPDATA: "C:\\ave-ci-abc123\\home\\app-data",
+  LOCALAPPDATA: "C:\\ave-ci-abc123\\home\\local-app-data",
+};
+
+it.each([
+  ["RUNNER_ENVIRONMENT", "self-hosted", /require a hosted Windows CI runner/],
+  ["AVE_CI_JOB_ROOT_IDENTITY", undefined, /AVE_CI_JOB_ROOT_IDENTITY/],
+  ["AVE_CI_JOB_ROOT_IDENTITY", "unknown", /AVE_CI_JOB_ROOT_IDENTITY/],
+  ["USERPROFILE", "C:\\Users\\alice", /require USERPROFILE inside/],
+  ["HOME", "C:\\ave-ci-abc123-other\\home", /require HOME inside/],
+  ["APPDATA", "C:\\ave-ci-abc123\\..\\outside", /require APPDATA inside/],
+  ["LOCALAPPDATA", "D:\\outside", /require LOCALAPPDATA inside/],
+] as const)("installer profile guard refuses invalid %s (%s) before launch", (field, value, message) => {
+  let launches = 0;
+  expect(() => runWithIsolatedInstallerProfile(
+    () => { launches++; },
+    { ...ISOLATED_PROFILE_ENV, [field]: value },
+  )).toThrow(message);
+  expect(launches).toBe(0);
+});
 
 function runRegistryQueryScript(overrides: Record<string, string>) {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
@@ -534,7 +595,7 @@ describe("Windows NSIS installer smoke contracts", () => {
       }
     },
   );
-  it.runIf(process.platform === "win32")(
+  isolatedWindowsInstallerTest(
     "preserves a real same-target partial-owned shortcut without aborting",
     ({ skip }) => {
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
@@ -1077,7 +1138,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")(
+  isolatedWindowsInstallerTest(
     "queries the real uninstall tree with a nonexistent exact filter and keeps JSON small",
     () => {
       const displayNameFilter = `AVE-NOT-PRESENT-${randomUUID()}-${randomUUID()}`;
@@ -2143,7 +2204,7 @@ describe("registry keys marked for deletion", () => {
     expect(calls).toBe(5);
   });
 
-  it.runIf(process.platform === "win32")(
+  isolatedWindowsInstallerTest(
     "observes ERROR_KEY_DELETED on a real key deleted under an open handle",
     () => {
       const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
