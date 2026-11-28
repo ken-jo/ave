@@ -146,21 +146,23 @@ function assertIdentities(identities: readonly PathIdentity[]): void {
   }
 }
 
+async function captureLinuxPathIdentities(path: string): Promise<readonly PathIdentity[]> {
+  const components: PathIdentity[] = [];
+  const { leaf } = await capturePosixPathRoute(path, component => {
+    const identity = captureIdentity(component);
+    components.push(identity);
+    return identity;
+  });
+  return [
+    ...components.map((entry): PathIdentity => entry !== leaf && entry.stat.isDirectory() ? { ...entry, ancestor: true } : entry),
+    { path, stat: leaf.stat, follow: true },
+  ];
+}
+
 async function captureAppIdentities(app: InstalledApp): Promise<readonly PathIdentity[]> {
   const paths = [app.root, app.executable, app.unopkg];
   if (process.platform !== "linux") return paths.map(captureIdentity);
-  const routes = await Promise.all(paths.map(async path => {
-    const components: PathIdentity[] = [];
-    const { leaf } = await capturePosixPathRoute(path, component => {
-      const identity = captureIdentity(component);
-      components.push(identity);
-      return identity;
-    });
-    return [
-      ...components.map((entry): PathIdentity => entry !== leaf && entry.stat.isDirectory() ? { ...entry, ancestor: true } : entry),
-      { path, stat: leaf.stat, follow: true } satisfies PathIdentity,
-    ];
-  }));
+  const routes = await Promise.all(paths.map(captureLinuxPathIdentities));
   return routes.flat();
 }
 
@@ -353,22 +355,25 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
   const slot = join(namespace.dir, receipt.slot);
   const extensionPath = join(slot, DOCUMENT_ENGINE_IMPORT_EXTENSION.filename);
   let appIdentities: readonly PathIdentity[];
+  let slotIdentities: readonly PathIdentity[];
   let extension: PathIdentity;
   try {
     appIdentities = await captureAppIdentities(app);
+    slotIdentities = process.platform === "linux" ? await captureLinuxPathIdentities(slot) : [captureIdentity(slot)];
     extension = captureIdentity(extensionPath);
   }
   catch (error) {
     throw new DocumentEngineInstallError("integrity-failed", "Document engine installation could not be verified", { cause: error });
   }
-  const key = JSON.stringify([slot, ...[...appIdentities, extension].map(({ path, stat, target, follow, ancestor }) =>
-    [path, statIdentity(stat, ancestor), target, follow])]);
+  const key = JSON.stringify([...appIdentities, ...slotIdentities, extension].map(({ path, stat, target, follow, ancestor }) =>
+    [path, statIdentity(stat, ancestor), target, follow]));
   const existing = installations.get(key);
   if (existing) return existing;
   const signal = new AbortController().signal;
   const admission: Admission = {
     settled: false,
     promise: (async () => {
+      if (!await assertNamespace()) throw new Error("Document engine namespace is missing");
       await assertCodexLocations([{ path: slot, kind: "private-directory", routeKind: "native" }]);
       const verifiedExtension = await verifyFile(extensionPath, DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes,
         DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
@@ -377,7 +382,7 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
       }
       const version = await admitInstalledApp(app, appIdentities, signal);
       const installation = bindInstallation(app, version, extensionPath, key,
-        [...appIdentities, captureIdentity(slot), verifiedExtension]);
+        [...appIdentities, ...slotIdentities, verifiedExtension]);
       installation.assertCurrent();
       return installation;
     })().catch((error: unknown) => {

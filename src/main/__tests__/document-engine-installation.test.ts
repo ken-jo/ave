@@ -2,7 +2,7 @@
 // and installs, verifies and removes only its own part, the pinned HWP import extension. The cases set the platform to
 // macOS, the only one offered; discovery checks execute permission with access(X_OK), which a Windows host also answers,
 // and the cases also run with no-follow opens absent, as on a Windows host.
-import { renameSync } from "node:fs";
+import { chmodSync, renameSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -450,6 +450,26 @@ describe("Linux document engine admission", () => {
       .rejects.toMatchObject({ code: "integrity-failed" });
     expect.soft(phases).not.toContain("ready");
     expect(await readdir(namespace)).toEqual([]);
+  });
+
+  it.runIf(HOST_PLATFORM !== "win32")("refuses publication when the slot namespace loses protection after receipt rename", async () => {
+    await linuxApp();
+    const namespace = join(home, "document-engine");
+    const receipt = join(namespace, "installation.json");
+    const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
+    const phases: string[] = [];
+    setAtomicWriteGuard(path => path === receipt ? {
+      committed() { chmodSync(namespace, 0o770); },
+      failed() {},
+    } : undefined);
+    try {
+      await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
+        .rejects.toMatchObject({ code: "integrity-failed" });
+      expect.soft(phases).not.toContain("ready");
+      expect(await readdir(namespace)).toEqual([]);
+    } finally {
+      setAtomicWriteGuard(undefined);
+    }
   });
 
   it("refuses receipt publication when proof clears during the atomic write", async () => {
