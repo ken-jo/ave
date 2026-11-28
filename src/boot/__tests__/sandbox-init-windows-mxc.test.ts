@@ -1717,6 +1717,42 @@ describe("release-gate record at boot", () => {
     }));
   });
 
+  it("starts the proxy-only gate for worker-only confinement without srt-win and warns nothing", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(false, true));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ extensions: "mxc" }));
+    expect(getSandboxBootOutcome()).toMatchObject({ action: "activate", reason: "activate-windows-mxc-proxy-only" });
+    expect(h.initialize).toHaveBeenCalledOnce();
+    expect(h.initialize.mock.calls[0]?.[0]).toMatchObject({ windows: { externalConfinement: true } });
+    expect(detectPluginWorkerSandboxCapability()).toMatchObject({ kind: "none", reason: expect.stringContaining("container selection") });
+    const warned = h.logger.warn.mock.calls.map(call => call.find(arg => typeof arg === "string") ?? "");
+    expect(warned.filter(text => text.includes("extension confinement is ON"))).toEqual([]);
+  });
+
+  it("selects extension containers over a ready srt-win", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue({ errors: [], warnings: [] });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(false, true));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
+    }));
+  });
+
+  it("keeps the static extension plan when the shell start probe fails", async () => {
+    h.loadRecord.mockReturnValue(record());
+    h.checkDeps.mockResolvedValue(SRT_WIN_MISSING);
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    h.startProbe.mockResolvedValue({ state: "unavailable", reason: "powershell-start-failed", windowsBuild: "10.0.26300.9711" });
+    await initSandboxGate(harness.context(true, true));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "unavailable" } }));
+    expect(getWindowsSandboxSubstrate()).toMatchObject({
+      extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
+    });
+  });
+
   it("keeps an already registered record and does not read the file again", async () => {
     const unregister = registerMxcReleaseGateEvidence(RELEASE_EVIDENCE);
     try {
