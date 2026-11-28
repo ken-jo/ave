@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -116,7 +116,6 @@ test("verified removal removes a link in the run tree as a link and leaves its t
     const run = path.join(root, "run"), outside = path.join(root, "outside");
     await mkdir(run); await mkdir(outside);
     await writeFile(path.join(outside, "keep.txt"), "keep");
-    const { symlink } = await import("node:fs/promises");
     // A junction needs no privilege on Windows; elsewhere a directory symlink is the same redirection.
     await symlink(outside, path.join(run, "planted"), process.platform === "win32" ? "junction" : "dir");
     const result = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
@@ -126,3 +125,28 @@ test("verified removal removes a link in the run tree as a link and leaves its t
     assert.equal(await readFile(path.join(outside, "keep.txt"), "utf8"), "keep");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+for (const cleanupVerified of [true, false]) {
+  test(`redirected evidence root is rejected when cleanup is ${cleanupVerified ? "verified" : "unverified"}`, async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "packaged-root-refusal-"));
+    try {
+      const run = path.join(root, "run"), outside = path.join(root, "outside"), target = path.join(root, "target");
+      await mkdir(outside); await mkdir(target);
+      const sentinel = path.join(outside, "keep.txt"), link = path.join(outside, "keep-link");
+      await writeFile(sentinel, "keep");
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      await symlink(target, link, linkType);
+      await symlink(outside, run, linkType);
+
+      const result = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
+        processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, run, cleanupVerified);
+      assert.equal(await readFile(sentinel, "utf8"), "keep");
+      assert.equal((await lstat(link)).isSymbolicLink(), true);
+      await assert.rejects(lstat(path.join(outside, "observations.json")), { code: "ENOENT" });
+      assert.equal(result.tempRemoved, false);
+      assert.equal(result.tempSizeBytes, null);
+      assert.equal(result.verdict, "inconclusive");
+      assert.match(result.finalizationErrors[0].message, /ordinary directory/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}

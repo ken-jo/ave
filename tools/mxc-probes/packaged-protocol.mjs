@@ -131,8 +131,16 @@ export function plantedDllRejected(failure, relativePath) {
     && key(failure.message).endsWith(key(relativePath));
 }
 
+async function assertOrdinaryEvidenceRoot(root) {
+  const info = await lstat(root);
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Retained evidence root must be an ordinary directory");
+}
+
 export async function retainedTreeSize(root, excludedFile) {
-  return withOrdinaryFilesystem(() => ordinaryTreeSize(root, excludedFile));
+  return withOrdinaryFilesystem(async () => {
+    await assertOrdinaryEvidenceRoot(root);
+    return ordinaryTreeSize(root, excludedFile);
+  });
 }
 
 async function ordinaryTreeSize(root, excludedFile) {
@@ -161,6 +169,7 @@ export function exactOwnedPath(root, candidate) {
 // contents outside the owned directory. Removal runs only after every process is verified dead, so nothing writes meanwhile.
 // Links and junctions are removed as links first, so the remaining tree is ordinary before recursive removal.
 export async function removeRetainedTree(root, options) {
+  await assertOrdinaryEvidenceRoot(root);
   await removeLinks(root);
   await assertOrdinaryTree(root);
   return rm(root, options);
@@ -183,7 +192,12 @@ async function removeLinks(root) {
   }
 }
 
-export async function finalizePackagedObservation(result, root, cleanupVerified, io = { remove: removeRetainedTree, write: writeFile, measure: retainedTreeSize }) {
+async function writeRetainedObservations(file, content) {
+  await assertOrdinaryEvidenceRoot(path.dirname(file));
+  await writeFile(file, content);
+}
+
+export async function finalizePackagedObservation(result, root, cleanupVerified, io = { remove: removeRetainedTree, write: writeRetainedObservations, measure: retainedTreeSize }) {
   // Missing launch evidence is unknown, never proof that no process existed.
   result.spawned = result.spawned !== false;
   result.retainedTempRemovalSafe = result.spawned === false || (cleanupVerified
