@@ -60,6 +60,7 @@ export function openPackagedObserver(executable, suppliedPins) {
   }
   const getTimes = kernel.func("bool __stdcall GetProcessTimes(void *, _Out_ uint64_t *, _Out_ uint64_t *, _Out_ uint64_t *, _Out_ uint64_t *)");
   const lastError = kernel.func("uint32_t __stdcall GetLastError(void)");
+  const getExitCode = kernel.func("bool __stdcall GetExitCodeProcess(void *, _Out_ uint32_t *)");
   const getImage = kernel.func("bool __stdcall QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)");
   const now = kernel.func("void __stdcall GetSystemTimePreciseAsFileTime(_Out_ uint64_t *)");
   const current = kernel.func("void * __stdcall GetCurrentProcess(void)")();
@@ -69,6 +70,7 @@ export function openPackagedObserver(executable, suppliedPins) {
   const compare = nt.func("uint32_t __stdcall NtCompareObjects(uintptr_t, uintptr_t)");
   const close = kernel.func("bool __stdcall CloseHandle(void *)");
   const open = kernel.func("void * __stdcall OpenProcess(uint32_t, bool, uint32_t)");
+  const createEvent = kernel.func("void * __stdcall CreateEventW(void *, bool, bool, str16)");
   const getPid = kernel.func("uint32_t __stdcall GetProcessId(void *)");
   const openImage = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
   const fileInfo = kernel.func("bool __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
@@ -94,12 +96,8 @@ export function openPackagedObserver(executable, suppliedPins) {
     try { return { path: entry, identity: ordinaryIdentity(handle, directory) }; }
     finally { if (!close(handle)) throw new Error("Cannot close image identity handle"); }
   };
-  const processTimes = (handle) => {
-    const created = [0n], exit = [0n], kernelTime = [0n], userTime = [0n];
-    if (!getTimes(handle, created, exit, kernelTime, userTime)) throw new Error(`Cannot query measured process times: GetProcessTimes failed (${lastError()})`);
-    return { createdAt: BigInt(created[0]), exitedAt: BigInt(exit[0]) };
-  };
   const api = {
+    addonPath: installed.addonPath,
     observeMappedImage(leaf, pin, pid, createdNotBefore, creatorHandle) {
       return observeMappedImage(api, leaf, pin, pid, createdNotBefore, creatorHandle);
     },
@@ -144,10 +142,33 @@ export function openPackagedObserver(executable, suppliedPins) {
       return copied[0];
     },
     now() { const value = [0n]; now(value); return BigInt(value[0]); },
-    creationTime(handle) { return processTimes(handle).createdAt; },
-    exitTime(handle) {
+    creationTime(handle) {
+      const created = [0n], exit = [0n], kernelTime = [0n], userTime = [0n];
+      if (!getTimes(handle, created, exit, kernelTime, userTime)) throw new Error(`Cannot query measured process identity: GetProcessTimes failed (${lastError()})`);
+      return BigInt(created[0]);
+    },
+    exitCode(handle) {
       if (api.wait(handle, 0) !== 0) throw new Error("Measured process has not exited");
-      return processTimes(handle).exitedAt;
+      const code = [0];
+      if (!getExitCode(handle, code)) throw new Error(`Cannot query measured process exit status: GetExitCodeProcess failed (${lastError()})`);
+      return code[0];
+    },
+    createLifetimeHold() {
+      // Unnamed, initially unsignaled, and owned by the controller retaining
+      // the process pins. Targets receive only SYNCHRONIZE on this object.
+      const handle = createEvent(null, true, false, null);
+      if (!handle) throw new Error("Cannot create lifetime hold");
+      return {
+        handle, armed: new Set(),
+        duplicateInto(processHandle) {
+          const copied = [0n];
+          if (!duplicate(current, BigInt(api.handleValue(handle)), processHandle, copied, 0x00100000, false, 0)) {
+            throw new Error("Cannot duplicate lifetime hold into pinned process");
+          }
+          return copied[0].toString();
+        },
+        close() { if (!close(handle)) throw new Error("Cannot close lifetime hold"); },
+      };
     },
     identity(handle) {
       const createdAt = api.creationTime(handle);

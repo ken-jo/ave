@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-// Reserved for an unexpected grandchild shutdown after its transport settles.
-export const UNEXPECTED_GRANDCHILD_EXIT_CODE = 86;
+// Reserved for a lifetime fixture failure before it enters its permanent wait.
+export const LIFETIME_FIXTURE_FAILURE_EXIT_CODE = 86;
 
 // Readers see either the previous complete observation or the next complete one.
 export async function writeProbeJson(directory, name, value) {
@@ -56,21 +56,40 @@ export async function finishPackagedLifetime(owned, command, finishManaged, time
   const action = await Promise.race([command("dispose").then(() => "dispose"), terminated]);
   await owned.dispose();
   const result = await finishManaged(timeoutMs, (error) => action === "lost" && error.name === "MxcSupervisorLostError");
-  if (result?.exitCode === UNEXPECTED_GRANDCHILD_EXIT_CODE) throw new Error("Lifetime grandchild exited unexpectedly");
+  if (result?.exitCode === LIFETIME_FIXTURE_FAILURE_EXIT_CODE) throw new Error("Lifetime grandchild exited unexpectedly");
   if (action === "lost") return;
-  if (action !== "dispose" || result?.nativeKillStartedAt === undefined) throw new Error("Missing native lifetime teardown receipt");
-  emit({ event: "lifetime-teardown", nativeKillStartedAt: result.nativeKillStartedAt });
+  if (action !== "dispose" || !Number.isInteger(result?.exitCode)) throw new Error("Missing native lifetime teardown receipt");
+  emit({ event: "lifetime-teardown", exitCode: result.exitCode });
 }
 
-export function confirmPackagedLifetimeDisposal(receipt, records, exitTime) {
-  const startedAt = BigInt(receipt.nativeKillStartedAt);
+export function assertPackagedLifetimePinsLive(native, records) {
+  return records.map(({ role, handle }) => {
+    const state = native.wait(handle, 0);
+    if (state === 0) throw new Error(`Lifetime ${role} exited before the lifetime action`);
+    if (state !== 258) throw new Error(`Cannot verify lifetime ${role} before the lifetime action`);
+    return true;
+  });
+}
+
+export function confirmPackagedLifetimeDisposal(receipt, records, hold, native) {
+  if (!hold || native.wait(hold.handle, 0) !== 258) return { inconclusive: "Lifetime hold was not retained unsignaled" };
+  if (receipt?.event !== "lifetime-teardown" || !Number.isInteger(receipt.exitCode)
+    || (receipt.exitCode >>> 0) === 0 || receipt.exitCode === LIFETIME_FIXTURE_FAILURE_EXIT_CODE) {
+    return { inconclusive: "Missing a usable native lifetime teardown status" };
+  }
+  const exitCode = receipt.exitCode >>> 0;
   for (const role of ["container", "grandchild"]) {
     const pin = records.find((record) => record.role === role);
-    // Windows exit times resolve the gap between queuing disposal and reaching
-    // the native kill call. Equality cannot establish that the pin was live.
-    if (!pin || BigInt(pin.createdAt) > startedAt || exitTime(pin.handle) <= startedAt) {
-      throw new Error(`Cannot prove lifetime ${role} was live at native teardown`);
+    // The held event gives neither fixture a normal way to exit. Reject a
+    // contradictory kernel status even if the parent never reported the exit.
+    if (!pin || !hold.armed.has(pin.handle) || native.wait(pin.handle, 0) !== 0) {
+      return { inconclusive: `Missing held and signaled lifetime ${role} pin` };
+    }
+    try {
+      if (native.exitCode(pin.handle) !== exitCode) return { inconclusive: `Lifetime ${role} exit status differs from native teardown` };
+    } catch (error) {
+      return { inconclusive: `Cannot read lifetime ${role} exit status: ${error.message}` };
     }
   }
-  return { event: "disposed", nativeKillStartedAt: receipt.nativeKillStartedAt };
+  return { event: "disposed", exitCode };
 }
