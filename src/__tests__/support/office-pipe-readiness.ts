@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, rmSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -26,10 +26,13 @@ export class OfficePipeReadinessError extends Error {
   }
 }
 
-export function assertOfficePipeAbsent(pipe: string): void {
+export function prepareOfficePipeCleanup(pipe: string): () => void {
   if (lstatSync(pipe, { throwIfNoEntry: false }) !== undefined) {
     throw new OfficePipeReadinessError(pipe, "path already exists before launch", { exitCode: null, signal: null, stderr: "" });
   }
+  return () => {
+    if (lstatSync(pipe, { throwIfNoEntry: false })?.isSocket()) rmSync(pipe, { force: true });
+  };
 }
 
 export async function waitForOfficePipe(options: {

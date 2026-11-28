@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { assertOfficePipeAbsent, OfficePipeReadinessError, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
+import { OfficePipeReadinessError, prepareOfficePipeCleanup, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { libreOfficeInstancePipePath } from "../../observation/libreoffice-process.js";
@@ -173,7 +173,8 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     const profile = join(root, "office-profile");
     const pipe = libreOfficeInstancePipePath(profile);
     if (pipe === undefined) throw new Error("A POSIX office pipe is required");
-    assertOfficePipeAbsent(pipe);
+    // A writable system temp directory takes precedence over the pipe path override.
+    const removePipe = prepareOfficePipeCleanup(pipe);
     const child = spawn(office, [
       "--headless", "--invisible", "--norestore", "--nologo", "--nodefault", `-env:UserInstallation=${pathToFileURL(profile).href}`,
     ], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
@@ -191,7 +192,6 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     const args = ["-c", OFFICE_PIPE_CLIENT, pipe];
     const python = "/usr/bin/python3";
     const officeState = () => ({ exitCode: child.exitCode, signal: child.signalCode, stderr });
-    let ownedPipe = false;
     const checkHost = async (): Promise<void> => {
       const group = child.pid;
       if (group === undefined) {
@@ -206,9 +206,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
             const { stdout } = await promisify(execFile)(python, [...args, String(group)], {
               encoding: "utf8", timeout: Math.min(1_000, remainingMs),
             });
-            const observation = JSON.parse(stdout) as { group: number | null; bytes: string; error?: string };
-            if (observation.group === group) ownedPipe = true;
-            return observation;
+            return JSON.parse(stdout) as { group: number | null; bytes: string; error?: string };
           } catch (error) {
             return { group: null, bytes: "", error: String(error) };
           }
@@ -263,9 +261,12 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
       try {
         await stopOffice();
       } finally {
-        if (ownedPipe) rmSync(pipe, { force: true });
-        setProvenLinuxHolderRoute(undefined);
-        await resetAsrtSandbox();
+        try {
+          removePipe();
+        } finally {
+          setProvenLinuxHolderRoute(undefined);
+          await resetAsrtSandbox();
+        }
       }
     }
   }, 60_000);

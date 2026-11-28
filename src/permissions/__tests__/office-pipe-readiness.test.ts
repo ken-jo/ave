@@ -1,16 +1,45 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { assertOfficePipeAbsent, OFFICE_GREETING_HEX, OfficePipeReadinessError, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
+import { OFFICE_GREETING_HEX, OfficePipeReadinessError, prepareOfficePipeCleanup, waitForOfficePipe } from "../../__tests__/support/office-pipe-readiness.js";
 
 it("refuses a pre-existing pipe path before starting the office", () => {
   const directory = mkdtempSync(join(tmpdir(), "ave-office-ready-"));
   const pipe = join(directory, "office.sock");
   try {
-    expect(() => assertOfficePipeAbsent(pipe)).not.toThrow();
+    expect(() => prepareOfficePipeCleanup(pipe)).not.toThrow();
     writeFileSync(pipe, "");
-    expect(() => assertOfficePipeAbsent(pipe)).toThrow(OfficePipeReadinessError);
+    expect(() => prepareOfficePipeCleanup(pipe)).toThrow(OfficePipeReadinessError);
+    expect(existsSync(pipe)).toBe(true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform !== "win32")("removes the socket when the child binds and exits before the first peer check", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "ave-pipe-"));
+  const pipe = join(directory, "office.sock");
+  try {
+    const removePipe = prepareOfficePipeCleanup(pipe);
+    try {
+      const child = spawn(process.execPath, [
+        "-e", 'require("node:net").createServer().listen(process.argv[1], () => process.exit(13))', pipe,
+      ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore" });
+      expect(await once(child, "close")).toEqual([13, null]);
+      expect(lstatSync(pipe).isSocket()).toBe(true);
+      const probe = vi.fn();
+      await expect(waitForOfficePipe({
+        pipe, group: child.pid ?? 0, timeoutMs: 1_000,
+        office: () => ({ exitCode: child.exitCode, signal: child.signalCode, stderr: "" }), probe,
+      })).rejects.toMatchObject({ office: { exitCode: 13 } });
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      removePipe();
+    }
+    expect(existsSync(pipe)).toBe(false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
