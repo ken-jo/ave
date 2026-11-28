@@ -6,6 +6,8 @@ import { mkdir, rm } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 
 const mockConnect = vi.fn();
+const mockDisconnect = vi.fn().mockResolvedValue(undefined);
+const setPublicationTargets = vi.fn();
 const created = vi.hoisted(() => [] as unknown[]);
 const probe = vi.hoisted(() => ({ now: "no-backend" as "no-backend" | "confined" }));
 
@@ -13,8 +15,8 @@ vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     constructor(config: unknown) { created.push(config); }
     connect = mockConnect;
-    disconnect = vi.fn().mockResolvedValue(undefined);
-    setPublicationTargets() {}
+    disconnect = mockDisconnect;
+    setPublicationTargets = setPublicationTargets;
     getState = () => ({ id: "files", status: "connected" as const, registeredTools: [] });
   },
   scrubSecrets: (s: string) => s,
@@ -56,6 +58,8 @@ async function makeManager() {
 
 beforeEach(async () => {
   mockConnect.mockReset();
+  mockDisconnect.mockClear();
+  setPublicationTargets.mockClear();
   created.length = 0;
   probe.now = "no-backend";
   await mkdir(testDir, { recursive: true });
@@ -64,6 +68,35 @@ afterEach(() => __resetExtensionStartsForTest());
 afterAll(async () => { await rm(testDir, { recursive: true, force: true }); });
 
 describe("an MCP server start that nothing confines", () => {
+  it.runIf(process.platform === "win32").each(["approved", "confined"] as const)(
+    "publishes a forced stdio replacement when the deferred start becomes %s",
+    async (outcome) => {
+      const manager = await makeManager();
+      const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+      mockConnect.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"))
+        .mockImplementationOnce(async () => {
+          const grant = takeExtensionStartGrant(mcpStdioStartKey(config.id));
+          expect(Boolean(grant)).toBe(outcome === "approved");
+        });
+      await manager.connectServer(config);
+      const original = mockConnect.mock.contexts[0];
+      await expect(manager.connectServer(config, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
+      expect(mockDisconnect.mock.contexts).not.toContain(original);
+
+      const ask = vi.fn(answerEachStart(() => "yes"));
+      setExtensionStartAsker({ ask, notify: vi.fn() });
+      if (outcome === "confined") probe.now = "confined";
+      await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
+
+      expect(ask).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(setPublicationTargets.mock.contexts.at(-1)).toBe(mockConnect.mock.contexts[2]);
+      expect(mockDisconnect.mock.contexts.at(-1)).toBe(original);
+      expect(setPublicationTargets.mock.invocationCallOrder.at(-1)!).toBeLessThan(mockDisconnect.mock.invocationCallOrder.at(-1)!);
+      expect(listPendingExtensionStarts()).toEqual([]);
+    },
+  );
+
   it("is left unconnected in the pending list, and a yes connects it again", async () => {
     const manager = await makeManager();
     mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend")).mockResolvedValue(undefined);
