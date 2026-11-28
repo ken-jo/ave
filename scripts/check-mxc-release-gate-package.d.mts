@@ -1,5 +1,5 @@
 export interface MxcReleaseGatePackageCheck {
-  readonly status: "ungated" | "verified";
+  readonly status: "ungated" | "unverified" | "verified";
   readonly file: string;
   readonly payloadSha256?: string;
 }

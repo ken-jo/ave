@@ -170,12 +170,18 @@ the same payload, and carries one passed row per field
 The Windows package ships the file as `<resources>/mxc-release-gate/<arch>.json`.
 `scripts/check-mxc-release-gate-package.mjs` checks a built package with the
 boot loader's own parser (`scripts/lib/mxc-release-gate-record-format.mjs`)
-against its measured payload. A record is never committed: a native-verify run
-emits it as the workflow artifact `mxc-release-gate-<arch>-<payload digest>`,
-the digest being `mxcReleasePayloadSha256` of the manifest it measured. The
-installer workflow takes the run ID and digest as inputs, checks the fetched
-record before packaging and re-measures the packed bytes against the digest
-after; without the inputs it reports the build ungated and does not fail.
+against its measured payload. A record is never committed: an operator-run native-verify run
+(`.github/workflows/mxc-native-verify.yml`, which needs a self-hosted Windows
+x64 runner and is not yet in the tree) emits it as the workflow artifact
+`mxc-release-gate-<arch>-<payload digest>`, the digest being
+`mxcReleasePayloadSha256` of the manifest it measured. The installer workflow
+takes the run ID and digest as inputs, refuses the run unless
+`scripts/check-mxc-release-gate-producer.mjs` finds it a completed, successful
+run of that workflow in this repository at the build's commit, checks the
+fetched record before packaging and re-measures the packed bytes against the
+digest after. Without the inputs it withholds any record from the package,
+reports the build ungated and does not fail; the ordinary check never reports
+verified and reports a stray record unverified without reading it.
 At the start of `initSandboxGate`, a packaged Windows process registers it
 through `registerMxcReleaseGateEvidence`. The process must pass
 `isPackagedElectronProcess()`, must not be a test, end-to-end or

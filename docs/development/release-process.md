@@ -96,14 +96,21 @@ adding secrets to this unsigned workflow.
   2. `node scripts/check-mxc-release-gate-package.mjs --supplied resources/mxc-release-gate --arch x64 --payload-sha256 <digest>`
      checks the record before it leaves the host.
   3. The record folder, holding exactly `x64.json`, must reach the installer as
-     the workflow artifact `mxc-release-gate-x64-<payload digest>` of an Actions
-     run in this repository. No workflow uploads it yet, so verified mode waits
-     for that native-verify job. Never commit a record:
+     the workflow artifact `mxc-release-gate-x64-<payload digest>` of a run of
+     `.github/workflows/mxc-native-verify.yml` in this repository, at the commit
+     the installer builds. That workflow is not in the tree: hosted runners run
+     elevated and may lack the native container features, so it needs a
+     self-hosted Windows x64 runner, which is the owner's decision. Until then
+     verified mode cannot be satisfied. Never commit a record:
      `resources/mxc-release-gate/` is ignored, and a verified build refuses one
      already in the tree.
   4. Dispatch Build Installers with `mxc_release_gate_run_id` (the run that holds
      the artifact) and `mxc_release_gate_payload_sha256`. The Windows job fails
-     on a half-filled input, then fetches the artifact and runs
+     on a half-filled input, then
+     `scripts/check-mxc-release-gate-producer.mjs` refuses the run unless it is a
+     completed, successful run of that workflow in this repository (not a fork)
+     at this build's commit, so another workflow's identically named artifact is
+     never fetched. It then fetches the artifact and runs
      `--supplied <folder> --arch x64 --payload-sha256 <digest>`, which refuses a
      missing, extra, malformed, stale, other-arch, unobserved or other-payload
      record. After packaging,
@@ -111,8 +118,10 @@ adding secrets to this unsigned workflow.
      re-measures the packed bytes and fails unless they match the digest and the
      record.
 
-  Without those inputs the Windows build reports itself ungated and does not
-  fail; it confines no extension in a container. See the
+  Without those inputs the Windows job deletes any `resources/mxc-release-gate/`
+  before packaging, reports itself ungated and does not fail; it confines no
+  extension in a container. The ordinary check never reports a build verified
+  and never reads a stray record; it reports it unverified. See the
   [extension policy contract](../design/windows-extension-policy-contract.md),
   "Current delivery status".
 - **Toast cleanup.** Withhold any all-profile cleanup claim until the release

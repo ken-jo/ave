@@ -1,6 +1,6 @@
-// Checks a release-gate record against a Windows build. A record present in a package is always checked; a verified
-// release must ship one keyed to the payload digest it names. A build without a record is reported ungated: it never
-// enables extension containers. Before packaging, --supplied checks the record folder a native-verify run produced.
+// Checks a release-gate record against a Windows build. A verified release must ship one keyed to the payload digest it
+// names. An ordinary build is never reported verified and never fails: without a record it is ungated, and a record it
+// carries is reported unverified and left unread. Before packaging, --supplied checks the record folder a native-verify run produced.
 // The check writes nothing.
 // Usage: node scripts/check-mxc-release-gate-package.mjs --package <resources> --arch <x64|arm64> [--verified --payload-sha256 <hex>]
 //        node scripts/check-mxc-release-gate-package.mjs --supplied <folder> --arch <x64|arm64> --payload-sha256 <hex>
@@ -44,10 +44,9 @@ export async function checkMxcReleaseGatePackage({ resources, arch, verified, pa
   if (verified) requireDigest(payloadSha256);
   const build = buildPins(arch, appVersion, pins);
   const file = path.join(resources, "mxc-release-gate", `${arch}.json`);
-  if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
-    if (verified) throw new Error(`Verified release ships no release-gate record: ${file}`);
-    return { status: "ungated", file };
-  }
+  const present = lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  if (!verified) return { status: present ? "unverified" : "ungated", file };
+  if (!present) throw new Error(`Verified release ships no release-gate record: ${file}`);
   const text = readRecordFile(file);
   const payload = await measureMxcReleasePayload(resources, arch);
   const payloadIdentity = await measureMxcReleasePayloadIdentity(resources, arch);
@@ -103,7 +102,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const { status, file, payloadSha256 } = await checkMxcReleaseGatePackage(options);
       process.stdout.write(status === "ungated"
         ? `release gate: ungated (no record at ${file}); extension containers stay unavailable in this build\n`
-        : `release gate: verified record ${file} matches this package (payload ${payloadSha256})\n`);
+        : status === "unverified"
+          ? `release gate: unverified (record at ${file} not checked; only --verified checks it)\n`
+          : `release gate: verified record ${file} matches this package (payload ${payloadSha256})\n`);
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

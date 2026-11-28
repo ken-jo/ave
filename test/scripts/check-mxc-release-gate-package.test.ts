@@ -79,7 +79,15 @@ describe("post-package release-gate check", () => {
     await expect(checkMxcReleaseGatePackage({ resources, arch: "x64", verified: true, appVersion: VERSION })).rejects.toThrow("names no payload digest");
   });
 
-  it.each([true, false])("fails a malformed, stale, wrong-arch or unobserved record whatever the mode (verified: %s)", async (verified) => {
+  it("reports a record in an ordinary build as unverified, never verified, without reading it or failing", async () => {
+    const resources = packageResources();
+    const file = await shipRecord(resources);
+    await expect(check(resources, false)).resolves.toEqual({ status: "unverified", file });
+    plainFs.writeFileSync(file, "{");
+    await expect(check(resources, false)).resolves.toEqual({ status: "unverified", file });
+  });
+
+  it.each([true])("fails a malformed, stale, wrong-arch or unobserved record in verified mode (verified: %s)", async (verified) => {
     const resources = packageResources();
     const file = await shipRecord(resources);
     keyed = await digest(resources);
@@ -176,7 +184,14 @@ describe("post-package release-gate check", () => {
     expect(report).toContain("if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''");
     expect(report).toMatch(/--package release\/win-unpacked\/resources --arch x64$/mu);
     expect(workflow.match(/check-mxc-release-gate-package\.mjs/gu)).toHaveLength(3);
-    const order = ["Require a complete release-gate input", "Fetch the release-gate record", "Check the supplied release-gate record", "Build installer",
+    const producer = step("Validate the release-gate producer run");
+    expect(producer).toContain(verified);
+    expect(producer).toContain('/actions/runs/$' + '{GATE_RUN}"');
+    expect(producer).toContain('node scripts/check-mxc-release-gate-producer.mjs --run "$RUNNER_TEMP/mxc-release-gate-run.json" --run-id "$GATE_RUN" --repository "$GITHUB_REPOSITORY" --head-sha "$GITHUB_SHA"');
+    const withhold = step("Withhold any release-gate record from an ungated build");
+    expect(withhold).toContain("if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''");
+    expect(withhold).toContain("rm -rf resources/mxc-release-gate");
+    const order = ["Require a complete release-gate input", "Validate the release-gate producer run", "Fetch the release-gate record", "Check the supplied release-gate record", "Withhold any release-gate record from an ungated build", "Build installer",
       "Verify the release-gate record matches the Windows package"].map(name => steps.findIndex(block => block.startsWith(name)));
     expect(order).toEqual([...order].sort((left, right) => left - right));
   });
