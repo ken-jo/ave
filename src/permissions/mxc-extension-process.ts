@@ -379,9 +379,9 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   // The supervisor needs only the runtime mode; the admitted container environment
   // is a separate sealed request and never inherits the supervisor's environment.
   assertMxcExtensionRequest(request);
-  const filesystem = request.filesystem!;
+  const filesystem = request.filesystem;
   // Check the exact emitted ranks at the shared launch boundary, before either entry can start a supervisor.
-  assertMxcRankedDeniesOutsideWrites({ readwrite: filesystem.readwritePaths!, denied: filesystem.deniedPaths! });
+  assertMxcRankedDeniesOutsideWrites({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
   const root = requireMxcContainerStartRoot();
   const cwdSource = holder?.cwdHold?.source;
   const assertDirectoryHold = () => {
