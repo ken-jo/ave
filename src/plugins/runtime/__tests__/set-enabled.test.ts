@@ -171,7 +171,10 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
     );
   }
 
-  function makeLifecycle(runtime: ReturnType<typeof makeRuntime>): PluginBundleLifecycle {
+  function makeLifecycle(
+    runtime: ReturnType<typeof makeRuntime>,
+    onContributionsUpdated: () => void = vi.fn(),
+  ): PluginBundleLifecycle {
     return new PluginBundleLifecycle({
       pluginRuntime: runtime,
       receiptCacheRoot: testDir,
@@ -180,7 +183,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       personaPromptStore: new PersonaPromptStore({ userDir: join(testDir, "prompts") }),
       hookManager: new ScriptHookManager(),
       revokeOperationGeneration: vi.fn(),
-      onContributionsUpdated: vi.fn(),
+      onContributionsUpdated,
       mcpManager: {
         bundledServerIdsForPlugin: vi.fn(() => []),
         prepareBundledGeneration: vi.fn(async () => ({ records: [], predecessorServerIds: [], predecessorToolNames: [],
@@ -573,7 +576,8 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
 
   it.each([false, true])("reports stopping throughout a leased generation drain, retirement failure=%s", async (failRetirement) => {
     const runtime = makeRuntime();
-    const lifecycle = makeLifecycle(runtime);
+    const onContributionsUpdated = vi.fn();
+    const lifecycle = makeLifecycle(runtime, onContributionsUpdated);
     runtime.setGenerationAccess(lifecycle);
     await runtime.startAll();
     const lease = await lifecycle.acquire("se-plugin");
@@ -584,11 +588,16 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
         : step)) : undefined;
     let settled = false;
     let stoppedCard: ReturnType<typeof runtime.listPluginCards>[number] | undefined;
+    const published = new Promise<void>((resolve) => {
+      onContributionsUpdated.mockImplementationOnce(resolve);
+    });
     const disable = runtime.setPluginEnabled("se-plugin", false).then(
       () => { settled = true; }, error => { settled = true; return error; },
     );
     try {
-      await vi.waitFor(() => expect(lifecycle.getActive("se-plugin")).toBeUndefined());
+      // Publication follows the durable registry commit and precedes the leased drain.
+      await Promise.race([published, disable]);
+      expect(lifecycle.getActive("se-plugin")).toBeUndefined();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       for (const wait of [60_000, 60_000]) {
         await vi.advanceTimersByTimeAsync(wait);
