@@ -200,14 +200,19 @@ export async function startLinuxContainerHolder(input: {
     });
     // Proved again at the ready byte (design 8.1 R4, review #758 P2-2): a folder replaced between the gate and bwrap's
     // mount would leave the mask on another object for the holder's whole life. The start is stopped and refused by name.
+    // Any failure after the ready byte stops the holder first (review #764 P2-3): the caller never received it, so
+    // nothing else would. Only a changed placeholder becomes the named integrity refusal; the rest keep their error.
     try {
       hold.validate();
+      await hold.releaseForeignClaims();
     } catch (error) {
-      if (!(error instanceof ContainerPlaceholderChangedError)) throw error;
-      await holder.dispose("holder placeholder changed before its ready byte");
-      throw new MxcHolderStartRefusedError("integrity", `a placeholder folder changed between the gate and the holder's start: ${error.path}`, { cause: error });
+      await holder.dispose(error instanceof ContainerPlaceholderChangedError
+        ? "holder placeholder changed before its ready byte" : "holder start failed after its ready byte");
+      if (error instanceof ContainerPlaceholderChangedError) {
+        throw new MxcHolderStartRefusedError("integrity", `a placeholder folder changed between the gate and the holder's start: ${error.path}`, { cause: error });
+      }
+      throw error;
     }
-    await hold.releaseForeignClaims();
     return holder;
   } catch (error) {
     // An unverified stop keeps the placeholders, the Git hold and the watched claim.
