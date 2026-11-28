@@ -2233,6 +2233,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "documentEngine.busy": "다른 설치 작업이 마무리 중입니다. 잠시 후 다시 시도하세요.",
   "documentEngine.previewUnavailable": "문서 엔진이 설치되지 않았습니다. 설정 → 채팅 → 문서 열기에서 설치한 뒤 새로고침하세요.",
   "documentEngine.previewIntegrity": "문서 엔진의 무결성을 검증하지 못했습니다. 설정에서 다시 설치하세요.",
+  "documentEngine.previewVerificationTimeout": "문서 엔진을 시작하기 전에 검증하는 데 시간이 너무 오래 걸렸습니다. 다시 시도하세요.",
   "documentEngine.previewTerminationUnverified": "문서 엔진이 종료되었는지 확인하지 못해 세션을 보류했습니다. 문서를 새로고침하면 새 세션을 시작합니다.",
   "documentEngine.previewRuntime": "필요한 문서 런타임을 사용할 수 없습니다. 앱 로그를 확인하고 다시 시도하세요.",
   "documentEngine.previewPlatformUnsupported": "macOS에서는 아직 HWP·HWPX 문서를 지원하지 않습니다. 다른 문서 형식은 계속 사용할 수 있습니다.",

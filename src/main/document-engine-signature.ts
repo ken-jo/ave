@@ -8,12 +8,11 @@ export interface DocumentEngineSignatureTiming {
 
 function invalidSignature(): never { throw new Error("Document engine signature is invalid"); }
 
-/**
- * The publisher's signature on the LibreOffice the user installed on macOS: the TDF Developer ID seal over the whole
- * app, the pinned team and identifier, and Gatekeeper's assessment. It is the engine's admission on that platform.
- */
+export type DocumentEngineSignaturePurpose = "admission" | "readiness" | "launch";
+
+/** Check the publisher and bundle seal, and assess execution policy when admitting the app or publishing readiness. */
 export async function verifyDocumentEngineAppSignature(path: string, signal: AbortSignal,
-  timing?: DocumentEngineSignatureTiming): Promise<void> {
+  purpose: DocumentEngineSignaturePurpose, timing?: DocumentEngineSignatureTiming): Promise<void> {
   let started = performance.now();
   try {
     const identity = await runDocumentEngineSystemCommand("/usr/bin/codesign", ["--display", "--verbose=4", path], signal);
@@ -22,11 +21,13 @@ export async function verifyDocumentEngineAppSignature(path: string, signal: Abo
   } finally {
     if (timing) timing.publisherMs = performance.now() - started;
   }
-  started = performance.now();
-  try {
-    await runDocumentEngineSystemCommand("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", path], signal);
-  } finally {
-    if (timing) timing.assessmentMs = performance.now() - started;
+  if (purpose !== "launch") {
+    started = performance.now();
+    try {
+      await runDocumentEngineSystemCommand("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", path], signal);
+    } finally {
+      if (timing) timing.assessmentMs = performance.now() - started;
+    }
   }
   started = performance.now();
   try {

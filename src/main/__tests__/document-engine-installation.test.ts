@@ -245,13 +245,17 @@ describe.each([
     const options = call[1];
     expect(options).toMatchObject({ credentials: "omit" });
     await expect(options.authorizeTarget(new URL("https://download.documentfoundation.org/libreoffice/stable/26.8.1/x.dmg"))).rejects.toMatchObject({ code: "download-failed" });
-    expect(fixtures.verifyPlatform).toHaveBeenCalledWith(app.root, expect.anything(), undefined);
+    expect(fixtures.verifyPlatform).toHaveBeenNthCalledWith(1, app.root, expect.anything(), "admission", undefined);
+    expect(fixtures.verifyPlatform).toHaveBeenNthCalledWith(2, app.root, expect.anything(), "readiness", undefined);
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     ok(installation);
     expect(installation).toMatchObject({ executable: app.executable, unopkg: app.unopkg, version: "26.8.3.1" });
     expect(await readFile(installation.extensionPath)).toEqual(Buffer.from(fixtures.extension));
     expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready", version: "26.8.3.1" });
-    await expect(installation.verifyBeforeSpawn(new AbortController().signal)).resolves.toBeUndefined();
+    const signal = new AbortController().signal;
+    const timing = {};
+    await expect(installation.verifyBeforeSpawn(signal, timing)).resolves.toBeUndefined();
+    expect(fixtures.verifyPlatform).toHaveBeenLastCalledWith(app.root, signal, "launch", timing);
   });
 
   it("refuses an app whose publisher signature fails, publishing nothing", async () => {

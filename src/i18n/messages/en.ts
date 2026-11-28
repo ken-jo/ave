@@ -2231,6 +2231,7 @@ export const en = {
   "documentEngine.busy": "Another installation operation is still finishing. Try again shortly.",
   "documentEngine.previewUnavailable": "The document engine is not installed. Install it in Settings → Chat → Document opening, then reload.",
   "documentEngine.previewIntegrity": "The document engine failed integrity verification. Reinstall it from Settings.",
+  "documentEngine.previewVerificationTimeout": "The document engine took too long to verify before launch. Try again.",
   "documentEngine.previewTerminationUnverified": "The document engine could not be confirmed stopped, so its session was held. Reload the document to start a new one.",
   "documentEngine.previewRuntime": "A required document runtime is unavailable. Check the application log before retrying.",
   "documentEngine.previewPlatformUnsupported": "HWP and HWPX documents are not supported on macOS yet. Other document formats keep working.",

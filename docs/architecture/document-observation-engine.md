@@ -113,6 +113,8 @@ without blocking status reads (`verifying-installation`):
   that file and its route before verification. When publishing ready state, Ave
   checks the private slot route and its access rules asynchronously, then verifies
   the publisher identity and execution assessment before running the deep seal check.
+  Changes to execution assessment policy or platform trust state are re-evaluated
+  at admission and readiness publication.
   After seal verification, Ave compares the captured identities synchronously
   before delivering readiness.
   The window between the private slot ACL check and seal verification at publication
@@ -154,7 +156,7 @@ absent and removed by the next install or uninstall. Installation channels are
 private app-window main-frame operations and accept no caller-selected path,
 executable, download URL or script. A corrupt receipt is an error, not absence.
 Each launch rechecks the extension bytes against the pin and, on macOS, the
-bundle seal. The synchronous check just before spawn covers the recorded anchors (app root, executables,
+publisher identity and deep bundle seal. The synchronous check just before spawn covers the recorded anchors (app root, executables,
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 
@@ -237,7 +239,10 @@ The [session process owner](../../src/observation/libreoffice-process.ts) owns
 per-job input/output bounds, per-session queue count/bytes and temporary-tree
 entry/byte bounds; the adapter's view limits remain in the shared observation
 contract. Execution and shutdown deadlines come from the
-[shared timeout policy](../../src/shared/tool-timeout-policy.ts). Cancellation,
+[shared timeout policy](../../src/shared/tool-timeout-policy.ts). Each launch
+has a 30-second integrity verification budget and refuses to spawn if it expires.
+The 60-second conversion budget pauses during those checks and resumes with the
+remaining time before each spawn. Cancellation,
 session release, view loss and host shutdown end corresponding queued or active
 work; process termination precedes deletion of its private profile and cache.
 Processes remain registered with host child-lifecycle management. A crash or

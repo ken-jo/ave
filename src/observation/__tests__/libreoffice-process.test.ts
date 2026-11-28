@@ -256,6 +256,61 @@ function mockManagedEngineGroup(startResident = false) {
 }
 
 describe("private conversion process ownership", () => {
+  it("refuses launch with a verification timeout even if the verifier finishes late", async () => {
+    const entered = deferred<AbortSignal>();
+    const verification = deferred<void>();
+    vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(signal => {
+      entered.resolve(signal);
+      return verification.promise;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const result = pool.prepare(installation, "verification-timeout", "docx", new AbortController().signal)
+        .catch((error: unknown) => error);
+      const signal = await entered.promise;
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.documentEngineLaunchVerificationMs - 1);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.reason).toMatchObject({ name: "TableDocumentError", code: "engine-verification-timeout" });
+      await expect(result).resolves.toMatchObject({ code: "engine-verification-timeout" });
+    } finally {
+      verification.resolve();
+      vi.useRealTimers();
+    }
+    await afterQueuedCallbacks();
+    expect(spawnManaged).not.toHaveBeenCalled();
+  });
+
+  it("excludes pre-spawn verification from the unchanged conversion deadline", async () => {
+    const signal = new AbortController().signal;
+    await pool.prepare(installation, "conversion-timeout", "docx", signal);
+    const entered = deferred<AbortSignal>();
+    const verification = deferred<void>();
+    const launched = deferred<void>();
+    vi.mocked(installation.verifyBeforeSpawn).mockImplementationOnce(verificationSignal => {
+      entered.resolve(verificationSignal);
+      return verification.promise;
+    });
+    conversion = async () => { launched.resolve(); };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const result = pool.convert(installation, "conversion-timeout", Buffer.from("input"), "docx", signal)
+        .catch((error: unknown) => error);
+      await entered.promise;
+      const verificationMs = 20_000;
+      await vi.advanceTimersByTimeAsync(verificationMs);
+      verification.resolve();
+      await launched.promise;
+      await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.documentEngineConversionMs - 1);
+      expect(jobs().at(-1)?.ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({ code: "parse-limit", message: "Document engine conversion timed out." });
+    } finally {
+      verification.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps one resident profile and revalidates each launch while preserving the immutable input", async () => {
     const input = Buffer.from("admitted bytes");
     let received: Buffer | undefined;
