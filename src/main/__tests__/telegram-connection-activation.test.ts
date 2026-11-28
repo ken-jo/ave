@@ -23,12 +23,14 @@ import { mintTelegramPairingCode, telegramPairingCodeDigest } from "../telegram-
 import { t } from "../../i18n/index.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 
 const BOT_TOKEN = "8112233445:activation-suite-bot-token";
 // The store only ever holds digests, so the fingerprint is what it is given.
 const BOT_FINGERPRINT = "f".repeat(64);
 
-afterEach(() => {
+afterEach(async () => {
+  await stopTelegramBridgeServer("user");
   resetTelegramBridgeServerForTests();
   vi.unstubAllGlobals();
 });
@@ -68,11 +70,12 @@ function rejectingProvider(): typeof fetch {
 }
 
 // Park long polls after the seed response until abort; immediate resolved polls starve waitFor timers.
-function emptyProvider(): typeof fetch {
+function emptyProvider(onNextPoll?: () => void): typeof fetch {
   forbidAmbientFetch();
   let polls = 0;
   return vi.fn(async (url: string | URL, init?: RequestInit) => {
     if (String(url).endsWith("/getUpdates") && ++polls > 1) {
+      onNextPoll?.();
       await new Promise((_resolve, reject) => {
         init?.signal?.addEventListener(
           "abort",
@@ -156,6 +159,7 @@ describe("telegram connection activation", () => {
       const store = await connectedStore();
       await store.createPendingCode({ codeDigest: telegramPairingCodeDigest(code)! });
       const sent: Array<{ chat_id?: unknown; text?: unknown }> = [];
+      const nextPoll = deferred<void>();
       let polls = 0;
       const provider = vi.fn(async (url: string | URL, init?: RequestInit) => {
         const method = String(url).split("/").pop();
@@ -174,6 +178,7 @@ describe("telegram connection activation", () => {
           return new Response(JSON.stringify({ ok: true, result: [update] }), { status: 200 });
         }
         if (polls > 3) {
+          nextPoll.resolve();
           await new Promise((_resolve, reject) => {
             init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
           });
@@ -188,7 +193,9 @@ describe("telegram connection activation", () => {
       ));
 
       try {
-        await vi.waitFor(() => expect(sent).toHaveLength(1));
+        // The next request follows the awaited pairing notice and offset write.
+        await nextPoll.promise;
+        expect(sent).toHaveLength(1);
         expect(store.ownerSnapshot().pairing).not.toBeNull();
         expect(String(sent[0]?.chat_id)).toBe(OWNER_CHAT_ID);
         expect(sent[0]?.text).toBe(t("be_telegramBridge.paired"));
@@ -273,20 +280,22 @@ describe("telegram connection activation", () => {
   });
 
   it("keeps receiving when the same poll writes the offset through", async () => {
-    const provider = emptyProvider();
+    const nextPoll = deferred<void>();
+    const provider = emptyProvider(nextPoll.resolve);
     const store = await connectedStore();
     const stopBridge = vi.fn(() => stopTelegramBridgeServer("user"));
 
     await startTelegramConnectionActivation(activationInput(store, stopBridge, provider));
 
     // The control for both cases above: identical wiring, identical provider, and the only difference is a store that accepts the write.
-    await vi.waitFor(() => {
+    try {
+      // The seed offset is durable before the poller requests its first live page.
+      await nextPoll.promise;
       expect(store.pollOffset()).toBe(0);
-    });
-    expect(store.ownerSnapshot().lastErrorCode).toBeNull();
-    expect(stopBridge).not.toHaveBeenCalled();
-
-    await stopTelegramBridgeServer("user");
-    resetTelegramBridgeServerForTests();
+      expect(store.ownerSnapshot().lastErrorCode).toBeNull();
+      expect(stopBridge).not.toHaveBeenCalled();
+    } finally {
+      await stopTelegramBridgeServer("user");
+    }
   });
 });

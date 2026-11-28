@@ -1,5 +1,6 @@
 /** Enabled state follows immutable-generation admission; re-enable verifies receipt-covered bytes before publishing. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as lifecycleLog from "../../lifecycle-log.js";
 import { chmod, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,6 +34,20 @@ const registryCommitGate = vi.hoisted(() => ({
 
 // Three 2 s stop attempts, separated by 100 ms and 200 ms retirement retries.
 const STOP_RETRY_WINDOW_MS = 3 * 2000 + 100 + 200;
+
+function captureExpectedStopTimeouts() {
+  const log = lifecycleLog.logPluginLifecycle;
+  const timeouts = vi.fn();
+  vi.spyOn(lifecycleLog, "logPluginLifecycle").mockImplementation((level, context, message) => {
+    if (level === "error" && context.pluginId === "se-plugin" && context.phase === lifecycleLog.PluginPhase.STOP_FAIL
+      && context.err instanceof Error && context.err.message === "stop timeout (>2000ms)") {
+      timeouts();
+      return;
+    }
+    log(level, context, message);
+  });
+  return timeouts;
+}
 
 vi.mock("../../registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../registry.js")>();
@@ -156,7 +171,10 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
     );
   }
 
-  function makeLifecycle(runtime: ReturnType<typeof makeRuntime>): PluginBundleLifecycle {
+  function makeLifecycle(
+    runtime: ReturnType<typeof makeRuntime>,
+    onContributionsUpdated: () => void = vi.fn(),
+  ): PluginBundleLifecycle {
     return new PluginBundleLifecycle({
       pluginRuntime: runtime,
       receiptCacheRoot: testDir,
@@ -165,7 +183,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       personaPromptStore: new PersonaPromptStore({ userDir: join(testDir, "prompts") }),
       hookManager: new ScriptHookManager(),
       revokeOperationGeneration: vi.fn(),
-      onContributionsUpdated: vi.fn(),
+      onContributionsUpdated,
       mcpManager: {
         bundledServerIdsForPlugin: vi.fn(() => []),
         prepareBundledGeneration: vi.fn(async () => ({ records: [], predecessorServerIds: [], predecessorToolNames: [],
@@ -558,7 +576,8 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
 
   it.each([false, true])("reports stopping throughout a leased generation drain, retirement failure=%s", async (failRetirement) => {
     const runtime = makeRuntime();
-    const lifecycle = makeLifecycle(runtime);
+    const onContributionsUpdated = vi.fn();
+    const lifecycle = makeLifecycle(runtime, onContributionsUpdated);
     runtime.setGenerationAccess(lifecycle);
     await runtime.startAll();
     const lease = await lifecycle.acquire("se-plugin");
@@ -569,11 +588,16 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
         : step)) : undefined;
     let settled = false;
     let stoppedCard: ReturnType<typeof runtime.listPluginCards>[number] | undefined;
+    const published = new Promise<void>((resolve) => {
+      onContributionsUpdated.mockImplementationOnce(resolve);
+    });
     const disable = runtime.setPluginEnabled("se-plugin", false).then(
       () => { settled = true; }, error => { settled = true; return error; },
     );
     try {
-      await vi.waitFor(() => expect(lifecycle.getActive("se-plugin")).toBeUndefined());
+      // Publication follows the durable registry commit and precedes the leased drain.
+      await Promise.race([published, disable]);
+      expect(lifecycle.getActive("se-plugin")).toBeUndefined();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       for (const wait of [60_000, 60_000]) {
         await vi.advanceTimersByTimeAsync(wait);
@@ -595,6 +619,39 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       ...(failRetirement ? { installFailureMessage: expect.stringContaining("unconfirmed; retry") } : {}),
     });
     expect(stoppedCard?.stopping).toBeUndefined();
+  });
+
+  it("captures an intentional stop deadline and still logs an unexpected stop failure", async () => {
+    const runtime = makeRuntime();
+    const stopRuntime = runtime as unknown as {
+      stopPluginInstance: (typeof runtime)["stopPluginInstance"];
+    };
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const timeouts = captureExpectedStopTimeouts();
+    let releaseStop!: () => void;
+    const stopGate = new Promise<void>((resolve) => { releaseStop = resolve; });
+    const stopFailure = new Error("unexpected stop rejection");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const timedStop = stopRuntime.stopPluginInstance("se-plugin", { handlers: {}, stop: () => stopGate }, undefined, false);
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(timedStop).resolves.toBe(false);
+      expect(timeouts).toHaveBeenCalledTimes(1);
+      expect(stderr).not.toHaveBeenCalled();
+
+      await expect(stopRuntime.stopPluginInstance("se-plugin", {
+        handlers: {},
+        stop: async () => { throw stopFailure; },
+      })).resolves.toBe(false);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith("[plugin-lifecycle] plugin stop failed", {
+        pluginId: "se-plugin",
+        phase: lifecycleLog.PluginPhase.STOP_FAIL,
+        err: stopFailure,
+      });
+    } finally {
+      releaseStop();
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -626,6 +683,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       settled();
     });
     const retirement = vi.spyOn(runtime, "prepareRuntimeRetirement");
+    const timeouts = captureExpectedStopTimeouts();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const disable = runtime.setPluginEnabled("se-plugin", false).then(
       () => ({ error: undefined }), error => ({ error }),
@@ -647,6 +705,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       expect(card?.stopping).toBeUndefined();
     });
     expect(retirement).toHaveBeenCalledTimes(attempts);
+    expect(timeouts).toHaveBeenCalledTimes(attempts - 1);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(runtime.isPluginEnabled("se-plugin")).toBe(false);
     expect(lifecycle.getActive("se-plugin")).toBeUndefined();
@@ -729,6 +788,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       vi.spyOn(runtime, "prepareRuntimeRetirement").mockImplementation(view =>
         prepareRuntimeRetirement({ ...view, disposers: [...(view.disposers ?? []), dispose] }));
     }
+    const timeouts = captureExpectedStopTimeouts();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let outcome: { error?: unknown } | undefined;
     const disable = runtime.setPluginEnabled("se-plugin", false).then(
@@ -741,6 +801,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       await stopSettled;
     }
     await disable;
+    expect(timeouts).toHaveBeenCalledTimes(releaseMs >= STOP_RETRY_WINDOW_MS ? 3 : 1);
     stateChanged.mockClear();
     if (releaseMs >= STOP_RETRY_WINDOW_MS) {
       expect(runtime.listPluginCards().find(card => card.id === "se-plugin")).toMatchObject({
@@ -770,6 +831,7 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
           }
           await earlyEnable;
         }
+        expect(timeouts).toHaveBeenCalledTimes(6);
         const enableError = enableOutcome?.error;
         expect(enableError).toBeInstanceOf(Error);
         expect((enableError as Error).message).toBe(
