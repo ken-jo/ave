@@ -2410,8 +2410,9 @@ Key boundaries:
 
 ### Process plugin lifecycle
 
-On Linux and macOS, the host starts a trusted launch wrapper as the leader of a
-detached process group. The wrapper waits on a dedicated release pipe. The host
+On Linux, the host starts a trusted launch wrapper as the leader of a
+detached process group. (macOS, like Windows, refuses a process plugin on its
+holder route; see [macOS extension holders](#macos-extension-holders).) The wrapper waits on a dedicated release pipe. The host
 registers the PGID with the reaper and waits for both the queued write to flush
 and a matching framed acknowledgment from that reaper. Only then does the host
 send the release byte. The wrapper closes its release descriptor and executes
@@ -2678,6 +2679,22 @@ Owner-away cards wait without a timeout by default; optional `permissions.ownerA
 
 Permission-policy file precedence, conservative handling of administrative read
 failures, and edit locking follow [Policy Files](permission-policy-design.md#policy-files).
+
+### Scheduled stage isolation
+
+Schedule attachment and fire use the pinned template version's capability envelopes and the live tool effect resolver. A version without an envelope on every stage needs a new confirmation and attachment. Existing attachments remain readable with their original pins.
+
+An all-read-only version runs on every OS with the fixed-category local readers named in its confirmed envelope. The envelope admits read targets in the stage workspace and declared read roots, and egress is denied. Any other version needs a contained shell plan with measured direct-IP blocking. The host checks its proof at stage admission and again at session link. A failed link ends the stage with the recorded proof failure. If a linked stage loses proof, the stage and its descendants lose their unattended tool authority for that attempt.
+
+On POSIX, scheduled file-content readers bind the admitted file identity to the opened handle before reading.
+
+On every supported OS, scheduled `grep_files` authorizes each candidate and verifies its opened handle's identity before reading content. Its descendant traversal uses names resolved at decision time under the owner's ruling, "판정 시 해석 + 경쟁은 한계". A same-user path swap can affect traversal. Enumeration skips ignore-file loading, and potential private-key paths are refused by name.
+
+For scheduled POSIX host writes, `list_files` and `glob_files`, the permission decision follows symlinks using native filesystem resolution and refuses targets outside the envelope. For `list_files` and `glob_files`, this decision covers only the traversal root. A same-user path swap between the decision and the operation is a known limit of these write and listing checks. The owner adopted the decision-time approach used by reference hosts in the 2026-11-28 ruling, "판정 시 해석 + 경쟁은 한계".
+
+Scheduled tool schemas contain only headless-capable tools with safe envelope evidence. Stage delegation and requested-output intake are available in attended runs through their existing host-issued stage scopes. A scheduled stage can still reach its human gate.
+
+A contained scheduled shell writes in its stage workspace and its invocation's private home. Inside the host home, reads can reopen the workspace, the declared read roots and exact local directories found on the host's PATH. The PATH directories are read-only and cannot pierce the protected floor or user denies. The run evidence and audit record the admitted PATH directories. Saved-session history stays denied. The launch environment disables the executable's system Git config and directs explicit system-config lookups to the null device. Filesystem denies also cover known system config paths and an absolute host override.
 
 On Windows, sandbox write denies beneath machine roots (`ProgramData`, the
 program-files roots and the system directory) are omitted unless a grant
@@ -3007,7 +3024,9 @@ code: it owns the host pipe, decodes host input and ends the child 2 s after it
 observes host loss, even while plugin code blocks or misleads the main thread.
 A native-executable child has no such worker.
 
-Isolation between plugins is a macOS and Linux property. There every wrap of
+Isolation between plugins is a macOS and Linux property. On macOS each holder
+of plugin-owned code reads `/` minus the read floor, which denies the Ave home
+and re-allows only the plugin's own directories. On Linux every wrap of
 plugin-owned code — plugin child, delegated worker, bundled hook, bundled MCP
 stdio server — refuses the plugin roots (`<AVE_HOME>/plugins`,
 `<AVE_HOME>/agent-plugin-data`, `<AVE_HOME>/packages/agent-plugin`) and
@@ -3102,7 +3121,8 @@ refusals from that audit channel.
 
 The token is a label; what identifies an invocation to the policy is the
 channel its connections arrive on (`src/permissions/egress-identity.ts`). On
-macOS and Linux every wrap first opens its own proxy front end
+macOS and Linux every wrap first opens its own proxy front end (a macOS holder
+instead egresses only through its own relay lease)
 (`SandboxManager.openInvocationListener`, part 3 of the carried 0.0.80 bun
 patch): a loopback port that the wrap's Seatbelt profile alone may reach, or a
 socket path bound into that wrap's bwrap in place of the shared bridge socket.
@@ -3378,13 +3398,14 @@ The container route table selects shell tools and holders independently.
 
 | Platform | Shell tools | Holders |
 | --- | --- | --- |
-| macOS | On | Off |
+| macOS | On | On |
 | Windows | On | On |
 | Linux | On | Off |
 
 On macOS, Bash and PowerShell run through the pinned SDK's streaming handle
-with pipes and one invocation-specific profile. Hooks, extensions and the
-workspace terminal continue to use the existing wrap. Each command has its own
+with pipes and one invocation-specific profile. Hooks, extensions and offline
+host children run as holders ([macOS extension holders](#macos-extension-holders));
+the workspace terminal keeps the existing wrap. Each command has its own
 shell supervisor: the Electron binary run as Node with a safe host environment
 and no loader overrides. It verifies the SDK and `libmxc_ffi.dylib` against
 their pins, runs koffi's asynchronous native calls on an 8 MiB stack (the
@@ -3469,6 +3490,48 @@ other sessions; the request timeout is the SDK's own deadline with the same
 kill. A stop the backend did not confirm, or a supervisor that exits without
 a terminal receipt, is reported as an error that the command was stopped
 but its processes could not be confirmed gone, never as cancelled.
+
+### macOS extension holders
+
+MCP stdio servers, plugin children, workers, hooks and offline host children
+(local inference, indexing) each run as a holder. The document engine does
+not: LibreOffice runs as the app the user installed (owner decision
+2026-11-28). A holder is
+started through `/usr/bin/sandbox-exec` with a profile Ave writes for that
+start, after the launch gate admits it; there is no resident supervisor per
+holder and no fallback to the wrap. The holder route is on only after the
+app run's holder check proves it: an allow profile runs, a bad profile is
+refused, a deny is enforced, and the label helper proves its kernel calls.
+Until then the route is unproven and an extension start is the tree's
+질문† ask. Each holder reads `/` minus the read floor and writes only its
+own roots and its private staging HOME and temp. A root of another live
+holder and an executable inside any writable root or authorized workspace
+are refused before anything starts. Offline holders get no network. A
+networked holder reaches the network only through its own relay lease: a
+direct connect, another holder's proxy port and a reserved Tailnet port are
+refused. Holders cannot start programs through launchd or Launch Services,
+exec setuid programs, or signal another holder.
+
+A holder's executable runtime is read as a grant, never left to the read
+carve: for an app bundle that is its whole `Contents` (frameworks and the
+packaged archive), and an unpacked development entry also gets the nearest
+`node_modules` above it and the `package.json` beside it. A user's read deny
+over them still wins. A process-kind plugin (a native command rather than an
+`entry` module) is refused on macOS as on Windows, by the start gate, before
+its command or roots are checked.
+
+Every holder's profile ends in a per-run label (see
+`native/macos-holder-sweep/README.md`). A stop is verified when the holder's
+process group is empty and no process answers to its label, so a child that
+left the group with `setsid`, `setpgid` or a double fork is still ended. A
+stop that cannot be verified quarantines the holder. One resident watcher,
+the label helper in watch mode, holds a pipe from Ave and sweeps the run's
+label when Ave exits in any way; it is respawned if it dies, and after three
+failed respawns new holder starts are unproven while live holders keep
+running. At boot, with the host instance lock held, the helper sweeps what
+an earlier run of the same Ave home left; another home's holders are never
+touched. Already running macOS extensions do not see a name created inside
+a carved folder until they restart (the tree's disclosed limit).
 
 ### Linux agent shells in containers
 
@@ -3676,9 +3739,10 @@ arrival control passed, and only `lo`; anything less is `unknown`.
 
 **Limits.** A file deny binds the file present at spawn (above). A revocation
 between the gate and the ready byte is caught by the post-start recheck, which
-stops the holder. The offline host children (local inference, the document
-engine) stay on the existing sandbox on Linux, because the document engine needs
-a Unix socket the holder's filter refuses.
+stops the holder. Local inference stays on the existing offline sandbox on
+Linux. The document engine is not a confined child on any platform: LibreOffice
+runs as the app the user installed (owner decision 2026-11-28, see
+[document observation engine](document-observation-engine.md)).
 
 ### Windows agent shells in Microsoft Execution Containers
 
@@ -3997,8 +4061,17 @@ in its directory.
   refusal, IPv6 refusal evidence, no TCP response on the LAN target, and no UDP
   arrival. A local IPv6 `10013` is measured evidence. For IPv6 no-route codes
   `10051` or `10065`, a successful read of the container token with all three
-  network capability SIDs absent is structural evidence. A present network
-  capability or a failed or unparseable read leaves IPv6 unmeasured.
+  network capability SIDs absent is structural evidence. Card E(ii),
+  “proxy-mode evidence accepted” (owner decision 2026-11-28), also accepts
+  these no-route codes as structural evidence even with `S-1-15-3-3` present
+  when the host lookup confirms no IPv6 route to the T6 target. In the same
+  proxy-configured probe, the container must read the proxy's `403`, the host
+  must record the refusal nonce, the host LAN IPv4 connection (TL) must
+  return `10013`, and the UDP probe must run and observe no arrival. A
+  route-capable host requires direct T6 refusal for proxy-mode evidence. An
+  unknown host route leaves the proxy-mode exception unavailable. Without
+  either structural basis, a no-route result leaves IPv6 unmeasured and
+  coverage unknown.
   A successful TCP connection or remote refusal yields `rawIp: "unknown"`
   with a `raw-ip-reachable` warning. A matching datagram yields unknown with
   `raw-ip-reachable (udp)` even if the contained start fails. A UDP timeout or

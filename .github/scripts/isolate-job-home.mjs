@@ -155,6 +155,34 @@ function assertOwnedRoot(root, identity, readIdentity) {
   }
 }
 
+export function assertIsolatedWindowsJobProfile(env = process.env) {
+  if (env.GITHUB_ACTIONS !== "true" || env.RUNNER_ENVIRONMENT !== "github-hosted" || env.RUNNER_OS !== "Windows") {
+    throw new Error("Live installer tests require a hosted Windows CI runner");
+  }
+  const root = env.AVE_CI_JOB_ROOT;
+  const identity = env.AVE_CI_JOB_ROOT_IDENTITY;
+  if (!root || !isJobRootIdentity(identity)) {
+    throw new Error("Live installer tests require AVE_CI_JOB_ROOT and AVE_CI_JOB_ROOT_IDENTITY from CI isolation");
+  }
+  validateJobHomeRoot(root, env.SystemRoot);
+  const profilePaths = ["USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA"];
+  for (const name of profilePaths) {
+    const path = env[name];
+    const relative = path && win32.relative(root, path);
+    if (!path || !win32.isAbsolute(path) || win32.normalize(path) !== path ||
+      !relative || relative === ".." || relative.startsWith("..\\") || win32.isAbsolute(relative)) {
+      throw new Error(`Live installer tests require ${name} inside the isolated CI job root`);
+    }
+  }
+  assertOwnedRoot(root, identity, readJobRootIdentity);
+  for (const name of profilePaths) {
+    const path = env[name];
+    if (realpathSync.native(path).toLowerCase() !== path.toLowerCase() || !lstatSync(path).isDirectory()) {
+      throw new Error(`Live installer tests require ${name} to be an unchanged directory inside the isolated CI job root`);
+    }
+  }
+}
+
 function readJobReceipts(directory) {
   return readdirSync(directory, { withFileTypes: true }).map(entry => ({
     name: entry.name, text: entry.isFile() ? readFileSync(win32.join(directory, entry.name), "utf8") : undefined,

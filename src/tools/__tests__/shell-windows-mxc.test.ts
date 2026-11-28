@@ -105,6 +105,7 @@ import { isWatchedWorkspaceConsumable, listWatchedQuarantine, pruneWatchedRows, 
 import * as asrtSandbox from "../../permissions/asrt-sandbox.js";
 import * as sandboxWritePolicy from "../../permissions/sandbox-write-policy.js";
 import * as sandboxWriteJail from "../../permissions/sandbox-write-jail.js";
+import { endUnattendedStage, registerUnattendedStage, UnattendedShellIsolationError } from "../../permissions/unattended-lane-registry.js";
 import { getConfiguredSessionReadRoot } from "../../permissions/sensitive-paths.js";
 import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import * as chatOrigin from "../../shared/chat-origin.js";
@@ -627,6 +628,29 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(result).toMatchObject({ isError: true, output: "PowerShell parser failed: PowerShell parser response is not valid JSON" });
     expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(1);
     expect(mxcLaunchMock.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("propagates revoked unattended isolation while preparing the contained parser", async () => {
+    bootMxcShells();
+    const sessionId = "revoked-unattended-parser";
+    const toolContext = context(sessionId);
+    registerUnattendedStage(sessionId, {
+      runKey: "run", stageId: "stage", workspaceRoot: toolContext.cwd,
+      envelope: {
+        tools: ["powershell"], readRoots: [], writePaths: [], commands: [], network: [], mcpReadOnlyTools: [],
+        mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 },
+      },
+      isolation: { proven: false, reason: "boundary-unverified" },
+    });
+    try {
+      const execution = executePowerShell({ ...toolContext, metadata: { ...toolContext.metadata, sessionId } });
+      await expect(execution).rejects.toBeInstanceOf(UnattendedShellIsolationError);
+      await expect(execution).rejects.toThrow(/^Unattended shell isolation is unproven$/);
+      expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
+      expect(childProcessMock.spawn).not.toHaveBeenCalled();
+    } finally {
+      endUnattendedStage(sessionId);
+    }
   });
 
   it.each([
