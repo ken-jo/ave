@@ -489,7 +489,9 @@ export function ChatComposerDock({
               onToggleThinking={onToggleThinking}
             />
           }
-          helpSlot={<ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
+          helpSlot={currentSessionId
+            ? <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />
+            : undefined}
           plugins={plugins}
           onSelectPlugin={onSelectPlugin}
           onInsertSlashCommand={onInsertSlashCommand}

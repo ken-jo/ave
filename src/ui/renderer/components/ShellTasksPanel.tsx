@@ -13,25 +13,40 @@ interface ShellTasksPanelProps {
   composerRef: RefObject<ComposerHandle | null>;
 }
 
+type ShellTaskList = { sessionId: string } & (
+  | { status: "ready"; tasks: ShellTask[] }
+  | { status: "failed" }
+);
+
 export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelProps) {
   const [open, setOpen] = useState(false);
-  const [tasks, setTasks] = useState<ShellTask[]>([]);
-  const [error, setError] = useState(false);
+  const [list, setList] = useState<ShellTaskList | null>(null);
+  const [actionError, setActionError] = useState(false);
   const [working, setWorking] = useState(false);
   const currentSession = useRef(sessionId);
   const inflight = useRef(false);
   const generation = useRef(0);
   currentSession.current = sessionId;
 
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    if (!nextOpen) {
+      generation.current += 1;
+      setList(null);
+    }
+    setOpen(nextOpen);
+  }, []);
+
   const refresh = useCallback(async () => {
-    const requestedSession = sessionId;
+    if (!sessionId) return;
     const request = ++generation.current;
-    if (!requestedSession) return;
+    const apply = (next: ShellTaskList) => {
+      if (sessionId === currentSession.current && request === generation.current) setList(next);
+    };
     try {
-      const next = await api.chatListShellTasks(requestedSession);
-      if (requestedSession === currentSession.current && request === generation.current) setTasks(next);
+      const tasks = await api.chatListShellTasks(sessionId);
+      apply({ sessionId, status: "ready", tasks });
     } catch {
-      if (requestedSession === currentSession.current) setError(true);
+      apply({ sessionId, status: "failed" });
     }
   }, [api, sessionId]);
 
@@ -40,15 +55,15 @@ export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelPr
     const requestedSession = sessionId;
     inflight.current = true;
     setWorking(true);
-    setError(false);
+    setActionError(false);
     setOpen(true);
     try {
       const result = await api.chatControlShellTask(requestedSession, action, shellId);
       if (requestedSession !== currentSession.current) return;
-      setError(!result.ok);
+      setActionError(!result.ok);
       await refresh();
     } catch {
-      if (requestedSession === currentSession.current) setError(true);
+      if (requestedSession === currentSession.current) setActionError(true);
     } finally {
       inflight.current = false;
       setWorking(false);
@@ -56,17 +71,25 @@ export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelPr
   }, [api, refresh, sessionId]);
 
   useEffect(() => {
-    setTasks([]);
-    setError(false);
+    setList(null);
+    setActionError(false);
     setOpen(false);
     generation.current += 1;
   }, [sessionId]);
 
   useEffect(() => {
     if (!open) return;
-    void refresh();
-    const timer = setInterval(() => { void refresh(); }, 1000);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await refresh();
+      if (!cancelled) timer = setTimeout(() => { void poll(); }, 1000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [open, refresh]);
 
   useEffect(() => {
@@ -80,13 +103,10 @@ export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelPr
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [composerRef, handleAction]);
 
-  return { open, setOpen, tasks, error, working, handleAction };
+  return { open, handleOpenChange, list: list?.sessionId === sessionId ? list : null, actionError, working, handleAction };
 }
 
-export function ShellTaskCommands({ tasks, working, handleAction }: Pick<
-  ReturnType<typeof useShellTasks>,
-  "tasks" | "working" | "handleAction"
->) {
+export function ShellTaskCommands({ tasks, working, handleAction }: { tasks: ShellTask[] } & Pick<ReturnType<typeof useShellTasks>, "working" | "handleAction">) {
   const { t } = useTranslation();
   const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
   return <>

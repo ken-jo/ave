@@ -968,15 +968,14 @@ export function makeBottomActionSendHandler(
   };
 }
 
-/** ShortcutsButton; fixed-size "?" affordance. Hover surfaces a "단축키" tooltip; click opens a tidy popover
- * listing every composer keybinding. Fixed form (h-[26px] w-[26px]) keeps the action row layout stable. */
+/** The fixed-size help trigger shares its label with the tooltip. */
 export function ShortcutsButton({ open, onOpenChange, children }: {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   children?: ReactNode;
 } = {}) {
   const { t } = useTranslation();
-  const label = t("bottomActionRow.shortcuts");
+  const label = t(children ? "bottomActionRow.shortcutsAndCommands" : "bottomActionRow.shortcuts");
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <Tooltip>
@@ -997,7 +996,7 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
         <TooltipContent side="top">{label}</TooltipContent>
       </Tooltip>
 
-      <PopoverContent align="end" className="w-56 p-2" data-testid="composer-shortcuts-popover">
+      <PopoverContent align="end" className="w-56 p-2" aria-label={label} data-testid="composer-shortcuts-popover">
         <div className="px-1 pb-1.5 text-caption font-medium text-muted-foreground">{label}</div>
         <div className="flex flex-col gap-0.5">
           <ShortcutRow id="composer.send" label={t("bottomActionRow.shortcutSend")} />
@@ -1014,18 +1013,21 @@ export function ShortcutsButton({ open, onOpenChange, children }: {
 
 export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
   const { t } = useTranslation();
-  const { open, setOpen, ...commands } = useShellTasks(props);
-  const runningCount = commands.tasks.filter((task) => task.status === "running").length;
+  const { open, handleOpenChange, list, actionError, working, handleAction } = useShellTasks(props);
+  let status = t("shellTasks.listLoading");
+  if (list?.status === "failed") status = t("shellTasks.listFailed");
+  if (list?.status === "ready") {
+    const runningCount = list.tasks.filter((task) => task.status === "running").length;
+    status = runningCount > 0 ? t("shellTasks.runningCount", { count: runningCount }) : t("shellTasks.noneRunning");
+  }
   return (
-    <ShortcutsButton open={open} onOpenChange={setOpen}>
+    <ShortcutsButton open={open} onOpenChange={handleOpenChange}>
       <div className="mt-1 min-w-0 border-t border-border pt-1">
         <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
-        <ComposerCommandDisclosure status={runningCount > 0
-          ? t("shellTasks.runningCount", { count: runningCount })
-          : t("shellTasks.noneRunning")}>
-          <ShellTaskCommands {...commands} />
+        <ComposerCommandDisclosure status={status}>
+          {list?.status === "ready" && <ShellTaskCommands tasks={list.tasks} working={working} handleAction={handleAction} />}
         </ComposerCommandDisclosure>
-        {commands.error && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
+        {actionError && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
       </div>
     </ShortcutsButton>
   );
@@ -1043,7 +1045,7 @@ function ComposerCommandDisclosure({ status, children }: { status: string; child
         aria-expanded={expanded} aria-controls={contentId} aria-label={title} aria-describedby={statusId}
         onClick={() => setExpanded(!expanded)}>
         <ChevronRight className="size-3 shrink-0 group-aria-expanded:rotate-90" aria-hidden="true" />
-        <span>{title} · <span id={statusId}>{status}</span></span>
+        <span>{title} · <span id={statusId} aria-live="polite">{status}</span></span>
       </button>
       <div id={contentId} hidden={!expanded}>{children}</div>
     </div>

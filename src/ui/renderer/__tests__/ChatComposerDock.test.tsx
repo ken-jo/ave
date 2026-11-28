@@ -48,12 +48,12 @@ it("summarizes running commands inside composer help and keeps management reacha
   fireEvent.click(within(actions).getByTestId("composer-shortcuts-button"));
   const help = screen.getByTestId("composer-shortcuts-popover");
   expect(within(help).getByText("Ctrl+B", { selector: "kbd" })).toBeInTheDocument();
-  expect(within(help).getByText(t("shellTasks.noneRunning"), { exact: false })).toBeInTheDocument();
+  expect(await within(help).findByText(t("shellTasks.noneRunning"))).toBeInTheDocument();
   expect(screen.queryByTestId("shell-tasks-trigger")).toBeNull();
 
   api.chatListShellTasks.mockResolvedValue([{
     shellId: "command", command: "wait-for-work", startedAt: "", status: "running",
-    backgrounded: true, canBackground: false, canStop: true, output: "ready",
+    backgrounded: true, canBackground: false, canStop: true, output: "ready", outputTruncated: false,
   }]);
   expect(await within(help).findByText(
     t("shellTasks.runningCount", { count: 1 }), { exact: false }, SUMMARY_SETTLE,
@@ -64,6 +64,16 @@ it("summarizes running commands inside composer help and keeps management reacha
   fireEvent.click(commands);
   await act(async () => fireEvent.click(within(help).getByRole("button", { name: t("shellTasks.stop") })));
   expect(api.chatControlShellTask).toHaveBeenCalledWith("settled-review-session", "stop", "command");
+});
+
+it("keeps main composer shortcuts usable before a session is available", async () => {
+  const { api } = await renderApp({ hasApiKey: true, history: { sessionId: "", messages: [] } });
+  const actions = within(await screen.findByTestId("input-action-bar", undefined, SUMMARY_SETTLE));
+  fireEvent.click(actions.getByRole("button", { name: t("bottomActionRow.shortcuts") }));
+  const help = within(screen.getByTestId("composer-shortcuts-popover"));
+  expect(help.getByText(t("bottomActionRow.shortcutSend"))).toBeVisible();
+  expect(help.queryByRole("button", { name: t("shellTasks.title") })).not.toBeInTheDocument();
+  expect(api.chatListShellTasks).not.toHaveBeenCalled();
 });
 
 it("places the interrupted-turn banner in the composer's notices column", async () => {

@@ -1481,7 +1481,7 @@ describe("LlmTab provider cards", () => {
     ["ko", "Primary Example", "Paired Example", "Primary Example 구독", "Paired Example 플랜 (Paired Example로 로그인)"],
   ])("offers %s sign-ins for %s and %s on the subscription row", async (locale, subscriptionPlanName, pairedPlanName, subscriptionLabel, planLabel) => {
     const previousLocale = getLocale();
-    onTestFinished(() => setLocale(previousLocale));
+    onTestFinished(() => { setLocale(previousLocale); });
     setLocale(locale);
     const subscription = codexView({
       status: { runtime: "ready", connection: "connected", models: [] },

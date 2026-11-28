@@ -276,7 +276,7 @@ describe("SideChatView — New button gating during streaming", () => {
   it("opens one help trigger by keyboard and stops a command in the side session", async () => {
     const { api, acceptTurn, spies } = makeApi();
     api.chatListShellTasks = vi.fn(async () => []);
-    api.chatControlShellTask = vi.fn(async () => ({ ok: true, shellId: "main-command" }));
+    api.chatControlShellTask = vi.fn<AveApi["chatControlShellTask"]>(async () => ({ ok: true, shellId: "main-command" }));
     spies.listShellTasks.mockResolvedValue([{
       shellId: "side-command", command: "wait-for-side-work", startedAt: "", status: "running",
       backgrounded: true, canBackground: false, canStop: true, output: "", outputTruncated: false,
@@ -287,10 +287,8 @@ describe("SideChatView — New button gating during streaming", () => {
     acceptTurn(1);
 
     const { view } = sideComposer();
-    const triggers = view.getAllByTestId("composer-shortcuts-button");
-    expect(triggers).toHaveLength(1);
+    const trigger = view.getByTestId("composer-shortcuts-button");
     expect.soft(view.queryByTestId("shell-tasks-trigger")).not.toBeInTheDocument();
-    const trigger = triggers[0]!;
     expect(trigger.nextElementSibling).toBe(view.getByTestId("composer-cancel-button"));
     trigger.focus();
     await user.keyboard("{Enter}");
