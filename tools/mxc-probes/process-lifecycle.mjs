@@ -37,9 +37,7 @@ export function unaccountedHolderRoles(frames, records, unverified) {
   const has = (role) => records.some((record) => record.role === role);
   const ofHolder = (suffix, test) => frames.some((frame) => holderSuffix(frame) === suffix && test(frame));
   const neverCreated = (suffix) => ofHolder(suffix, (frame) => frame.event === "creation-refused"
-    && ((frame.errorName === CERTIFIED_REFUSAL && typeof frame.launch?.nativeCode === "string")
-      || (frame.errorName === "MxcImagePathUnverifiedError" && frame.refusalCode === "image-path-unverified"
-        && !ofHolder(suffix, (event) => event.event === "lifecycle" && event.type === "spawning"))))
+    && frame.errorName === CERTIFIED_REFUSAL && typeof frame.launch?.nativeCode === "string")
     && !ofHolder(suffix, (frame) => frame.event === "lifecycle" && frame.type === "native-created");
   for (const frame of frames) {
     if (frame.event !== "lifecycle") continue;

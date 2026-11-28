@@ -734,9 +734,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       expect(receipt.launch).toEqual(LAUNCH);
       expect(receipt.lifecycle).toEqual(["supervisor-started", "creating", "spawning"]);
       await expect(f.service).rejects.toBeInstanceOf(MxcLaunchRejectedError);
-      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE, [LAUNCH.nativeCode])).toBe("refused");
       expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE)).toBe("ambiguous");
-      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE, ["0x80070002"])).toBe("ambiguous");
     });
 
     it.each([
@@ -753,7 +751,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       expect(error).toBeInstanceOf(MxcProcessCleanupError);
       expect(error).not.toBeInstanceOf(MxcLaunchRejectedError);
       expect(receipt.launch).toBeUndefined();
-      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE, [LAUNCH.nativeCode])).toBe("ambiguous");
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE)).toBe("ambiguous");
       await f.service.catch(() => {});
     });
 

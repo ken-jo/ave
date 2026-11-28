@@ -8,7 +8,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
-import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeExecutableFixtureLinks, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, duplicateObservedContainer, exactOwnedPath, failedPackagedObservation, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, pendingFrame, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
@@ -67,7 +67,10 @@ function jsonChild(observation, executable, entry, directory, mode, token, budge
 async function main(result) {
   if (process.platform !== "win32" || process.arch !== "x64") return { ...result, verdict: "unavailable", reason: "Run from a standard-user interactive Windows x64 desktop session" };
   const { executable } = packagedProbeOptions(process.argv.slice(2));
-  const original = await realpath(executable);
+  const original = path.resolve(executable);
+  const originalEntry = await lstat(original, { bigint: true });
+  if (!originalEntry.isFile() || originalEntry.isSymbolicLink()) throw new Error("Verification requires an ordinary installed executable");
+  const originalImageIdentity = `${originalEntry.dev}:${originalEntry.ino}`;
   const native = openPackagedObserver(original);
   const sessionId = native.session(), elevated = native.elevated();
   if (elevated) return { ...result, verdict: "unavailable", elevated, standardUser: false, reason: "Use a standard-user non-elevated session" };
@@ -96,14 +99,13 @@ async function main(result) {
   };
   try {
     await copyPackagedTree(path.dirname(original), copyRoot);
-    // The rows run on this copy; the record writer accepts the output only for a package whose payload equals it.
+    // Only the planted-DLL case runs from the mutable copy.
     const copyBefore = await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch);
-    result.payload = copyBefore;
+    result.payload = candidate;
     const copiedExecutable = await realpath(path.join(copyRoot, path.basename(original)));
-    const entry = path.join(copyRoot, "resources/app.asar/dist/src/main/mxc-packaged-probe.js");
     const addRecord = (run, role, pid, handle, pinTime) => {
-      const identity = pinnedProcessIdentity(native, handle, pid, pinTime && { ...pinTime, expectedImagePath: copiedExecutable });
-      if (imageKey(identity.imagePath) !== imageKey(copiedExecutable) || identity.createdAt < run.launchedAfter) throw new Error("Measured process identity mismatch");
+      const identity = pinnedProcessIdentity(native, handle, pid, pinTime && { ...pinTime, expectedImagePath: run.executable });
+      if (imageKey(identity.imagePath) !== imageKey(run.executable) || identity.createdAt < run.launchedAfter) throw new Error("Measured process identity mismatch");
       const record = { role, pid, handle, createdAt: identity.createdAt.toString(), imagePath: identity.imagePath,
         ...(identity.identityEvidence ? { identityEvidence: identity.identityEvidence, imageQueryErrorCode: identity.imageQueryErrorCode } : {}) };
       run.records.push(record); return record;
@@ -112,16 +114,18 @@ async function main(result) {
       await copyFile(new URL("./packaged-fixture.mjs", import.meta.url), path.join(directory, "fixture.mjs"));
       await copyFile(new URL("./packaged-processes.mjs", import.meta.url), path.join(directory, "packaged-processes.mjs"));
     };
-    const launch = async (name, mode, prepare) => {
+    const launch = async (name, mode, prepare, executable = original) => {
       const directory = exactOwnedPath(root, path.join(root, name)); await mkdir(directory);
       await fixtureFiles(directory);
       if (prepare) await prepare(directory);
       if (mode.startsWith("plugin")) await copyFile(new URL("./plugin-stream-fixture.mjs", import.meta.url), path.join(directory, "plugin.mjs"));
       const launchedAfter = native.now();
-      const run = jsonChild(result, copiedExecutable, entry, directory, mode, randomBytes(16).toString("hex"), budgets, original);
+      const entry = path.join(path.dirname(executable), "resources/app.asar/dist/src/main/mxc-packaged-probe.js");
+      const run = jsonChild(result, executable, entry, directory, mode, randomBytes(16).toString("hex"), budgets, original);
+      run.executable = executable;
       run.launchedAfter = launchedAfter; processes.push(run);
       await run.waitFor((frame) => frame.event === "main-ready");
-      const [handle] = await pinRuntimeProcesses(native, [run.child.pid], launchedAfter, copiedExecutable, async () => {
+      const [handle] = await pinRuntimeProcesses(native, [run.child.pid], launchedAfter, run.executable, async () => {
         const nonce = randomUUID(); run.send({ action: "owner-challenge", nonce });
         await run.waitFor((frame) => frame.event === "owner-confirmed" && frame.pid === run.child.pid && frame.nonce === nonce);
       });
@@ -163,7 +167,7 @@ async function main(result) {
         const anchor = fixtureAnchor(run.records, kind, suffix);
         if (!anchor) { run.unverifiedProcesses.push({ role, pid: value.pid, reason: "No retained process bounds this fixture's creation" }); continue; }
         try {
-          const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(anchor.createdAt), copiedExecutable, async () => {
+          const [handle] = await pinRuntimeProcesses(native, [value.pid], BigInt(anchor.createdAt), run.executable, async () => {
             const nonce = randomUUID(); await writeProbeJson(directory, `challenge-${value.pid}.json`, { nonce });
             const until = Date.now() + budgets.windowsAclHostStartupMs;
             while (Date.now() < until) {
@@ -285,45 +289,31 @@ async function main(result) {
       const accounting = await finishRun(run);
       return cancellationObservation(observation, accounting);
     });
-    // The swapped case uses an image junction. The control uses the ordinary package path.
-    const sha256 = async (file) => createHash("sha256").update(await readFile(file)).digest("hex");
     const executableCase = async (substitute) => {
-      const name = `substitution-${substitute ? "swapped" : "control"}`;
-      const imageSha256 = await sha256(copiedExecutable);
-      let link, decoyImage, decoySha256, result, failure, linksGone;
-      const before = processes.length;
-      // Launch sits inside the try: a refused start must still remove the junctions prepare created.
-      try {
-        const run = await launch(name, "substitution", async (directory) => {
-          link = path.join(directory, "image"); await symlink(copyRoot, link, "junction");
-          const decoy = path.join(directory, "decoy"); await mkdir(decoy);
-          decoyImage = path.join(decoy, path.basename(copiedExecutable));
-          await copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), decoyImage);
-          decoySha256 = await sha256(decoyImage);
-          await writeProbeJson(directory, "substitution.json", { substitute, link, decoy });
-        });
-        const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
-        accountExecutablePins(run);
-        if (outcome.created === true && typeof outcome.replied === "boolean") { run.send({ action: "dispose" }); await run.waitFor((frame) => frame.event === "disposed", true); }
-        const accounting = await finishRun(run);
-        const died = (role) => accounting.processObservations.some((record) => record.role === role && record.signaled === true);
-        const container = accounting.processObservations.find((record) => record.role === "container");
-        result = { created: outcome.created === true, imagePath: container?.imagePath, replied: outcome.replied === true, substitution: outcome.substitution,
-          errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch, lifecycle: run.frames.filter((frame) => frame.event === "lifecycle").map((frame) => frame.type),
-          supervisorDied: died("supervisor"), containerDied: died("container"),
-          unverified: accounting.unverifiedProcesses,
-          processDeathVerified: accounting.processDeathVerified,
-          processObservations: accounting.processObservations };
-      } catch (error) {
-        failure = error;
-      } finally {
-        linksGone = link !== undefined && await removeExecutableFixtureLinks(link);
+      const name = `substitution-${substitute ? "boundary" : "control"}`;
+      const run = await launch(name, "substitution", (directory) => writeProbeJson(directory, "substitution.json", { substitute }));
+      const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
+      accountExecutablePins(run);
+      if (outcome.created === true && typeof outcome.replied === "boolean") {
+        run.send({ action: "dispose" });
+        await run.waitFor((frame) => frame.event === "disposed", true);
       }
-      return { ...(result ?? failedPackagedObservation(failure, processes[before])),
-        fixturesRestored: linksGone && decoySha256 !== undefined && (await sha256(decoyImage)) === decoySha256 && (await sha256(copiedExecutable)) === imageSha256 };
+      const accounting = await finishRun(run);
+      const died = (role) => accounting.processObservations.some((record) => record.role === role && record.signaled === true);
+      const container = accounting.processObservations.find((record) => record.role === "container");
+      const boundaryEvents = run.frames.filter((frame) => frame.event === "lifecycle" && ["creating", "spawning", "native-created"].includes(frame.type)
+        || ["image-held", "image-boundary-attempt", "substitution-result"].includes(frame.event));
+      const after = await lstat(original, { bigint: true });
+      return { created: outcome.created === true, imagePath: container?.imagePath, replied: outcome.replied === true,
+        substitution: boundaryEvents.find((frame) => frame.event === "image-boundary-attempt"), boundaryEvents,
+        errorName: outcome.errorName, refusalCode: outcome.refusalCode, launch: outcome.launch,
+        supervisorDied: died("supervisor"), containerDied: died("container"), unverified: accounting.unverifiedProcesses,
+        processDeathVerified: accounting.processDeathVerified, processObservations: accounting.processObservations,
+        fixturesRestored: after.isFile() && `${after.dev}:${after.ino}` === originalImageIdentity
+          && createHash("sha256").update(await readFile(original)).digest("hex") === result.runtime.sha256 };
     };
     const executable = {};
-    for (const [key, substitute] of [["control", false], ["swapped", true]]) {
+    for (const [key, substitute] of [["control", false], ["boundary", true]]) {
       const before = processes.length;
       try {
         executable[key] = await executableCase(substitute);
@@ -401,7 +391,7 @@ async function main(result) {
         const accounting = await finishRun(run);
         const substituteUnchanged = JSON.stringify(await readdir(substitute)) === JSON.stringify(["marker.txt"])
           && (await readFile(path.join(substitute, "marker.txt"), "utf8")) === plan.nonces.canary;
-        const fixtures = { ...(await restore()), executable: [executable.control, executable.swapped].every((entry) => entry?.fixturesRestored === true) };
+        const fixtures = { ...(await restore()), executable: [executable.control, executable.boundary].every((entry) => entry?.fixturesRestored === true) };
         fixturesRestored = Object.values(fixtures).every(Boolean);
         serversClosed = await servers.close();
         const roles = Object.fromEntries(RELEASE_GATE_HOLDER_ROLES.map((role) => [role, accounting.processObservations.some((record) => record.role === role && record.signaled === true)]));
@@ -409,15 +399,17 @@ async function main(result) {
         const receipts = {
           plan, standardUser: !elevated, controls, arrivals: servers.arrivals, leaseArrivals: results.leaseArrivals, inbound,
           holder: results.holder, peer: results.peer, peerLiveDuringAttempt,
-          attestation: { candidate, copyBefore, copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
-          cleanup: { processDeathVerified: accounting.processDeathVerified && [executable.control, executable.swapped].every((entry) => entry?.processDeathVerified === true),
+          attestation: { candidate, copyBefore,
+            candidateAfter: await measureMxcReleasePayload(path.join(path.dirname(original), "resources"), process.arch),
+            copyAfter: await measureMxcReleasePayload(path.join(copyRoot, "resources"), process.arch) },
+          cleanup: { processDeathVerified: accounting.processDeathVerified && [executable.control, executable.boundary].every((entry) => entry?.processDeathVerified === true),
             serversClosed, fixtures, leasesClosed: disposed.leasesClosed === true, roles },
           audit: { asks: results.asks, violations: results.violations },
           workerPorts,
-          reparse: { substituteUnchanged, originalImage: copiedExecutable,
-            substitutions: { ...substitutions, executable: executable.swapped?.substitution },
+          reparse: { substituteUnchanged, originalImage: original, originalImageIdentity,
+            substitutions: { ...substitutions, executable: executable.boundary?.substitution },
             controls: { ...stamped, executable: executable.control },
-            attempts: { grant: reparse?.grant, cwd: reparse?.cwd, deny: reparse?.deny, executable: executable.swapped } },
+            attempts: { grant: reparse?.grant, cwd: reparse?.cwd, deny: reparse?.deny, executable: executable.boundary } },
         };
         return { rows: releaseGateRows(receipts), receipts, accounting };
       } finally {
@@ -440,7 +432,7 @@ async function main(result) {
       const relative = "@microsoft/mxc-sdk/bin/x64/planted.dll";
       const planted = exactOwnedPath(root, path.join(copyRoot, "resources/app.asar.unpacked/node_modules", relative));
       await copyFile(path.join(path.dirname(planted), "mxc_ffi.dll"), planted);
-      const run = await launch("planted", "echo");
+      const run = await launch("planted", "echo", undefined, copiedExecutable);
       const failure = await run.waitFor((frame) => frame.event === "failure");
       const accounting = await finishRun(run);
       const creationStarted = run.frames.some((frame) => frame.event === "lifecycle" && frame.type === "creating");

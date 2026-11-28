@@ -1,8 +1,7 @@
 // The packaged main's release-gate holders: two UI-enabled containers, each behind its own production egress lease
-// and relay, so the host-side driver can measure contract fields 8-13 on the copied package; and the executable
-// substitution case, swapped synchronously when native creation is requested.
+// and relay, plus a synchronous image replacement access check at the native creation boundary.
 import diagnostics from "node:diagnostics_channel";
-import { lstatSync, realpathSync, renameSync, symlinkSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
@@ -11,7 +10,7 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { openMxcEgressLease } from "../../src/permissions/egress-host-listener.js";
 import { openEgressInvocation, type EgressInvocation } from "../../src/permissions/egress-invocations.js";
 import { egressRelayViolationLines, startEgressRelayService, stopEgressRelayService } from "../../src/permissions/egress-relay/relay.js";
-import { MxcImagePathUnverifiedError, mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
+import { MxcImagePathUnverifiedError, MxcInstallAclWeakError, mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
 import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
@@ -36,6 +35,7 @@ interface Inspector {
   duplicateProcessHandle(source: unknown, value: unknown): unknown;
   pid(handle: unknown): number;
   wait(handle: unknown, timeout: number): number;
+  probeImageReplacementAccess(image: string): { deleteStatus: number; writeAttributesStatus: number };
 }
 export interface ReleaseGateContext {
   readonly runDirectory: string;
@@ -182,36 +182,29 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
 }
 
 const REPLY_MS = 30000;
-interface SubstitutionPlan { readonly substitute: boolean; readonly link: string; readonly decoy: string }
+interface SubstitutionPlan { readonly substitute: boolean }
 
-/**
- * Runs the fixture through `link`, a junction to the copied package. With `substitute`, the junction is swapped for one
- * to `decoy` when native creation is requested, after the request was built and before the image is opened.
- */
 export async function runExecutableSubstitution(context: ReleaseGateContext): Promise<void> {
   establishProbeRuntimeRoot();
-  const { runDirectory, token, emit, command } = context;
+  const { runDirectory, token, emit, command, inspector } = context;
   const plan = JSON.parse(await readFile(path.join(runDirectory, "substitution.json"), "utf8")) as SubstitutionPlan;
   const proxy = createServer((_request, response) => { response.writeHead(403); response.end(); });
   proxy.on("connect", (_request, socket) => socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"));
   await new Promise<void>((resolve, reject) => { proxy.once("error", reject); proxy.listen(0, "127.0.0.1", resolve); });
   const address = proxy.address();
   if (!address || typeof address === "string") throw new Error("Missing fixture proxy address");
-  let substitution: { ok: boolean; atBoundary?: boolean; error?: string } = { ok: false, error: "not-requested" };
-  const swap = (): void => {
-    if (!plan.substitute) return;
-    try {
-      renameSync(plan.link, `${plan.link}-original`);
-      symlinkSync(plan.decoy, plan.link, "junction");
-      substitution = { ok: true, atBoundary: lstatSync(plan.link).isSymbolicLink() && realpathSync(plan.link) === realpathSync(plan.decoy) };
-    } catch (error) { substitution = { ok: false, error: (error as NodeJS.ErrnoException).code ?? String(error) }; }
-  };
+  const executable = process.execPath;
+  function observeHeldImage(): void {
+    const image = lstatSync(executable, { bigint: true });
+    if (!image.isFile() || image.isSymbolicLink()) throw new Error("Held image is not an ordinary file");
+    emit({ event: "image-held", imagePath: executable, fileIdentity: `${image.dev}:${image.ino}` });
+    if (plan.substitute) emit({ event: "image-boundary-attempt", ...inspector.probeImageReplacementAccess(executable) });
+  }
   const args = [path.join(runDirectory, "fixture.mjs"), "substitution", token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
-  const executable = plan.substitute ? path.join(plan.link, path.basename(process.execPath)) : realpathSync.native(process.execPath);
   const request = holderRequest(runDirectory, executable, args, runDirectory, runDirectory, `http://127.0.0.1:${address.port}`);
   let owned: OwnedMxcExtensionProcess | undefined;
   let nativeCreated = false;
-  const lifecycle = pinningLifecycle(context, undefined, swap);
+  const lifecycle = pinningLifecycle(context, undefined, observeHeldImage);
   try {
     emit({ event: "main-ready", pid: process.pid });
     await command("begin");
@@ -221,17 +214,17 @@ export async function runExecutableSubstitution(context: ReleaseGateContext): Pr
       const errorName = error instanceof Error ? error.name : "Error";
       const launch = mxcLaunchRejection(error);
       if (!nativeCreated && launch) emit({ event: "creation-refused", errorName, launch });
-      const refusalCode = error instanceof MxcImagePathUnverifiedError ? error.code : undefined;
+      const refusalCode = error instanceof MxcImagePathUnverifiedError || error instanceof MxcInstallAclWeakError ? error.code : undefined;
       if (!nativeCreated && refusalCode) emit({ event: "creation-refused", errorName, refusalCode });
       emit({ event: "substitution-result", created: nativeCreated, errorName, ...(launch ? { launch } : {}),
         ...(refusalCode ? { refusalCode } : {}),
-        error: String(error instanceof Error ? error.message : error), substitution });
+        error: String(error instanceof Error ? error.message : error) });
       return;
     }
     owned.stderr.resume();
     const replied = await Promise.race([firstLine(owned.stdout).then((line) => (line as { replied?: unknown })?.replied === true, () => false),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), REPLY_MS))]);
-    emit({ event: "substitution-result", created: true, replied, substitution });
+    emit({ event: "substitution-result", created: true, replied });
     await command("dispose");
     owned.stdin.end();
     await owned.dispose();

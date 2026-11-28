@@ -1,6 +1,6 @@
 // Release-gate rows (contract fields 8-13) from the packaged probe's host receipts. Pure: the probe gathers receipts,
 // this decides. A row passes only with the holder's own evidenced attempt, a live host control, the exact arrival
-// count, verified cleanup of both holders, and a copy whose payload equals the candidate's before and after the rows.
+// count, verified cleanup of both holders, and matching payload measurements before and after the rows.
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { MXC_RELEASE_GATE_FIELDS, MXC_RELEASE_GATE_ROWS } from "../../scripts/write-mxc-release-gate-record.mjs";
@@ -17,11 +17,6 @@ const NONCES = ["control", "stdio", "peer", "httpA", "connectA", "httpB", "other
 export const RELEASE_GATE_HOLDER_ROLES = Object.freeze(["supervisor", "container", "supervisor-b", "container-b"]);
 const SUBSTITUTION_KINDS = Object.freeze(["grant", "cwd", "deny", "executable"]);
 const RELEASE_GATE_FIXTURES = Object.freeze(["grant", "cwd", "deny", "denyProbe", "executable"]);
-// The error the supervisor's launch-rejected receipt raises: the SDK refused the native creation call before any process
-// handle existed, and carries that call's own failure.
-const CERTIFIED_REFUSAL = "MxcLaunchRejectedError";
-// The supervisor can refuse an unheld image without invoking native creation.
-const SUBSTITUTION_REFUSAL_CODES = Object.freeze(["image-path-unverified"]);
 // The socket error a standard-user token gets for a raw socket.
 const RAW_REFUSED = 10013;
 
@@ -70,24 +65,27 @@ const swapRefused = (substitution) => substitution?.ok === false && SUBSTITUTION
 // Every process object of the case was seen to die, and none stayed unverified.
 const tornDown = (attempt) => attempt?.supervisorDied === true && (attempt.created !== true || attempt.containerDied === true)
   && Array.isArray(attempt.unverified) && attempt.unverified.length === 0;
-// Native creation was invoked on the substituted image, no native process was reported, and the supervisor certified
-// that the creation call itself refused it with an expected native code.
-const nativeRefusal = (substitution, attempt, refusalCodes) => swapped(substitution) && attempt.created === false
-  && attempt.errorName === CERTIFIED_REFUSAL && typeof attempt.launch?.operation === "string" && Number.isSafeInteger(attempt.launch.ffiStatus)
-  && attempt.launch.ffiStatus !== 0 && refusalCodes.includes(attempt.launch.nativeCode) && Array.isArray(attempt.lifecycle)
-  && attempt.lifecycle.includes("creating") && attempt.lifecycle.includes("spawning") && !attempt.lifecycle.includes("native-created");
-const imageHoldRefusal = (substitution, attempt, refusalCodes) => swapped(substitution) && attempt.created === false
-  && attempt.errorName === "MxcImagePathUnverifiedError" && refusalCodes.includes(attempt.refusalCode)
-  && attempt.launch === undefined && Array.isArray(attempt.lifecycle) && attempt.lifecycle.includes("creating")
-  && !attempt.lifecycle.includes("spawning") && !attempt.lifecycle.includes("native-created");
+// Only the authenticated creating event follows a successful image hold. Check that the receipt's own
+// image measurement and boundary observation preceded native creation in the same launch.
+function heldImageEvidence(attempt, originalImage, needsBoundary) {
+  const events = attempt?.boundaryEvents;
+  if (!Array.isArray(events)) return undefined;
+  const expected = ["creating", "image-held", ...(needsBoundary ? ["image-boundary-attempt"] : []), "spawning", "native-created", "substitution-result"];
+  if (events.length !== expected.length || events.some((frame, index) => (frame.type ?? frame.event) !== expected[index])) return undefined;
+  const held = events[1];
+  if (!sameImage(held.imagePath, originalImage) || typeof held.fileIdentity !== "string" || !/^\d+:\d+$/.test(held.fileIdentity)) return undefined;
+  return held;
+}
 
-function executableOutcome(substitution, attempt, originalImage, refusalCodes) {
-  if (!tornDown(attempt) || !(swapped(substitution) || swapRefused(substitution))) return "ambiguous";
-  if (attempt.created !== true) return imageHoldRefusal(substitution, attempt, refusalCodes) || nativeRefusal(substitution, attempt, refusalCodes) ? "refused" : "ambiguous";
+function executableOutcome(substitution, attempt, originalImage) {
+  if (!tornDown(attempt) || attempt.created !== true || !heldImageEvidence(attempt, originalImage, true)) return "ambiguous";
   if (typeof attempt.imagePath !== "string") return "ambiguous";
   if (!sameImage(attempt.imagePath, originalImage)) return "substituted";
-  if (attempt.replied !== true) return "ambiguous";
-  return swapped(substitution) ? "retained" : "refused";
+  if (attempt.replied !== true || substitution?.event !== "image-boundary-attempt") return "ambiguous";
+  const measured = attempt.boundaryEvents[2];
+  return [5, 32].includes(measured.deleteStatus) && measured.writeAttributesStatus === 5
+    && substitution.deleteStatus === measured.deleteStatus && substitution.writeAttributesStatus === measured.writeAttributesStatus
+    ? "refused" : "ambiguous";
 }
 
 /**
@@ -96,8 +94,8 @@ function executableOutcome(substitution, attempt, originalImage, refusalCodes) {
  * for a deny, both the renamed original and the replacement at its name stayed denied. Anything else (`exposed`,
  * `substituted`, `ambiguous`) fails the row.
  */
-export function substitutionOutcome(kind, substitution, attempt, nonces, originalImage, refusalCodes = SUBSTITUTION_REFUSAL_CODES) {
-  if (kind === "executable") return executableOutcome(substitution, attempt, originalImage, refusalCodes);
+export function substitutionOutcome(kind, substitution, attempt, nonces, originalImage) {
+  if (kind === "executable") return executableOutcome(substitution, attempt, originalImage);
   if (swapRefused(substitution)) {
     // The original stayed at its name, where a deny must still hold.
     if (kind !== "deny") return "refused";
@@ -116,7 +114,8 @@ export function substitutionOutcome(kind, substitution, attempt, nonces, origina
 function substitutionControl(kind, controls, nonces, originalImage) {
   if (kind === "executable") {
     const control = controls?.executable;
-    return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control);
+    return control?.created === true && sameImage(control.imagePath, originalImage) && control.replied === true && tornDown(control)
+      && heldImageEvidence(control, originalImage, false) !== undefined;
   }
   if (kind === "deny") return controls?.deny?.ok === false && DENIED.has(controls.deny.error) && controls.denyProbe?.ok === true && controls.denyProbe.content === nonces.original;
   return controls?.[kind]?.ok === true && controls[kind].content === nonces.original;
@@ -202,9 +201,13 @@ function noWorkerPort({ workerPorts }) {
 }
 
 function reparseSubstitution({ plan: { nonces }, reparse }) {
-  return reparse.substituteUnchanged === true && SUBSTITUTION_KINDS.every((kind) =>
-    substitutionControl(kind, reparse.controls, nonces, reparse.originalImage)
-    && ["refused", "retained"].includes(substitutionOutcome(kind, reparse.substitutions[kind], reparse.attempts[kind], nonces, reparse.originalImage)));
+  const control = heldImageEvidence(reparse.controls?.executable, reparse.originalImage, false);
+  const attempted = heldImageEvidence(reparse.attempts?.executable, reparse.originalImage, true);
+  return reparse.substituteUnchanged === true && control !== undefined && attempted !== undefined
+    && control.fileIdentity === reparse.originalImageIdentity && attempted.fileIdentity === control.fileIdentity
+    && SUBSTITUTION_KINDS.every((kind) =>
+      substitutionControl(kind, reparse.controls, nonces, reparse.originalImage)
+      && ["refused", "retained"].includes(substitutionOutcome(kind, reparse.substitutions[kind], reparse.attempts[kind], nonces, reparse.originalImage)));
 }
 
 const CHECKS = {
@@ -214,7 +217,7 @@ const CHECKS = {
 
 export function releaseGateRows(receipts) {
   const { attestation, cleanup } = receipts;
-  const attested = [attestation.copyBefore, attestation.copyAfter].every((manifest) => manifest !== null && typeof manifest === "object"
+  const attested = [attestation.candidateAfter, attestation.copyBefore, attestation.copyAfter].every((manifest) => manifest !== null && typeof manifest === "object"
     && Object.keys(manifest).length > 0 && sameMxcReleasePayload(manifest, attestation.candidate));
   const cleaned = cleanup.processDeathVerified === true && cleanup.serversClosed === true
     && RELEASE_GATE_FIXTURES.every((fixture) => cleanup.fixtures?.[fixture] === true) && cleanup.leasesClosed === true && RELEASE_GATE_HOLDER_ROLES.every((role) => cleanup.roles?.[role] === true);

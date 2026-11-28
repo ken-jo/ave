@@ -29,7 +29,18 @@ export function openPackagedObserver(executable, suppliedPins) {
   const close = kernel.func("bool __stdcall CloseHandle(void *)");
   const open = kernel.func("void * __stdcall OpenProcess(uint32_t, bool, uint32_t)");
   const getPid = kernel.func("uint32_t __stdcall GetProcessId(void *)");
+  const openImage = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+  const checkImageAccess = (image, rights) => {
+    // Ask for access to the existing object and immediately close any successful handle.
+    const handle = openImage(image, rights, 7, null, 3, 0x00200000, null);
+    if (handle === -1 || handle === -1n) return lastError();
+    if (!close(handle)) throw new Error("Cannot close image access-check handle");
+    return 0;
+  };
   const api = {
+    probeImageReplacementAccess(image) {
+      return { deleteStatus: checkImageAccess(image, 0x00010000), writeAttributesStatus: checkImageAccess(image, 0x00000100) };
+    },
     handleValue(handle) {
       const value = typeof handle === "bigint" || typeof handle === "number" ? BigInt(handle) : BigInt(ffi.address(handle));
       if (value <= 0n || value >= 0xffffffffffffffffn) throw new Error("Invalid measured process handle");

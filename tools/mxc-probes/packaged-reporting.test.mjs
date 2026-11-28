@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cancellationObservation, failedPackagedObservation, packagedObservation, pendingFrame, stdioObservation } from "./packaged-protocol.mjs";
-import { substitutionOutcome } from "./packaged-release-gate.mjs";
+import { releaseGateRows, substitutionOutcome } from "./packaged-release-gate.mjs";
 import { unaccountedHolderRoles } from "./process-lifecycle.mjs";
 
 const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
@@ -69,29 +69,50 @@ test("a completed cancellation still requires independently observed container d
   assert.equal(cancellationObservation(outcome, { ...accounting, processDeathVerified: false }).passed, false);
 });
 
-test("a certified substitution refusal still requires an independently pinned and stopped supervisor", () => {
-  const supervisor = { event: "supervisor-pinned" };
-  const substitution = { ok: true, atBoundary: true };
-  const refusal = { event: "substitution-result", created: false, errorName: "MxcLaunchRejectedError", error: "Native image refused",
-    launch: { operation: "create", ffiStatus: 1, nativeCode: "5" }, substitution };
-  const frames = [supervisor, refusal, { event: "case-complete" }];
-  assert.equal(pendingFrame(frames, supervisorPin, { allowFailure: true }), supervisor);
-  const outcome = pendingFrame(frames, (frame) => frame.event === "substitution-result", { allowFailure: true });
-  const attempt = { ...outcome, lifecycle: ["creating", "spawning"], supervisorDied: true, unverified: [] };
-  const verdict = (value) => substitutionOutcome("executable", substitution, value, {}, undefined, ["5"]);
+test("row 13 counts the observed access denial only for the held original image and ordered lifecycle", () => {
+  const image = "C:\\Ave\\ave.exe";
+  const creating = { event: "lifecycle", type: "creating" };
+  const held = { event: "image-held", imagePath: image, fileIdentity: "42:17" };
+  const boundary = { event: "image-boundary-attempt", deleteStatus: 32, writeAttributesStatus: 5 };
+  const spawning = { event: "lifecycle", type: "spawning" };
+  const created = { event: "lifecycle", type: "native-created" };
+  const result = { event: "substitution-result" };
+  const attempt = { created: true, imagePath: image, replied: true, supervisorDied: true, containerDied: true, unverified: [],
+    boundaryEvents: [creating, held, boundary, spawning, created, result] };
+  const verdict = (value) => substitutionOutcome("executable", boundary, value, {}, image);
   assert.equal(verdict(attempt), "refused");
   assert.equal(verdict({ ...attempt, supervisorDied: false }), "ambiguous");
   assert.equal(verdict({ ...attempt, unverified: [{ role: "container" }] }), "ambiguous");
+  assert.equal(verdict({ ...attempt, boundaryEvents: [creating, boundary, held, spawning, created, result] }), "ambiguous");
+  assert.equal(verdict({ ...attempt, boundaryEvents: [creating, held, { ...boundary, writeAttributesStatus: 0 }, spawning, created, result] }), "ambiguous");
+  assert.equal(verdict({ ...attempt, imagePath: "C:\\Ave\\other.exe" }), "substituted");
+
+  const allowed = { ok: true, content: "original" };
+  const denied = { ok: false, error: "EPERM" };
+  const swap = { ok: false, error: "EPERM" };
+  const receipts = { plan: { nonces: { original: "original" } }, attestation: {}, cleanup: {},
+    reparse: { substituteUnchanged: true, originalImage: image, originalImageIdentity: held.fileIdentity,
+      controls: { grant: allowed, cwd: allowed, deny: denied, denyProbe: allowed,
+        executable: { ...attempt, boundaryEvents: [creating, held, spawning, created, result] } },
+      substitutions: { grant: swap, cwd: swap, deny: swap, executable: boundary },
+      attempts: { deny: { replacement: denied }, executable: attempt } } };
+  const measured = () => releaseGateRows(receipts).at(-1).measured;
+  assert.equal(measured(), true);
+  receipts.reparse.originalImageIdentity = "42:18";
+  assert.equal(measured(), false);
 });
-test("an image hold refusal accounts for no container only before SDK invocation", () => {
-  const refusal = { event: "creation-refused", errorName: "MxcImagePathUnverifiedError", refusalCode: "image-path-unverified" };
+
+test("an early hold refusal followed by a swap is ineligible for row 13", () => {
   const substitution = { ok: true, atBoundary: true };
-  const verdict = (lifecycle) => substitutionOutcome("executable", substitution, {
-    ...refusal, created: false, lifecycle, supervisorDied: true, unverified: [],
-  }, {}, undefined);
-  const frames = [{ event: "lifecycle", type: "creating" }, refusal];
-  assert.equal(verdict(["creating"]), "refused");
-  assert.deepEqual(unaccountedHolderRoles(frames, [], []), []);
-  assert.equal(verdict(["creating", "spawning"]), "ambiguous");
-  assert.equal(unaccountedHolderRoles([...frames, { event: "lifecycle", type: "spawning" }], [], []).length, 1);
+  const refusal = { created: false, errorName: "MxcImagePathUnverifiedError", refusalCode: "image-path-unverified",
+    lifecycle: ["creating"], supervisorDied: true, unverified: [] };
+  assert.equal(substitutionOutcome("executable", substitution, refusal, {}, "C:\\Ave\\ave.exe"), "ambiguous");
+});
+
+test("an early image policy refusal accounts for a supervisor but no native process", () => {
+  const refusal = { event: "creation-refused", errorName: "MxcImagePathUnverifiedError", refusalCode: "image-path-unverified" };
+  const frames = [{ event: "lifecycle", type: "supervisor-started", pid: 19 }, refusal];
+  const records = [{ role: "supervisor" }];
+  assert.deepEqual(unaccountedHolderRoles(frames, records, []), []);
+  assert.equal(unaccountedHolderRoles([...frames, { event: "lifecycle", type: "creating" }], records, []).length, 1);
 });
