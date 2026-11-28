@@ -47,7 +47,13 @@ interface InstalledApp { readonly root: string; readonly executable: string; rea
 interface InstallationReceipt { schema: 2 | 3; slot: string }
 interface Admission { readonly promise: Promise<VerifiedDocumentEngineInstallation>; settled: boolean }
 interface DownloadPin { url: string; bytes: number; sha256?: string }
-interface PathIdentity { readonly path: string; readonly stat: BigIntStats; readonly target?: string; readonly follow?: true }
+interface PathIdentity {
+  readonly path: string;
+  readonly stat: BigIntStats;
+  readonly target?: string;
+  readonly follow?: true;
+  readonly ancestor?: true;
+}
 
 const namespace = openFeatureNamespace("document-engine");
 /** Per app identity and slot; a failed admission stays failed until the app, the slot or the lifecycle changes. */
@@ -123,12 +129,16 @@ function captureIdentity(path: string): PathIdentity {
   return Object.freeze({ path, stat, ...(stat.isSymbolicLink() ? { target: readlinkSync(path) } : {}) });
 }
 
+function statIdentity(stat: BigIntStats, ancestor?: true): string {
+  const protection = [stat.dev, stat.ino, stat.mode, stat.uid, stat.gid];
+  // Unrelated entries under a system directory can change without changing its protection.
+  return (ancestor ? protection : [...protection, stat.size, stat.mtimeNs, stat.ctimeNs]).join(":");
+}
+
 function assertIdentities(identities: readonly PathIdentity[]): void {
   for (const identity of identities) {
     const current = (identity.follow ? statSync : lstatSync)(identity.path, { bigint: true });
-    const before = identity.stat;
-    if (before.dev !== current.dev || before.ino !== current.ino || before.size !== current.size || before.mode !== current.mode
-      || before.mtimeNs !== current.mtimeNs || before.ctimeNs !== current.ctimeNs
+    if (statIdentity(identity.stat, identity.ancestor) !== statIdentity(current, identity.ancestor)
       || identity.target !== undefined && readlinkSync(identity.path) !== identity.target) {
       throw new Error("Document engine identity changed after verification");
     }
@@ -137,15 +147,20 @@ function assertIdentities(identities: readonly PathIdentity[]): void {
 
 async function captureAppIdentities(app: InstalledApp): Promise<readonly PathIdentity[]> {
   const paths = [app.root, app.executable, app.unopkg];
-  const original = paths.map(captureIdentity);
-  if (process.platform !== "linux") return original;
+  if (process.platform !== "linux") return paths.map(captureIdentity);
   const routes = await Promise.all(paths.map(async path => {
-    const { links, leaf } = await capturePosixPathRoute(path, captureIdentity);
-    return { links, leaf, path };
+    const components: PathIdentity[] = [];
+    const { leaf } = await capturePosixPathRoute(path, component => {
+      const identity = captureIdentity(component);
+      components.push(identity);
+      return identity;
+    });
+    return [
+      ...components.map((entry): PathIdentity => entry !== leaf && entry.stat.isDirectory() ? { ...entry, ancestor: true } : entry),
+      { path, stat: leaf.stat, follow: true } satisfies PathIdentity,
+    ];
   }));
-  // Pin each observed hop and verify that the original spelling still reaches the captured leaf.
-  return [...original, ...routes.flatMap(({ links, leaf, path }): PathIdentity[] =>
-    links.length === 0 ? [] : [...links, leaf, { path, stat: leaf.stat, follow: true }])];
+  return routes.flat();
 }
 
 async function readAppVersion(app: InstalledApp, signal: AbortSignal): Promise<string> {
@@ -341,8 +356,8 @@ async function admissionFor(app: InstalledApp, receipt: InstallationReceipt): Pr
   catch (error) {
     throw new DocumentEngineInstallError("integrity-failed", "Document engine installation could not be verified", { cause: error });
   }
-  const key = JSON.stringify([slot, ...identities.map(({ path, stat, target, follow }) =>
-    [path, String(stat.dev), String(stat.ino), String(stat.size), String(stat.mode), String(stat.mtimeNs), String(stat.ctimeNs), target, follow])]);
+  const key = JSON.stringify([slot, ...identities.map(({ path, stat, target, follow, ancestor }) =>
+    [path, statIdentity(stat, ancestor), target, follow])]);
   const existing = installations.get(key);
   if (existing) return existing;
   const signal = new AbortController().signal;

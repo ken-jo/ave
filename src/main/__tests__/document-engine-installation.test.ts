@@ -408,7 +408,8 @@ describe("Linux document engine admission", () => {
     vi.spyOn(fs, "lstat").mockImplementation((async (path: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) => {
       const stat = await lstat(path, options);
       if (typeof path === "string" && !path.startsWith(home) && typeof stat.mode === "number") {
-        Object.assign(stat, { uid: 0, mode: (stat.mode & ~0o022) | (path === app.root && !protectedPath ? 0o022 : 0) });
+        const mode = path.startsWith(app.root) ? stat.mode : stat.mode & ~0o022;
+        Object.assign(stat, { uid: 0, mode: mode | (path === app.root && !protectedPath ? 0o022 : 0) });
       }
       return stat;
     }) as typeof fs.lstat);
@@ -447,6 +448,21 @@ describe("Linux document engine admission", () => {
     } finally {
       setAtomicWriteGuard(undefined);
     }
+  });
+
+  it("invalidates an admitted app when an intermediate directory loses protection", async () => {
+    const app = await linuxApp();
+    const signal = new AbortController().signal;
+    await installer.installDocumentEngine(() => {}, signal);
+    const installation = await installer.getVerifiedDocumentEngineInstallation(signal);
+    expect(installation?.version).toBe("24.2.7.2");
+
+    await chmod(join(app.root, "program"), 0o775);
+
+    expect.soft(() => installation!.assertCurrent()).toThrow(expect.objectContaining({ code: "integrity-failed" }));
+    await vi.waitFor(async () => {
+      await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "integrity-failed" });
+    });
   });
 
   it.runIf(HOST_PLATFORM !== "win32")("refuses receipt publication when the executable target changes during the atomic write", async () => {
