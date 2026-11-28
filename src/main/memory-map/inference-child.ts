@@ -211,13 +211,14 @@ async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild>
 }
 
 /** Build or embed in a child the OS sandbox keeps off the network; without that sandbox local inference is unavailable. */
-export async function runInferenceChild<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal, onProgress?: (progress: MemoryMapProgress) => void): Promise<T> {
-  signal.throwIfAborted();
+export function runInferenceChild<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal, onProgress?: (progress: MemoryMapProgress) => void): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
   const windows = process.platform === 'win32';
   const request = runInferenceRequest<T>(folder, task, signal, windows, onProgress);
   if (!windows) return request;
-  try { return await raceWithAbort(request, signal); }
-  catch (error) { throw signal.aborted ? new Error('Memory worker cancelled') : error; }
+  return raceWithAbort(request, signal).catch((error: unknown) => {
+    throw signal.aborted ? new Error('Memory worker cancelled') : error;
+  });
 }
 
 async function runInferenceRequest<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal, windows: boolean, onProgress?: (progress: MemoryMapProgress) => void): Promise<T> {

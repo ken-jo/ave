@@ -15,6 +15,7 @@ import { TOOL_TIMEOUT_POLICY } from '../../../shared/tool-timeout-policy.js';
 import { forceKillManagedChildProcess, retainUnterminatedChildProcess } from '../../managed-child-processes.js';
 import { runInferenceChild } from '../inference-child.js';
 import { MAX_INFERENCE_TASK_BYTES } from '../inference-request.js';
+import { assertLocalEmbeddingRuntime } from '../local-runtime.js';
 import { MODEL_FILES } from '../model-manifest.js';
 
 const { spawn, grant, createHome, connectLoopback, offline, holderRoute } = vi.hoisted(() => ({
@@ -119,6 +120,61 @@ function launchWindowsReply() {
 }
 
 describe('inference model stream', () => {
+  describe.each(['linux', 'darwin'] as const)('request settlement on %s', platform => {
+    beforeEach(() => { setProcessPlatform(platform); });
+
+    it.each(['result', 'cancellation'] as const)('observes %s on the second microtask after stopping the child', async outcome => {
+      const { child } = serveReply();
+      const controller = new AbortController();
+      const observed = vi.fn();
+      const request = runInferenceChild(folder, TASK, controller.signal).then(observed, observed);
+      try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (outcome === 'result') child.stdout.write('{"kind":"result","value":"embedded"}\n');
+        else controller.abort();
+
+        expect(child.kill).toHaveBeenCalledOnce();
+        await Promise.resolve();
+        expect(observed).not.toHaveBeenCalled();
+        await Promise.resolve();
+        expect(observed).toHaveBeenCalledWith(outcome === 'result' ? 'embedded' : new Error('Memory worker cancelled'));
+      } finally {
+        await request;
+      }
+    });
+
+    it('observes a preflight rejection on the first microtask', async () => {
+      const failure = new Error('runtime unavailable');
+      vi.mocked(assertLocalEmbeddingRuntime).mockImplementationOnce(() => { throw failure; });
+      const rejected = vi.fn();
+      const request = runInferenceChild(folder, TASK, new AbortController().signal).catch(rejected);
+
+      await Promise.resolve();
+      expect(rejected).toHaveBeenCalledWith(failure);
+      await request;
+    });
+
+    it('observes a spawn rejection on the third microtask', async () => {
+      const failure = new Error('launcher unavailable');
+      spawn.mockRejectedValueOnce(failure);
+      const rejected = vi.fn();
+      const request = runInferenceChild(folder, TASK, new AbortController().signal).catch(rejected);
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(rejected).not.toHaveBeenCalled();
+      await Promise.resolve();
+      expect(rejected).toHaveBeenCalledWith(failure);
+      await request;
+    });
+
+    it('returns a rejected promise with the reason from an already aborted signal', async () => {
+      const reason = new Error('cancelled before inference');
+      await expect(runInferenceChild(folder, TASK, AbortSignal.abort(reason))).rejects.toBe(reason);
+      expect(spawn).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['linux', 'darwin', 'win32'] as const)('settles cancellation on %s while the launcher is still open', async platform => {
     setProcessPlatform(platform);
     vi.stubEnv('SystemRoot', 'C:/Windows');
