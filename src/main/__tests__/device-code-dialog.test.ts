@@ -230,6 +230,19 @@ describe("device sign-in dialog", () => {
     expect(window().destroyed).toBe(true);
   });
 
+  it("rechecks admission after loading the hidden dialog", async () => {
+    const controller = new AbortController();
+    const refusal = new Error("Device sign-in authority changed");
+    const admit = vi.fn(() => {
+      if (state.windows.length > 0) throw refusal;
+    });
+
+    await expect(createDeviceCodePresentation(parent).show(prompt(), controller, admit)).rejects.toBe(refusal);
+    expect(window().show).not.toHaveBeenCalled();
+    expect(window().destroy).toHaveBeenCalledOnce();
+    expect(controller.signal.reason).toBe(refusal);
+  });
+
   it("uses inactive non-modal presentation during background checks", async () => {
     state.background = true;
     const close = await createDeviceCodePresentation(parent).show(prompt(), new AbortController());

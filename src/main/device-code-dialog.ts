@@ -160,10 +160,12 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       try {
         await window.loadURL(documentUrl);
         if (controller.signal.aborted || finished) throw new Error("Device sign-in canceled");
+        admitPresentation?.();
         showWindowForRuntime(window);
         return close;
       } catch (error) {
-        cancel();
+        controller.abort(error);
+        close();
         throw error;
       }
     },

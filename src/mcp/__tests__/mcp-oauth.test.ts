@@ -11,6 +11,7 @@ import type { McpHttpServerConfig } from "../types.js";
 import type { OAuthLoginOptions } from "../../main/oauth-login.js";
 import { MCP_PROTOCOL_VERSION } from "../protocol-constants.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -268,6 +269,65 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 describe("remote authorization", () => {
   useConfigurationOwner();
 
+  it.runIf(process.platform === "win32").each(["drift", "rotating grant"] as const)("keeps the live grant after a same-identity candidate's 401 with %s", async (fault) => {
+    const state = await fixture();
+    const bearer = fault === "drift" ? "fixture-live" : "access-secret-1";
+    if (fault === "drift") state.tokenResponseBody = JSON.stringify({ access_token: bearer, token_type: "Bearer", expires_in: 3600 });
+    const { store, secrets, catchers, openAuthorizationUrl } = createSession(state);
+    const parent = mkdtempSync(join(tmpdir(), "mcp-oauth-replacement-"));
+    const boundary = bootWindowsHomeDriftFixture(parent);
+    const configPath = join(boundary.home, "mcp", "servers.json");
+    const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
+    await writeAuthorityFileAtomicAtPath(configPath, JSON.stringify({ servers: [config] }));
+    const governance = new McpGovernance(join(boundary.home, "mcp", "policy.json"));
+    vi.spyOn(governance, "getApproval").mockReturnValue({ status: "approved" } as NonNullable<ReturnType<McpGovernance["getApproval"]>>);
+    vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "validateRequestCapability").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "validateToolRegistration").mockReturnValue({ valid: true });
+    const registry = new ToolRegistry();
+    const setSecret = secrets.setSecret;
+    const admit = bindAveHomeAuthority(configPath);
+    secrets.setSecret = async (key, value) => { admit(); await setSecret(key, value); };
+    let rejectCandidate = false;
+    const networkFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!(input instanceof Request) || input.url !== state.resource) return fetch(input, init);
+      const message = await input.clone().json() as { method: string; id?: number };
+      expect(input.headers.get("authorization")).toBe(`Bearer ${bearer}`);
+      if (message.method === "server/discover" && rejectCandidate) {
+        if (fault === "drift") boundary.restamp();
+        return new Response(null, { status: 401 });
+      }
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      const result = message.method === "server/discover"
+        ? { supportedVersions: [MCP_PROTOCOL_VERSION], capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+        : message.method === "tools/call" ? { content: [{ type: "text", text: "still connected" }] }
+          : { tools: [{ name: "read", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id: message.id, result });
+    });
+    const manager = new McpManager(governance, registry, networkFetch, configPath, undefined, undefined, secrets,
+      { secrets, redirectCatchers: catchers, openAuthorizationUrl });
+    try {
+      expect(await manager.authenticate(config.id)).toEqual({ connected: true });
+      const tool = registry.listAll()[0];
+      expect(tool?.mcpServerId).toBe(config.id);
+      const record = [...store.entries()].find(([, value]) => value.includes(bearer));
+      if (!record) throw new Error("The selected grant was not stored");
+      expect(record[1]).toContain(bearer);
+      rejectCandidate = true;
+      const candidate = manager.connectServer(config, { force: true });
+      if (fault === "drift") await expect(candidate).rejects.toMatchObject({ reason: "permissions" });
+      else await expect(candidate).rejects.toThrow();
+      if (fault === "rotating grant") expect(state.grants.map((grant) => grant.get("grant_type"))).toEqual(["authorization_code"]);
+      expect(registry.listAll()[0]).toBe(tool);
+      expect(store.get(record[0])).toBe(record[1]);
+      await expect(manager.callTool(config.id, "read", {})).resolves.toMatchObject({ text: "still connected" });
+    } finally {
+      await manager.disconnectAll();
+      boundary.close();
+      await cleanupTmpDir(parent);
+    }
+  });
+
   it.each(["darwin", "linux"] as const)("uses the ordinary host transport for discovery and MCP requests on %s", async (platform) => {
     const state = await fixture();
     const { secrets, catchers, openAuthorizationUrl } = createSession(state);
@@ -298,7 +358,8 @@ describe("remote authorization", () => {
         return dispatch(input === state.resource ? new Request(input, requestInit) : input, init);
       }),
     });
-    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!originalPlatform) throw new Error("The process platform is unavailable");
     Object.defineProperty(process, "platform", { ...originalPlatform, value: platform });
     const manager = new McpManager(governance, new ToolRegistry(), networkFetch, configPath, undefined, undefined, secrets,
       { secrets, redirectCatchers: catchers, openAuthorizationUrl });
@@ -310,9 +371,11 @@ describe("remote authorization", () => {
       expect(networkFetch.sendWithHandoff).not.toHaveBeenCalled();
       expect(networkFetch.mock.calls.some(([input]) => String(input).includes("/.well-known/oauth-authorization-server"))).toBe(true);
       const resource = networkFetch.mock.calls.findLast(([input]) => input instanceof Request && input.url === state.resource);
-      expect(resource?.[1]).toBeUndefined();
-      expect(resource?.[0]).toMatchObject({ method: "POST" });
-      expect((resource?.[0] as Request).headers.get("authorization")).toBe("Bearer access-secret-1");
+      const [request, init] = resource ?? [];
+      if (!(request instanceof Request)) throw new Error("The transport did not receive an OAuth resource request");
+      expect(init).toBeUndefined();
+      expect(request.method).toBe("POST");
+      expect(request.headers.get("authorization")).toBe("Bearer access-secret-1");
     } finally {
       try { await manager.disconnectAll(); }
       finally {

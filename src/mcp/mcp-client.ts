@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
-import { withMcpStartAdmission } from "./mcp-start-admission.js";
+import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
 import type {
   McpHttpServerConfig,
   McpServerConfig,
@@ -470,12 +470,13 @@ export class McpClient {
     this.state.status = "connecting";
 
     try {
+      const admit = this.admitStart;
+      const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
-          ? new StdioTransport(this.config as McpStdioServerConfig, this.admitStart)
-          : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch, () => {
-            if (this.state.status === "connecting") this.admitStart?.();
-          }));
+          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn)
+          : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
+            () => this.state.status === "connecting" ? admit : undefined));
 
       this.transport.onMessage((msg) => this.handleResponse(msg));
       this.transport.onClose((reason) => this.handleTransportClose(reason));
@@ -2242,7 +2243,7 @@ class HttpTransport implements McpTransport {
     /** The transport this host makes its requests on; Chromium's stack, which reads the machine's proxy configuration and its trust store. Passed in rather than imported because
      * `electron` cannot be imported by a module a test loads, and rather than read off `config` because the config describes the SERVER while this describes how this host reaches it. */
     private readonly networkFetch: typeof fetch,
-    private readonly admitStart?: () => void,
+    private readonly startAdmission: () => AveHomeAuthorityEffect | undefined,
   ) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
@@ -2266,7 +2267,7 @@ class HttpTransport implements McpTransport {
 
     if (!this.config.allowPrivateNetworks) {
       try {
-        await ensurePublicHttpUrl(this.config.url);
+        await runMcpAdmittedTurn(() => ensurePublicHttpUrl(this.config.url), this.startAdmission());
       } catch (err) {
         if (err instanceof NetworkGuardError) {
           throw new NetworkGuardError(`network guard: ${err.message}`);
@@ -2346,9 +2347,11 @@ class HttpTransport implements McpTransport {
       } else {
         // Every request re-validates DNS via fetchPublicHttpResponse, which re-runs ensurePublicHttpUrl on the
         // initial URL and on each redirect hop. This closes the DNS-rebinding window between open() and send().
+        const admit = this.startAdmission();
         response = await fetchPublicHttpResponse(this.config.url, {
           ...init,
           fetchImpl: this.dispatch,
+          ...(admit ? { authorizeTarget: () => runMcpAdmittedTurn(() => Promise.resolve(), admit) } : {}),
           // `fetchPublicHttpResponse` owns its own AbortController but honours an external `signal`. Keep the caller's signal so close() still cancels in-flight requests.
           signal: controller.signal,
           // Its internal timeout covers each hop; we still want the overall request guarded by the McpClient-level timer above, so match it.
@@ -2452,8 +2455,8 @@ class HttpTransport implements McpTransport {
   }
 
   private readonly dispatch: typeof fetch = (input, init) => {
-    this.admitStart?.();
-    return withMcpStartAdmission(this.admitStart, () => this.networkFetch(input, init));
+    const admit = this.startAdmission();
+    return withMcpStartAdmission(admit, () => dispatchMcpRequest(this.networkFetch, input, init, admit));
   };
 
   async close(): Promise<void> {

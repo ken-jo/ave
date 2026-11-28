@@ -34,19 +34,21 @@ vi.mock("../mcp-oauth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../mcp-oauth.js")>();
   return {
   ...actual,
-  McpOAuthSession: class {
+  McpOAuthSession: class McpOAuthSession {
     status = "required";
     readonly credentialKey: string;
     readonly fetch = vi.fn();
     constructor(readonly config: { id: string; url: string },
-      dependencies: { secrets: { getSecret(key: string): Promise<string | null> } }, options: { after?: Promise<void> } = {}) {
+      private readonly dependencies: { secrets: { getSecret(key: string): Promise<string | null> } },
+      options: { after?: Promise<void>; stage?: { predecessor?: McpOAuthSession } } = {}) {
       this.credentialKey = actual.tryMcpOAuthCredentialKey(config as Parameters<typeof actual.tryMcpOAuthCredentialKey>[0])!;
       const loadStored = async () => {
         if (await dependencies.secrets.getSecret(this.credentialKey) === "grant") this.status = "authenticated";
       };
       // Like the real session, a hand-off is not awaited by readiness: status stays "required" until it settles.
       if (options.after) void options.after.then(loadStored);
-      this.ready = options.after ? Promise.resolve() : loadStored();
+      if (options.stage?.predecessor) this.status = options.stage.predecessor.status;
+      this.ready = options.after || options.stage ? Promise.resolve() : loadStored();
       oauth.sessions.push(this);
     }
     private readonly ready: Promise<void>;
@@ -55,6 +57,12 @@ vi.mock("../mcp-oauth.js", async (importOriginal) => {
     getStatus() { return this.status; }
     getBlockedCode() { return undefined; }
     dispose() { this.status = "required"; }
+    matchesLaunchPolicy(config: Parameters<typeof actual.tryMcpOAuthCredentialKey>[0]) {
+      return actual.tryMcpOAuthCredentialKey(config) === this.credentialKey;
+    }
+    stageReplacement(config = this.config) { return new McpOAuthSession(config, this.dependencies, { stage: { predecessor: this } }); }
+    assertCandidateCurrent() {}
+    async publishCandidate() {}
   },
   };
 });
@@ -300,7 +308,13 @@ describe("McpManager bundled generation", () => {
     expect(constructedFetches).toEqual([oauth.sessions[0].fetch]);
     expect(manager.listServers()).toMatchObject([{ id: projection.serverId, status: "connected", authStatus: "authenticated" }]);
     expect(await manager.authenticate(projection.serverId)).toEqual({ connected: true });
-    expect(oauth.sessions).toHaveLength(1);
+    if (process.platform === "win32") {
+      expect(oauth.sessions).toHaveLength(2);
+      expect(constructedFetches.at(-1)).toBe(oauth.sessions[1].fetch);
+      expect(oauth.sessions.map((entry) => entry.status)).toEqual(["required", "authenticated"]);
+    } else {
+      expect(oauth.sessions).toHaveLength(1);
+    }
   });
 
   it("indexes a declared bundled grant, under its session's key, when its source can vouch after an index rebuild", async () => {

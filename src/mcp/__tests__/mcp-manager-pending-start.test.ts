@@ -92,7 +92,7 @@ describe("an MCP server start that nothing confines", () => {
       expect(mockConnect).toHaveBeenCalledTimes(3);
       expect(setPublicationTargets.mock.contexts.at(-1)).toBe(mockConnect.mock.contexts[2]);
       expect(mockDisconnect.mock.contexts.at(-1)).toBe(original);
-      expect(setPublicationTargets.mock.invocationCallOrder.at(-1)!).toBeLessThan(mockDisconnect.mock.invocationCallOrder.at(-1)!);
+      expect(mockDisconnect.mock.invocationCallOrder.at(-1) ?? -1).toBeGreaterThan(setPublicationTargets.mock.invocationCallOrder.at(-1) ?? Infinity);
       expect(listPendingExtensionStarts()).toEqual([]);
     },
   );
