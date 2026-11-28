@@ -177,14 +177,17 @@ other than its egress listener. The source is polling, because a socket event
 trace session is not available to the standard user: an endpoint that opens and closes within
 one sample span is the residual this row cannot see.
 
-For row 13, after launch stamps the grant root, working directory and denied
+### Row 13 filesystem evidence
+
+After launch stamps the grant root, working directory and denied
 folder, the host tries to replace them with junctions to a canary folder. The
 grant root and working directory substitutions each need a pre-substitution
 control and must be refused or leave the holder on the original object.
 
 The denied folder is gated on the holder's own reach, not on the host's swap.
 Before any holder starts, the main submits the overlapping topology (the denied
-folder's parent writable) through the writable-deny-ancestor refusal. It must
+folder's parent writable) through the ranked-filesystem start boundary used by
+production holders. It must
 throw `writable-deny-ancestor` naming that denied folder and parent, with no
 lifecycle event: nothing native is created. Holder A then launches with the
 parent read-only, disjoint from every write grant. Its denied folder must be
