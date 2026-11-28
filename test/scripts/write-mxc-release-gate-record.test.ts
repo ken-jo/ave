@@ -7,7 +7,7 @@ import { asarFixture } from "../../src/__tests__/support/asar-fixture.js";
 import { cleanupTmpDir } from "../../src/__tests__/support/tmp-dir-teardown.js";
 import { pinnedLauncherSha256 } from "../../src/permissions/mxc-launcher.js";
 import { parseMxcReleaseGateRecord, readMxcReleaseGateRecord } from "../../src/permissions/mxc-release-gate-record.js";
-import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots } from "../../scripts/lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadRoots, mxcReleasePayloadSha256 } from "../../scripts/lib/mxc-release-payload.mjs";
 import {
   buildMxcReleaseGateRecord,
   MXC_RELEASE_GATE_FIELDS,
@@ -104,7 +104,8 @@ describe("release-gate record producer", () => {
     const identity = await measureMxcReleasePayloadIdentity(resources, "x64");
     const probeOutputFile = join(root, "probe.json");
     writeFileSync(probeOutputFile, JSON.stringify(probeOutput(measured)));
-    const file = await writeMxcReleaseGateRecord({ root, arch: "x64", probeOutputFile, packageResources: resources });
+    const { file, payloadSha256 } = await writeMxcReleaseGateRecord({ root, arch: "x64", probeOutputFile, packageResources: resources });
+    expect(payloadSha256).toBe(mxcReleasePayloadSha256(measured));
     expect(file).toBe(mxcReleaseGateRecordFile(root, "x64"));
     expect(file).toBe(join(root, "resources", "mxc-release-gate", "x64.json"));
     expect(readMxcReleaseGateRecord(file, build("x64", measured, "2.0.0", identity))).toEqual({ ok: true, evidence: OBSERVED });

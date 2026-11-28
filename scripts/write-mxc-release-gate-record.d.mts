@@ -28,5 +28,5 @@ export declare function writeMxcReleaseGateRecord(input: {
   packageResources: string;
   root?: string;
   pins?: unknown;
-}): Promise<string>;
+}): Promise<{ readonly file: string; readonly payloadSha256: string }>;
 export declare function parseArguments(argv: readonly string[]): { arch: string; probeOutputFile: string; packageResources: string };

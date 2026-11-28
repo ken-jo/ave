@@ -90,14 +90,17 @@ adding secrets to this unsigned workflow.
   ships without a record):
   1. Run the packaged probe on the candidate x64 package, then
      `node scripts/write-mxc-release-gate-record.mjs --arch x64 --probe-output <file> --package <resources>`
-     against that package's resources folder.
-  2. `node scripts/check-mxc-release-gate-package.mjs --package <resources> --arch x64`
-     checks the record against that package and prints the payload manifest
-     digest it is keyed to.
-  3. Upload the record folder as the workflow artifact
-     `mxc-release-gate-x64-<payload digest>` holding exactly `x64.json`. Never
-     commit a record: `resources/mxc-release-gate/` is ignored, and a verified
-     build refuses one already in the tree.
+     against that package's resources folder. It writes
+     `resources/mxc-release-gate/x64.json` and prints the payload manifest
+     digest the record is keyed to.
+  2. `node scripts/check-mxc-release-gate-package.mjs --supplied resources/mxc-release-gate --arch x64 --payload-sha256 <digest>`
+     checks the record before it leaves the host.
+  3. The record folder, holding exactly `x64.json`, must reach the installer as
+     the workflow artifact `mxc-release-gate-x64-<payload digest>` of an Actions
+     run in this repository. No workflow uploads it yet, so verified mode waits
+     for that native-verify job. Never commit a record:
+     `resources/mxc-release-gate/` is ignored, and a verified build refuses one
+     already in the tree.
   4. Dispatch Build Installers with `mxc_release_gate_run_id` (the run that holds
      the artifact) and `mxc_release_gate_payload_sha256`. The Windows job fails
      on a half-filled input, then fetches the artifact and runs

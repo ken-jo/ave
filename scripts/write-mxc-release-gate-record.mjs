@@ -1,13 +1,14 @@
 // Writes the Windows release-gate record (contract fields 8-13) that the packaged build ships as
 // `mxc-release-gate/<arch>.json`. Input: the packaged probe's output for an installed package, and that package's
 // resources folder. The record names the containment payload it was measured against; any other package refuses it.
+// Prints the record path and the payload digest that keys its workflow artifact.
 // Usage: node scripts/write-mxc-release-gate-record.mjs --arch <x64|arm64> --probe-output <file> --package <resources>
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import PINS from "../src/permissions/mxc-launcher-pins.json" with { type: "json" };
-import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, measureMxcReleasePayloadIdentity, mxcReleasePayloadSha256, sameMxcReleasePayload } from "./lib/mxc-release-payload.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -80,7 +81,7 @@ export async function writeMxcReleaseGateRecord({ arch, probeOutputFile, package
   const file = mxcReleaseGateRecordFile(root, arch);
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
-  return file;
+  return { file, payloadSha256: mxcReleasePayloadSha256(record.payload) };
 }
 
 const USAGE = "Usage: write-mxc-release-gate-record.mjs --arch <x64|arm64> --probe-output <file> --package <resources>";
@@ -92,7 +93,8 @@ export function parseArguments(argv) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    process.stdout.write(`${await writeMxcReleaseGateRecord(parseArguments(process.argv.slice(2)))}\n`);
+    const { file, payloadSha256 } = await writeMxcReleaseGateRecord(parseArguments(process.argv.slice(2)));
+    process.stdout.write(`${file}\npayload sha256: ${payloadSha256}\n`);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;
