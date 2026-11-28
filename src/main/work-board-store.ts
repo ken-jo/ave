@@ -1009,7 +1009,8 @@ export class WorkBoardStore {
       const board = hydrateBoard(parsed);
       return { ...board, unchanged: boardText(board), stored: { items: parsed.items, shas: later(() => entryShasOf(text, parsed.items)) } };
     }
-    return (await quarantineCorruptJson(this.filePath)) ? { ...emptyBoard(), unread: true } : { ...emptyBoard(), unread: true, unmoved: true };
+    const quarantined = await quarantineCorruptJson(this.filePath, true);
+    return { ...emptyBoard(), unread: true, ...(quarantined ? {} : { unmoved: true }) };
   }
 
   // A failed row write may still have replaced the board (a failed directory sync after the rename). While the board on disk shows the

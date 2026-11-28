@@ -1050,6 +1050,28 @@ describe("a file that holds a key twice", () => {
 
 describe("the copy kept of bytes a write goes over", () => {
   registerConfigurationOwner();
+  it.runIf(process.platform === "win32")("leaves a corrupt run selector in place when the home restamps", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-board-quarantine-"));
+    const boundary = bootWindowsHomeDriftFixture(dir);
+    try {
+      const boardDir = join(boundary.home, "work-board");
+      const path = join(boardDir, "board.json");
+      const malformed = '{"items":[';
+      mkdirSync(boardDir);
+      writeFileSync(path, malformed);
+      const entries = readdirSync(boardDir);
+      boundary.restamp();
+
+      const store = new WorkBoardStore(path);
+      await expect(store.runBoardSnapshot()).resolves.toBeUndefined();
+      expect(readdirSync(boardDir)).toEqual(entries);
+      expect(readFileSync(path, "utf8")).toBe(malformed);
+    } finally {
+      boundary.close();
+      await cleanupTmpDir(dir);
+    }
+  });
+
   const before = Buffer.from('{"keep": 1}\r\n');
   it.runIf(process.platform === "win32")("refuses an authority backup and commit receipt after a restamp during the read turn", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-authority-backup-"));
