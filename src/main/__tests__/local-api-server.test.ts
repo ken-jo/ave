@@ -3,6 +3,7 @@ import { trackPermissionEvents } from "../../__tests__/support/permission-events
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { Server } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -26,6 +27,8 @@ import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-g
 import type { A2AHttpRouter } from "../../api/a2a-router.js";
 import { PERMISSIONS, EXTERNAL_MUTATION_DENIED } from "../../contract/app-contract.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 
 // Minimal SettingsService stub for the independently snapshotted route gates.
 function stubSettings(
@@ -115,6 +118,7 @@ function readInfo(home: string): LocalApiServerInfoFile {
 }
 
 describe("local-api-server", () => {
+  useConfigurationOwner();
   let prevAveHome: string | undefined;
   let prevEnvFlag: string | undefined;
   let prevA2AEnvFlag: string | undefined;
@@ -144,6 +148,39 @@ describe("local-api-server", () => {
   });
 
   describe("gate", () => {
+    it.runIf(process.platform === "win32").each(["before bind", "after bind"] as const)(
+      "withholds live discovery when the home restamps %s",
+      async (when) => {
+        const fixture = bootWindowsHomeDriftFixture(home);
+        const listen = vi.spyOn(Server.prototype, "listen");
+        let listeningPort: number | undefined;
+        try {
+          if (when === "before bind") fixture.restamp();
+          await expect(maybeStartLocalApiServer({
+            services: makeServices({ localApiServer: true }),
+            ...START_ARGS,
+            log: (message) => {
+              const match = /http server listening on 127\.0\.0\.1:(\d+)/u.exec(message);
+              if (match) {
+                listeningPort = Number(match[1]);
+                if (when === "after bind") fixture.restamp();
+              }
+            },
+          })).rejects.toMatchObject({ reason: "permissions" });
+          expect(listen).toHaveBeenCalledTimes(when === "before bind" ? 0 : 1);
+          expect(existsSync(join(fixture.home, "local-api"))).toBe(false);
+          if (when === "after bind") {
+            expect(listeningPort).toBeGreaterThan(0);
+            await expect(fetch(`http://127.0.0.1:${listeningPort}/v1/health`)).rejects.toThrow();
+          }
+        } finally {
+          listen.mockRestore();
+          await stopLocalApiServer();
+          fixture.close();
+        }
+      },
+    );
+
     it("isLocalApiEnabled is false by default", () => {
       expect(isLocalApiEnabled(stubSettings({}), {})).toBe(false);
     });

@@ -3,6 +3,7 @@ import type { MainWindow } from "./main-window-host.js";
 // Start no listener or discovery write unless an independently opted-in route family has a handler. A fresh per-boot bearer is never logged; discovery
 // uses openFeatureNamespace and the local OS user boundary.
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 
 import type { AppServices } from "../boot.js";
 import type { SettingsService } from "../data/settings-store.js";
@@ -30,7 +31,8 @@ import {
   buildSingleFlightAgentActionApprover,
   type AgentActionApprover,
 } from "../permissions/agent-action-approver.js";
-import { openFeatureNamespace } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeAuthorityFileAtomicAtPathIf } from "./storage/feature-namespace.js";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 
@@ -297,6 +299,10 @@ async function startLocalApiServerForBoot(
   if (!bootRouteFamilies.localApi && !bootRouteFamilies.a2a) {
     return null;
   }
+  const discovery = openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" });
+  const discoveryPath = join(discovery.dir, LOCAL_API_INFO_FILE);
+  const admitListen = process.platform === "win32" ? bindAveHomeAuthority(discoveryPath) : undefined;
+  admitListen?.();
   const approveAgentAction = getBootAgentActionApprover(services.approvalGate, emit);
   const conversationSurfaceRuntime = suppliedSurfaceRuntime ?? createConversationSurfaceRuntime();
   conversationSurfaceRuntime.activity.bindSessionTransitionGuard(
@@ -356,6 +362,7 @@ async function startLocalApiServerForBoot(
       broadcaster,
       a2aRouter: a2aRuntime?.router,
       routeFamilies: activeRouteFamilies,
+      admitListen,
       // Do NOT forward the secret into the transport log — startLocalApiHttpServer is documented to never receive it, and this callback only sees benign
       // dispatch/routing diagnostics.
       log: (message: string) => emit(`[local-api] ${message}`),
@@ -372,7 +379,7 @@ async function startLocalApiServerForBoot(
     }
     return null;
   }
-  runningServer = server;
+  if (!admitListen) runningServer = server;
 
   // Persist discovery info AFTER listen succeeds so the file never points at a dead port for this boot. 0o600 file mode (via openFeatureNamespace) is the
   // protection model for this capability token — same as an SSH key.
@@ -389,8 +396,19 @@ async function startLocalApiServerForBoot(
         }
       : {}),
   };
+  let discoveryPublished = false;
   try {
-    await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(LOCAL_API_INFO_FILE, info);
+    if (admitListen) {
+      await writeAuthorityFileAtomicAtPathIf(discoveryPath, `${JSON.stringify(info, null, 2)}\n`,
+        () => generation === lifecycleGeneration,
+        () => {
+          discoveryPublished = true;
+          runningServer = server;
+        });
+    } else {
+      await discovery.writeJson(LOCAL_API_INFO_FILE, info);
+      discoveryPublished = true;
+    }
   } catch (err) {
     if (runningServer === server) runningServer = null;
     try {
@@ -398,13 +416,13 @@ async function startLocalApiServerForBoot(
     } finally {
       await invalidateA2ARuntime(a2aRuntime);
     }
-    await tombstoneDiscoveryFile();
+    if (!admitListen || discoveryPublished) await tombstoneDiscoveryFile();
     throw err;
   }
 
   if (generation !== lifecycleGeneration) {
-    if (runningServer === server) {
-      runningServer = null;
+    if (runningServer === server || !discoveryPublished) {
+      if (runningServer === server) runningServer = null;
       try {
         await server.close();
       } finally {
@@ -413,7 +431,7 @@ async function startLocalApiServerForBoot(
     } else {
       await invalidateA2ARuntime(a2aRuntime);
     }
-    await tombstoneDiscoveryFile();
+    if (discoveryPublished) await tombstoneDiscoveryFile();
     return null;
   }
 

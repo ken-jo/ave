@@ -257,8 +257,8 @@ export async function writeFileAtomicAtPathIf(
   return committed;
 }
 
-export function writeAuthorityFileAtomicAtPathIf(filePath: string, body: string, canCommit: () => boolean): Promise<boolean> {
-  return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPathIf(filePath, body, canCommit));
+export function writeAuthorityFileAtomicAtPathIf(filePath: string, body: string, canCommit: () => boolean, didCommit?: () => void): Promise<boolean> {
+  return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPathIf(filePath, body, canCommit, didCommit));
 }
 
 /** Require admission for directory writes and atomic staging as well as the final replacement. */

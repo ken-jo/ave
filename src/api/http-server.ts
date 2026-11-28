@@ -35,6 +35,7 @@ export interface LocalApiHttpServerOptions {
   // Bind only literal IPv4 or IPv6 loopback addresses; reject hostnames.
   host?: string;
   port?: number;
+  admitListen?: () => void;
   // Logs must never receive the bearer secret or Authorization header.
   log?: (message: string) => void;
 }
@@ -392,6 +393,12 @@ export function startLocalApiHttpServer(
     };
     server.on("error", onError);
     const listen = () => {
+      try {
+        opts.admitListen?.();
+      } catch (error) {
+        rejectOnce(error as Error);
+        return;
+      }
       attempts += 1;
       server.listen(port, host, () => {
         const address = server.address() as AddressInfo | null;
