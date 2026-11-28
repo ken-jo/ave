@@ -81,8 +81,9 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     return { previewId, name: staged.plan.name, version: staged.plan.version, description: manifest.description,
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: deriveAgentPluginComponents(files),
-      // A plugin hook is confined by the wrap, or as a holder where the container backend is selected (macOS, Linux).
-      hookConfinement: isPluginWorkerConfinementActive() || isMxcExtensionBackendSelected()
+      // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
+      // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
+      hookConfinement: isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
         ? process.platform === "win32" ? "unavailable" : "sandboxed" : "user-permissions",
       treeDigest: staged.contentSha256, expiresAt: new Date(expires).toISOString() };
   };

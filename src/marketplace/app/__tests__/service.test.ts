@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProvenLinuxHolderRoute } from "../../../permissions/linux-holder-route.js";
+import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
+import { __resetMacExtensionPlanForTest, setMacExtensionPlan } from "../../../permissions/sandbox-capability.js";
 import { readPayloadFiles } from "../../../plugins/contribution-approval-digest.js";
 import { requiresPackage } from "../../updates/eligibility.js";
 import { descriptorText as descriptor, jsonText as text } from "../../__tests__/fixtures/package-files.js";
@@ -574,6 +576,22 @@ describe("MarketplaceService", () => {
     setAveHomePrivacyAtBoot({ enforcement: "none", home: root, category: "read-back-failed", reason: "fixture" });
     await expect(service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" }))
       .resolves.toMatchObject({ hookConfinement: "user-permissions", version: "1.0.0" });
+  });
+
+  it("keeps the Windows hook label as it was when the Windows container backend is selected", async () => {
+    const { url } = market();
+    await addMarket(url);
+    setProcessPlatform("win32");
+    setPluginWorkerConfinementRequestedAtBoot(true);
+    // A selected, ready container plan, which is what the Windows boot publishes when MXC is ready.
+    setMacExtensionPlan({ platform: "darwin", requestedBackend: "mxc", selectedBackend: "mxc", readiness: "ready", reason: "ready", egressIdentity: "shared" });
+    try {
+      expect(isMxcExtensionBackendSelected()).toBe(true);
+      await expect(service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" }))
+        .resolves.toMatchObject({ hookConfinement: "user-permissions" });
+    } finally {
+      __resetMacExtensionPlanForTest();
+    }
   });
 
   it("labels plugin hooks sandboxed where they run as Linux holders, and user-permissions while the route is unproven", async () => {
