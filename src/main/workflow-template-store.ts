@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { openFeatureNamespace, writeFileAtomicAtPath, writeFileAtomicAtPathIf } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeAuthorityFileAtomicAtPath, writeAuthorityFileAtomicAtPathIf } from "./storage/feature-namespace.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { ChangeSignal } from "../lib/change-signal.js";
@@ -109,9 +109,9 @@ export class WorkflowTemplateStore {
     const body = `${JSON.stringify(file, null, 2)}\n`;
     if (proof?.origin === "tailnet-surface") {
       const { authority } = proof.remote;
-      if (!await authority.refreshCurrent() || !await writeFileAtomicAtPathIf(this.filePath, body, authority.isCurrent)) throw new WorkDecisionAuthorityError();
+      if (!await authority.refreshCurrent() || !await writeAuthorityFileAtomicAtPathIf(this.filePath, body, authority.isCurrent)) throw new WorkDecisionAuthorityError();
     } else {
-      await writeFileAtomicAtPath(this.filePath, body);
+      await writeAuthorityFileAtomicAtPath(this.filePath, body);
     }
     this.changed.emit();
   }

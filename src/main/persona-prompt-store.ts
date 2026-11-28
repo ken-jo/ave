@@ -7,7 +7,7 @@ import type { InstalledAgentPlugin } from "../marketplace/content/service.js";
 import type { AgentPluginTemplatePrompt } from "../shared/agent-plugin-prompt.js";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import { parsePackagePrompt } from "../marketplace/content/agent-plugin-components.js";
-import { openFeatureNamespace, writeFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { parseFrontmatterBlock, unquoteFrontmatterValue } from "./skill-store.js";
 
 const log = createLogger("ave");
@@ -15,7 +15,7 @@ const log = createLogger("ave");
 const LOCAL_PERSONA_PROMPT_ID = /^[a-zA-Z0-9_-]+$/;
 export const PERSONA_PROMPT_ID_ALLOWLIST = /^(?:[a-zA-Z0-9_-]+|(?:agent-plugin|extension):[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62})$/;
 const PERSONA_PROMPT_MAX_BODY_BYTES = 8 * 1024;
-const USER_PROMPTS_NAMESPACE = openFeatureNamespace("prompts");
+const USER_PROMPTS_NAMESPACE = openFeatureNamespace("prompts", undefined, { role: "authority" });
 
 export interface PersonaPromptFrontmatter {
   id: string;
@@ -291,7 +291,7 @@ export class PersonaPromptStore {
       systemPromptAdd,
       filePath,
     };
-    await writeFileAtomicAtPath(filePath, renderPersonaPromptFile(prompt));
+    await writeAuthorityFileAtomicAtPath(filePath, renderPersonaPromptFile(prompt));
     return prompt;
   }
 

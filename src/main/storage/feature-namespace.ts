@@ -18,6 +18,7 @@ import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, 
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 
 const log = createLogger("feature-namespace");
+const authorityNamespaces = new WeakSet<FeatureNamespaceHandle>();
 
 function assertProtectedBoundary(dir: string): string | undefined {
   if (platform !== "win32") return undefined;
@@ -109,7 +110,7 @@ export async function readJsonFileOrEmpty<T>(
   filePath: string,
   empty: () => T,
   hydrate: (parsed: unknown) => T,
-  options?: { quarantineCorrupt?: boolean },
+  options?: { quarantineCorrupt?: boolean; authority?: boolean },
 ): Promise<T> {
   // One verified buffer: a covered input pending review in the home content trust manifest reads as empty and is left in place
   // (never quarantined), and a later write over it is refused.
@@ -120,16 +121,17 @@ export async function readJsonFileOrEmpty<T>(
   try {
     parsed = JSON.parse(raw);
   } catch {
-    if (options?.quarantineCorrupt !== false) await quarantineCorruptJson(filePath);
+    if (options?.quarantineCorrupt !== false) await quarantineCorruptJson(filePath, options?.authority);
     return empty();
   }
   return hydrate(parsed);
 }
 
 /** Move a damaged JSON file aside to `<file>.corrupt-<ms>-<hex>.bak`. False when the move failed, which is logged: the file is still there. */
-export async function quarantineCorruptJson(filePath: string): Promise<boolean> {
+export async function quarantineCorruptJson(filePath: string, authority = false): Promise<boolean> {
   const backup = `${filePath}.corrupt-${Date.now()}-${randomBytes(4).toString("hex")}.bak`;
   try {
+    if (authority) bindAveHomeAuthority(filePath)();
     await fs.rename(filePath, backup);
     log.warn(`corrupt JSON in ${filePath}; moved to ${backup}`);
     return true;
@@ -251,6 +253,10 @@ export async function writeFileAtomicAtPathIf(
   return committed;
 }
 
+export function writeAuthorityFileAtomicAtPathIf(filePath: string, body: string, canCommit: () => boolean): Promise<boolean> {
+  return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPathIf(filePath, body, canCommit));
+}
+
 /** Require admission for directory writes and atomic staging as well as the final replacement. */
 export function writeFileAtomicAtPathAdmitted(filePath: string, body: string, canCommit: () => boolean, onCommitted?: () => void): Promise<boolean> {
   return writeFileAtomicAtPathIf(filePath, body, canCommit, onCommitted, true);
@@ -277,6 +283,14 @@ export interface FeatureNamespaceHandle {
  * the staged file. Windows privacy comes from the owning directory's DACL.
  */
 export async function replaceNamespaceFile(namespace: FeatureNamespaceHandle, name: string, body: string | Uint8Array): Promise<void> {
+  if (authorityNamespaces.has(namespace)) {
+    const path = join(namespace.dir, name);
+    return withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => replaceNamespaceFileInternal(namespace, name, body));
+  }
+  return replaceNamespaceFileInternal(namespace, name, body);
+}
+
+async function replaceNamespaceFileInternal(namespace: FeatureNamespaceHandle, name: string, body: string | Uint8Array): Promise<void> {
   const staged = `${name}.${randomBytes(16).toString("hex")}.tmp`;
   const handle = await namespace.createFile(staged);
   const dir = namespace.dir;
@@ -332,32 +346,48 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
 
 /** Open a handle to the `~/.ave/<featureId>/` namespace. Ordinary directories materialize on first write; Windows boundaries must already exist. `featureId` is a single path segment
  * (the domain name or plugin id). The directory path is resolved through {@link aveHome} on every operation (never cached) so a module-level handle still respects a later `AVE_HOME` override; matching the lazy-resolution contract documented on `aveHome`. */
-export function openFeatureNamespace(featureId: string, root?: string): FeatureNamespaceHandle & {
+export function openFeatureNamespace(featureId: string, root?: string, options?: { role: "ordinary" | "authority" }): FeatureNamespaceHandle & {
   writeExistingJsonSync(name: string, value: unknown): void;
 } {
   if (!featureId || featureId.includes("/") || featureId.includes("\\") || featureId.includes("..")) {
     throw new Error(`openFeatureNamespace: invalid featureId "${featureId}"`);
   }
   const resolveDir = (): string => join(root ?? aveHome(), featureId);
-  return {
+  const authority = platform === "win32" && options?.role === "authority";
+  const withEffect = <T>(path: string, work: () => T): T =>
+    authority ? withBoundAtomicWrite(path, bindAveHomeAuthority(path), work) : work();
+  const namespace: FeatureNamespaceHandle & { writeExistingJsonSync(name: string, value: unknown): void } = {
     get dir(): string {
       return resolveDir();
     },
     readJson: <T>(name: string, fallback: T) => readJsonFile(join(resolveDir(), name), fallback),
-    writeJson: <T>(name: string, value: T) => writeJsonAtomic(resolveDir(), name, value),
+    writeJson: async <T>(name: string, value: T) => {
+      const dir = resolveDir();
+      if (authority) await writeAuthorityFileAtomicAtPath(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
+      else await writeJsonAtomic(dir, name, value);
+    },
     writeExistingJsonSync: (name, value) => {
       const dir = resolveDir();
       if (!name || name === "." || name === ".." || /[\\/:\0]/.test(name)) throw new Error("Invalid namespace file name");
       assertProtectedBoundary(dir);
       if (!lstatSync(dir).isDirectory()) throw new Error("Namespace directory is not a plain directory");
-      writeUtf8FileAtomicSync(join(dir, name), `${JSON.stringify(value)}\n`);
+      const path = join(dir, name);
+      withEffect(path, () => writeUtf8FileAtomicSync(path, `${JSON.stringify(value)}\n`));
     },
     childDir: async (name: string, options) => {
       const child = join(resolveDir(), name);
-      if (options?.exclusive) await createExclusiveChild(resolveDir(), name, options.assertStillValid);
-      else await ensureDir(child, options?.assertStillValid);
+      const admit = authority ? bindAveHomeAuthority(child) : undefined;
+      const assertStillValid = admit ? () => { options?.assertStillValid?.(); admit(); } : options?.assertStillValid;
+      if (options?.exclusive) await createExclusiveChild(resolveDir(), name, assertStillValid);
+      else await ensureDir(child, assertStillValid);
       return child;
     },
-    createFile: (name, assertStillValid) => createNamespaceFile(resolveDir(), name, assertStillValid),
+    createFile: authority ? async (name, assertStillValid) => {
+      const dir = resolveDir();
+      const path = join(dir, name);
+      return withEffect(path, () => createNamespaceFile(dir, name, assertStillValid));
+    } : (name, assertStillValid) => createNamespaceFile(resolveDir(), name, assertStillValid),
   };
+  if (authority) authorityNamespaces.add(namespace);
+  return namespace;
 }

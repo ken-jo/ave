@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { aveHome } from "../shared/ave-home.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { hasExactKeys, isRecord } from "../shared/is-record.js";
@@ -208,7 +208,7 @@ export class TailnetControllerReceiptStore {
 
   private persist(state: ReceiptStateFile): void {
     if (!validState(state, this.ttlMs, this.maxReceipts)) throw invalidStoreError();
-    writeUtf8FileAtomicSync(this.filePath, `${JSON.stringify(state)}\n`, 0o600);
+    writeAveHomeAuthorityFile(this.filePath, `${JSON.stringify(state)}\n`, 0o600);
   }
 }
 

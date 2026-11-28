@@ -7,6 +7,8 @@ import * as tls from "node:tls";
 import { Agent, setGlobalDispatcher } from "undici";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { countCertificates, extractCorporateCa } from "./corp-ca-extract.js";
 import { resolveCorpCaConfig, type CorpCaConfig } from "../shared/corp-ca-config.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -56,6 +58,10 @@ function readCacheIfFresh(cachePath: string): string | null {
 }
 
 async function writeCacheSecure(pem: string, cachePath: string): Promise<void> {
+  if (process.platform === "win32") {
+    await writeAuthorityFileAtomicAtPath(cachePath, pem);
+    return;
+  }
   mkdirSync(cacheDir(), { recursive: true });
   const fd = await open(cachePath, "w", 0o600);
   try {
@@ -72,6 +78,7 @@ export async function writeSubprocessTrustBundle(
   bundlePath: string = join(cacheDir(), "corp-ca.pem"),
 ): Promise<void> {
   if (!corporatePem) {
+    bindAveHomeAuthority(bundlePath)();
     await rm(bundlePath, { force: true });
     return;
   }

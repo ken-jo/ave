@@ -3,10 +3,11 @@
 import { resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
-import { preparePrivateFileDirectory, readJsonFileOrEmpty, writeFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { preparePrivateFileDirectory, readJsonFileOrEmpty, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { commitApprovalFile, type ApprovalPersistenceGuard } from "../permissions/approval-persistence-guard.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 
 interface SkillApprovalRecord {
   // Record key from the caller — a skill name, or `<name>#bundled`.
@@ -58,12 +59,12 @@ function readFileOrEmpty(filePath: string): Promise<SkillApprovalsFile> {
       }
     }
     return { version: 2, approvedSkills: records };
-  });
+  }, { authority: true });
 }
 
 // Use random exclusive staging and fsync so planted predictable symlinks cannot redirect approval writes.
 async function writeAtomic(filePath: string, data: SkillApprovalsFile): Promise<void> {
-  await writeFileAtomicAtPath(filePath, `${JSON.stringify(data, null, 2)}\n`);
+  await writeAuthorityFileAtomicAtPath(filePath, `${JSON.stringify(data, null, 2)}\n`);
 }
 
 export class SkillApprovalsStore {
@@ -110,7 +111,7 @@ export class SkillApprovalsStore {
         });
       }
       if (authority) {
-        await preparePrivateFileDirectory(this.filePath);
+        await preparePrivateFileDirectory(this.filePath, bindAveHomeAuthority(this.filePath));
         await commitApprovalFile(this.filePath, `${JSON.stringify(file, null, 2)}\n`, authority);
       } else {
         await writeAtomic(this.filePath, file);

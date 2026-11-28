@@ -28,9 +28,14 @@ vi.mock("node:fs/promises", () => ({
   rm: vi.fn(async () => undefined),
 }));
 
+vi.mock("../storage/feature-namespace.js", () => ({
+  writeAuthorityFileAtomicAtPath: vi.fn(async () => undefined),
+}));
+
 import * as cpMock from "node:child_process";
 import * as fsMock from "node:fs";
 import * as fspMock from "node:fs/promises";
+import { writeAuthorityFileAtomicAtPath } from "../storage/feature-namespace.js";
 
 const mockedExecFile = vi.mocked(cpMock.execFile);
 const mockedCloseSync = vi.mocked(fsMock.closeSync);
@@ -92,6 +97,9 @@ describe("writeSubprocessTrustBundle", () => {
     const { writeSubprocessTrustBundle } = await import("../corp-ca-runtime.js");
     await writeSubprocessTrustBundle("-----BEGIN CERTIFICATE-----\ncorp\n-----END CERTIFICATE-----");
 
+    if (process.platform === "win32") {
+      for (const [, body] of vi.mocked(writeAuthorityFileAtomicAtPath).mock.calls) written.push(String(body));
+    }
     expect(written).toHaveLength(1);
     const bundle = written[0]!;
     expect(bundle).toContain("corp");

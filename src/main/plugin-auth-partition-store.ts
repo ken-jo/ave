@@ -3,7 +3,7 @@
 import { readdir, readFile, unlink } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
-import { writeFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 
 // Shape written to disk.
@@ -58,7 +58,7 @@ function snapshotMap(partitions: ReadonlyMap<string, ReadonlySet<string>>): Part
 
 // Use shared atomic writes with random exclusive staging, private modes, and fsync before the mutation promise settles.
 async function doActualWrite(snapshot: PartitionsFile): Promise<void> {
-  await writeFileAtomicAtPath(filePath(), `${JSON.stringify(snapshot, null, 2)}\n`);
+  await writeAuthorityFileAtomicAtPath(filePath(), `${JSON.stringify(snapshot, null, 2)}\n`);
 }
 
 // For test isolation only — resets module-level write queue state. @internal

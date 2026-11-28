@@ -442,7 +442,7 @@ function pairingRecord(value: StoredPairing): TelegramPairingRecord {
 export function createTelegramConnectionStore(
   options: CreateTelegramConnectionStoreOptions,
 ): TelegramConnectionStore {
-  const namespace = options.namespace ?? openFeatureNamespace(TELEGRAM_BRIDGE_FEATURE);
+  const namespace = options.namespace ?? openFeatureNamespace(TELEGRAM_BRIDGE_FEATURE, undefined, { role: "authority" });
   const fileName = options.fileName ?? DEFAULT_FILE_NAME;
   const clock = options.now ?? Date.now;
   const randomUuid = options.randomUuid ?? nodeRandomUuid;

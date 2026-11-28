@@ -1,7 +1,7 @@
 /** The generated `GIT_CONFIG_GLOBAL` file (design §9.3). Marketplace git calls never read the user's own configuration: a `url.*.insteadOf`, `http.extraHeader`, `http.sslVerify=false`, `core.sshCommand` or alias there could redirect a fetch, leak a header or run a program. Credential helpers are the exception worth keeping, so the OS keychain and `gh auth
  * git-credential` still answer for their hosts. The file is built from the system and global levels in the order git reads them (system first), because Apple's and Homebrew's git configure the keychain helper at the system level and `GIT_CONFIG_NOSYSTEM=1` would otherwise drop it. Only these keys are copied: credential.helper, credential.<url>.<key>, http.sslcainfo, http.sslbackend */
 import { execFile } from "node:child_process";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { buildHostGitArgs } from "../../shared/host-git.js";
 
@@ -71,7 +71,7 @@ export async function readCopiedCredentialConfig(gitPath: string, installerEnv?:
 /** Write the generated config to `outputPath` (replacing it atomically), one section block per entry so git reads the entries back in the order they were copied. Order matters: git collects `credential.helper` and
  * `credential.<url>.helper` in file order and an empty value resets the list, while `git config --add` would file a value under an earlier section of the same name. Values are quoted and escaped the way git reads them back. */
 export async function writeGeneratedGlobalConfig(outputPath: string, entries: readonly CopiedConfigEntry[]): Promise<void> {
-  await writeFileAtomicAtPath(outputPath, entries.map(formatConfigEntry).join(""));
+  await writeAuthorityFileAtomicAtPath(outputPath, entries.map(formatConfigEntry).join(""));
 }
 
 function formatConfigEntry({ key, value }: CopiedConfigEntry): string {

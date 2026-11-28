@@ -1,8 +1,9 @@
 /** Accept at most one reciprocally confirmed move from the build base; invalid policy fails closed.
  * Refresh failures clear telemetry and retain announcements only from the base still in force. */
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { isMissingPathError, PRIVATE_DIR_MODE, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { isMissingPathError, PRIVATE_DIR_MODE } from "../../lib/atomic-file.js";
+import { bindAveHomeFiles, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { isAdminPolicyFileAbsent, readAdminPolicyFile } from "../../lib/admin-policy-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { parseStrictJson } from "../../shared/strict-json.js";
@@ -321,14 +322,15 @@ export class ServiceClient {
 
   private async dropMove(): Promise<void> {
     try {
-      await rm(this.options.statePath, { force: true });
+      await bindAveHomeFiles(this.options.statePath).remove(this.options.statePath, { force: true });
     } catch (error) {
       log.warn({ path: this.options.statePath, err: (error as Error).message }, "service move record could not be removed");
     }
   }
 
   private async writeMove(record: MoveRecord): Promise<void> {
-    await mkdir(dirname(this.options.statePath), { recursive: true, mode: PRIVATE_DIR_MODE });
-    writeUtf8FileAtomicSync(this.options.statePath, `${JSON.stringify(record, null, 2)}\n`);
+    const { statePath } = this.options;
+    await bindAveHomeFiles(statePath).mkdir(dirname(statePath), { recursive: true, mode: PRIVATE_DIR_MODE });
+    writeAveHomeAuthorityFile(statePath, `${JSON.stringify(record, null, 2)}\n`);
   }
 }
