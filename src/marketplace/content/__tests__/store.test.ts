@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   copyFixtureRepo,
   createFixtureRepo,
@@ -324,6 +324,27 @@ describe("content package store", () => {
     expect(installs("skill", "harbor")).toEqual([first.entry.origin.installId]);
   });
 
+  it.each(["darwin", "linux"] as const)("rejects a pending install before loading its candidate on %s", async (platform) => {
+    const { syncer, store } = await openHarborMarket();
+    const [row] = await rows(syncer);
+    assert(row, "Expected the candidate in the catalog");
+    const { entry } = await store.install(await stage(syncer, row));
+    expect((await store.load()).loaded.map((item) => item.entry)).toEqual([entry]);
+    const ledgerPath = join(root, "packages", "ledger.json");
+    writeFileSync(ledgerPath, text({
+      version: 1,
+      packages: [entry],
+      pendingInstall: { installId: entry.origin.installId, previous: null },
+    }));
+
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    try {
+      await expect(openStore()).rejects.toHaveProperty("message", `${ledgerPath}: unknown field`);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
   it("rethrows the activation error when the rollback's own ledger write fails too", async () => {
     const { commit, syncer, store } = await openHarborMarket();
     const first = await store.install(await stage(syncer, (await rows(syncer))[0]!));
@@ -347,8 +368,11 @@ describe("content package store", () => {
     }
     if (process.platform === "win32") {
       expect(installs("skill", "harbor")).toHaveLength(2);
+      const ledgerPath = join(root, "packages", "ledger.json");
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).pendingInstall).toMatchObject({ previous: first.entry });
       const reopened = await openStore();
-      expect(reopened.list()).toEqual([first.entry]);
+      expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([first.entry]);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toEqual({ version: 1, packages: [first.entry] });
       await reopened.sweep();
     } else {
       expect(calls).toBe(2);

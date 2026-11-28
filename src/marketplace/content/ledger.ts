@@ -75,7 +75,8 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
   };
   const value = parseStrictJson(text);
   if (!isRecord(value)) return fail("not an object");
-  if (Object.keys(value).some((key) => key !== "version" && key !== "packages" && key !== "pendingInstall")) fail("unknown field");
+  const allowsPendingInstall = process.platform === "win32";
+  if (Object.keys(value).some((key) => key !== "version" && key !== "packages" && !(allowsPendingInstall && key === "pendingInstall"))) fail("unknown field");
   if (value.version !== 1) fail("version must be 1");
   if (!Array.isArray(value.packages)) fail("packages must be a list");
   const seen = new Set<string>();
