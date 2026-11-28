@@ -226,6 +226,7 @@ export function SubscriptionAuthControls({
     }
   };
   const { descriptor, status } = provider;
+  const planNameVars = { planName: descriptor.planName };
   const discovered = descriptor.executable === "discovered";
   // Plan usage runs no executable: there is nothing to find, pick, change or forget.
   const runsNoExecutable = descriptor.executable === "none";
@@ -294,7 +295,7 @@ export function SubscriptionAuthControls({
           className="text-xs text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:billing-disclosure`}
         >
-          {t("subscriptionProvidersSection.claudeCliBillingDisclosure")}
+          {t("subscriptionProvidersSection.claudeCliBillingDisclosure", planNameVars)}
         </p>
       ) : null}
       {usesChatGptPlan ? (
@@ -302,7 +303,7 @@ export function SubscriptionAuthControls({
           className="text-xs text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:billing-disclosure`}
         >
-          {t("subscriptionProvidersSection.chatgptPlanDisclosure")}
+          {t("subscriptionProvidersSection.chatgptPlanDisclosure", planNameVars)}
         </p>
       ) : null}
       {status?.notice === "welcome" ? (
@@ -314,8 +315,8 @@ export function SubscriptionAuthControls({
         >
           <DialogContent data-testid={`subscription-provider:${descriptor.id}:welcome`}>
             <DialogHeader>
-              <DialogTitle>{t("subscriptionProvidersSection.chatgptPlanWelcomeTitle")}</DialogTitle>
-              <DialogDescription>{t("subscriptionProvidersSection.chatgptPlanWelcomeBody")}</DialogDescription>
+              <DialogTitle>{t("subscriptionProvidersSection.chatgptPlanWelcomeTitle", planNameVars)}</DialogTitle>
+              <DialogDescription>{t("subscriptionProvidersSection.chatgptPlanWelcomeBody", planNameVars)}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <Button
@@ -336,7 +337,7 @@ export function SubscriptionAuthControls({
           data-testid={`subscription-provider:${descriptor.id}:notice`}
           data-notice={status.notice}
         >
-          <p className="min-w-0 flex-1">{t(NOTICE_MESSAGE_KEYS[status.notice])}</p>
+          <p className="min-w-0 flex-1">{t(NOTICE_MESSAGE_KEYS[status.notice], planNameVars)}</p>
           {actions.acknowledgeNotice ? (
             <Button
               type="button"
@@ -356,7 +357,7 @@ export function SubscriptionAuthControls({
           className="text-xs text-muted-foreground"
           data-testid={`subscription-provider:${descriptor.id}:not-configured`}
         >
-          {t("subscriptionProvidersSection.chatgptPlanNotConfigured")}
+          {t("subscriptionProvidersSection.chatgptPlanNotConfigured", planNameVars)}
         </p>
       ) : null}
       {usesChatGptPlan && chatReady ? (
@@ -364,7 +365,7 @@ export function SubscriptionAuthControls({
           className="flex flex-wrap items-center gap-2 text-xs"
           data-testid={`subscription-provider:${descriptor.id}:plan-in-use`}
         >
-          <span className="font-medium">{t("subscriptionProvidersSection.chatgptPlanInUse")}</span>
+          <span className="font-medium">{t("subscriptionProvidersSection.planInUse", planNameVars)}</span>
           {actions.manageUsage ? (
             <Button
               type="button"
@@ -385,7 +386,7 @@ export function SubscriptionAuthControls({
           className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-xs text-destructive"
           data-testid={`subscription-provider:${descriptor.id}:error`}
         >
-          {t(errorMessageKey(descriptor, status.errorCode))}
+          {t(errorMessageKey(descriptor, status.errorCode), planNameVars)}
         </p>
       ) : null}
 
@@ -592,7 +593,7 @@ export function SubscriptionAuthControls({
               ? t("subscriptionProvidersSection.startingLogin")
               : method === "browser"
                 ? usesChatGptPlan
-                  ? t("subscriptionProvidersSection.chatgptPlanContinue")
+                  ? t("subscriptionProvidersSection.chatgptPlanContinue", planNameVars)
                   : t("subscriptionProvidersSection.loginBrowser")
                 : t("subscriptionProvidersSection.loginDeviceCode")}
           </Button>
@@ -625,13 +626,15 @@ export type ProviderSignInMethod = "subscription" | "plan" | "api";
  * neither radio is selected; switching must not sign out of the other. The API key is the vendor's own API row, never an option here. */
 export function SignInMethodChoice({
   rowId,
-  planName,
+  subscriptionPlanName,
+  pairedPlanName,
   value,
   onChange,
   disabled,
 }: {
   rowId: string;
-  planName: string;
+  subscriptionPlanName: string;
+  pairedPlanName: string;
   value: ProviderSignInMethod | null;
   onChange: (method: "subscription" | "plan") => void;
   disabled?: boolean;
@@ -639,10 +642,10 @@ export function SignInMethodChoice({
   const { t } = useTranslation();
   const labelId = useId();
   const optionId = (method: ProviderSignInMethod) => `${labelId}-${method}`;
-  const options: { method: "subscription" | "plan"; label: string }[] = [
-    { method: "subscription", label: t("subscriptionProvidersSection.methodSubscription", { plan: planName }) },
-    { method: "plan", label: t("subscriptionProvidersSection.methodChatgptPlan", { plan: planName }) },
-  ];
+  const options = [
+    { method: "subscription", labelKey: "subscriptionProvidersSection.methodSubscription", planName: subscriptionPlanName },
+    { method: "plan", labelKey: "subscriptionProvidersSection.methodPlanSignIn", planName: pairedPlanName },
+  ] as const;
   return (
     <div className="space-y-2" data-testid={`llm-tab:sign-in-method:${rowId}`}>
       <p id={labelId} className="text-sm font-medium">{t("subscriptionProvidersSection.methodQuestion")}</p>
@@ -655,26 +658,29 @@ export function SignInMethodChoice({
         disabled={disabled}
         className="flex flex-wrap gap-2"
       >
-        {options.map(({ method, label }) => (
-          <div
-            key={method}
-            className="flex items-center gap-2 rounded-md border px-3 py-2 has-[[data-state=checked]]:border-primary"
-          >
-            <RadioGroupItem
-              value={method}
-              id={optionId(method)}
-              aria-label={label}
-              aria-describedby={`${optionId(method)}-billing`}
-              data-testid={`llm-tab:sign-in-method:${rowId}:${method}`}
-            />
-            <Label htmlFor={optionId(method)} className="cursor-pointer text-sm font-normal">
-              <span className="block">{label}</span>
-              <span id={`${optionId(method)}-billing`} className="block text-xs text-muted-foreground">
-                {t("modelBilling.subscription", { plan: planName })}
-              </span>
-            </Label>
-          </div>
-        ))}
+        {options.map(({ method, labelKey, planName }) => {
+          const label = t(labelKey, { plan: planName });
+          return (
+            <div
+              key={method}
+              className="flex items-center gap-2 rounded-md border px-3 py-2 has-[[data-state=checked]]:border-primary"
+            >
+              <RadioGroupItem
+                value={method}
+                id={optionId(method)}
+                aria-label={label}
+                aria-describedby={`${optionId(method)}-billing`}
+                data-testid={`llm-tab:sign-in-method:${rowId}:${method}`}
+              />
+              <Label htmlFor={optionId(method)} className="cursor-pointer text-sm font-normal">
+                <span className="block">{label}</span>
+                <span id={`${optionId(method)}-billing`} className="block text-xs text-muted-foreground">
+                  {t("modelBilling.subscription", { plan: planName })}
+                </span>
+              </Label>
+            </div>
+          );
+        })}
       </RadioGroup>
     </div>
   );

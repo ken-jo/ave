@@ -687,6 +687,10 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     chatExport: vi.fn(async () => ({ ok: true, filePath: "/tmp/out.md" })),
     listSessionTasks: vi.fn(async () => []),
     clearSessionTasks: vi.fn(async () => ({ ok: true })),
+    chatListShellTasks: vi.fn<AveApi["chatListShellTasks"]>(async () => []),
+    chatControlShellTask: vi.fn<AveApi["chatControlShellTask"]>(async (_sessionId, _action, shellId) => ({
+      ok: true, shellId: shellId ?? "foreground-command",
+    })),
     onSessionTasksChanged: vi.fn((handler: (payload: unknown) => void) => {
       sessionTasksHandlers.add(handler);
       return () => sessionTasksHandlers.delete(handler);
