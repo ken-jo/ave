@@ -120,20 +120,16 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
 }
 
 /**
- * Row 13: the overlapping topology (the denied folder's parent writable) through the writable-deny-ancestor refusal,
- * before any native call. With the refusal on it throws and nothing is created; a start that got through is disposed
- * and recorded as created, which fails the row; its processes are not pinned, so cleanup accounting does not cover them.
+ * Row 13 sends the overlapping topology through the same ranked-filesystem start boundary as a production holder.
+ * A start that gets through is disposed and fails the row on lifecycle evidence.
  */
 async function overlapAttempt(context: ReleaseGateContext, request: ContainerRequest): Promise<object> {
   const lifecycle: string[] = [];
   try {
-    // Loaded here so a load failure of the admission graph fails row 13 alone, with its error name.
-    const { assertMxcRequestDeniesOutsideWrites } = await import("../../src/permissions/confined-child.js");
-    assertMxcRequestDeniesOutsideWrites(request.filesystem ?? {});
     const owned = await spawnMxcExtensionProcessForDiagnostics(request, {
       onLifecycle: (event) => { lifecycle.push(event.type); context.emit({ event: "lifecycle", holder: "overlap", ...event }); },
     });
-    await owned.dispose().catch(() => {});
+    await owned.dispose();
     return { attempted: true, created: true, lifecycle };
   } catch (error) {
     return { attempted: true, created: lifecycle.includes("native-created"), lifecycle,

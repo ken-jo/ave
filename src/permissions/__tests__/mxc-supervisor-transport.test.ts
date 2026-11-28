@@ -26,8 +26,13 @@ import { createMxcReleaseGate } from "../mxc-release-gate.js";
 import { holdWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { getHostResources } from "../../main/host-resources.js";
+import { spawnManaged } from "../../main/managed-child-processes.js";
+import * as obligations from "../admitted-obligation.js";
+import * as runtimeRoot from "../mxc-runtime-root.js";
+import * as releaseGate from "../mxc-release-gate.js";
 
-vi.mock("../../main/host-resources.js", () => ({ getHostResources: () => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }) }));
+vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 
 function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?: (complete: () => void) => void) {
@@ -434,6 +439,46 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
   it("refuses a production native spawn that carries no row-2 admission at the spawn boundary", async () => {
     const unadmitted = { signal: new AbortController().signal } as unknown as Parameters<typeof spawnMxcExtensionProcess>[1];
     await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), unadmitted)).rejects.toThrow(/requires row-2 admission/);
+  });
+
+  it.runIf(process.platform === "win32")("refuses the ranked writable ancestor before the production or diagnostic supervisor starts", async () => {
+    const request = createMxcExtensionRequest();
+    const grant = request.workingDirectory!;
+    const deny = win32.join(grant, "private");
+    request.filesystem!.deniedPaths = [deny];
+    const parent = mkdtempSync(join(tmpdir(), "mxc-ranked-admission-"));
+    const root = vi.spyOn(runtimeRoot, "requireMxcContainerStartRoot").mockReturnValue(parent);
+    const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
+    const lookup = vi.spyOn(obligations, "admitWindowsLookupPaths").mockImplementation((paths) =>
+      new Map(paths.map(path => [path, { target: path } as obligations.AdmittedObligation])));
+    const proof = vi.spyOn(releaseGate, "createMxcReleaseGate").mockReturnValue({ revoke: vi.fn() } as ReturnType<typeof createMxcReleaseGate>);
+    const supervisor = vi.mocked(spawnManaged);
+    const stoppedAtSpawn = new Error("Reached the mocked supervisor start");
+    supervisor.mockImplementation(() => { throw stoppedAtSpawn; });
+    vi.mocked(getHostResources).mockReturnValue({ resourcePath: parent, isPackaged: true });
+    const onLifecycle = vi.fn();
+    const launch = [
+      () => spawnMxcExtensionProcess(request, {
+        onLifecycle, beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
+        cwdHold: { source: grant, facts: { canonical: grant }, isHeld: () => true } as Parameters<typeof spawnMxcExtensionProcess>[1]["cwdHold"],
+      }),
+      () => spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle }),
+    ];
+    try {
+      for (const start of launch) {
+        await expect(start()).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant });
+      }
+      expect(supervisor).not.toHaveBeenCalled();
+      expect(onLifecycle).not.toHaveBeenCalled();
+      request.filesystem!.deniedPaths = ["C:\\Ave\\private"];
+      for (const start of launch) await expect(start()).rejects.toBe(stoppedAtSpawn);
+      expect(supervisor).toHaveBeenCalledTimes(2);
+    } finally {
+      supervisor.mockReset();
+      vi.mocked(getHostResources).mockReset();
+      root.mockRestore(); staging.mockRestore(); lookup.mockRestore(); proof.mockRestore();
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 
   it.each([

@@ -47,12 +47,12 @@ import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
+import { assertMxcRankedDeniesOutsideWrites } from "./mxc-ranked-holder-filesystem.js";
 import {
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
   MxcProcessContractError,
-  MxcWritableDenyAncestorError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
@@ -349,31 +349,6 @@ function assertNoCoHolderNesting(self: LiveHolderFootprint): void {
   }
 }
 
-function assertNoWritableDenyAncestor(
-  grants: Pick<MxcFilesystemGrants, "readwrite" | "denied">,
-  targets: ReadonlyMap<string, string | undefined>,
-): void {
-  const forms = (path: string): readonly string[] => {
-    const target = targets.get(path);
-    if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
-    return [path, target];
-  };
-  // A path deny protects the name. A writable ancestor can move the object away from that name. The refusal names the
-  // policy spellings, even when the overlap shows only through an admitted target.
-  const writes = grants.readwrite.map(write => ({ write, forms: forms(write) }));
-  for (const [deny, denyForms] of grants.denied.map(deny => [deny, forms(deny)] as const)) {
-    const grant = writes.find(write => write.forms.some(form => denyForms.some(denied => strictlyUnder(denied, form))));
-    if (grant !== undefined) throw new MxcWritableDenyAncestorError(deny, grant.write);
-  }
-}
-
-/** Diagnostic-only: Windows admission's writable-deny-ancestor refusal over a raw request's grants, for the packaged
- * release gate's row 13 (`tools/mxc-probes/packaged-release-gate-main.ts`). Production admission calls the check itself. */
-export function assertMxcRequestDeniesOutsideWrites(filesystem: { readonly readwritePaths?: readonly string[]; readonly deniedPaths?: readonly string[] }): void {
-  const grants = { readwrite: [...(filesystem.readwritePaths ?? [])], denied: [...(filesystem.deniedPaths ?? [])] };
-  assertNoWritableDenyAncestor(grants, windowsHolderPaths.targets([...grants.readwrite, ...grants.denied]));
-}
-
 function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite">, ownership: MxcExtensionFilesystemOwnership): void {
   const paths = holderPaths();
   // A macOS grant is ranked in its resolved form, and a captured root may be spelled through a link.
@@ -545,7 +520,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       const ranked = grants;
       admitted = { assertStillValid: () => {
         windows.assertStillValid();
-        assertNoWritableDenyAncestor(ranked, windowsHolderPaths.targets([...ranked.readwrite, ...ranked.denied]));
+        assertMxcRankedDeniesOutsideWrites(ranked);
       } };
     }
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
@@ -569,7 +544,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       assertCwd(lookup);
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
-    if (!posixHolder) assertNoWritableDenyAncestor(grants, footprintPaths);
+    if (!posixHolder) assertMxcRankedDeniesOutsideWrites(grants, path => footprintPaths.get(path));
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {
       const target = footprintPaths.get(path);
       if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");

@@ -135,7 +135,7 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
   return { ...actual, pinWindowsPaths };
 });
 
-import { assertMxcRequestDeniesOutsideWrites, liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
+import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
 import { mxcShellCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import * as quarantine from "../sandbox-quarantine.js";
@@ -285,29 +285,6 @@ describe("native confined holder admission", () => {
     expect(refusal?.message).toContain("D:\\work\\nested\\private");
     expect(refusal?.message.endsWith("(writable-deny-ancestor)")).toBe(true);
     expect(state.spawn).not.toHaveBeenCalled();
-  });
-
-  describe("the release gate's row-13 check over a raw request", () => {
-    const deny = "D:\\gate\\deny\\denied";
-    const request = (parentWritable: boolean) => ({
-      readwritePaths: ["D:\\gate\\grant", "D:\\gate\\cwd", "D:\\gate\\rename", ...(parentWritable ? ["D:\\gate\\deny"] : [])],
-      readonlyPaths: parentWritable ? [] : ["D:\\gate\\deny"], deniedPaths: [deny],
-    });
-
-    it("refuses the overlapping topology, naming the deny and its parent as the classifier compares them", () => {
-      expect(() => assertMxcRequestDeniesOutsideWrites(request(true))).toThrow(expect.objectContaining({
-        name: "MxcWritableDenyAncestorError", code: "writable-deny-ancestor", denied: deny, grant: "D:\\gate\\deny",
-      }));
-    });
-
-    it("admits the disjoint topology with the deny's parent read-only", () => {
-      expect(() => assertMxcRequestDeniesOutsideWrites(request(false))).not.toThrow();
-    });
-
-    it("refuses a path it cannot admit with the contract error, not the overlap", () => {
-      expect(() => assertMxcRequestDeniesOutsideWrites({ readwritePaths: ["relative\\grant"], deniedPaths: [deny] }))
-        .toThrow(expect.objectContaining({ name: "MxcProcessContractError", message: "Container filesystem footprint could not be admitted" }));
-    });
   });
 
   it("refuses the required protected name underneath an otherwise empty write grant", async () => {
