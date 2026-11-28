@@ -1,0 +1,80 @@
+// What a Linux holder start does when a step after its ready byte fails (review #764 P2-3): the holder is stopped
+// before the error leaves, since the caller never received it; only a changed placeholder becomes the integrity refusal.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fake = vi.hoisted(() => ({
+  validate: vi.fn((): void => {}),
+  releaseForeignClaims: vi.fn(async (): Promise<void> => {}),
+  release: vi.fn(async (): Promise<void> => {}),
+  dispose: vi.fn(async (_reason?: string) => ({ code: 0, signal: null })),
+}));
+
+vi.mock("../mxc-linux-placeholders.js", async (actual) => ({
+  ...await actual<typeof import("../mxc-linux-placeholders.js")>(),
+  holdMxcLinuxPlaceholders: async () => ({
+    grants: { readwrite: [], readonly: [], denied: [], chainFolders: [], ungrantedDenies: [], watched: undefined },
+    validate: fake.validate, releaseForeignClaims: fake.releaseForeignClaims, release: fake.release,
+    recordHolder: () => {},
+  }),
+}));
+vi.mock("../mxc-linux.js", async (actual) => ({
+  ...await actual<typeof import("../mxc-linux.js")>(),
+  buildBubblewrapHolderRequest: () => ({ process: { cwd: "/" } }),
+}));
+vi.mock("../mxc-linux-holder-launch.js", async (actual) => ({
+  ...await actual<typeof import("../mxc-linux-holder-launch.js")>(),
+  translateLinuxHolderRequest: async () => ({ options: [], command: ["sh", "-c", "true"], seccomp: Buffer.alloc(0) }),
+  linuxHolderLaunchDigest: () => "digest",
+  startLinuxHolder: async () => ({ process: { pid: 1 }, confinement: "linux-container", dispose: fake.dispose }),
+}));
+
+const { startLinuxContainerHolder } = await import("../holder-admission-linux.js");
+const { ContainerPlaceholderChangedError } = await import("../mxc-linux-placeholders.js");
+
+describe("a Linux holder start that fails after its ready byte", () => {
+  let folder: string;
+  beforeEach(() => { folder = mkdtempSync(join(tmpdir(), "ave-admission-linux-")); });
+  afterEach(() => {
+    rmSync(folder, { recursive: true, force: true });
+    for (const spy of Object.values(fake)) spy.mockClear();
+    fake.validate.mockImplementation(() => {});
+    fake.releaseForeignClaims.mockImplementation(async () => {});
+  });
+
+  const start = () => startLinuxContainerHolder({
+    label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
+      bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
+    rows: { model: {} as never, lookups: {} as never, gitControlSnapshot: undefined, writeRoots: [] },
+    staging: { folder, socketPath: join(folder, "proxy.sock"), remove: async () => {} },
+    argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
+    signal: new AbortController().signal,
+  });
+
+  it("stops the holder and keeps the error when releasing the other runs' claims fails", async () => {
+    fake.releaseForeignClaims.mockRejectedValue(new Error("journal lock timed out"));
+    await expect(start()).rejects.toThrow("journal lock timed out");
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+    expect(fake.dispose.mock.invocationCallOrder[0]).toBeLessThan(fake.release.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY);
+  });
+
+  it("stops the holder and keeps the error when the ready-byte validation fails for another reason", async () => {
+    fake.validate.mockImplementation(() => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); });
+    await expect(start()).rejects.toThrow("EACCES");
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+    expect(fake.releaseForeignClaims).not.toHaveBeenCalled();
+  });
+
+  it("stops the holder and refuses by name as integrity when a placeholder changed", async () => {
+    fake.validate.mockImplementation(() => { throw new ContainerPlaceholderChangedError("/w/.vscode"); });
+    await expect(start()).rejects.toMatchObject({ reason: "integrity" });
+    expect(fake.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the holder when both steps pass (control)", async () => {
+    await expect(start()).resolves.toMatchObject({ confinement: "linux-container" });
+    expect(fake.dispose).not.toHaveBeenCalled();
+  });
+});
