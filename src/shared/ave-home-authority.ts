@@ -35,6 +35,21 @@ export function writeAveHomeAuthorityFile(path: string, content: string, mode?: 
   withBoundAtomicWrite(path, bindAveHomeAuthority(path), () => writeUtf8FileAtomicSync(path, content, mode));
 }
 
+export interface AveHomeMoveRoots {
+  readonly sourceHome: string;
+  readonly destinationHome: string;
+}
+
+function bindAveHomeMove(from: string, to: string, roots?: AveHomeMoveRoots): () => void {
+  const source = bindAveHomeAuthority(from, roots?.sourceHome);
+  const destination = bindAveHomeAuthority(to, roots?.destinationHome);
+  if (source[EFFECT_ROOT] === destination[EFFECT_ROOT]) return destination;
+  return () => {
+    source();
+    destination();
+  };
+}
+
 export function bindAveHomeFiles(destination: string) {
   const admit = bindAveHomeAuthority(destination);
   return {
@@ -62,20 +77,23 @@ export function bindAveHomeFiles(destination: string) {
       admit();
       return writeFile(path, bytes);
     },
-    rename: (from: string, to: string, move: typeof rename = rename) => {
-      admit();
+    rename: (from: string, to: string, move: typeof rename = rename, roots?: AveHomeMoveRoots) => {
+      bindAveHomeMove(from, to, roots)();
       return move(from, to);
     },
   };
 }
 
-export function retryAveHomeRename(from: string, to: string, move?: typeof rename, retry?: Parameters<typeof retryOnTransientFsLock>[1]): Promise<void> {
-  const files = bindAveHomeFiles(to);
-  return retryOnTransientFsLock(() => files.rename(from, to, move), retry);
+export function retryAveHomeRename(from: string, to: string, move: typeof rename = rename, retry?: Parameters<typeof retryOnTransientFsLock>[1], roots?: AveHomeMoveRoots): Promise<void> {
+  const admit = bindAveHomeMove(from, to, roots);
+  return retryOnTransientFsLock(() => {
+    admit();
+    return move(from, to);
+  }, retry);
 }
 
-export function renameAveHomeDirectory(from: string, to: string, onRetry?: Parameters<typeof renameDirectory>[2]): Promise<void> {
-  return renameDirectory(from, to, onRetry, bindAveHomeAuthority(to));
+export function renameAveHomeDirectory(from: string, to: string, onRetry?: Parameters<typeof renameDirectory>[2], roots?: AveHomeMoveRoots): Promise<void> {
+  return renameDirectory(from, to, onRetry, bindAveHomeMove(from, to, roots));
 }
 
 export function bindAveHomeFilesSync(destination: string) {
@@ -85,8 +103,8 @@ export function bindAveHomeFilesSync(destination: string) {
       admit();
       return mkdirSync(path, options);
     },
-    rename: (from: string, to: string) => {
-      admit();
+    rename: (from: string, to: string, roots?: AveHomeMoveRoots) => {
+      bindAveHomeMove(from, to, roots)();
       renameSync(from, to);
     },
     remove: (path: string, options: Parameters<typeof rmSync>[1]) => {

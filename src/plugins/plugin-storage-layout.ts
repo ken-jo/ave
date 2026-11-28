@@ -11,6 +11,7 @@ import { renameDirectory } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { aveHome } from "../shared/ave-home.js";
+import { bindAveHomeFiles, type AveHomeMoveRoots } from "../shared/ave-home-authority.js";
 import { assertNoConfinedProcessMayRun, confinedProcessesMayBeRunning } from "../lib/confined-process-phase.js";
 import { removeOwnedPluginTree } from "./installed-entry-fs.js";
 import { PluginDataRootError, isPathWithin, resolvePluginDataRoot } from "./plugin-storage-containment.js";
@@ -104,6 +105,7 @@ export async function carryPluginStateDirs(
   fromRoot: string,
   toRoot: string,
   policy: PluginDataCarryPolicy,
+  authorityRoots?: AveHomeMoveRoots,
 ): Promise<boolean> {
   if (policy.onConflict === "reject") {
     for (const name of PLUGIN_STATE_DIR_NAMES) {
@@ -126,7 +128,7 @@ export async function carryPluginStateDirs(
       if (policy.onConflict === "reject") throw new Error(`[plugin-storage-layout] ${target} appeared during the carry`);
       if (!await clearCarryDestination(source, target, fromRoot, toRoot, policy)) continue;
     }
-    await guardAtomicWritePhase(target, () => rename(source, target));
+    await bindAveHomeFiles(target).rename(source, target, undefined, authorityRoots);
     moved = true;
   }
   return moved;
