@@ -4,7 +4,7 @@ import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcLaunchRejection, MXC_STREAM_CHUNK_BYTES, mxcModuleDiagnostics, mxcRequestDigest } from "./mxc-extension-protocol.js";
 import { MxcNativeProcess } from "./mxc-native-process.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
+import { MxcBaseContainmentUnavailableError, MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessContractError, MxcProcessCleanupError, MxcSupervisorLostError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import type { MxcSupervisorRuntime } from "./mxc-supervisor-bootstrap.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { assertMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
@@ -92,7 +92,10 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
             if (stopping) return null;
             // Hold the admitted image before either SDK call and through native creation.
             try { releaseImage = runtime.holdExecutable(frame.request.command); }
-            catch (cause) { throw new MxcImagePathUnverifiedError({ cause }); }
+            catch (cause) {
+              if (cause instanceof MxcImagePathUnverifiedError || cause instanceof MxcInstallAclWeakError) throw cause;
+              throw new MxcImagePathUnverifiedError({ cause });
+            }
             if (!releaseImage) throw new MxcImagePathUnverifiedError();
             const probe = (() => {
               try { return runtime.sdk.probe(frame.request); }
@@ -265,7 +268,7 @@ export async function serveMxcSupervisor(channel: MxcExtensionChannel, liveness:
       failure = error;
     } finally { clearTimeout(timer); }
     const code = failure instanceof MxcLaunchRejectedError ? "launch-rejected"
-      : failure instanceof MxcImagePathUnverifiedError ? "image-path-unverified"
+      : failure instanceof MxcImagePathUnverifiedError || failure instanceof MxcInstallAclWeakError ? failure.code
       : failure instanceof MxcProcessCleanupError ? "cleanup-unverified"
       : failure instanceof MxcIntegrityError ? "integrity"
       : failure instanceof MxcCapabilityUnavailableError ? "capability-unavailable"

@@ -38,7 +38,7 @@ function bootstrapFixture() {
     throw new Error(`Unexpected native unit call: ${signature}`);
   });
   const encode = vi.fn();
-  const ffi = { load: vi.fn((library: string | null) => { events.push(library === null ? "runtime-lookup" : "kernel-load"); return { func: (signature: string) => (...args: unknown[]) => calls(signature, ...args) }; }),
+  const ffi = { load: vi.fn((library: string | null) => { events.push(library === null ? "runtime-lookup" : library.toLowerCase().endsWith("advapi32.dll") ? "security-load" : "kernel-load"); return { func: (signature: string) => (...args: unknown[]) => calls(signature, ...args) }; }),
     struct: vi.fn(() => ({})), sizeof: () => 144, encode } as unknown as typeof Ffi;
   const verify = vi.fn(() => { events.push("verified"); return { sdkRoot, addonPath, nativeDirectories: directories }; });
   const loadAddon = vi.fn((file: string) => { events.push("addon-load"); expect(file).toBe(addonPath); return ffi; });
@@ -51,7 +51,7 @@ describe("supervisor bootstrap ordering with injected native calls", () => {
   it("verifies all payloads before the sole addon load, then restricts search before SDK import", async () => {
     const f = bootstrapFixture();
     await _bootstrapMxcSupervisorForTest(f.modules, "x64", {}, f.deps);
-    expect(f.events).toEqual(["verified", "runtime-verified", "addon-load", "kernel-load", "restrict", ...f.directories.map((dir) => `directory:${dir}`), "stdio-private", "stdio-private", "stdio-private", "runtime-lookup", "owner-resolved", "owner-private", "job-create", "job-limit", "job-private", "job-assign", "sdk-import"]);
+    expect(f.events).toEqual(["verified", "runtime-verified", "addon-load", "kernel-load", "restrict", ...f.directories.map((dir) => `directory:${dir}`), "stdio-private", "stdio-private", "stdio-private", "runtime-lookup", "owner-resolved", "owner-private", "job-create", "job-limit", "job-private", "job-assign", "security-load", "sdk-import"]);
     expect(f.deps.verify.mock.calls[0].slice(-2)).toEqual([{}, true]);
     expect(f.encode.mock.calls[0][2].basicLimitInformation.limitFlags).toBe(0x2000);
     expect(f.events).not.toContain("job-close");

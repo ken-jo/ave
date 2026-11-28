@@ -22,6 +22,14 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
   }
 }
 
+export class MxcInstallAclWeakError extends MxcProcessContractError {
+  readonly code = "install-acl-weak";
+  constructor(options?: ErrorOptions) {
+    super("Extension image requires an administrator-owned and write-protected installation", options);
+    this.name = "MxcInstallAclWeakError";
+  }
+}
+
 /** The native creation call's own failure, as the SDK reported it. */
 export interface MxcLaunchRejection {
   readonly code: string;

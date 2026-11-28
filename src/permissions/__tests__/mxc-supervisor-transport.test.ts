@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -10,13 +11,14 @@ import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcCapabilityUnavailableError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
+import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
@@ -76,7 +78,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     try {
       writeFileSync(image, "image fixture");
       const { default: ffi } = await import("koffi");
-      const close = holdMxcSupervisorImage(ffi.load("kernel32.dll"), `"${image}" --fixture`);
+      const close = holdMxcSupervisorImage(ffi.load("kernel32.dll"), `"${image}" --fixture`, root,
+        () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }));
       try {
         expect(readFileSync(image, "utf8")).toBe("image fixture");
         expect(() => renameSync(image, renamed)).toThrow();
@@ -89,6 +92,56 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       rmSync(retired, { recursive: true, force: true });
     }
   });
+  it.runIf(process.platform === "win32").each([
+    ["writable image", "install-acl-weak"],
+    ["writable ancestor", "install-acl-weak"],
+    ["junctioned install root", "image-path-unverified"],
+    ["reparse ancestor", "image-path-unverified"],
+    ["outside install root", "image-path-unverified"],
+  ])("refuses a %s before native image lookup", async (scenario, code) => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-image-install-")));
+    try {
+      const install = join(root, "install");
+      const ordinary = join(install, "ordinary");
+      mkdirSync(ordinary, { recursive: true });
+      writeFileSync(join(ordinary, "image.exe"), "image fixture");
+      const link = join(install, "junction");
+      if (scenario === "reparse ancestor") symlinkSync(ordinary, link, "junction");
+      if (scenario === "junctioned install root") symlinkSync(install, join(root, "junction-root"), "junction");
+      const image = scenario === "junctioned install root" ? join(join(root, "junction-root"), "ordinary", "image.exe")
+        : join(scenario === "reparse ancestor" ? link : ordinary, "image.exe");
+      const { default: ffi } = await import("koffi");
+      const kernel = ffi.load("kernel32.dll");
+      const installRoot = scenario === "outside install root" ? join(root, "other") : scenario === "junctioned install root" ? join(root, "junction-root") : install;
+      const readNative = createMxcImageDaclReader(ffi, kernel, ffi.load("advapi32.dll"));
+      const sid = "S-1-5-32-545";
+      const ancestorCase = scenario === "writable ancestor";
+      if (ancestorCase) {
+        const grant = spawnSync(join(process.env.SystemRoot ?? "", "System32", "icacls.exe"),
+          [ordinary, "/grant", `*${sid}:(WA,WD)`], { encoding: "utf8", windowsHide: true });
+        expect(grant.status, grant.stderr).toBe(0);
+      }
+      // Standard users cannot assign the trusted owner. Exercise the real ACE independently of that owner's refusal.
+      const readDacl = vi.fn((handle: number | bigint) => {
+        const dacl = readNative(handle);
+        if (!ancestorCase || dacl === undefined) return dacl;
+        return { ...dacl, owner: "S-1-5-18", aces: dacl.aces.filter(ace => ace.sid === sid && (ace.mask & 0x102) === 0x102) };
+      });
+      expect(() => {
+        const release = holdMxcSupervisorImage(kernel, `"${image}" --fixture`, installRoot, readDacl);
+        release();
+      }).toThrow(expect.objectContaining({ code }));
+      if (scenario === "writable image" || ancestorCase) {
+        expect(readDacl.mock.results.every(result => result.value !== undefined)).toBe(true);
+        expect(readDacl).toHaveBeenCalledTimes(ancestorCase ? 2 : 1);
+      } else expect(readDacl).not.toHaveBeenCalled();
+    } finally {
+      if (scenario === "reparse ancestor") rmdirSync(join(root, "install", "junction"));
+      if (scenario === "junctioned install root") rmdirSync(join(root, "junction-root"));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32").each(["stable", "cancel", "pre-start loss", "before-ready loss"] as const)(
     "owns real directory handles across the SDK creation boundary (%s)",
     async (scenario) => {
@@ -165,13 +218,16 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.spawnSupervisor).not.toHaveBeenCalled();
   });
 
-  it("reports an unverified executable path before calling the SDK", async () => {
+  it.each([
+    [new Error("Image path is unverified"), "image-path-unverified"],
+    [new MxcInstallAclWeakError(), "install-acl-weak"],
+  ])("reports a typed image refusal before calling the SDK (%s)", async (error, code) => {
     const f = transportFixture();
-    const holdExecutable = vi.fn(() => { throw new Error("Image path is unverified"); });
+    const holdExecutable = vi.fn(() => { throw error; });
     f.runtime.holdExecutable = holdExecutable;
     const lifecycle: MxcProcessLifecycleEvent[] = [];
-    await expect(f.launch(undefined, event => lifecycle.push(event))).rejects.toMatchObject({ code: "image-path-unverified" });
-    await expect(f.service).rejects.toMatchObject({ code: "image-path-unverified" });
+    await expect(f.launch(undefined, event => lifecycle.push(event))).rejects.toMatchObject({ code });
+    await expect(f.service).rejects.toMatchObject({ code });
     expect(f.probe).not.toHaveBeenCalled();
     expect(f.spawn).not.toHaveBeenCalled();
     expect(lifecycle).toEqual([{ type: "supervisor-started", pid: 314159 }]);

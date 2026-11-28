@@ -1,3 +1,4 @@
+import * as hostResources from "../../main/host-resources.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { answerEachStart, FIXTURE_START_IDENTITY as ID } from "../../__tests__/support/approved-extension-start.js";
@@ -63,6 +64,20 @@ afterEach(() => {
 });
 
 describe("extension start with no backend", () => {
+  it("honors the explicit unconfined switch only in an unpackaged Windows host", () => {
+    const resources = vi.spyOn(hostResources, "getConfiguredHostResources");
+    try {
+      vi.stubEnv("AVE_DEV_WINDOWS_UNCONFINED", "1");
+      resources.mockReturnValue({ isPackaged: false, resourcePath: process.cwd() });
+      expect(() => assertExtensionStartAllowed()).not.toThrow();
+      resources.mockReturnValue({ isPackaged: true, resourcePath: process.cwd() });
+      expect(() => assertExtensionStartAllowed()).toThrow(expect.objectContaining({ code: EXTENSION_START_CONSENT_REQUIRED_CODE }));
+    } finally {
+      vi.unstubAllEnvs();
+      resources.mockRestore();
+    }
+  });
+
   it("never starts without a consent", () => {
     expect(gate("plugin-child:a", undefined)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);
     expect(gate("plugin-child:a", undefined, true)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);

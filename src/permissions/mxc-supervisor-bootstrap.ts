@@ -9,6 +9,7 @@ import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
+import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 export interface MxcSupervisorRuntime {
@@ -140,10 +141,11 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   };
   assertModules();
   createLifetimeJob(ffi, kernel);
+  const readImageDacl = createMxcImageDaclReader(ffi, kernel, ffi.load(winPath.join(system, "advapi32.dll")));
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules,
-    holdExecutable: command => holdMxcSupervisorImage(kernel, command),
+    holdExecutable: command => holdMxcSupervisorImage(kernel, command, winPath.dirname(process.execPath), readImageDacl),
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");

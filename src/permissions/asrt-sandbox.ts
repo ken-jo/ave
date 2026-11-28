@@ -1,3 +1,5 @@
+import { getConfiguredHostResources } from "../main/host-resources.js";
+import { readDevelopmentOnlyEnvVar } from "../shared/development-env-policy.js";
 
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
@@ -1560,6 +1562,8 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
     : !linuxHolderPlatform && isPluginWorkerConfinementActive() ? undefined
       : plan?.reason === "readiness-deadline" ? "readiness-deadline" : "no-backend";
   if (cause === undefined) return;
+  if (failure === undefined && process.platform === "win32" && getConfiguredHostResources()?.isPackaged === false
+    && readDevelopmentOnlyEnvVar("AVE_DEV_WINDOWS_UNCONFINED", process.env, false) === "1") return;
   // No setting, rule or earlier answer stands in for it: one consent, one start.
   const start = legacy?.start;
   if (!presentExtensionStartConsent(start)) {

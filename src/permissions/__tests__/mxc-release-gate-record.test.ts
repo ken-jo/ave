@@ -1,3 +1,4 @@
+import { mxcReleaseGateWritableByOthers } from "../mxc-install-acl.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -21,7 +22,6 @@ vi.mock("../../main/host-resources.js", async original => ({
 import {
   loadPackagedMxcReleaseGateRecord,
   mxcReleaseGateRecordPath,
-  mxcReleaseGateWritableByOthers,
   parseMxcReleaseGateRecord,
   readMxcReleaseGateRecord,
 } from "../mxc-release-gate-record.js";
