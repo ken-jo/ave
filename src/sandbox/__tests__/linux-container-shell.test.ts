@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, promises as fs, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createInterface } from "node:readline";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
+import { linuxLauncherStateDir } from "../../permissions/mxc-linux-raw-ip.js";
 import { launcherOutcomeFromLog, startMxcLinuxShell } from "../linux-container-shell.js";
 
 // The launcher's own log shapes, as the pinned launcher writes them (each write carries a `[<seconds>] ` stamp).
@@ -109,29 +112,88 @@ describe.runIf(process.platform !== "win32")("Linux container shell exit classif
     await expect(run(TIMED_OUT, "", 255, { started: true })).resolves.toMatchObject({ rejected: false, runFailed: false, timedOut: true });
   });
 
-  it.runIf(process.platform === "linux")("removes its own launcher's network state folder after a killed run, and no other", async () => {
+  function launchWithNetworkState(started: boolean) {
     const staging = mkdtempSync(join(root, "shell-"));
-    const own = mkdtempSync("/tmp/mxc-bwrap-proxy-");
-    const other = mkdtempSync("/tmp/mxc-bwrap-proxy-");
+    const other = mkdtempSync(join(root, "mxc-bwrap-proxy-"));
+    const launcher = join(staging, "launcher");
+    // The supervisor reports its folder only after exec gives it the expected argv. It waits on the same socket
+    // that carries the ready byte, so the fixture stays live until the launcher stops it and reaps it.
+    writeFileSync(launcher, `#!/bin/sh
+own=$(mktemp -d "$TMPDIR/mxc-bwrap-proxy-XXXXXX") || exit 90
+sh -c '
+  ${started ? 'printf "\\n" >&4 || exit 91' : ""}
+  printf "%s\\n" "$1"
+  IFS= read -r release <&4
+' mxc-bwrap-proxy-supervisor "$own" &
+supervisor=$!
+trap 'kill "$supervisor"; wait "$supervisor"; exit 143' TERM
+printf "launcher ready\\n"
+wait "$supervisor"
+`);
+    chmodSync(launcher, 0o755);
+    const controller = new AbortController();
+    const { completion, child } = startMxcLinuxShell({
+      launcher, helper: "/bin/true", env: { PATH: "/usr/bin:/bin", TMPDIR: root },
+    }, stage(staging), 10_000, controller.signal, () => controller.abort(), "test:linux-shell-state");
+    const stateCreated = (async () => {
+      const lines = createInterface({ input: child.stdout });
+      let own: string | undefined;
+      let launcherReady = false;
+      for await (const line of lines) {
+        if (line === "launcher ready") launcherReady = true;
+        else own = line;
+        if (launcherReady && own !== undefined) return own;
+      }
+      throw new Error("Launcher closed before reporting its state folder");
+    })();
+    child.stderr.resume();
+    return { controller, completion, child, stateCreated, other, launcherTmp: join(staging, "launcher-tmp") };
+  }
+
+  it.runIf(process.platform === "linux")("removes its own launcher's network state folder after a killed run, and no other", async () => {
+    const { controller, completion, child, stateCreated, other } = launchWithNetworkState(true);
     try {
-      const launcher = join(staging, "launcher");
-      // As the pinned launcher: its network supervisor is a child named by its argv, handed the state folder.
-      writeFileSync(launcher, `#!/bin/sh\nsh -c 'sleep 3' mxc-bwrap-proxy-supervisor ${JSON.stringify(own)} > /dev/null 2>&1 4>&- &\n`
-        + "printf '\\n' >&4\nexec 4>&-\nwait\n");
-      chmodSync(launcher, 0o755);
-      const controller = new AbortController();
-      const { completion, child } = startMxcLinuxShell({ launcher, helper: "/bin/true", env: { PATH: "/usr/bin:/bin" } },
-        stage(staging), 10_000, controller.signal, () => {}, "test:linux-shell-state");
-      child.stdout.resume();
-      child.stderr.resume();
-      await new Promise(resolve => setTimeout(resolve, 300));
+      const own = await stateCreated;
+      if (child.pid === undefined) throw new Error("Launcher has no PID");
+      await expect(linuxLauncherStateDir(child.pid)).resolves.toBe(own);
       controller.abort();
-      await expect(completion).resolves.toMatchObject({ cancelled: true });
+      await expect(completion).resolves.toMatchObject({ cancelled: true, cleanupUnverified: false });
       expect(existsSync(own)).toBe(false);
       expect(existsSync(other)).toBe(true);
     } finally {
-      rmSync(own, { recursive: true, force: true });
-      rmSync(other, { recursive: true, force: true });
+      controller.abort();
+      await completion;
+    }
+  });
+
+  it("waits for state discovery after a kill before readiness and preserves foreign state", async () => {
+    const { controller, completion, child, stateCreated, other, launcherTmp } = launchWithNetworkState(false);
+    const lookupEntered = deferred<void>();
+    const releaseLookup = deferred<void>();
+    const readdir = fs.readdir;
+    const lookup = vi.spyOn(fs, "readdir").mockImplementation(async (...args: Parameters<typeof fs.readdir>) => {
+      if (args[0] === launcherTmp) {
+        lookupEntered.resolve();
+        await releaseLookup.promise;
+      }
+      return readdir(...args);
+    });
+    try {
+      const own = await stateCreated;
+      controller.abort();
+      expect(await Promise.race([lookupEntered.promise.then(() => "lookup"), completion.then(() => "completion")])).toBe("lookup");
+      expect(child.exitCode ?? child.signalCode).not.toBeNull();
+      expect(existsSync(own)).toBe(true);
+      // Give completion a turn to settle if it ignored the held lookup.
+      expect(await Promise.race([completion.then(() => "completion"), afterQueuedCallbacks().then(() => "pending")])).toBe("pending");
+      releaseLookup.resolve();
+      await expect(completion).resolves.toMatchObject({ cancelled: true, cleanupUnverified: false });
+      expect(existsSync(own)).toBe(false);
+      expect(existsSync(other)).toBe(true);
+    } finally {
+      controller.abort();
+      releaseLookup.resolve();
+      await completion.finally(() => lookup.mockRestore());
     }
   });
 

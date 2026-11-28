@@ -1,6 +1,6 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, promises as fs, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { createLogger } from "../lib/logger.js";
@@ -8,7 +8,7 @@ import { trackManagedChildProcess } from "../main/managed-child-processes.js";
 import {
   LINUX_SHELL_ENVIRONMENT_FAILED_CODE, LINUX_SHELL_READY_FD, linuxShellExtraDescriptors, type MxcLinuxShellPrograms, writeLinuxShellEnvironment,
 } from "../permissions/mxc-linux.js";
-import { linuxLauncherStateDir, removeLinuxLauncherStateDir } from "../permissions/mxc-linux-raw-ip.js";
+import { removeLinuxLauncherStateDir } from "../permissions/mxc-linux-raw-ip.js";
 import { errorMessage } from "../shared/error-message.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 
@@ -71,10 +71,15 @@ export function startMxcLinuxShell(
     throw new Error("Linux container environment changed before launch");
   }
   // A fresh, private log beside the staged request. The launcher appends to it, so an existing file is refused.
-  const logPath = join(dirname(staged.requestPath), "launcher.log");
+  const staging = dirname(staged.requestPath);
+  const logPath = join(staging, "launcher.log");
   closeSync(openSync(logPath, "wx", 0o600));
+  // Keep launcher temporaries under this invocation's private host staging. The launcher can create its network
+  // state before starting the supervisor, so supervisor argv cannot account for every interrupted launch.
+  const launcherTmp = join(staging, "launcher-tmp");
+  mkdirSync(launcherTmp, { mode: 0o700 });
   const child = spawn(programs.launcher, ["--log-file", logPath, "--config", staged.requestPath], {
-    env: programs.env, detached: true,
+    env: { ...programs.env, TMPDIR: launcherTmp }, detached: true,
     stdio: ["ignore", "pipe", "pipe", ...linuxShellExtraDescriptors(), "pipe"],
   }) as ChildProcessByStdio<null, Readable, Readable>;
   writeLinuxShellEnvironment(child, bytes);
@@ -102,43 +107,34 @@ export function startMxcLinuxShell(
   let launchError = false;
   // Only the shell's bootstrap writes here, under the filter, once the environment loaded, just before the command.
   let started = false;
-  // The launcher's network state folder, learned from its supervisor's argv once the command started. A launcher
-  // stopped by a signal cannot remove it, so the launch does, after the launcher is gone.
-  let stateDir: Promise<string | undefined> | undefined;
   const ready = child.stdio[LINUX_SHELL_READY_FD] as Readable | null;
-  ready?.on("data", () => {
-    if (!started && child.pid !== undefined) stateDir = linuxLauncherStateDir(child.pid).catch(() => undefined);
-    started = true;
-  });
-  const completion = new Promise<LinuxContainerShellExit>((resolve, reject) => {
-    child.on("error", () => { launchError = true; });
-    child.once("close", (code) => {
-      clearTimeout(watchdog);
-      clearTimeout(escalator);
-      signal.removeEventListener("abort", stop);
-      let outcome: LauncherOutcome;
-      try { outcome = launchError ? "refused" : launcherOutcomeFromLog(readFileSync(logPath, "utf8")); } catch (error) {
-        reject(error);
-        return;
+  ready?.on("data", () => { started = true; });
+  child.on("error", () => { launchError = true; });
+  const closed = new Promise<number | null>(resolve => { child.once("close", resolve); });
+  const completion = closed.then(async (code): Promise<LinuxContainerShellExit> => {
+    clearTimeout(watchdog);
+    clearTimeout(escalator);
+    signal.removeEventListener("abort", stop);
+    let cleanupUnverified = false;
+    try {
+      // A signal can stop the launcher before it removes its state. Discover it after close, in its own directory.
+      for (const name of await fs.readdir(launcherTmp)) {
+        await removeLinuxLauncherStateDir(join(launcherTmp, name), launcherTmp);
       }
-      const removed = stateDir?.then(dir => dir === undefined ? undefined
-        : removeLinuxLauncherStateDir(dir, programs.env.TMPDIR ?? "/tmp"));
-      const timedOut = timeout || outcome === "timed-out";
-      // A run that ended by a signal has no launcher verdict, so it is never reported as a refused start.
-      const refused = !timedOut && !cancelled && outcome === "refused" && (launchError || code !== null);
-      // The bootstrap writes the ready byte just before the command, so an exit without it is never the command's:
-      // the filter helper could not start the shell (126, 127), or the environment did not load (125).
-      const neverRan = !started && !timedOut && !cancelled && outcome === "exited";
-      const environmentFailed = neverRan && code === LINUX_SHELL_ENVIRONMENT_FAILED_CODE;
-      const exit = { code: code ?? -1, timedOut, cancelled: cancelled && !timedOut, cleanupUnverified: false,
-        rejected: (refused && !started) || neverRan, runFailed: refused && started, environmentFailed };
-      if (removed === undefined) resolve(exit);
-      // A folder that cannot be removed never costs the command its result: the command ran.
-      else removed.then(() => resolve(exit), (error: unknown) => {
-        log.warn("Linux launcher state folder not removed: %s", errorMessage(error));
-        resolve(exit);
-      });
-    });
+    } catch (error) {
+      cleanupUnverified = true;
+      log.warn("Linux launcher state cleanup could not be verified: %s", errorMessage(error));
+    }
+    const outcome = launchError ? "refused" : launcherOutcomeFromLog(readFileSync(logPath, "utf8"));
+    const timedOut = timeout || outcome === "timed-out";
+    // A run that ended by a signal has no launcher verdict, so it is never reported as a refused start.
+    const refused = !timedOut && !cancelled && outcome === "refused" && (launchError || code !== null);
+    // The bootstrap writes the ready byte just before the command, so an exit without it is never the command's:
+    // the filter helper could not start the shell (126, 127), or the environment did not load (125).
+    const neverRan = !started && !timedOut && !cancelled && outcome === "exited";
+    const environmentFailed = neverRan && code === LINUX_SHELL_ENVIRONMENT_FAILED_CODE;
+    return { code: code ?? -1, timedOut, cancelled: cancelled && !timedOut, cleanupUnverified,
+      rejected: (refused && !started) || neverRan, runFailed: refused && started, environmentFailed };
   });
   trackManagedChildProcess(child, { label, killProcessGroup: true, cooperativeStop: stop });
   return { child, completion };
