@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import type { AppSettings } from "../../types.js";
 import { PlanUsageComposerControls } from "../PlanUsageComposerControls.js";
 
@@ -39,6 +39,8 @@ function openPicker() {
   return screen.findByTestId("plan-speed-picker");
 }
 
+const initialLocale = getLocale();
+afterEach(() => setLocale(initialLocale));
 beforeEach(() => {
   getSettings.mockReset();
   updateSettings.mockReset();
@@ -48,11 +50,25 @@ beforeEach(() => {
 });
 
 describe("PlanUsageComposerControls", () => {
-  it("shows Using ChatGPT plan beside the model with the current speed while chat spends the plan", async () => {
+  it.each([
+    ["en", "ChatGPT plan"],
+    ["ko", "ChatGPT 플랜"],
+  ])("shows the %s plan name on the speed trigger and in the picker", async (locale, label) => {
+    setLocale(locale);
     getSettings.mockResolvedValue(planSettings("gpt-6.1-sol"));
     render(<PlanUsageComposerControls />);
-    expect(await screen.findByTestId("iab-status-plan-in-use")).toHaveTextContent(t("subscriptionProvidersSection.chatgptPlanInUse"));
-    expect(screen.getByTestId("iab-status-plan-speed")).toHaveAttribute("data-speed", "medium");
+    const planLabel = await screen.findByTestId("iab-status-plan-in-use");
+    const trigger = screen.getByTestId("iab-status-plan-speed");
+    const speedTitle = t("bottomActionRow.planSpeed");
+    const speed = t("bottomActionRow.planSpeedMedium");
+
+    expect.soft(planLabel.textContent).toBe(label);
+    expect.soft(trigger).toHaveAccessibleName(`${label} · ${speedTitle}: ${speed}`);
+    expect(trigger).toHaveAttribute("data-speed", "medium");
+
+    const picker = await openPicker();
+    const usageRow = within(picker).getByTestId("plan-usage-in-use");
+    expect(within(usageRow).getByText(label)).toBeInTheDocument();
   });
 
   it("renders nothing, without throwing, on a surface that has no renderer api", () => {

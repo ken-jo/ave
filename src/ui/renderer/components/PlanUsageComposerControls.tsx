@@ -1,8 +1,6 @@
 /**
- * The composer's controls for a subscription runtime that runs on Ave's own request path and spends the user's plan
- * (ChatGPT plan usage): the model speed menu (Instant / Medium / High) and, as its bottom row, "Using ChatGPT plan"
- * with the provider's Manage usage link. The provider's guidelines ask for that notice near the composer or model
- * selector whenever requests use the plan.
+ * The composer shows the active plan name and speed beside the model when requests use the user's plan directly.
+ * The speed menu includes the same plan name and a Manage usage link.
  *
  * The speed is a plain LLM preference (`llm.subscriptionReasoningSpeed`); the turn asks the model for that speed's
  * effort, and the model's accepted levels decide what is sent. Each option says when the selected model would run it
@@ -91,6 +89,7 @@ export function PlanUsageComposerControls() {
   const descriptor = subscriptionRuntimeDescriptor(state.runtime.provider);
   const model = state.runtime.model;
   const applies = planSpeedOutcome(model, state.speed) !== null;
+  const planLabel = t("llmTab.modeChatgptPlan");
   const title = t("bottomActionRow.planSpeed");
 
   const pick = async (speed: SubscriptionReasoningSpeed) => {
@@ -124,13 +123,12 @@ export function PlanUsageComposerControls() {
           type="button"
           data-testid="iab-status-plan-speed"
           data-speed={state.speed}
-          aria-label={`${t("subscriptionProvidersSection.chatgptPlanInUse")} · ${title}: ${t(SPEED_LABEL_KEYS[state.speed])}`}
+          aria-label={`${planLabel} · ${title}: ${t(SPEED_LABEL_KEYS[state.speed])}`}
           className="inline-flex min-w-0 shrink items-center gap-1 transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
         >
           <Gauge className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
-          {/* Always visible while chat spends the plan: the notice the provider asks for, beside the model. */}
           <span className="min-w-0 truncate" data-testid="iab-status-plan-in-use">
-            {t("subscriptionProvidersSection.chatgptPlanInUse")}
+            {planLabel}
           </span>
           <span className="shrink-0 opacity-30" aria-hidden="true">·</span>
           <span className={applies ? "shrink-0" : "shrink-0 line-through opacity-60"}>{t(SPEED_LABEL_KEYS[state.speed])}</span>
@@ -174,7 +172,7 @@ export function PlanUsageComposerControls() {
           className="flex items-center justify-between gap-2 border-t border-border/(--opacity-medium) px-3 py-2 text-sm"
           data-testid="plan-usage-in-use"
         >
-          <span className="min-w-0 truncate">{t("subscriptionProvidersSection.chatgptPlanInUse")}</span>
+          <span className="min-w-0 truncate">{planLabel}</span>
           {descriptor.usageSettingsUrl ? (
             <button
               type="button"
