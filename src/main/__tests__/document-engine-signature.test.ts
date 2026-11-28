@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { verifyDocumentEngineAppSignature } from "../document-engine-signature.js";
+import { verifyDocumentEngineAppSignature, type DocumentEngineSignatureTiming } from "../document-engine-signature.js";
 import { runDocumentEngineSystemCommand } from "../document-engine-system-command.js";
 
 vi.mock("../document-engine-system-command.js", () => ({ runDocumentEngineSystemCommand: vi.fn() }));
@@ -15,14 +15,18 @@ describe("the installed LibreOffice app's publisher signature", () => {
     const signal = new AbortController().signal;
     const run = vi.mocked(runDocumentEngineSystemCommand);
     run.mockImplementation(async (_command, args) => args[0] === "--display" ? PUBLISHER_IDENTITY : "");
-    await expect(verifyDocumentEngineAppSignature(path, signal)).resolves.toBeUndefined();
+    const timing: DocumentEngineSignatureTiming = {};
+    await expect(verifyDocumentEngineAppSignature(path, signal, timing)).resolves.toBeUndefined();
+    expect(timing).toEqual({ publisherMs: expect.any(Number), assessmentMs: expect.any(Number), sealMs: expect.any(Number) });
     expect(run.mock.calls).toEqual([
       ["/usr/bin/codesign", ["--display", "--verbose=4", path], signal],
       ["/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", path], signal],
       ["/usr/bin/codesign", ["--verify", "--deep", "--strict", path], signal],
     ]);
     run.mockImplementation(async () => "Identifier=org.libreoffice.script\nTeamIdentifier=OTHER\n");
-    await expect(verifyDocumentEngineAppSignature(path, signal)).rejects.toThrow("signature is invalid");
+    const rejectedTiming: DocumentEngineSignatureTiming = {};
+    await expect(verifyDocumentEngineAppSignature(path, signal, rejectedTiming)).rejects.toThrow("signature is invalid");
+    expect(rejectedTiming).toEqual({ publisherMs: expect.any(Number) });
   });
 
   it("refuses a seal broken during the execution assessment", async () => {

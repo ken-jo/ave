@@ -6,7 +6,8 @@ import { lstat, mkdir, open, readFile, readdir, realpath, writeFile } from "node
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
-import type { VerifiedDocumentEngineInstallation } from "../main/document-engine-installation.js";
+import { createLogger } from "../lib/logger.js";
+import type { DocumentEngineVerificationTiming, VerifiedDocumentEngineInstallation } from "../main/document-engine-installation.js";
 import { createPrivateTempDirectory, assertCodexLocations } from "../main/codex-executable-location.js";
 import {
   abandonManagedLaunch, createManagedResources, forceKillManagedChildProcess, ManagedExitUnconfirmedError, observeManagedProcessGroup,
@@ -22,6 +23,27 @@ import { DOCUMENT_ENGINE_IMPORTER } from "../shared/document-engine-importer.js"
 
 type ConversionFormat = "docx" | "odt" | "pptx" | "xlsx" | "ods" | "hwp" | "hwpx";
 export interface ConvertedObservationDocument { pdf: Buffer; recalculated?: Buffer; structured?: Buffer }
+
+let verifyLogger: ReturnType<typeof createLogger> | undefined;
+
+interface SpawnTiming {
+  verification: DocumentEngineVerificationTiming;
+  verifyBeforeSpawnMs?: number;
+  identityMs?: number;
+  launchedAt?: number;
+}
+
+function logSpawnTiming(role: "resident" | "readiness" | "conversion" | "importer", timing: SpawnTiming,
+  durationKey: "startupMs" | "conversionMs" | "processMs"): void {
+  const { verification, verifyBeforeSpawnMs, identityMs, launchedAt } = timing;
+  const duration = launchedAt === undefined ? undefined : performance.now() - launchedAt;
+  try {
+    verifyLogger ??= createLogger("document-engine-verify", true);
+    verifyLogger.info(JSON.stringify({ role, ...verification, verifyBeforeSpawnMs, identityMs, [durationKey]: duration }));
+  } catch {
+    // Logging must preserve the spawn's result, including any original failure.
+  }
+}
 
 const ENGINE_PROCESS_LIMITS = Object.freeze({
   sessions: 16, queuedJobs: 4, queuedBytes: 40 * 1024 * 1024,
@@ -493,10 +515,16 @@ export class LibreOfficeSessionPool {
       await abandonManagedLaunch(residentResources);
       throw error;
     }
-    const resident = await this.spawn(session, runtime, session.installation.executable,
-      [...this.baseArguments(runtime), holder], signal, runtime, residentResources);
-    runtime.resident = resident;
-    await this.awaitInstanceReady(runtime, resident, holder, signal);
+    const timing: SpawnTiming = { verification: {} };
+    let resident: RunningProcess;
+    try {
+      resident = await this.spawn(session, runtime, session.installation.executable,
+        [...this.baseArguments(runtime), holder], signal, timing, runtime, residentResources);
+      runtime.resident = resident;
+      await this.awaitInstanceReady(runtime, resident, holder, signal);
+    } finally {
+      logSpawnTiming("resident", timing, "startupMs");
+    }
     await this.probeReadiness(session, runtime, signal);
     if (resident.ended) throw resident.failure ?? failure("Document engine exited before it was ready.");
   }
@@ -549,7 +577,7 @@ export class LibreOfficeSessionPool {
     let completed = false;
     try {
       await writeFile(source, HOST_TEXT_DOCUMENT, { flag: "wx", mode: 0o400 });
-      const pdf = await this.dispatch(session, runtime, source, output, { extension: "pdf", filter: "writer_pdf_Export" }, undefined, signal, request);
+      const pdf = await this.dispatch(session, runtime, source, output, { extension: "pdf", filter: "writer_pdf_Export" }, undefined, signal, request, "readiness");
       if (!pdf.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw failure("Document engine readiness probe did not produce a PDF document.");
       completed = true;
     } catch (error) {
@@ -573,39 +601,45 @@ export class LibreOfficeSessionPool {
    * the resident's conversion failed, so success requires the resident's own receipt line and the expected file.
    */
   private async dispatch(session: EngineSession, runtime: SessionRuntime, source: string, outputDirectory: string,
-    target: ExportTarget, inputFilter: string | undefined, signal: AbortSignal, request: EngineScope): Promise<Buffer> {
+    target: ExportTarget, inputFilter: string | undefined, signal: AbortSignal, request: EngineScope,
+    role: "readiness" | "conversion"): Promise<Buffer> {
     const resident = runtime.resident;
     if (!resident || resident.ended) throw failure("Document engine resident is unavailable.");
     resident.output = "";
     resident.diagnosticBytes = 0;
     const stem = basename(source).replace(/\.[^.]+$/u, "");
     const destination = join(outputDirectory, `${stem}.${target.extension}`);
-    const client = await this.run(session, runtime, session.installation.executable, [...this.baseArguments(runtime),
-      ...(inputFilter ? [`--infilter=${inputFilter}`] : []),
-      "--convert-to", `${target.extension}:${target.filter}`, "--outdir", outputDirectory, source], signal, request);
-    const receipt = (text: string): boolean => text.split("\n").some(line => line.startsWith(`convert ${source}`)
-      && line.endsWith(` -> ${destination} using filter : ${target.filter}`));
-    if (receipt(client.output)) throw failure("Document engine conversion bypassed the session instance.");
-    const expires = Date.now() + TOOL_TIMEOUT_POLICY.documentEngineReceiptMs;
-    while (!receipt(resident.output)) {
-      if (resident.ended) throw resident.failure ?? failure("Document engine resident exited during a conversion.");
-      if (Date.now() >= expires) {
-        const missing = failure("Document engine session instance did not acknowledge the conversion.");
-        Object.defineProperty(missing, "cause", { value: { resident: resident.output, client: client.output } });
-        throw missing;
+    const timing: SpawnTiming = { verification: {} };
+    try {
+      const client = await this.run(session, runtime, session.installation.executable, [...this.baseArguments(runtime),
+        ...(inputFilter ? [`--infilter=${inputFilter}`] : []),
+        "--convert-to", `${target.extension}:${target.filter}`, "--outdir", outputDirectory, source], signal, timing, request);
+      const receipt = (text: string): boolean => text.split("\n").some(line => line.startsWith(`convert ${source}`)
+        && line.endsWith(` -> ${destination} using filter : ${target.filter}`));
+      if (receipt(client.output)) throw failure("Document engine conversion bypassed the session instance.");
+      const expires = Date.now() + TOOL_TIMEOUT_POLICY.documentEngineReceiptMs;
+      while (!receipt(resident.output)) {
+        if (resident.ended) throw resident.failure ?? failure("Document engine resident exited during a conversion.");
+        if (Date.now() >= expires) {
+          const missing = failure("Document engine session instance did not acknowledge the conversion.");
+          Object.defineProperty(missing, "cause", { value: { resident: resident.output, client: client.output } });
+          throw missing;
+        }
+        await sleep(ENGINE_PROCESS_LIMITS.pollMs, signal);
       }
-      await sleep(ENGINE_PROCESS_LIMITS.pollMs, signal);
+      if (/^Error:/mu.test(resident.output)) {
+        const rejected = failure("Document engine rejected the conversion.");
+        Object.defineProperty(rejected, "cause", { value: { resident: resident.output } });
+        throw rejected;
+      }
+      return await this.readConvertedOutput(destination, signal);
+    } finally {
+      logSpawnTiming(role, timing, "conversionMs");
     }
-    if (/^Error:/mu.test(resident.output)) {
-      const rejected = failure("Document engine rejected the conversion.");
-      Object.defineProperty(rejected, "cause", { value: { resident: resident.output } });
-      throw rejected;
-    }
-    return this.readConvertedOutput(destination, signal);
   }
 
   private async spawn(session: EngineSession, runtime: SessionRuntime, command: string,
-    args: readonly string[], signal: AbortSignal, scope: EngineScope = runtime,
+    args: readonly string[], signal: AbortSignal, timing: SpawnTiming, scope: EngineScope = runtime,
     resources = createManagedResources(scope.resources)): Promise<RunningProcess> {
     const noteExit = (receipt: ConfirmedExit): void => {
       scope.lastExit = receipt;
@@ -636,11 +670,22 @@ export class LibreOfficeSessionPool {
     };
     try {
       aborted(signal);
-      await session.installation.verifyBeforeSpawn(signal);
+      const verificationStartedAt = performance.now();
+      try {
+        await session.installation.verifyBeforeSpawn(signal, timing.verification);
+      } finally {
+        timing.verifyBeforeSpawnMs = performance.now() - verificationStartedAt;
+      }
       // LibreOffice is a verified app the user installed (owner decision 2026-11-28): Ave starts it as it starts any
       // installed program, unconfined, with its private profile, environment and fixed command lines.
       aborted(signal);
-      session.installation.assertCurrent();
+      const identityStartedAt = performance.now();
+      try {
+        session.installation.assertCurrent();
+      } finally {
+        timing.identityMs = performance.now() - identityStartedAt;
+      }
+      timing.launchedAt = performance.now();
       spawnManaged(command, [...args], {
         env: runtime.env, cwd: runtime.output, stdio: ["ignore", "pipe", "pipe"], detached: true, shell: false,
       }, { label: "document-engine", killProcessGroup: true }, child => {
@@ -666,8 +711,8 @@ export class LibreOfficeSessionPool {
   }
 
   private async run(session: EngineSession, runtime: SessionRuntime, command: string,
-    args: readonly string[], signal: AbortSignal, scope: EngineScope = runtime): Promise<RunningProcess> {
-    const process = await this.spawn(session, runtime, command, args, signal, scope);
+    args: readonly string[], signal: AbortSignal, timing: SpawnTiming, scope: EngineScope = runtime): Promise<RunningProcess> {
+    const process = await this.spawn(session, runtime, command, args, signal, timing, scope);
     let proof: ConfirmedExit | undefined;
     const result = await process.exit.wait(signal)
       .finally(async () => { proof = await this.finishProcess(runtime, process); })
@@ -717,7 +762,7 @@ export class LibreOfficeSessionPool {
       const inputFilter = format === "hwp" || format === "hwpx" ? DOCUMENT_ENGINE_IMPORTER.filter : undefined;
       const outputs: Buffer[] = [];
       for (const target of EXPORTS[format]) {
-        outputs.push(await this.dispatch(session, runtime, source, output, target, inputFilter, signal, request));
+        outputs.push(await this.dispatch(session, runtime, source, output, target, inputFilter, signal, request, "conversion"));
       }
       let result: ConvertedObservationDocument;
       if (format === "xlsx" || format === "ods") {
@@ -754,6 +799,16 @@ export class LibreOfficeSessionPool {
     });
   }
 
+  private async runImporter(session: EngineSession, runtime: SessionRuntime, command: string,
+    args: readonly string[], signal: AbortSignal): Promise<RunningProcess> {
+    const timing: SpawnTiming = { verification: {} };
+    try {
+      return await this.run(session, runtime, command, args, signal, timing);
+    } finally {
+      logSpawnTiming("importer", timing, "processMs");
+    }
+  }
+
   private async ensureImporter(session: EngineSession, runtime: SessionRuntime, signal: AbortSignal): Promise<void> {
     if (runtime.importerReady) return;
     const javaHome = await this.findJavaHome(signal);
@@ -763,7 +818,7 @@ export class LibreOfficeSessionPool {
     // A profile's extension registry is never changed while its resident is using it.
     await this.stopRuntime(runtime);
     if (runtime.unconfirmedExit) throw runtime.unconfirmedExit;
-    const java = await this.run(session, runtime, join(javaHome, "bin", "java"), ["-version"], signal)
+    const java = await this.runImporter(session, runtime, join(javaHome, "bin", "java"), ["-version"], signal)
       .catch(importerUnavailable(signal, "The isolated Java runtime could not start."));
     const version = /(?:openjdk|java)\s+(?:version\s+)?"?(\d+)/u.exec(java.output)?.[1];
     if (!version || Number(version) < 11) {
@@ -776,11 +831,11 @@ export class LibreOfficeSessionPool {
     const importer = join(runtime.input, "importer.oxt");
     await writeFile(importer, extension, { flag: "wx", mode: 0o400 });
     // Registration failure belongs to the optional importer runtime; other formats in this session stay usable.
-    await this.run(session, runtime, session.installation.unopkg,
+    await this.runImporter(session, runtime, session.installation.unopkg,
       [`-env:UserInstallation=${pathToFileURL(runtime.profile).href}`, `-env:OSL_SOCKET_PATH=${runtime.ipc}`,
         "add", "--force", importer], signal)
       .catch(importerUnavailable(signal, "Document importer registration failed in the private profile."));
-    const registered = await this.run(session, runtime, session.installation.unopkg,
+    const registered = await this.runImporter(session, runtime, session.installation.unopkg,
       [`-env:UserInstallation=${pathToFileURL(runtime.profile).href}`, `-env:OSL_SOCKET_PATH=${runtime.ipc}`, "list"], signal)
       .catch(importerUnavailable(signal, "Document importer registration failed in the private profile."));
     if (!registered.output.includes("H2Orestart")) throw new TableDocumentError("engine-runtime-unavailable", "Document importer did not register in the private profile.");

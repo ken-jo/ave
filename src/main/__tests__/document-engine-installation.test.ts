@@ -245,7 +245,7 @@ describe.each([
     const options = call[1];
     expect(options).toMatchObject({ credentials: "omit" });
     await expect(options.authorizeTarget(new URL("https://download.documentfoundation.org/libreoffice/stable/26.8.1/x.dmg"))).rejects.toMatchObject({ code: "download-failed" });
-    expect(fixtures.verifyPlatform).toHaveBeenCalledWith(app.root, expect.anything());
+    expect(fixtures.verifyPlatform).toHaveBeenCalledWith(app.root, expect.anything(), undefined);
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     ok(installation);
     expect(installation).toMatchObject({ executable: app.executable, unopkg: app.unopkg, version: "26.8.3.1" });

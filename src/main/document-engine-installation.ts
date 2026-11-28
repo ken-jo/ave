@@ -11,7 +11,7 @@ import { openFeatureNamespace, writeFileAtomicAtPathIf, type FeatureNamespaceHan
 import { assertCodexLocations, captureNativePathRoute } from "./codex-executable-location.js";
 import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
 import { DOCUMENT_ENGINE_IMPORT_EXTENSION } from "./document-engine-release-pins.js";
-import { verifyDocumentEngineAppSignature } from "./document-engine-signature.js";
+import { verifyDocumentEngineAppSignature, type DocumentEngineSignatureTiming } from "./document-engine-signature.js";
 import { runDocumentEngineSystemCommand } from "./document-engine-system-command.js";
 
 /**
@@ -28,6 +28,10 @@ export class DocumentEngineInstallError extends Error {
   }
 }
 
+export interface DocumentEngineVerificationTiming extends DocumentEngineSignatureTiming {
+  extensionMs?: number;
+}
+
 export interface VerifiedDocumentEngineInstallation {
   readonly root: string;
   readonly executable: string;
@@ -38,7 +42,7 @@ export interface VerifiedDocumentEngineInstallation {
   assertCurrent(): void;
   /** Rechecks the app identity, the macOS bundle seal and the pinned extension bytes. Same-user in-place writes
    * between the recheck and process creation are outside this guarantee on every platform. */
-  verifyBeforeSpawn(signal: AbortSignal): Promise<void>;
+  verifyBeforeSpawn(signal: AbortSignal, timing?: DocumentEngineVerificationTiming): Promise<void>;
 }
 
 interface AdmittedDocumentEngineInstallation extends VerifiedDocumentEngineInstallation {
@@ -188,8 +192,9 @@ async function readAppVersion(app: InstalledApp, signal: AbortSignal): Promise<s
 }
 
 async function assertMacAppSignature(root: string, signal: AbortSignal,
-  invalidate?: (error: DocumentEngineInstallError) => DocumentEngineInstallError): Promise<void> {
-  try { await verifyDocumentEngineAppSignature(root, signal); }
+  invalidate?: (error: DocumentEngineInstallError) => DocumentEngineInstallError,
+  timing?: DocumentEngineSignatureTiming): Promise<void> {
+  try { await verifyDocumentEngineAppSignature(root, signal, timing); }
   catch (error) {
     signal.throwIfAborted();
     const failure = new DocumentEngineInstallError("signature-failed", "Document engine app signer is invalid", { cause: error });
@@ -396,15 +401,21 @@ function bindInstallation(app: InstalledApp, version: string, extensionPath: str
       throw invalidate(new DocumentEngineInstallError("integrity-failed", "Document engine changed after verification", { cause: error }));
     }
   };
-  const verifyMacSeal = (signal: AbortSignal): Promise<void> => assertMacAppSignature(app.root, signal, invalidate);
+  const verifyMacSeal = (signal: AbortSignal, timing?: DocumentEngineSignatureTiming): Promise<void> =>
+    assertMacAppSignature(app.root, signal, invalidate, timing);
   return Object.freeze({ ...app, version, assertCurrent, verifyMacSeal,
     extensionPath, extensionSha256: DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256,
-    async verifyBeforeSpawn(signal: AbortSignal): Promise<void> {
+    async verifyBeforeSpawn(signal: AbortSignal, timing?: DocumentEngineVerificationTiming): Promise<void> {
       try {
         assertCurrent();
         if (process.platform === "linux") await assertLinuxAppLocation(app);
-        await verifyFile(extensionPath, DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes, DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
-        if (process.platform === "darwin") await verifyMacSeal(signal);
+        const started = performance.now();
+        try {
+          await verifyFile(extensionPath, DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes, DOCUMENT_ENGINE_IMPORT_EXTENSION.sha256, signal);
+        } finally {
+          if (timing) timing.extensionMs = performance.now() - started;
+        }
+        if (process.platform === "darwin") await verifyMacSeal(signal, timing);
         signal.throwIfAborted();
         assertCurrent();
       } catch (error) {
