@@ -336,6 +336,16 @@ describe("a payload main installed", () => {
     expect(await readdir(join(home, "document-engine"))).toEqual(expect.arrayContaining([LEGACY_SLOT, "installation.json"]));
   });
 
+  it("on a supported boot can be removed before LibreOffice is installed", async () => {
+    setProcessPlatform("linux");
+    fixtures.linuxFilter.mockReturnValue(true);
+    installer._setDocumentEngineAppCandidatesForTest([]);
+    await placeLegacyPayload(legacyReceipt());
+    expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "app-missing", legacyPayload: true });
+    await installer.uninstallDocumentEngine();
+    expect(await readdir(join(home, "document-engine"))).toEqual([]);
+  });
+
   it("on Windows is refused and kept, exactly as main refused any receipt", async () => {
     setProcessPlatform("win32");
     await placeLegacyPayload(legacyReceipt({ platform: "win32" }));

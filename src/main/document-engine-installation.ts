@@ -237,12 +237,12 @@ async function readReceipt(purpose: "use" | "remove" = "use"): Promise<Installat
     const raw: unknown = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid receipt");
     const receipt = raw as Record<string, unknown>;
-    // An unsupported platform holds no receipt this build can use. Windows never had one, so any receipt is refused there,
-    // as main refused it; Linux keeps one exception: removing the payload an earlier build installed.
-    if (unsupportedReason() !== undefined) {
-      if (purpose === "remove" && isLegacyLinuxReceipt(receipt)) return { schema: 2, slot: receipt.slot as string };
-      throw new Error("Receipt on an unsupported platform");
+    // Linux schema 2 is the old x64 payload. Its full identity is required, even on a boot offering the new engine.
+    if (process.platform === "linux" && receipt.schema === 2 && (purpose === "remove" || unsupportedReason() === undefined)) {
+      if (!isLegacyLinuxReceipt(receipt)) throw new Error("Invalid legacy receipt identity");
+      return { schema: 2, slot: receipt.slot as string };
     }
+    if (unsupportedReason() !== undefined) throw new Error("Receipt on an unsupported platform");
     if ((receipt.schema !== 2 && receipt.schema !== 3) || typeof receipt.slot !== "string" || !/^slot-[a-f0-9-]{36}$/.test(receipt.slot)
       || receipt.schema === 3 && Object.keys(receipt).length !== 2) throw new Error("Invalid receipt identity");
     return { schema: receipt.schema, slot: receipt.slot };
@@ -404,10 +404,16 @@ export async function getDocumentEngineInstallationState(): Promise<DocumentEngi
     return { ...transientState.state };
   }
   const app = await findInstalledApp();
-  if (!app) return stateFor("app-missing");
+  if (!app) {
+    const state = stateFor("app-missing");
+    const legacy = process.platform === "linux" && !uninstalling
+      && await readReceipt("remove").then(receipt => receipt?.schema === 2, () => false);
+    return legacy ? { ...state, legacyPayload: true } : state;
+  }
   if (uninstalling) return stateFor("absent");
   const receipt = await readReceipt();
-  if (receipt?.schema !== 3) return stateFor("absent");
+  if (receipt?.schema !== 3) return process.platform === "linux" && receipt?.schema === 2
+    ? { ...stateFor("absent"), legacyPayload: true } : stateFor("absent");
   const admission = admissionFor(app, receipt);
   if (!admission.settled) return stateFor("verifying-installation");
   const installation = await admission.promise;
