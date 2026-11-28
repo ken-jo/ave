@@ -1,6 +1,6 @@
 /** The release-gate record (contract fields 8-13) shipped inside a packaged Windows build and read once at boot. */
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { win32 } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
@@ -50,9 +50,9 @@ const RecordSchema = z.strictObject({
   }),
 });
 
-/** `<resources>/mxc-release-gate/<arch>.json`. */
-export function mxcReleaseGateRecordPath(resourcePath: string, arch: string): string {
-  return win32.join(resourcePath, "mxc-release-gate", `${arch}.json`);
+/** `<resources>/mxc-release-gate/<arch>.json`, joined with the given path rules (the host's by default). */
+export function mxcReleaseGateRecordPath(resourcePath: string, arch: string, pathJoin: (...parts: string[]) => string = join): string {
+  return pathJoin(resourcePath, "mxc-release-gate", `${arch}.json`);
 }
 
 export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBuild): MxcReleaseGateRecordResult {

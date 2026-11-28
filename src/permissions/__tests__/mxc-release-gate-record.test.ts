@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { pinnedLauncherSha256 } from "../mxc-launcher.js";
@@ -66,14 +66,15 @@ describe("release-gate record file", () => {
   });
 
   const writeRecord = (resourcePath: string, value: string, arch = "x64") => {
-    const path = mxcReleaseGateRecordPath(resourcePath, arch);
+    const path = join(resourcePath, "mxc-release-gate", `${arch}.json`);
     mkdirSync(join(resourcePath, "mxc-release-gate"), { recursive: true });
     writeFileSync(path, value);
     return path;
   };
 
   it("names the location inside the resources folder", () => {
-    expect(mxcReleaseGateRecordPath("C:\\Program Files\\Ave\\resources", "x64")).toBe("C:\\Program Files\\Ave\\resources\\mxc-release-gate\\x64.json");
+    expect(mxcReleaseGateRecordPath("C:\\Program Files\\Ave\\resources", "x64", win32.join)).toBe("C:\\Program Files\\Ave\\resources\\mxc-release-gate\\x64.json");
+    expect(mxcReleaseGateRecordPath(dir, "arm64")).toBe(join(dir, "mxc-release-gate", "arm64.json"));
   });
 
   it("reads a regular file", () => {
