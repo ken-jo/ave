@@ -275,9 +275,17 @@ describe("private conversion process ownership", () => {
     expect(probes()).toHaveLength(1);
     expect(jobs().map(child => child.job!.filter)).toEqual(["writer_pdf_Export", "impress_pdf_Export"]);
     expect(new Set(children.map(child => child.profile)).size).toBe(1);
-    expect(installation.verifyBeforeSpawn).toHaveBeenCalledTimes(5);
-    // One synchronous boundary check per launch, immediately before spawn.
-    expect(installation.assertCurrent).toHaveBeenCalledTimes(4);
+    const launches = vi.mocked(spawnManaged).mock.invocationCallOrder;
+    const verifications = vi.mocked(installation.verifyBeforeSpawn).mock.invocationCallOrder;
+    const identityChecks = vi.mocked(installation.assertCurrent).mock.invocationCallOrder;
+    expect(launches).toHaveLength(4);
+    expect(verifications).toHaveLength(launches.length);
+    expect(identityChecks).toHaveLength(launches.length + 1);
+    for (const [index, launch] of launches.entries()) {
+      expect(verifications[index]).toBeGreaterThan(launches[index - 1] ?? 0);
+      expect(identityChecks[index + 1]).toBeGreaterThan(verifications[index]);
+      expect(identityChecks[index + 1]).toBeLessThan(launch);
+    }
     const profile = children[0].profile;
     const settings = await readFile(join(profile, "user", "registrymodifications.xcu"), "utf8");
     expect(settings).toMatch(/Security\/Scripting">(?:(?!<\/item>)[\s\S])*<prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true<\/value><\/prop>/);

@@ -427,8 +427,8 @@ export class LibreOfficeSessionPool {
   }
 
   private async createRuntime(session: EngineSession, signal: AbortSignal): Promise<SessionRuntime> {
-    await session.installation.verifyBeforeSpawn(signal);
     signal.throwIfAborted();
+    session.installation.assertCurrent();
     const directory = await createPrivateTempDirectory(join(runtimeTempRoot(), RUNTIME_PREFIX));
     const output = join(directory, "output");
     const input = join(directory, "input");
