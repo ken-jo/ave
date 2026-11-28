@@ -1,4 +1,3 @@
-import { readDevelopmentEnvVar } from "../boot/dev-flags.js";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan } from "../shared/sandbox-capability-info.js";
@@ -6,8 +5,20 @@ import { MxcCapabilityUnavailableError, MxcProcessContractError } from "./mxc-ex
 import { mxcRequestDigest, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { getWindowsContainerBackendLossEpoch } from "./windows-confinement-evidence.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
-import { classifyMxcExtensionReadiness, classifyMxcReleaseGate, settleWindowsExtensionReadiness,
+import { classifyMxcExtensionReadiness, settleWindowsExtensionReadiness,
   type MxcExtensionReleaseGateEvidence, type WindowsExtensionMxcState } from "./mxc-extension-readiness.js";
+import { assertMxcReleaseGateEvidence, getMxcReleaseGateEvidence } from "./windows-extension-release-gate.js";
+
+export {
+  assertMxcReleaseGateEvidence,
+  configureWindowsNoRecordPolicy,
+  getMxcReleaseGateGeneration,
+  getMxcReleaseGateState,
+  getWindowsNoRecordPolicy,
+  hasMxcReleaseGateEvidence,
+  onMxcReleaseGateChanged,
+  registerMxcReleaseGateEvidence,
+} from "./windows-extension-release-gate.js";
 
 declare const MXC_EXTENSION_ADMISSION: unique symbol;
 /** An opaque, single-use receipt for one exact native request and holder incarnation. */
@@ -29,66 +40,6 @@ interface AdmissionRecord extends Omit<AdmissionIdentity, "request"> {
 }
 const admissions = new WeakMap<MxcExtensionAdmission, AdmissionRecord>();
 
-let releaseGateEvidence: MxcExtensionReleaseGateEvidence | undefined;
-let releaseGateGeneration = 0;
-const releaseGateListeners = new Set<() => void>();
-
-export function getMxcReleaseGateGeneration(): number { return releaseGateGeneration; }
-
-export function onMxcReleaseGateChanged(listener: () => void): () => void {
-  releaseGateListeners.add(listener);
-  return () => { releaseGateListeners.delete(listener); };
-}
-
-/** Registers the install-wide record (contract fields 8-13). Production
- * registration begins in Slice 3 Stage 2, after Slice 2 merges and the packaged
- * holder gate certifies a build-bound record. Each start checks the record
- * and fails closed without it. Returns the unregister function. */
-export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGateEvidence): () => void {
-  if (releaseGateEvidence !== undefined) throw new MxcProcessContractError("Release-gate evidence is already registered");
-  const record = Object.freeze({ ...evidence });
-  releaseGateEvidence = record;
-  releaseGateGeneration += 1;
-  for (const listener of releaseGateListeners) listener();
-  return () => {
-    if (releaseGateEvidence !== record) return;
-    releaseGateEvidence = undefined;
-    releaseGateGeneration += 1;
-    for (const listener of releaseGateListeners) listener();
-  };
-}
-
-export function getMxcReleaseGateState(): Exclude<WindowsExtensionMxcState, { state: "checking" }> | undefined {
-  return releaseGateEvidence === undefined ? undefined : classifyMxcReleaseGate(releaseGateEvidence);
-}
-
-let windowsDeveloperOptIn: boolean | undefined;
-
-/** Take the switch from the trusted host's boot environment. Release evidence is still checked on each decision. */
-export function configureWindowsNoRecordPolicy(packaged: boolean, env: NodeJS.ProcessEnv = process.env): void {
-  if (process.platform !== "win32") return;
-  windowsDeveloperOptIn = readDevelopmentEnvVar("AVE_DEV_WINDOWS_UNCONFINED", env, packaged) === "1";
-}
-
-export function getWindowsNoRecordPolicy(): "ask" | "developer-unconfined" | "refused" | undefined {
-  if (process.platform !== "win32" || windowsDeveloperOptIn === undefined) return undefined;
-  const release = getMxcReleaseGateState();
-  if (release !== undefined) return release.state === "available" ? undefined : "refused";
-  return windowsDeveloperOptIn ? "developer-unconfined" : "ask";
-}
-
-export function hasMxcReleaseGateEvidence(): boolean {
-  return getMxcReleaseGateState()?.state === "available";
-}
-
-export function assertMxcReleaseGateEvidence(): void {
-  if (releaseGateEvidence === undefined) {
-    throw new MxcCapabilityUnavailableError("No release-gate evidence is registered for this installation; native readiness has not been established");
-  }
-  const state = classifyMxcReleaseGate(releaseGateEvidence);
-  if (state.state === "unavailable") throw new MxcCapabilityUnavailableError(`Release-gate evidence is incomplete: ${state.reason}`);
-}
-
 /** Mints the receipt that authorizes native creation for this exact request. It carries no readiness: the holder is
  * admitted only by `admitMxcExtensionStart`, on the evidence of its own start. */
 export function createMxcExtensionAdmission(input: AdmissionIdentity): MxcExtensionAdmission {
@@ -102,12 +53,12 @@ export function createMxcExtensionAdmission(input: AdmissionIdentity): MxcExtens
   const admission = Object.freeze({}) as MxcExtensionAdmission;
   admissions.set(admission, { holder: input.holder, executableIdentity: input.executableIdentity, bootPlan: input.bootPlan,
     bootPlanDigest: canonicalStringify(input.bootPlan), requestDigest: mxcRequestDigest(input.request),
-    releaseEvidence: releaseGateEvidence, backendLossEpoch: getWindowsContainerBackendLossEpoch(), spent: false });
+    releaseEvidence: getMxcReleaseGateEvidence(), backendLossEpoch: getWindowsContainerBackendLossEpoch(), spent: false });
   return admission;
 }
 
 function hasCurrentBackendEvidence(record: AdmissionRecord): boolean {
-  return record.releaseEvidence === releaseGateEvidence && record.backendLossEpoch === getWindowsContainerBackendLossEpoch();
+  return record.releaseEvidence === getMxcReleaseGateEvidence() && record.backendLossEpoch === getWindowsContainerBackendLossEpoch();
 }
 
 /** Spend immediately at the native spawn boundary; a mismatch or a second use burns the receipt rather than enabling retries. */

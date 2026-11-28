@@ -1,4 +1,4 @@
-import { getWindowsNoRecordPolicy } from "./mxc-extension-admission.js";
+import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
 
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
