@@ -2,7 +2,6 @@
  * to the measured containment payload of the package it ships in; the installed package directory is the trust boundary. */
 import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
 import { admitWindowsReparse, pinWindowsPaths, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
@@ -10,11 +9,13 @@ import { containerTarget } from "../shared/container-platform.js";
 import { getAveAppVersion } from "../shared/app-version.js";
 import { pinnedLauncherSha256 } from "./mxc-launcher.js";
 import type { MxcExtensionReleaseGateEvidence } from "./mxc-extension-readiness.js";
-import { measureMxcReleasePayload, type MxcReleasePayload, sameMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
+import { measureMxcReleasePayload, type MxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
+import {
+  MXC_RELEASE_GATE_RECORD_MAX_BYTES as MAX_RECORD_BYTES,
+  parseMxcReleaseGateRecord as parseRecordFormat,
+} from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 
-export const MXC_RELEASE_GATE_RECORD_SCHEMA = 2;
-const MAX_RECORD_BYTES = 1 << 20;
-const SHA256 = /^[a-f0-9]{64}$/u;
+export { MXC_RELEASE_GATE_RECORD_SCHEMA } from "../../scripts/lib/mxc-release-gate-record-format.mjs";
 
 export interface MxcReleaseGateBuild {
   readonly appVersion: string;
@@ -47,41 +48,13 @@ export type MxcReleaseGateRecordResult =
   | { readonly ok: true; readonly evidence: MxcExtensionReleaseGateEvidence }
   | { readonly ok: false; readonly reason: MxcReleaseGateRecordFailure };
 
-const RecordSchema = z.strictObject({
-  schema: z.literal(MXC_RELEASE_GATE_RECORD_SCHEMA),
-  platform: z.literal("win32"),
-  arch: z.string(),
-  appVersion: z.string(),
-  launcherSha256: z.string(),
-  payload: z.record(z.string().min(1), z.string().regex(SHA256)),
-  observationsSha256: z.string().regex(SHA256),
-  evidence: z.strictObject({
-    ownProxySucceeded: z.boolean(),
-    otherListenerRefused: z.boolean(),
-    directEgressRefused: z.boolean(),
-    forgedLabelsAttributed: z.boolean(),
-    noWorkerPort: z.boolean(),
-    reparseSubstitutionRefused: z.boolean(),
-  }),
-});
-
 /** `<resources>/mxc-release-gate/<arch>.json`, joined with the given path rules (the host's by default). */
 export function mxcReleaseGateRecordPath(resourcePath: string, arch: string, pathJoin: (...parts: string[]) => string = join): string {
   return pathJoin(resourcePath, "mxc-release-gate", `${arch}.json`);
 }
 
 export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBuild): MxcReleaseGateRecordResult {
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return { ok: false, reason: "malformed" }; }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return { ok: false, reason: "malformed" };
-  if ((value as { schema?: unknown }).schema !== MXC_RELEASE_GATE_RECORD_SCHEMA) return { ok: false, reason: "wrong-schema" };
-  const parsed = RecordSchema.safeParse(value);
-  if (!parsed.success) return { ok: false, reason: "malformed" };
-  const record = parsed.data;
-  if (record.arch !== build.arch) return { ok: false, reason: "wrong-arch" };
-  if (record.appVersion !== build.appVersion || record.launcherSha256 !== build.launcherSha256
-      || !sameMxcReleasePayload(record.payload, build.payload)) return { ok: false, reason: "build-mismatch" };
-  return { ok: true, evidence: Object.freeze({ ...record.evidence }) };
+  return parseRecordFormat(text, build);
 }
 
 /** Native facts for one path, every component from the volume root down, read without following any link. */

@@ -147,6 +147,10 @@ packaged probe's, measured, cleanup-verified, on the same architecture, names
 the same payload, and carries one passed row per field
 (`MXC_RELEASE_GATE_ROWS`). Bare booleans and earlier observations are refused.
 The Windows package ships the file as `<resources>/mxc-release-gate/<arch>.json`.
+`scripts/check-mxc-release-gate-package.mjs` checks a built package with the
+boot loader's own parser (`scripts/lib/mxc-release-gate-record-format.mjs`)
+against its measured payload; the installer workflow runs it in verified mode
+only when a record is supplied.
 At the start of `initSandboxGate`, a packaged Windows process registers it
 through `registerMxcReleaseGateEvidence`. The process must pass
 `isPackagedElectronProcess()`, must not be a test, end-to-end or

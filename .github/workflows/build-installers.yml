@@ -275,6 +275,11 @@ jobs:
           # explicitly uses publish=never; other builds use that script default.
           # The separate publisher assembles all platforms for tag releases.
           node scripts/build-installers.mjs "${args[@]}"
+      # Runs only when a verified release-gate record was supplied; a build
+      # without one ships ungated, never enabling extension containers.
+      - name: Verify the release-gate record matches the Windows package
+        if: matrix.target == 'win' && hashFiles('resources/mxc-release-gate/*.json') != ''
+        run: node scripts/check-mxc-release-gate-package.mjs --package release/win-unpacked/resources --arch x64 --verified
       - name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
         run: node scripts/verify-macos-package-arch.mjs

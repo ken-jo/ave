@@ -90,7 +90,11 @@ adding secrets to this unsigned workflow.
   `node scripts/write-mxc-release-gate-record.mjs --arch x64 --probe-output <file> --package <resources>`
   against that package's resources folder and rebuild the package; the record
   is accepted only if the rebuilt containment payload is byte-identical. Without
-  that record the package confines no extension in a container. See the
+  that record the package confines no extension in a container. After the
+  rebuild, `node scripts/check-mxc-release-gate-package.mjs --package <resources>
+  --arch x64 --verified` fails on a missing, malformed, stale or other-arch
+  record; the installer workflow runs it whenever a record is in the source
+  tree, and without `--verified` it reports a record-less build as ungated. See the
   [extension policy contract](../design/windows-extension-policy-contract.md),
   "Current delivery status".
 - **Toast cleanup.** Withhold any all-profile cleanup claim until the release
