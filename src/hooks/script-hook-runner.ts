@@ -52,7 +52,7 @@ import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import {
-  assertExtensionStartAllowed, isPluginWorkerConfinementActive,
+  assertExtensionStartAllowed, isPluginWorkerConfinementActive, isWindowsUserHookAccountRouteActive,
 } from "../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, isExtensionStartConsentRequired, pluginHookStartKey, requestExtensionStartConsent, turnExtensionStartSession } from "../permissions/extension-start-consent.js";
 import type { WorkerEgressOwner } from "../permissions/egress-invocations.js";
@@ -66,6 +66,7 @@ import {
   type MxcBundledHolder,
   type WindowsBundledSpawn,
 } from "../sandbox/wrap-bundled-command.js";
+import { getMxcReleaseGateState } from "../permissions/mxc-extension-admission.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed, type SandboxTargetLaunch } from "../permissions/launcher-environment.js";
 
 const log = createLogger("hook-runner");
@@ -313,8 +314,7 @@ export async function runOneHookScript(
 
   if (abortSignal?.aborted) return deny("Hook execution cancelled");
   assertManagedChildProcessAdmissionOpen("hook:script");
-  // A plugin hook follows the extension backend. A user hook keeps the host-shell plan it was admitted under: the
-  // container route only when that plan's shell substrate is a container, otherwise its existing srt-win or plain route.
+  // A plugin hook follows the extension backend. A user hook follows its admitted host-shell plan.
   // The host classifies: the hook registry sets `confinement` and `pluginOwner` on every plugin hook.
   const userHook = !confinement && runnable.pluginOwner === undefined;
   // On macOS and Linux a user hook admitted under a container shell plan is a holder of its own, whatever the extension setting:
@@ -325,6 +325,14 @@ export async function runOneHookScript(
     ? isMxcExtensionBackendSelected()
     : userHook && containerShellPlan
       && (process.platform === "win32" ? isMxcExtensionBackendSelected() : process.platform === "darwin" || process.platform === "linux");
+  // Retain the provisioned account route during boot's transition to certified holders.
+  const hasProvisionedHookRoute = () => getMxcReleaseGateState() === undefined
+    && isWindowsUserHookAccountRouteActive();
+  const provisionedHookRoute = process.platform === "win32" && userHook && containerShellPlan
+    && !containedRoute && hasProvisionedHookRoute();
+  if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute && !provisionedHookRoute) {
+    return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
+  }
   if (containedRoute && process.platform === "win32") {
     // Git Bash cannot start in a Windows container; refuse before admission, never switch this hook to another backend.
     try {
@@ -334,18 +342,19 @@ export async function runOneHookScript(
       return deny(`sandbox unavailable: ${error.message}`);
     }
   }
-  if (confinement && !containedRoute) {
+  const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
+  if (extensionPluginId !== undefined && !containedRoute) {
     try {
       try {
         assertExtensionStartAllowed();
       } catch (error) {
         if (!isExtensionStartConsentRequired(error)) throw error;
         // Nothing confines this hook: its own session is asked for this one run.
-        const key = pluginHookStartKey(confinement.pluginId, runnable.id);
+        const key = pluginHookStartKey(extensionPluginId, runnable.id);
         // The command this run spawns is what the person answers for.
-        const identity = extensionStartIdentity({ pluginId: confinement.pluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
+        const identity = extensionStartIdentity({ pluginId: extensionPluginId, hookId: runnable.id, command: spawnCmd, args: spawnArgs, cwd });
         const authority = await requestExtensionStartConsent({ key, identity, kind: "plugin-hook",
-          label: `${confinement.pluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
+          label: `${extensionPluginId} (${runnable.id})`, cause: error.unconfinedCause }, turnExtensionStartSession(payload.sessionId));
         if (typeof authority === "string") return deny(`sandbox unavailable: ${error.message} [approval=${authority}]`);
         assertExtensionStartAllowed({ start: { key, identity, authority, spend: true } });
       }
@@ -380,6 +389,9 @@ export async function runOneHookScript(
       throw new Error("Hook shell execution policy changed before spawn");
     }
     assertCommandAllowed?.();
+    if (provisionedHookRoute && !hasProvisionedHookRoute()) {
+      throw new Error("Windows account route changed before hook spawn");
+    }
   };
   if (containedRoute) {
     // Its own holder: generation read and data write for a plugin hook, the admitted script read and cwd write for a user
@@ -405,7 +417,7 @@ export async function runOneHookScript(
       if (abortSignal?.aborted) return deny("Hook execution cancelled");
       return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
     }
-  } else if (sandboxEnabled && process.platform === "win32" && (confinement || admittedPlan?.mode === "asrt")) {
+  } else if (sandboxEnabled && process.platform === "win32" && (confinement || provisionedHookRoute)) {
     // Windows hooks use a stdio relay with read access to their generation and write access to their data.
     try {
       assertConfiguredLauncherEnvironment(runnable.env ?? {});
@@ -420,9 +432,8 @@ export async function runOneHookScript(
         allowWrite: confinement ? [confinement.dataDir] : [projectDir],
         egressOwner: hookEgressOwner,
         refreshStillValid: refreshCommandAllowed,
-        // A host-classified user hook on its admitted srt-win plan keeps that route under a container extension backend.
-        ...(userHook && admittedPlan?.substrate === "asrt" ? { userHookShellPlan: admittedPlan } : {}),
         assertStillValid: assertHookStillAdmitted,
+        ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,
       });
     } catch (error) {

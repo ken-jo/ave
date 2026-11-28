@@ -1,4 +1,5 @@
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -50,7 +51,19 @@ async function subject() {
   vi.stubEnv("AVE_HOME", join(root, "home"));
   for (const stage of ["plan", "build"]) mkdirSync(join(root, stage));
 
-  const contents = { id: 101, mainFrame: { url: "file:///application/index.html" }, isDestroyed: vi.fn(() => false), send: vi.fn() };
+  const deliveredCards: ApprovalRequest[] = [];
+  const cardWaiters = new Map<number, ReturnType<typeof deferred<ApprovalRequest>>>();
+  const contents = {
+    id: 101,
+    mainFrame: { url: "file:///application/index.html" },
+    isDestroyed: vi.fn(() => false),
+    send: vi.fn((channel: string, card: ApprovalRequest) => {
+      if (channel !== IPC_APPROVAL_REQUEST) return;
+      const count = deliveredCards.push(card);
+      cardWaiters.get(count)?.resolve(card);
+      cardWaiters.delete(count);
+    }),
+  };
   const window = { isDestroyed: vi.fn(() => false), webContents: contents };
   const event = { sender: contents, senderFrame: contents.mainFrame } as unknown as IpcMainInvokeEvent;
   // Every stage child of the board row is drawn by the window the run started from.
@@ -82,11 +95,15 @@ async function subject() {
     if (!handler) throw new Error(`Missing registered handler: ${channel}`);
     return handler(event, payload);
   };
-  const cards = (): ApprovalRequest[] => contents.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_REQUEST).map(([, card]) => card as ApprovalRequest);
+  const cards = (): ApprovalRequest[] => deliveredCards;
   const nextCard = async (count: number): Promise<ApprovalRequest> => {
-    await vi.waitFor(() => expect(cards()).toHaveLength(count));
-    const card = cards()[count - 1];
-    if (card === undefined) throw new Error("no approval card was raised");
+    let card = deliveredCards[count - 1];
+    if (card === undefined) {
+      const waiter = cardWaiters.get(count) ?? deferred<ApprovalRequest>();
+      cardWaiters.set(count, waiter);
+      card = await waiter.promise;
+    }
+    expect(deliveredCards).toHaveLength(count);
     return card;
   };
   /** The same write from a stage session, in that stage's own folder. */

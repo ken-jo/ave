@@ -139,6 +139,16 @@ describe("Windows substrate helpers", () => {
 });
 
 describe("independent holder backend selection", () => {
+  it.each([false, true])("requires a release record before selecting a holder with account readiness %s", (srtWinReady) => {
+    const { substrate } = planWindowsSandbox({
+      shellRequested: true, workerRequested: true, mxc: AVAILABLE, windowsBuild: BUILD, srtWinReady,
+    });
+    expect(substrate.shells).toBe("mxc");
+    const backend = srtWinReady ? "srt-win" : "none";
+    expect(substrate.extensions).toBe(backend);
+    expect(substrate.extensionPlan).toMatchObject({ selectedBackend: backend, reason: "native-validation-required" });
+  });
+
   it.each([
     [false, true, "available", "none", "mxc", "ready"],
     [true, false, "available", "mxc", "none", "off"],
@@ -216,6 +226,7 @@ describe("boot warning for requested extension confinement", () => {
   it("says NO OS isolation only for a settled no-backend plan", () => {
     const warning = windowsExtensionBootWarning(windowsSubstrateFor(input, "none"));
     expect(warning).toContain("NO OS isolation");
+    expect(warning).toContain("native-validation-required");
     expect(warning).not.toContain("REFUSED");
   });
 

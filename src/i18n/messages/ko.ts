@@ -4380,7 +4380,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxCapabilityMac": "macOS(Seatbelt): 명령은 프로젝트와 임시 폴더에만 쓰고, 네트워크는 허용한 호스트로만 나갑니다.",
   "permissionsTab.osSandboxCapabilityLinux": "Linux(bwrap): 명령은 프로젝트와 임시 폴더에만 쓰고, 네트워크는 허용한 호스트로만 나갑니다.",
   "permissionsTab.osSandboxCapabilityOther": "파일과 프로세스는 격리되며, 네트워크 격리는 보장되지 않습니다.",
-  "permissionsTab.osSandboxCapabilityWindows": "Windows: Windows가 Microsoft Execution Containers를 제공하면 셸 명령은 명령마다 별도 컨테이너에서 실행됩니다. 익스텐션은 srt-win 샌드박스 계정 하나를 함께 쓰므로 익스텐션끼리는 격리되지 않습니다. 샌드박스가 꺼져 있는 동안 도구는 격리 없이 실행됩니다.",
+  "permissionsTab.osSandboxCapabilityWindows": "Windows: Windows가 Microsoft Execution Containers를 제공하면 셸 명령은 명령마다 별도 컨테이너에서 실행됩니다. 익스텐션 컨테이너를 사용하려면 이 빌드의 인증된 기록과 시작 시 해당 기록을 확인하는 로더가 필요합니다. 기록이 없으면 허용 대상 익스텐션은 OS 격리 없이 시작할 수 있도록 승인을 요청할 수 있습니다. 실행이 허용된 사용자 훅은 이미 설정되어 활성 상태인 샌드박스 계정을 계속 사용할 수 있습니다. 샌드박스가 꺼져 있는 동안 도구는 격리 없이 실행됩니다.",
   "permissionsTab.osSandboxEnvForced": "{envVar} 환경 변수로 이번 실행에서 켜져 있습니다.",
   "permissionsTab.osSandboxDetectionReason": "시작 시 점검: {reason}",
   "permissionsTab.osSandboxPotentialReason": "플랫폼: {reason}",
@@ -4632,7 +4632,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxWindowsMxcReasonUnverifiedSession": "Ave 가 비대화형 세션에서 실행 중이라 컨테이너 안에서 Windows PowerShell 을 시작할 수 없습니다. Windows 에 로그인한 세션에서 Ave 를 실행하세요",
   "permissionsTab.osSandboxWindowsMxcReasonRuntimeRootUnproved": "Ave 가 컨테이너 폴더가 이 Windows 계정 전용인지 확인하지 못해, Ave 를 다시 시작할 때까지 샌드박스 프로세스(터미널, 셸, MCP 서버, 워커, 확장, 메모리 맵)를 사용할 수 없습니다. 계속되면 Ave 설치를 복구하세요",
   "permissionsTab.osSandboxWindowsExtensionsSrtWin": "익스텐션: srt-win 공유 샌드박스 계정으로 격리됩니다.",
-  "permissionsTab.osSandboxWindowsExtensionsNone": "익스텐션: 격리되지 않음. srt-win(1회 관리자 설치)이 준비되지 않았습니다.",
+  "permissionsTab.osSandboxWindowsExtensionsNone": "익스텐션: 사용할 수 있는 격리 백엔드가 없습니다.",
   "permissionsTab.osSandboxWindowsSharedIdentity": "익스텐션은 프록시 신원 하나를 공유해, 어느 프로세스가 연결했는지 프록시가 구분하지 못합니다.",
   "permissionsTab.osSandboxWindowsExtensionsOff": "익스텐션 격리가 꺼져 있습니다: 익스텐션·MCP 서버 프로세스는 OS 격리 없이 실행됩니다.",
   "permissionsTab.osSandboxWindowsExtensionsMxcSelected": "이번 세션에 시작하는 익스텐션 프로세스는 Windows 컨테이너(MXC)에서 프로세스마다 별도 컨테이너로 실행되도록 선택되었습니다. 이는 선택일 뿐 특정 프로세스가 컨테이너 안에서 실행 중이라는 증거가 아니며, 익스텐션별 격리 상태는 해당 익스텐션의 진단 카드에 표시됩니다.",
@@ -4641,7 +4641,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxWindowsExtensionsFallback": "익스텐션에 Windows 컨테이너를 쓸 수 없어({reason}) 익스텐션은 공유 샌드박스 계정 하나로 srt-win 0.0.80 대체 경로에서 실행됩니다.",
   "permissionsTab.osSandboxWindowsExtensionsUnavailable": "익스텐션은 격리되지 않습니다({reason}): 이번 세션에는 익스텐션에 Windows 컨테이너도 srt-win 도 쓰이지 않습니다.",
   "permissionsTab.osSandboxWindowsExtensionReasonNotRequested": "익스텐션 격리를 요청하지 않았습니다",
-  "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired": "이 빌드의 익스텐션 컨테이너 네이티브 검증이 아직 끝나지 않았습니다",
+  "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired": "시작 시 사용할 수 있는 이 빌드의 인증된 익스텐션 컨테이너 기록이 없습니다",
   "permissionsTab.osSandboxWindowsExtensionReasonChecking": "컨테이너 확인이 진행 중입니다",
   "permissionsTab.osSandboxWindowsExtensionReasonReady": "준비됨",
   "permissionsTab.osSandboxWindowsExtensionReasonReadinessDeadline": "컨테이너 확인이 제한 시간 안에 끝나지 않았습니다",
@@ -4657,7 +4657,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionsTab.osSandboxWindowsExtensionsFolderNames": "폴더 이름: 컨테이너는 자기 폴더까지 이어지는 경로의 폴더 이름과 메타데이터(내용은 아님)를 볼 수 있고, 그 아래 하위 폴더까지 목록이 보입니다. 사용자 프로필 안의 이름(예: Documents), Ave 데이터 폴더 안의 이름, 다른 익스텐션 ID 가 드러날 수 있습니다.",
   "permissionsTab.osSandboxWindowsExtensionsTemp": "임시 파일: Windows 는 컨테이너의 임시 파일을 Ave 데이터 폴더 아래 그 컨테이너 전용 스테이징 폴더 안의 프로필 폴더에 둡니다.",
   "permissionsTab.osSandboxWindowsExtensionsDll": "DLL: 컨테이너 안 프로세스의 작업 폴더·PATH 폴더·쓰기 가능한 폴더에 놓인 DLL 은 그 프로세스가 로드할 수 있습니다. 그 컨테이너 안에 머물지만 Ave 가 막지는 않습니다.",
-  "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Bash 훅은 컨테이너에서 시작할 수 없습니다. 익스텐션의 Bash 훅은 거부되고, 셸도 컨테이너에서 실행 중이면 사용자 Bash 훅도 거부됩니다. 컨테이너 셸 밖의 사용자 훅은 기존 경로를 유지합니다.",
+  "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Ave는 컨테이너에서 실행하도록 선택된 Bash 훅을 거부합니다. 등록된 컨테이너 기록이 없으면 컨테이너 셸 정책에 따라 실행이 허용된 사용자 훅은 해당 경로가 활성 상태인 동안 이미 설정된 샌드박스 계정을 사용할 수 있습니다. 두 격리 경로를 모두 사용할 수 없으면 훅을 시작하지 않습니다. 호스트 실행을 승인받은 사용자 훅은 그 승인에 따라 실행됩니다.",
   "permissionsTab.osSandboxWindowsExtensionsEnvironment": "환경 변수: NODE_OPTIONS 나 NODE_PATH 를 설정한 MCP 서버·훅은 srt-win 에서는 시작되더라도 컨테이너에서는 거부됩니다.",
   "permissionsTab.osSandboxWindowsExtensionsReviewer": "리뷰어: 권한 리뷰어에게는 MCP 서버가 샌드박스 안에 있는지만 전달되고, 컨테이너와 srt-win 중 무엇이 격리하는지는 전달되지 않습니다.",
 
@@ -5273,6 +5273,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxStatus.extensionsChecking": "익스텐션 거부됨 · 컨테이너 확인 중",
   "sandboxStatus.extensionsRejected": "익스텐션 거부됨 · 허용된 백엔드 없음",
   "sandboxStatus.extensionsFallback": "익스텐션 srt-win 대체 경로",
+  "sandboxStatus.windowsDeveloperUnconfined": "개발자 옵션 활성화 · 익스텐션과 로컬 추론을 OS 격리 없이 실행할 수 있음",
   "sandboxStatus.extensionsUnavailable": "익스텐션 격리 안 됨",
 
   // savedToast

@@ -1,3 +1,4 @@
+import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
 
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
@@ -1488,9 +1489,16 @@ export function isShellSandboxActive(): boolean {
   return active && isShellSandboxRequestedAtBoot();
 }
 
-// Extension confinement status: ASRT is active AND plugin-worker confinement (`features.pluginWorkerConfinement`) was requested at boot. The shell sandbox setting never decides this.
+/** The provisioned account may still carry a user hook during the transition to certified holders. */
+export function isWindowsUserHookAccountRouteActive(): boolean {
+  return process.platform === "win32" && sandboxSession?.windowsAccountRuntime !== undefined
+    && active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal
+    && getAveHomePrivacyFailure() === undefined;
+}
+
+// The extension scope follows its own boot request and the Windows no-record policy.
 export function isPluginWorkerConfinementActive(): boolean {
-  if (getAveHomePrivacyFailure() !== undefined) return false;
+  if (getWindowsNoRecordPolicy() !== undefined || getAveHomePrivacyFailure() !== undefined) return false;
   return active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal;
 }
 
@@ -1548,13 +1556,14 @@ export function assertExtensionStartAllowed(options?: { readonly backend: "mxc";
   if (nativeEntry && (plan?.selectedBackend !== "mxc" || plan.readiness !== "ready")) {
     throw new MxcProcessContractError("Native extension backend is not ready for this start");
   }
-  // Intentionally gated by the boot request: a user who turned isolation off is not asked.
-  if (!containerPlatform || !isPluginWorkerConfinementRequestedAtBoot()) return;
   const waivable = !nativeEntry && legacy?.hostOwned !== true;
+  const windowsPolicy = waivable ? getWindowsNoRecordPolicy() : undefined;
+  if (windowsPolicy === "refused") throw new MxcExtensionReadinessRefusedError();
+  if (!containerPlatform || (windowsPolicy === undefined && !isPluginWorkerConfinementRequestedAtBoot())) return;
   const failure = getAveHomePrivacyFailure();
   // An unpublished home, a helper that gave no answer, and every start with no consent route are refused here.
   if (failure === undefined || !isAveHomePrivacyApprovable(failure.category) || !waivable) assertAveHomePrivacyForConfinement();
-  if (!waivable) return;
+  if (!waivable || (windowsPolicy === "developer-unconfined" && failure === undefined)) return;
   // An expired readiness deadline is this same no-backend ask; it keeps its reason for the card and the notice.
   // A Linux start with its holder route unproven asks: the existing sandbox never stands in for the holder.
   const cause = failure !== undefined ? "home-privacy-unverified"

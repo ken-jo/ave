@@ -75,6 +75,21 @@ async function inspectInStableWindow(path: string, requireEvidence = false) {
   return last;
 }
 
+async function inspectConcurrentWorkspaces(workspaces: readonly string[]) {
+  const results = new Map<string, Awaited<ReturnType<Client["inspectGitRepositoryAsync"]>>>();
+  let remaining = workspaces;
+  for (let attempt = 0; attempt < 25 && remaining.length > 0; attempt += 1) {
+    if (attempt > 0) await new Promise((settle) => setTimeout(settle, 20));
+    // Each walk checks its own evidence window. A later walk can encounter unrelated ancestor churn.
+    await Promise.all(remaining.map(async (workspace) => {
+      results.set(workspace, await client.inspectGitRepositoryAsync(workspace));
+    }));
+    expect(client.lastGitRepositoryInspectionRefusal()).toBeUndefined();
+    remaining = remaining.filter((workspace) => results.get(workspace) === null);
+  }
+  return workspaces.map((workspace) => results.get(workspace) ?? null);
+}
+
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "git-inspection-client-")));
   cwd = repository(join(root, "workspace"));
@@ -137,14 +152,34 @@ describe("repository inspection worker", () => {
   it("answers concurrent inspections of real repositories on one resident worker", async () => {
     const workspaces = Array.from({ length: 6 }, (_, index) => repository(join(root, `workspace-${index}`)));
     for (const [index, workspace] of workspaces.entries()) writeFileSync(join(workspace, ".git", "refs", "heads", `only-${index}`), `${"c".repeat(40)}\n`);
-    let results: Awaited<ReturnType<Client["inspectGitRepositoryAsync"]>>[] = [];
-    for (let attempt = 0; attempt < 25 && !(results.length > 0 && results.every((result) => result !== null)); attempt += 1) {
-      if (attempt > 0) await new Promise((settle) => setTimeout(settle, 20));
-      results = await Promise.all(workspaces.map((workspace) => client.inspectGitRepositoryAsync(workspace)));
-    }
+    const results = await inspectConcurrentWorkspaces(workspaces);
     // Each reply names the work tree it inspected, so a crossed reply cannot go unnoticed.
     expect(results.map((result) => result?.workTree)).toEqual(workspaces);
     expect(new Set(results.map((result) => result?.stateFingerprint)).size).toBe(workspaces.length);
+  });
+
+  it("retains the five successful inspections when the first reply has no evidence", async () => {
+    // The first workspace recovers. A second walk of workspace-1 would lose its valid reply.
+    paths.mainDir = standInWorker(`
+      globalThis.seen ??= new Set();
+      const firstVisit = !globalThis.seen.has(request.cwd);
+      globalThis.seen.add(request.cwd);
+      const hasEvidence = request.cwd !== (firstVisit ? "/workspace-0" : "/workspace-1");
+      const result = hasEvidence ? {
+        gitDirectory: request.cwd + "/.git", workTree: request.cwd,
+        referenceBackend: "files", stateFingerprint: "fingerprint:" + request.cwd,
+      } : null;
+      parentPort.postMessage({ id: request.id, result });
+    `);
+    const workspaces = Array.from({ length: 6 }, (_, index) => `/workspace-${index}`);
+    const sent = vi.spyOn(Worker.prototype, "postMessage");
+    try {
+      const results = await inspectConcurrentWorkspaces(workspaces);
+      expect(results.map((result) => result?.workTree)).toEqual(workspaces);
+      expect(sent.mock.calls.map(([request]) => request.cwd)).toEqual([...workspaces, workspaces[0]]);
+    } finally {
+      sent.mockRestore();
+    }
   });
 
   it("yields the main thread while the worker inspects", async () => {

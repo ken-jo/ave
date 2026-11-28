@@ -4378,7 +4378,7 @@ export const en = {
   "permissionsTab.osSandboxCapabilityMac": "macOS (Seatbelt): commands write only in project and temporary folders; network goes out only to hosts you allow.",
   "permissionsTab.osSandboxCapabilityLinux": "Linux (bwrap): commands write only in project and temporary folders; network goes out only to hosts you allow.",
   "permissionsTab.osSandboxCapabilityOther": "Files and processes are confined; network is not guaranteed.",
-  "permissionsTab.osSandboxCapabilityWindows": "Windows: where Windows offers Microsoft Execution Containers, each shell command runs in its own container. Extensions share one srt-win sandbox account, so they are not isolated from each other. While the sandbox is off, tools run unconfined.",
+  "permissionsTab.osSandboxCapabilityWindows": "Windows: where Windows offers Microsoft Execution Containers, each shell command runs in its own container. Extension containers require a certified record for this build and a loader that verifies it at startup. Eligible extensions can ask for approval to start without OS isolation when the record is missing. An admitted user hook can still use an active, provisioned sandbox account. While the sandbox is off, tools run unconfined.",
   "permissionsTab.osSandboxEnvForced": "On for this run via {envVar}.",
   "permissionsTab.osSandboxDetectionReason": "Startup check: {reason}",
   "permissionsTab.osSandboxPotentialReason": "Platform: {reason}",
@@ -4630,7 +4630,7 @@ export const en = {
   "permissionsTab.osSandboxWindowsMxcReasonUnverifiedSession": "Ave is running in a non-interactive session, where Windows PowerShell cannot start in a container; sign in to Windows and start Ave there",
   "permissionsTab.osSandboxWindowsMxcReasonRuntimeRootUnproved": "Ave could not confirm that its container folder is private to this Windows account, so sandboxed processes (terminal, shells, MCP servers, workers, extensions, the memory map) are unavailable until Ave restarts. If it persists, repair the Ave installation",
   "permissionsTab.osSandboxWindowsExtensionsSrtWin": "Extensions: confined by srt-win under one shared sandbox account.",
-  "permissionsTab.osSandboxWindowsExtensionsNone": "Extensions: not confined. srt-win (one-time administrator install) is not ready.",
+  "permissionsTab.osSandboxWindowsExtensionsNone": "Extensions: no confinement backend is available.",
   "permissionsTab.osSandboxWindowsSharedIdentity": "Extensions share one proxy identity, so the proxy cannot tell which extension process opened a connection.",
   "permissionsTab.osSandboxWindowsExtensionsOff": "Extension confinement is off: extension and MCP server processes run without OS isolation.",
   "permissionsTab.osSandboxWindowsExtensionsMxcSelected": "Extension processes started this session are selected to run in Windows containers (MXC), each in its own container. This is a selection, not proof that a particular process is running contained; an extension's Doctor card shows its own confinement.",
@@ -4639,7 +4639,7 @@ export const en = {
   "permissionsTab.osSandboxWindowsExtensionsFallback": "Windows containers are not available for extensions ({reason}), so extensions use the srt-win 0.0.80 fallback under one shared sandbox account.",
   "permissionsTab.osSandboxWindowsExtensionsUnavailable": "Extensions are not confined ({reason}): neither a Windows container nor srt-win is in use for extensions this session.",
   "permissionsTab.osSandboxWindowsExtensionReasonNotRequested": "extension confinement was not requested",
-  "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired": "native validation of extension containers is not complete for this build",
+  "permissionsTab.osSandboxWindowsExtensionReasonNativeValidationRequired": "this build has no certified extension container record available at startup",
   "permissionsTab.osSandboxWindowsExtensionReasonChecking": "the container check is running",
   "permissionsTab.osSandboxWindowsExtensionReasonReady": "ready",
   "permissionsTab.osSandboxWindowsExtensionReasonReadinessDeadline": "the container check did not finish in time",
@@ -4655,7 +4655,7 @@ export const en = {
   "permissionsTab.osSandboxWindowsExtensionsFolderNames": "Folder names: a container can list the names and metadata, not the contents, of folders along the path to its own folders, and listing reaches into folders nested below them. This can reveal names in your user profile (for example Documents), in Ave's data folder, and other extensions' IDs.",
   "permissionsTab.osSandboxWindowsExtensionsTemp": "Temporary files: Windows places a container's temporary files in that container's own profile folder inside its private staging folder under Ave's data folder.",
   "permissionsTab.osSandboxWindowsExtensionsDll": "DLLs: a DLL placed in a contained process's working folder, a PATH folder or a folder it can write may be loaded by that process. It stays inside that container, but Ave does not prevent it.",
-  "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Bash hooks cannot start in a container. An extension's Bash hook is refused, and so is your own Bash hook while your shells also run in containers; a user hook outside container shells keeps its current route.",
+  "permissionsTab.osSandboxWindowsExtensionsBashHooks": "Git Bash: Ave refuses Bash hooks selected for container confinement. With no registered container record, a user hook admitted under a container shell plan can use the provisioned sandbox account while that route is active. If neither confinement route is available, the hook stays unstarted. A user hook approved to run on the host follows that approval.",
   "permissionsTab.osSandboxWindowsExtensionsEnvironment": "Environment: an MCP server or hook configured with NODE_OPTIONS or NODE_PATH is refused in a container, even though it starts on srt-win.",
   "permissionsTab.osSandboxWindowsExtensionsReviewer": "Reviewer: the permission reviewer is told whether an MCP server is sandboxed, not whether a container or srt-win confines it.",
 
@@ -5271,6 +5271,7 @@ export const en = {
   "sandboxStatus.extensionsChecking": "Extensions refused · container check running",
   "sandboxStatus.extensionsRejected": "Extensions refused · no backend admitted",
   "sandboxStatus.extensionsFallback": "Extensions on srt-win fallback",
+  "sandboxStatus.windowsDeveloperUnconfined": "Developer override active · extensions and local inference can run without OS isolation",
   "sandboxStatus.extensionsUnavailable": "Extensions not isolated",
 
   // savedToast
