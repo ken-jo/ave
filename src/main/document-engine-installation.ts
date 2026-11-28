@@ -291,10 +291,16 @@ async function verifyFile(path: string, bytes: number, sha256: string, signal: A
 const UNSUPPORTED_STATE: DocumentEngineInstallationState = Object.freeze({ phase: "unsupported", version: "26.8.1",
   downloadBytes: DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes, downloadedBytes: 0, installedBytes: 0 });
 
-function stateFor(phase: DocumentEngineInstallationState["phase"], version = ""): DocumentEngineInstallationState {
+function stateFor(phase: Exclude<DocumentEngineInstallationState["phase"], "ready">): DocumentEngineInstallationState {
   if (phase === "unsupported") return { ...UNSUPPORTED_STATE };
   const bytes = DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes;
-  return { phase, version, downloadBytes: bytes, downloadedBytes: phase === "ready" ? bytes : 0, installedBytes: bytes };
+  return { phase, version: "", downloadBytes: bytes, downloadedBytes: 0, installedBytes: bytes };
+}
+
+function publishDocumentEngineState<T>(admission: VerifiedDocumentEngineInstallation, publish: (state: DocumentEngineInstallationState) => T): T {
+  admission.assertCurrent();
+  const bytes = DOCUMENT_ENGINE_IMPORT_EXTENSION.bytes;
+  return publish({ phase: "ready", version: admission.version, downloadBytes: bytes, downloadedBytes: bytes, installedBytes: bytes });
 }
 
 function bindInstallation(app: InstalledApp, version: string, slot: string, key: string, appIdentities: readonly PathIdentity[]): {
@@ -426,29 +432,32 @@ async function linuxRemovalOptions(): Promise<Pick<DocumentEngineInstallationSta
   return receipt?.schema === 3 ? { removableExtension: true } : {};
 }
 
-/** Never blocks on admission: while it runs the installation reports `verifying-installation`. */
-export async function getDocumentEngineInstallationState(): Promise<DocumentEngineInstallationState> {
+export function getDocumentEngineInstallationState(): Promise<DocumentEngineInstallationState> {
+  return readDocumentEngineInstallationState(state => state);
+}
+
+/** Form the consumer's synchronous response at the admission check. Pending admissions report `verifying-installation`. */
+export async function readDocumentEngineInstallationState<T>(publish: (state: DocumentEngineInstallationState) => T): Promise<T> {
   let unsupported = unsupportedReason();
   if (unsupported === undefined) {
     try {
       const result = await readSupportedInstallationState();
       unsupported = unsupportedReason();
       if (unsupported === undefined) {
-        if ("phase" in result) return result;
-        result.assertCurrent();
-        return stateFor("ready", result.version);
+        if ("phase" in result) return publish(result);
+        return publishDocumentEngineState(result, publish);
       }
     } catch (error) {
       unsupported = unsupportedReason();
       if (unsupported === undefined) throw error;
     }
   }
-  return { ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
-    ...await linuxRemovalOptions() };
+  return publish({ ...stateFor("unsupported"), ...(unsupported === "linux-socket-filter-unavailable" ? { error: unsupported } : {}),
+    ...await linuxRemovalOptions() });
 }
 
 async function readSupportedInstallationState(): Promise<DocumentEngineInstallationState | VerifiedDocumentEngineInstallation> {
-  if (transientState?.root === namespace.dir && transientState.state.phase !== "ready" && transientState.state.phase !== "absent") {
+  if (transientState?.root === namespace.dir && transientState.state.phase !== "absent") {
     return { ...transientState.state };
   }
   const app = await findInstalledApp();
@@ -594,8 +603,10 @@ export async function installDocumentEngine(onProgress: (state: DocumentEngineIn
       assertCanCommit();
       return true;
     }, () => { published = true; });
-    installation.assertCurrent();
-    publish({ ...state, phase: "ready", version: installation.version });
+    publishDocumentEngineState(installation, ready => {
+      transientState = undefined;
+      onProgress(ready);
+    });
   } catch (error) {
     const failure = signal.aborted ? new DocumentEngineInstallError("cancelled", "Document engine installation cancelled", { cause: error })
       : error instanceof DocumentEngineInstallError ? error

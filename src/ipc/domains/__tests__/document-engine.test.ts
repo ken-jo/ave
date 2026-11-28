@@ -14,7 +14,8 @@ vi.mock("electron", () => ({ session: { defaultSession: mocks.session },
   ipcMain: { handle: (channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>) => mocks.handlers.set(channel, handler) } }));
 vi.mock("../../../main/document-engine-installation.js", () => ({
   DocumentEngineInstallError: class extends Error { constructor(readonly code: string) { super(code); } },
-  getDocumentEngineInstallationState: mocks.state,
+  readDocumentEngineInstallationState: async <T,>(publish: (state: DocumentEngineInstallationState) => T): Promise<T> =>
+    publish(await mocks.state()),
   installDocumentEngine: mocks.install,
   uninstallDocumentEngine: mocks.uninstall,
   initializeDocumentEngineInstallationNetwork: mocks.initialize,
@@ -138,6 +139,23 @@ describe("optional document engine local installation", () => {
     })));
     expect(during).toEqual({ ok: true, state });
     expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state });
+  });
+
+  it("returns readmission progress while the post-install refresh is still pending", async () => {
+    const refresh = deferred<DocumentEngineInstallationState>();
+    const verifying = { ...ABSENT, phase: "verifying-installation", version: "" } as const;
+    mocks.state.mockResolvedValueOnce(ABSENT).mockReturnValueOnce(refresh.promise).mockResolvedValue(verifying);
+    mocks.install.mockImplementation(async (progress) => {
+      progress({ ...ABSENT, phase: "ready", version: "24.2.7.2" });
+    });
+
+    await expect(invoke(CHANNELS.documentEngine.install)).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(mocks.state).toHaveBeenCalledTimes(2));
+    try {
+      expect(await invoke(CHANNELS.documentEngine.status)).toEqual({ ok: true, state: verifying });
+    } finally {
+      refresh.resolve(verifying);
+    }
   });
 
   it("cancels the owned job and waits for cleanup before permitting a retry", async () => {

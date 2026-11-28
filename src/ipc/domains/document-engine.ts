@@ -3,9 +3,9 @@ import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import {
   DocumentEngineInstallError,
-  getDocumentEngineInstallationState,
   initializeDocumentEngineInstallationNetwork,
   installDocumentEngine,
+  readDocumentEngineInstallationState,
   uninstallDocumentEngine,
 } from "../../main/document-engine-installation.js";
 import { cleanupStaleDocumentEngineRuntimes, stopHostDocumentEngineSessions } from "../../observation/document-engine-host.js";
@@ -48,19 +48,18 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     logPermissionEvent("document_engine_install_failed", { sessionId: permissionLogId("document-engine-installation"), reasonCode: code }, "warn");
     return code;
   };
-  const refresh = async (): Promise<DocumentEngineInstallationState> => {
-    const current = await getDocumentEngineInstallationState();
-    state = current;
-    return current;
+  const cacheProgress = (current: DocumentEngineInstallationState): void => {
+    state = current.phase === "ready" ? undefined : current;
   };
 
   ipcMain.handle(CHANNELS.documentEngine.status, async (event, ...args: unknown[]): Promise<DocumentEngineStatusResult> => {
     const denied = authorize(event, CHANNELS.documentEngine.status, args);
     if (denied && !denied.ok) return denied;
     try {
-      const current = await getDocumentEngineInstallationState();
-      if (current.phase === "unsupported") return { ok: true, state: current };
-      return { ok: true, state: state && (operation || state.phase === "error") ? state : current };
+      return await readDocumentEngineInstallationState<DocumentEngineStatusResult>(current => {
+        if (current.phase === "unsupported" || current.phase === "ready") return { ok: true, state: current };
+        return { ok: true, state: state && (operation || state.phase === "error") ? state : current };
+      });
     } catch (error) {
       return { ok: false, error: failure(error) };
     }
@@ -75,7 +74,10 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     operation = current;
     let initial: DocumentEngineInstallationState;
     try {
-      initial = await refresh();
+      initial = await readDocumentEngineInstallationState(current => {
+        cacheProgress(current);
+        return current;
+      });
       controller.signal.throwIfAborted();
     } catch (error) {
       if (operation === current) operation = undefined;
@@ -94,11 +96,11 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     current.completion = (async () => {
       try {
         controller.signal.throwIfAborted();
-        await installDocumentEngine((next) => { state = next; }, controller.signal);
-        await refresh();
+        await installDocumentEngine(cacheProgress, controller.signal);
+        await readDocumentEngineInstallationState(cacheProgress);
       } catch (error) {
         const code = controller.signal.aborted ? "cancelled" : failure(error);
-        state = { ...state!, phase: "error", error: code };
+        state = { ...(state ?? initial), phase: "error", error: code };
       } finally {
         if (operation === current) operation = undefined;
       }
@@ -127,7 +129,7 @@ export function registerDocumentEngineHandlers(deps: IpcDeps): void {
     try {
       current.completion = (async () => {
         await uninstallDocumentEngine(stopHostDocumentEngineSessions);
-        await refresh();
+        await readDocumentEngineInstallationState(cacheProgress);
       })();
       await current.completion;
       return { ok: true };
