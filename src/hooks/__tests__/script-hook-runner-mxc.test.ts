@@ -245,14 +245,13 @@ describe("plugin hook under a selected container backend", () => {
       expect(state.legacySpawn).not.toHaveBeenCalled();
     });
 
-  it("cannot obtain the user-hook route: never srt-win under a container plan, never the exemption under a fallback plan", async () => {
+  it("ignores user shell admission for a plugin hook and follows the extension plan", async () => {
     state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow","reason":"ok"}' }).holder);
     await runOneHookScript(pluginHook(), PAYLOAD, { authorizeCommand: async () => ({ decision: "allow", reason: "x", plan: shellPlan("asrt") }) });
     expect(state.legacySpawn).not.toHaveBeenCalled();
     state.selected = false;
     await runOneHookScript(pluginHook(), PAYLOAD);
     expect(state.legacySpawn).toHaveBeenCalledTimes(1);
-    expect(state.legacySpawn.mock.calls[0]![0]).not.toHaveProperty("userHookShellPlan");
   });
 });
 
@@ -318,12 +317,12 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
-  it("keeps an srt-win plan's route under a container extension backend, carrying the issued plan", async () => {
+  it("refuses a Windows user hook on an admitted non-container confinement plan", async () => {
     const options = admitUnder(shellPlan("asrt"));
-    await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
+    const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
+    expect(result.decision).toBe("deny");
     expect(state.holderSpawn).not.toHaveBeenCalled();
-    expect(state.legacySpawn).toHaveBeenCalledTimes(1);
-    expect((state.legacySpawn.mock.calls[0]![0] as { userHookShellPlan: unknown }).userHookShellPlan).toBe(state.shellPlan);
+    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
   it("runs contained from its config directory with the original workspace write grant", async () => {
@@ -345,12 +344,13 @@ describe("user hook follows its admitted host-shell plan", () => {
     expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 
-  it("keeps a container shell plan's hook on its existing route while the extension backend is not selected", async () => {
+  it("refuses a container-admitted hook when the extension backend cannot start it", async () => {
     state.selected = false;
     const options = admitUnder(shellPlan("mxc"));
-    await runOneHookScript(userHook(["C:\\hooks\\pre.sh"]), PAYLOAD, options);
-    expect(state.legacySpawn).toHaveBeenCalledTimes(1);
-    expect(state.legacySpawn.mock.calls[0]![0]).not.toHaveProperty("userHookShellPlan");
+    const result = await runOneHookScript(userHook(["C:\\tools\\check.exe"]), PAYLOAD, options);
+    expect(result.decision).toBe("deny");
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
   });
 });
 
@@ -421,14 +421,5 @@ describe("macOS user hook under its admitted shell plan", () => {
     await runOneHookScript(macHook(["/usr/bin/true"]), PAYLOAD, admitUnder(plan));
     expect(state.holderSpawn).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
-  });
-
-  it("refuses a macOS plan on the Windows user-hook route by name", async () => {
-    const { _isAdmittedUserHookShellRouteForTest } = await import("../../permissions/confined-child.js");
-    for (const plan of [darwinPlan(true, "mxc"), darwinPlan(true, "asrt")]) {
-      expect(() => _isAdmittedUserHookShellRouteForTest({
-        userHookShellPlan: plan, egressOwner: { kind: "worker", role: "hook", pluginId: undefined },
-      } as never)).toThrow("A macOS user hook plan never follows the Windows srt-win route");
-    }
   });
 });

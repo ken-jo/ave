@@ -29,7 +29,6 @@ const state = vi.hoisted(() => ({
   missing: new Set<string>(),
   spawn: vi.fn(), close: vi.fn(), admit: vi.fn(), validate: vi.fn(), allowed: vi.fn(), lease: vi.fn(),
   pierceNotices: vi.fn(() => []),
-  shellPlan: undefined as unknown, issued: new WeakSet<object>(),
   // The runtime root start-up proved, or the refusal of one that was not.
   startRoot: vi.fn((): string => "C:\\ave-cache\\mxc-runtime"),
   // Stands for the issued-HOME identity check (its own suite runs it on real directories): the launch's HOME itself.
@@ -66,10 +65,6 @@ vi.mock("../asrt-sandbox.js", () => ({
 vi.mock("../sandbox-capability.js", async (original) => {
   const actual = await original<typeof import("../sandbox-capability.js")>();
   return { ...actual, getExtensionBackendPlan: () => state.realPlan ? actual.getExtensionBackendPlan() : state.plan,
-    // A host-issued shell plan of the live generation, for the user-hook shell-plan route.
-    getHostShellExecutionPlan: () => state.shellPlan ?? actual.getHostShellExecutionPlan(),
-    isIssuedHostShellExecutionPlan: (plan: object) => state.issued.has(plan),
-    getIssuedHostShellExecutionPlanGeneration: (plan: object) => state.issued.has(plan) ? actual.getSandboxGeneration() : undefined,
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
@@ -141,7 +136,6 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
 });
 
 import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
-import { MxcProcessContractError } from "../mxc-extension-errors.js";
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../sandbox-capability.js";
 import { mxcShellCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import * as quarantine from "../sandbox-quarantine.js";
@@ -593,53 +587,6 @@ describe("native confined holder admission", () => {
     await expect(spawnConfinedChild({ ...spec(), egressOwner: pluginOwner, grantMode: "deny-only" }))
       .rejects.toBeInstanceOf(MxcNativeEntryRequiredError);
     expect(state.lease).not.toHaveBeenCalled();
-  });
-});
-
-describe("user-hook shell-plan route under a container extension backend", () => {
-  const userHookOwner = { kind: "worker", role: "hook", pluginId: undefined, instanceId: "a1" } as MxcConfinedChildSpec["egressOwner"];
-  const issuedPlan = (substrate: "asrt" | "mxc" = "asrt") => {
-    const plan = { mode: "asrt", substrate, identity: `issued-${substrate}` };
-    state.issued.add(plan);
-    state.shellPlan = plan;
-    return plan as never;
-  };
-  afterEach(() => { state.shellPlan = undefined; });
-
-  it("lets a plugin-less user hook on its issued srt-win plan past the extension guard", async () => {
-    const plan = issuedPlan();
-    for (const readiness of ["ready", "rejected"] as const) {
-      if (readiness === "rejected") state.plan = { selectedBackend: "none", readiness };
-      const refusal = await spawnConfinedChild({ ...spec(), egressOwner: userHookOwner, grantMode: "deny-only", userHookShellPlan: plan })
-        .catch((error: unknown) => error);
-      // Past the guard the legacy wrap runs (unmocked here); neither the native-entry nor the readiness refusal fires.
-      expect(refusal).not.toBeInstanceOf(MxcNativeEntryRequiredError);
-      expect(refusal).not.toBeInstanceOf(MxcProcessContractError);
-    }
-  });
-
-  it("never grants the exemption to a plugin hook, even carrying an issued plan", async () => {
-    const plan = issuedPlan();
-    const pluginHook = { kind: "worker", role: "hook", pluginId: "sample" } as MxcConfinedChildSpec["egressOwner"];
-    await expect(spawnConfinedChild({ ...spec(), egressOwner: pluginHook, grantMode: "deny-only", userHookShellPlan: plan }))
-      .rejects.toThrow("Only a plugin-less user hook");
-    await expect(spawnConfinedChild({ ...spec(), egressOwner: pluginHook, grantMode: "deny-only" }))
-      .rejects.toBeInstanceOf(MxcNativeEntryRequiredError);
-    expect(state.lease).not.toHaveBeenCalled();
-  });
-
-  it("refuses a plan the host did not issue, a stale plan and a container-substrate plan", async () => {
-    issuedPlan();
-    const forged = { mode: "asrt", substrate: "asrt", identity: "issued-asrt" } as never;
-    await expect(spawnConfinedChild({ ...spec(), egressOwner: userHookOwner, grantMode: "deny-only", userHookShellPlan: forged }))
-      .rejects.toThrow("not the current issued srt-win plan");
-    const stale = issuedPlan();
-    issuedPlan("asrt");
-    state.shellPlan = { mode: "asrt", substrate: "asrt", identity: "newer" };
-    await expect(spawnConfinedChild({ ...spec(), egressOwner: userHookOwner, grantMode: "deny-only", userHookShellPlan: stale }))
-      .rejects.toThrow("not the current issued srt-win plan");
-    await expect(spawnConfinedChild({ ...spec(), egressOwner: userHookOwner, grantMode: "deny-only", userHookShellPlan: issuedPlan("mxc") }))
-      .rejects.toThrow("not the current issued srt-win plan");
   });
 });
 

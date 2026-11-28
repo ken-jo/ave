@@ -149,8 +149,7 @@ MCP stdio, hooks) is refused with the holder-neutral `native-entry-required`
 (`MxcNativeEntryRequiredError`). The native entry opts in with
 `{ backend: "mxc" }` and rechecks readiness. MCP stdio and hook adapters now
 take the native entry when the plan selects MXC (see "Holder adapters (row 5)"),
-so they no longer reach that refusal. The one exemption is D4's user hook on its
-admitted srt-win shell plan: it is not an extension holder and keeps that route.
+so they no longer reach that refusal.
 
 The plugin-child adapter (row 3) spawns only through `spawnMxcConfinedChild`. It
 supplies the host-derived command, arguments, cwd, environment and envelope
@@ -489,18 +488,10 @@ nesting and the lifetime registry stay row 2's.
   plan is `mxc`/`ready` on Windows (`isMxcExtensionBackendSelected`). Plugin
   hooks and MCP servers follow that plan. A user hook follows its admitted
   host-shell plan (D4): it uses the container route only when that plan's shell
-  substrate is a container and the extension plan is selected. On an srt-win
-  shell plan it keeps the srt-win route. In every other case it keeps its
-  existing route.
-- **User-hook exemption.** The legacy guard in `spawnConfinedChild` exempts
-  exactly one case: an issued, current srt-win host-shell plan
-  (`isIssuedHostShellExecutionPlan`, live generation and identity) passed by a
-  hook whose egress owner names no plugin.
-  - The script-hook runner passes the plan only for a host-classified user
-    hook. The hook registry sets `confinement`/`pluginOwner` on every plugin
-    hook, and a hook carrying either is never classified as a user hook.
-  - A plugin owner carrying a plan is refused as a contract violation.
-  - A copied or stale plan is also refused as a contract violation.
+  substrate is a container and the extension plan is selected. If an admitted
+  Windows hook requires confinement and that route is unavailable, the start
+  is refused. A user hook admitted through the no-confinement floor runs on
+  the host.
 - **Layout.**
   - Each start is a new holder incarnation with its own
     `<staging parent>\<opaque-id>\{home,temp}`. That staging root is added
