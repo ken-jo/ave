@@ -351,6 +351,7 @@ export class PluginMarketplaceService {
     const registry = await readPluginRegistry(this.registryPath);
     const entry = registry.plugins.find((p) => p.id === pluginId);
     if (!entry || entry.pendingUpdate) return;
+    assertAveHomeAcceptsInstalls();
     const manifestAbs = isAbsolute(entry.manifestPath)
       ? entry.manifestPath
       : resolve(dirname(this.registryPath), entry.manifestPath);
@@ -655,6 +656,7 @@ export class PluginMarketplaceService {
         },
         commit: async (manifestPath, manifestAbsPath) => {
           const manifestSha256 = await this.readManifestSha256(manifestAbsPath);
+          assertAveHomeAcceptsInstalls();
           await this.commitGitRegistryEntry(staged, origin, manifestPath, manifestSha256, existingEntry);
         },
       }).catch((err) => this.restoreMarketplaceRegistryEntryAfterFailure(pendingEntry, existingEntry, err));
@@ -830,6 +832,7 @@ export class PluginMarketplaceService {
           if (!preparedReceiptRaw || !preparedManifest) {
             throw new Error(`plugin "${pluginId}" durable commit ran before staged preparation`);
           }
+          assertAveHomeAcceptsInstalls();
           await this.artifactStore.persistPreparedInstallReceipt(pluginId, preparedReceiptRaw);
           receiptCommitted = true;
           const manifestPath = toRegistryRelativeManifestPath(this.registryPath, manifestFile);
@@ -837,6 +840,7 @@ export class PluginMarketplaceService {
           return manifestPath;
         },
         {
+          assertWritable: assertAveHomeAcceptsInstalls,
           beforePromote: opts.beforePromote,
           coordinateCommit: async ({ pluginRoot, files, durableCommit }) => {
             const manifestFile = resolve(pluginRoot, "plugin.json");
@@ -863,6 +867,7 @@ export class PluginMarketplaceService {
               assertProcessEntryAdmitted(preparedManifest, processEntryProvenance(committing.receipt));
             }
             try {
+              assertAveHomeAcceptsInstalls();
               return await opts.activatePreparedArtifact({
                 installId: pluginId,
                 pluginRoot,
@@ -1081,6 +1086,7 @@ export class PluginMarketplaceService {
 
       const existingRegistry = await readPluginRegistry(this.registryPath);
       const existingEntry = existingRegistry.plugins.find((p) => p.id === pluginId);
+      assertAveHomeAcceptsInstalls();
       const rollbackSnapshot = existingEntry
         ? existingEntry.pendingUpdate
           ? {
@@ -1122,7 +1128,9 @@ export class PluginMarketplaceService {
       };
       try {
         // Validate the complete staged candidate before changing live state or pointers.
+        assertAveHomeAcceptsInstalls();
         await removePayloadOnlyTree(stagingDir);
+        assertAveHomeAcceptsInstalls();
         await cp(sourcePath, stagingDir, {
           recursive: true,
           verbatimSymlinks: true,
@@ -1148,6 +1156,7 @@ export class PluginMarketplaceService {
         const durableCommit = (): Promise<string> => {
           if (commitAttempt) return commitAttempt;
           commitAttempt = (async () => {
+            assertAveHomeAcceptsInstalls();
             if (existingEntry) {
               await preparePendingPluginUpdate(this.paths, existingEntry, {
                 kind: "local-dev",
@@ -1164,7 +1173,9 @@ export class PluginMarketplaceService {
             // Carry live socket directories through the backup, never a stage deleted before predecessor retirement.
             await carryPluginSocketDirs(installDir, dataCarrier ?? stagingDir, { onConflict: "reject" });
             // Both generations may retain confinement access here; deletion must use the runtime-safe path.
+            assertAveHomeAcceptsInstalls();
             await removePluginTreeNowOrAtBoot(installDir, this.pluginsRoot, removeTreeNow);
+            assertAveHomeAcceptsInstalls();
             await rename(stagingDir, installDir);
             if (dataCarrier) {
               await retryOnTransientFsLock(
@@ -1172,7 +1183,9 @@ export class PluginMarketplaceService {
               );
               await carryPluginSocketDirs(dataCarrier, installDir, { onConflict: "reject" });
             }
+            assertAveHomeAcceptsInstalls();
             await this.artifactStore.persistPreparedInstallReceipt(pluginId, localReceiptRaw);
+            assertAveHomeAcceptsInstalls();
             await updatePluginRegistry(this.registryPath, (registry) => {
               const existing = registry.plugins.find((x) => x.id === pluginId);
               if (existing) {
@@ -1205,6 +1218,7 @@ export class PluginMarketplaceService {
           return commitAttempt;
         };
 
+        assertAveHomeAcceptsInstalls();
         const activated = await activatePreparedArtifact({
           installId: pluginId,
           pluginRoot: stagingDir,

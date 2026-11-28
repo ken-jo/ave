@@ -259,15 +259,20 @@ export class ContentStore {
       };
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
+      assertAveHomeAcceptsInstalls();
       try {
         for (const file of staged.files) {
           const target = join(dir, ...file.path.split("/"));
+          assertAveHomeAcceptsInstalls();
           await mkdir(dirname(target), { recursive: true });
+          assertAveHomeAcceptsInstalls();
           await writeFile(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
         }
-        await this.ledger.put(entry);
+        assertAveHomeAcceptsInstalls();
+        await this.ledger.put(entry, assertAveHomeAcceptsInstalls);
         let activated: { retired: Promise<void> };
         try {
+          assertAveHomeAcceptsInstalls();
           activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents);
         } catch (error) {
           await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
@@ -399,6 +404,7 @@ export class ContentStore {
       const plain = consents.map((consent): ComponentConsent => ("kind" in consent
         ? { kind: "hook", index: consent.index, digest: consent.digest }
         : { name: consent.name, digest: consent.digest }));
+      if (process.platform === "win32") assertAveHomeAcceptsInstalls();
       await this.options.activation.approveComponents(entry, loaded.content, loaded.dir, plain);
     });
   }

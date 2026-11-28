@@ -191,6 +191,7 @@ export class PluginArtifactStore {
     zipBuffer: Buffer,
     commit: (installDir: string, files: string[]) => Promise<T>,
     options: {
+      assertWritable?: () => void;
       /** Run after extraction and before live renames. */
       beforePromote?: (recoveryBackupDir: string) => Promise<void>;
       onCommittedBackupResolved?: (obsoleteDir: string) => Promise<void>;
@@ -211,11 +212,13 @@ export class PluginArtifactStore {
       throw new Error(`artifact slug "${slug}" escapes install root`);
     }
     // A fresh stage has no existing entries or confined grants.
+    options.assertWritable?.();
     await rm(stageDir, { recursive: true, force: true });
-    await mkdir(stageDir, { recursive: true });
     const extractedFiles: string[] = [];
 
     try {
+      options.assertWritable?.();
+      await mkdir(stageDir, { recursive: true });
       const entries = this.parseAndPreflightZip(safeSlug, zipBuffer);
       let extractedUncompressedBytes = 0;
       for (const entry of entries) {
@@ -226,9 +229,11 @@ export class PluginArtifactStore {
           throw new Error(`"${safeSlug}" zip entry escapes install root: ${entry.entryName}`);
         }
         if (entry.isDirectory) {
+          options.assertWritable?.();
           await mkdir(targetPath, { recursive: true });
           continue;
         }
+        options.assertWritable?.();
         await mkdir(dirname(targetPath), { recursive: true });
         const data = entry.getData();
         if (data.byteLength > this.artifactLimits.maxEntryUncompressedBytes) {
@@ -244,6 +249,7 @@ export class PluginArtifactStore {
             `marketplace zip ${safeSlug} extracted past ${this.artifactLimits.maxTotalUncompressedBytes} bytes`,
           );
         }
+        options.assertWritable?.();
         await writeFile(targetPath, data);
         extractedFiles.push(safeEntryPath.split("\\").join("/"));
       }
@@ -258,9 +264,13 @@ export class PluginArtifactStore {
           throw new Error(`artifact durable commit invoked more than once: ${safeSlug}`);
         }
         durableCommitInvoked = true;
+        options.assertWritable?.();
         await options.beforePromote?.(oldDir);
         try {
-          await retryOnTransientFsLock(() => rename(installDir, oldDir), {
+          await retryOnTransientFsLock(() => {
+            options.assertWritable?.();
+            return rename(installDir, oldDir);
+          }, {
             onRetry: (attempt, code) =>
               log.warn({ safeSlug, attempt, code }, "retrying installDir->old swap under fs lock"),
           });
@@ -269,7 +279,10 @@ export class PluginArtifactStore {
           if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw err;
         }
         try {
-          await retryOnTransientFsLock(() => rename(stageDir, installDir), {
+          await retryOnTransientFsLock(() => {
+            options.assertWritable?.();
+            return rename(stageDir, installDir);
+          }, {
             onRetry: (attempt, code) =>
               log.warn({ safeSlug, attempt, code }, "retrying stage->installDir promotion under fs lock"),
           });

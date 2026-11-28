@@ -199,7 +199,7 @@ export interface McpInstallerDeps {
   /** Extraction and directory swaps restore the previous artifact on failure. */
   files: {
     installDirFor(name: string): string;
-    extractZipWithCommit<T>(name: string, zipBuffer: Buffer, commit: (installDir: string, files: string[]) => Promise<T>): Promise<{ result: T }>;
+    extractZipWithCommit<T>(name: string, zipBuffer: Buffer, commit: (installDir: string, files: string[]) => Promise<T>, options?: { assertWritable?: () => void }): Promise<{ result: T }>;
   };
   manager: {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
@@ -287,8 +287,10 @@ export class McpInstaller implements McpInstallerPort {
 
   /** Replace the config of `previous` with `next`; a failed add puts the previous one back. */
   private async swapConfig(previous: McpRecord | null, next: McpServerConfig): Promise<string | null> {
+    assertAveHomeAcceptsInstalls();
     if (previous) await this.deps.manager.removeConfig(previous.name);
     try {
+      if (previous) assertAveHomeAcceptsInstalls();
       const added = await this.deps.manager.addConfig(next);
       return added.connected ? null : added.warning ?? "the server did not connect";
     } catch (error) {
@@ -302,6 +304,7 @@ export class McpInstaller implements McpInstallerPort {
     this.admit(record.name, record.runtime);
     const dataDir = this.dataDir(record.name);
     const createdDataDir = !(await exists(dataDir));
+    assertAveHomeAcceptsInstalls();
     await mkdir(dataDir, { recursive: true });
     try {
       return await this.register(records, previous, record, zipBuffer);
@@ -321,6 +324,7 @@ export class McpInstaller implements McpInstallerPort {
       try { connectionWarning = await this.swapConfig(previous, this.configFor(record)); }
       finally { installingTrees.delete(record.name); }
       try {
+        assertAveHomeAcceptsInstalls();
         await this.write(next);
       } catch (error) {
         await this.deps.manager.removeConfig(record.name);
@@ -339,10 +343,11 @@ export class McpInstaller implements McpInstallerPort {
           if (!extracted.has(entry) || !isResolvedPathWithin(installDir, target)) {
             throw new Error(`MCP server ${record.name}: executable zip entry ${JSON.stringify(entry)} was not extracted as named`);
           }
+          assertAveHomeAcceptsInstalls();
           await chmod(target, 0o755);
         }
         return register();
-      });
+      }, { assertWritable: assertAveHomeAcceptsInstalls });
       return result;
     }
     const connectionWarning = await register();

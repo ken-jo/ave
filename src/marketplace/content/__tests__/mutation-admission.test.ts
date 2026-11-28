@@ -3,7 +3,8 @@ import { useConfigurationOwner } from "../../../__tests__/support/configuration-
 useConfigurationOwner();
 
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,9 +16,12 @@ import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
+import * as aveHome from "../../../shared/ave-home.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
+
+vi.mock("node:fs/promises", { spy: true });
 
 function members(type: { prototype: object }, instance: object): string[] {
   return [...Object.getOwnPropertyNames(type), ...Object.getOwnPropertyNames(type.prototype), ...Object.getOwnPropertyNames(instance)]
@@ -234,5 +238,54 @@ describe("installed content mutation admission", () => {
     }
     expect(store.list()).toEqual([]);
     expect(hasMarketplaceInstallInFlight()).toBe(false);
+  });
+
+  it("refuses a queued install when home permissions drift before the payload phase", async () => {
+    const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
+    try {
+      const pending = store.install(staged());
+      check.mockImplementation(() => { throw new Error("home permissions drifted"); });
+      await expect(pending).rejects.toThrow("home permissions drifted");
+      expect(existsSync(join(root, "packages"))).toBe(false);
+      expect(activation.activate).not.toHaveBeenCalled();
+    } finally {
+      check.mockRestore();
+    }
+  });
+
+  it("refuses to write the ledger when home permissions drift during payload staging", async () => {
+    const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
+    const write = fsPromises.writeFile;
+    const payload = staged();
+    const writer = vi.mocked(write).mockImplementationOnce(async (...args) => {
+      await (await vi.importActual<typeof fsPromises>("node:fs/promises")).writeFile(...args);
+      check.mockImplementation(() => { throw new Error("home permissions drifted"); });
+    });
+    try {
+      await expect(store.install(payload)).rejects.toThrow("home permissions drifted");
+      expect(existsSync(join(root, "packages", "ledger.json"))).toBe(false);
+      expect(store.list()).toEqual([]);
+      expect(activation.activate).not.toHaveBeenCalled();
+    } finally {
+      writer.mockClear();
+      check.mockRestore();
+    }
+  });
+
+  it("refuses activation when home permissions drift after the ledger is written", async () => {
+    const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
+    const put = ContentLedger.prototype.put;
+    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry, assertWritable) {
+      await put.call(this, entry, assertWritable);
+      check.mockImplementation(() => { throw new Error("home permissions drifted"); });
+    });
+    try {
+      await expect(store.install(staged())).rejects.toThrow("home permissions drifted");
+      expect(activation.activate).not.toHaveBeenCalled();
+      expect(store.list()).toEqual([]);
+    } finally {
+      save.mockRestore();
+      check.mockRestore();
+    }
   });
 });

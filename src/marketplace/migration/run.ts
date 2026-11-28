@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
+import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
 import type { SourceSnapshot } from "../sources/snapshot.js";
 import type { LegacyContentKind, LegacyContentReport } from "./legacy-content.js";
 
@@ -49,11 +50,13 @@ export async function runLegacyMigration(input: LegacyMigrationInput): Promise<L
   const snapshot = input.officialSnapshot;
   if (!snapshot) return null;
 
+  if (process.platform === "win32") assertAveHomeAcceptsInstalls();
   const content = await input.content((kind, name) => snapshot.packages.some((item) => item.kind === kind && item.name === name));
   const marker: MarkerFile =
     content.failed.length === 0
       ? { version: 1, completedAt: input.now().toISOString() }
       : { version: 1 };
+  if (process.platform === "win32") assertAveHomeAcceptsInstalls();
   await writeFileAtomicAtPath(input.markerPath, `${JSON.stringify(marker, null, 2)}\n`);
   return { content };
 }
