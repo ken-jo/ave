@@ -50,6 +50,19 @@ const EXISTING_WRITERS = [
 ];
 
 const AUTHORITY_WRITER_PROBES = [
+  ["src/main/future-configuration-effect.ts", 'import { withAveHomeConfigurationWrite as write } from "../shared/ave-home-configuration-access.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-settings-directory.ts", 'import { prepareAppSettingsDirectory } from "../shared/ave-home-authority.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-options.ts", 'import { openFeatureNamespace as open } from "./storage/feature-namespace.js"; const options = { role: "authority" } as const; open("future", undefined, options); import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-namespace-index.ts", 'import * as storage from "./storage/feature-namespace.js"; storage["quarantineAuthorityJson"]("fixture"); import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-barrel.ts", 'export { prepareAppSettingsDirectory as prepare } from "../shared/ave-home-authority.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-barrel-consumer.ts", 'import { prepare } from "./future-authority-barrel.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-star.ts", 'export * from "../shared/ave-home-authority.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-export-namespace.ts", 'export * as effects from "../shared/ave-home-configuration-access.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-dynamic.ts", 'const { prepareAppSettingsDirectory } = await import("../shared/ave-home-authority.js"); import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-side-effect.ts", 'import "../shared/ave-home-configuration-access"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-import-type.ts", 'type Authority = import("../shared/ave-home-authority.js").AveHomeAuthorityEffect; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-import-equals.ts", 'import effects = require("../shared/ave-home-configuration-access.js"); import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
+  ["src/main/future-authority-require.ts", 'const effects = require("../shared/ave-home-authority.js"); import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
   ["src/main/future-effect.ts", 'import { bindAveHomeAuthority as admit } from "../shared/ave-home-authority.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
   ["src/main/future-namespace-effect.ts", 'import * as effects from "../shared/ave-home-authority.js"; import { mkdirSync } from "node:fs"; effects.bindAveHomeAuthority("fixture");', "node:fs: mkdirSync"],
   ["src/main/future-publication.ts", 'import { publishAveHomeAuthority as publish } from "../shared/ave-home-authority.js"; import { rename } from "node:fs/promises";', "node:fs/promises: rename"],
@@ -75,11 +88,12 @@ it("rejects direct, deferred, and re-exported writers at covered authority bound
   const script = fileURLToPath(new URL("../../scripts/check-authority-writers.mjs", import.meta.url));
   try {
     const stubs = EXISTING_WRITERS.map((path) => [path, "export {};"] as const);
+    const ordinary = ["src/main/future-ordinary-store.ts", 'import { openFeatureNamespace as open } from "./storage/feature-namespace.js"; const options = { role: "ordinary" } as const; open("future", undefined, options); import { writeFileSync } from "node:fs";'] as const;
     const workBoardFile = "src/main/work-board-store.ts";
     const workBoard = await readFile(new URL(`../../${workBoardFile}`, import.meta.url), "utf8");
     const probes = [...AUTHORITY_WRITER_PROBES,
       [workBoardFile, `${workBoard}\nimport { rmdir as rawRemoval } from "node:fs/promises";`, "node:fs/promises: rmdir"] as const];
-    for (const [file, source] of [...stubs, ...probes]) {
+    for (const [file, source] of [...stubs, ...probes, ordinary]) {
       const target = join(root, file);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, source);
@@ -96,6 +110,7 @@ it("rejects direct, deferred, and re-exported writers at covered authority bound
       !diagnostics.some((line) => line.startsWith(`${file}: `) && line.endsWith(dependency)));
     expect(missed.map(([file, , dependency]) => `${file}: ${dependency}`)).toEqual([]);
     expect(diagnostics.filter((line) => line.startsWith(`${workBoardFile}: `))).toHaveLength(1);
+    expect(diagnostics.some((line) => line.startsWith(`${ordinary[0]}: `))).toBe(false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

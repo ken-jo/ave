@@ -141,6 +141,7 @@ async function quarantineCorruptJson(filePath: string, authority = false): Promi
   }
 }
 
+/** @authorityBoundary */
 export function quarantineAuthorityJson(filePath: string): Promise<boolean> {
   return quarantineCorruptJson(filePath, true);
 }
@@ -186,6 +187,7 @@ export async function writeFileAtomicAtPath(
   return guardAtomicWrite(filePath, body, () => writeFileAtomicAtPathUnguarded(filePath, body));
 }
 
+/** @authorityBoundary */
 export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | Uint8Array): Promise<void> {
   return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPath(filePath, body));
 }
@@ -222,6 +224,7 @@ export async function writeJsonAtomic<T>(dir: string, name: string, value: T): P
 }
 
 /** Prepare a private parent directory before the caller's guarded commit. */
+/** @authorityBoundary */
 export function prepareAuthorityFileDirectory(filePath: string, assertStillValid?: () => void): Promise<void> {
   return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => preparePrivateFileDirectory(filePath, assertStillValid));
 }
@@ -261,6 +264,7 @@ export async function writeFileAtomicAtPathIf(
   return committed;
 }
 
+/** @authorityBoundary */
 export function writeAuthorityFileAtomicAtPathIf(filePath: string, body: string, canCommit: () => boolean, didCommit?: () => void): Promise<boolean> {
   return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPathIf(filePath, body, canCommit, didCommit));
 }
@@ -353,7 +357,8 @@ async function createNamespaceFile(root: string, name: string, assertStillValid?
 }
 
 /** Open a handle to the `~/.ave/<featureId>/` namespace. Ordinary directories materialize on first write; Windows boundaries must already exist. `featureId` is a single path segment
- * (the domain name or plugin id). The directory path is resolved through {@link aveHome} on every operation (never cached) so a module-level handle still respects a later `AVE_HOME` override; matching the lazy-resolution contract documented on `aveHome`. */
+ * (the domain name or plugin id). The directory path is resolved through {@link aveHome} on every operation (never cached) so a module-level handle still respects a later `AVE_HOME` override; matching the lazy-resolution contract documented on `aveHome`.
+ * @authorityNamespace */
 export function openFeatureNamespace(featureId: string, root: string | undefined, options: { role: "ordinary" | "authority" }): FeatureNamespaceHandle & {
   writeExistingJsonSync(name: string, value: unknown): void;
 } {

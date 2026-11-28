@@ -295,6 +295,7 @@ function verdict(trust: ActiveTrust, key: string, hash: string, uids: Iterable<n
  * Loaders parse exactly the returned buffer and never reopen the path. Outside the gate this is a plain read, so a single store
  * under test behaves as before; a home refused at boot still reads untrusted.
  */
+/** @authorityBoundary */
 export function readAveHomeInputSync(path: string, { requireRegularFile = false } = {}): AveHomeInput {
   const gate = gateFor(path);
   // A file that is (or sits inside) a first-level item of skills/, agents/ or commands/ is vouched for by that whole item.
@@ -581,6 +582,7 @@ export function recordAveHomeInputWriteSync<T>(path: string, bytes: string | Uin
   return result;
 }
 
+/** @authorityBoundary */
 export function writeAveHomeInputFileSync(path: string, bytes: string | Uint8Array, options?: WriteFileOptions): void {
   recordAveHomeInputWriteSync(path, bytes, () => writeFileSync(path, bytes, options));
 }

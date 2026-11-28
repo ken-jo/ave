@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isImportEqualsDeclaration, isImportSpecifier, isNamedImports, isNamespaceImport, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isQualifiedName, isStringLiteral, SyntaxKind } from "typescript/unstable/ast";
+import { dirname, posix, resolve } from "node:path";
+import { isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isImportEqualsDeclaration, isImportSpecifier, isNamedImports, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isQualifiedName, isStringLiteral, NodeFlags, SyntaxKind } from "typescript/unstable/ast";
 import { parseSourceFiles, parseSourceTexts } from "./lib/ts7-ast.mjs";
 
 const authorityModules = [
@@ -61,7 +61,7 @@ const adapterImports = new Map([
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
   ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf"])],
   ["with-file-lock.js", new Set(["createSerialQueue", "FileLockReleaseError", "withInProcessFileQueue"])],
-  ["ave-home-trust.js", new Set(["assertAveHomeInputWritable", "aveHomeTreeDigest", "AVE_HOME_INPUT_MAX_BYTES", "AveHomeInputSizeLimitError", "batchAveHomeInputWritesSync", "forgetAveHomeInputSync", "isWindowsAveHomeAuthorityPath", "readAveHomeEntrySync", "readAveHomeInput", "readAveHomeInputSync", "readAveHomeTreeDigestSync", "writeAveHomeInputFileSync"])],
+  ["ave-home-trust.js", new Set(["approveAveHomeTrustItems", "assertAveHomeInputWritable", "aveHomeTreeDigest", "AVE_HOME_INPUT_MAX_BYTES", "AveHomeInputSizeLimitError", "AveHomeTrustReviewError", "batchAveHomeInputWritesSync", "evaluateAveHomeTrustAtBoot", "forgetAveHomeInputSync", "getAveHomeTrustReview", "isWindowsAveHomeAuthorityPath", "readAveHomeEntrySync", "readAveHomeInput", "readAveHomeInputSync", "readAveHomeTreeDigestSync", "removeAveHomeTrustItem", "writeAveHomeInputFileSync"])],
   ["transient-fs-lock-retry.js", new Set(["retryOnTransientFsLock", "scheduleTransientFsLockRetry", "isTransientFsLockError"])],
   ["windows-native-host.js", new Set()],
   ["windows-configuration-handles.js", new Set()],
@@ -73,7 +73,11 @@ function allowedImports(specifier) {
   const normalized = specifier.replace(/^node:/u, "");
   return /^(?:(?:fs|original-fs)(?:\/promises)?|graceful-fs|fs-extra)$/u.test(normalized)
     ? readOnlyFs
-    : adapterImports.get(normalized.split("/").at(-1));
+    : adapterImports.get(normalized.split("/").at(-1)?.replace(/\.[cm]?[jt]sx?$/u, ".js"));
+}
+
+function isModuleLiteral(node) {
+  return node?.kind === SyntaxKind.StringLiteral || node?.kind === SyntaxKind.NoSubstitutionTemplateLiteral;
 }
 
 function usesOnlyReads(source, bindingName) {
@@ -106,7 +110,7 @@ function violations(source) {
     }
   }
   function checkUnrestrictedImport(specifier) {
-    if (!specifier || !isStringLiteral(specifier)) blocked.push("unresolved module dependency");
+    if (!isModuleLiteral(specifier)) blocked.push("unresolved module dependency");
     else if (allowedImports(specifier.text)) blocked.push(specifier.text);
   }
   function visit(node) {
@@ -120,7 +124,8 @@ function violations(source) {
       const target = node.expression;
       if (target.kind === SyntaxKind.ImportKeyword
         || (isIdentifier(target) && target.text === "require")
-        || (isPropertyAccessExpression(target) && ["require", "getBuiltinModule"].includes(target.name.text))) {
+        || (isPropertyAccessExpression(target) && ["require", "getBuiltinModule"].includes(target.name.text))
+        || (target.kind === SyntaxKind.ElementAccessExpression && ["require", "getBuiltinModule"].includes(target.argumentExpression.text))) {
         checkUnrestrictedImport(node.arguments[0]);
       }
     }
@@ -142,68 +147,169 @@ assert.deepEqual(violations(probes.get(example)), [
   "../shared/windows-native-host.js",
 ]);
 
-function declaresAuthority(source) {
-  const namespaceOpeners = new Set();
-  const namespaceModules = new Set();
+// Every export of a dedicated authority API puts consumers inside the boundary.
+const authorityApis = new Set([
+  "src/shared/ave-home-authority",
+  "src/shared/ave-home-configuration-access",
+]);
+const mixedApis = ["src/main/storage/feature-namespace", "src/shared/ave-home-trust"];
+const mixedExports = new Map(mixedApis.map((path) => {
+  const text = readFileSync(new URL(`../${path}.ts`, import.meta.url), "utf8");
+  const source = parseSourceTexts(new Map([[`${path}.ts`, text]])).get(`${path}.ts`);
+  assert.ok(source, `Cannot inspect exports of ${path}`);
+  const exports = new Map();
   for (const statement of source.statements) {
-    if (!isImportDeclaration(statement) || !isStringLiteral(statement.moduleSpecifier)) continue;
-    const clause = statement.importClause;
-    if (!clause || clause.isTypeOnly || !clause.namedBindings) continue;
-    const binding = clause.namedBindings;
-    const module = statement.moduleSpecifier.text.split("/").at(-1);
-    if (module === "ave-home-authority.js" && isNamespaceImport(binding)) return true;
-    if (module === "feature-namespace.js" && isNamespaceImport(binding)) {
-      namespaceModules.add(binding.name.text);
-    }
-    if (!isNamedImports(binding)) continue;
-    for (const item of binding.elements) {
-      if (item.isTypeOnly) continue;
-      const name = (item.propertyName ?? item.name).text;
-      if (module === "feature-namespace.js" && name === "openFeatureNamespace") namespaceOpeners.add(item.name.text);
-      if ((module === "feature-namespace.js" && /^(?:write|prepare|quarantine)Authority/u.test(name))
-        || (module === "ave-home-authority.js" && /^(?:bindAveHome|(?:publish|rename|replace|retry|with|write)AveHome)/u.test(name))
-        || (module === "ave-home-trust.js" && /^(?:readAveHomeInputSync|writeAveHomeInput)/u.test(name))) return true;
-    }
+    if (!statement.name || !statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword)) continue;
+    const declaration = text.slice(statement.pos, statement.name.pos);
+    if (declaration.includes("@authorityBoundary")) exports.set(statement.name.text, "authority");
+    if (declaration.includes("@authorityNamespace")) exports.set(statement.name.text, "namespace");
   }
-  function isAuthorityNamespace(node) {
-    if (isPropertyAccessExpression(node) && /^(?:write|prepare|quarantine)Authority/u.test(node.name.text)
-      && isIdentifier(node.expression) && namespaceModules.has(node.expression.text)) return true;
-    if (isCallExpression(node)) {
+  assert.ok(exports.size > 0, `No marked authority exports in ${path}`);
+  return [path, exports];
+}));
+
+function dependencyPath(file, specifier) {
+  if (!isModuleLiteral(specifier)) return undefined;
+  if (!specifier.text.startsWith(".")) return undefined;
+  return posix.normalize(posix.join(dirname(file).replaceAll("\\", "/"), specifier.text)).replace(/\.[cm]?[jt]sx?$/u, "");
+}
+
+function dependencies(file, source) {
+  const imports = [];
+  const localExports = new Set();
+  function add(specifier, exported, names) {
+    const path = dependencyPath(file, specifier);
+    if (path) imports.push({ path, exported, names });
+  }
+  function visit(node) {
+    if (isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const bindings = clause?.namedBindings;
+      const names = bindings && isNamedImports(bindings)
+        ? [...bindings.elements.map((item) => ({ name: (item.propertyName ?? item.name).text, local: item.name.text }))]
+        : [];
+      if (clause?.name) names.push({ name: "default", local: clause.name.text });
+      add(node.moduleSpecifier, false, bindings?.kind === SyntaxKind.NamespaceImport ? undefined : names.length ? names : undefined);
+    } else if (isExportDeclaration(node)) {
+      const elements = node.exportClause?.kind === SyntaxKind.NamedExports ? node.exportClause.elements : undefined;
+      if (node.moduleSpecifier) add(node.moduleSpecifier, true, elements?.map((item) => ({ name: (item.propertyName ?? item.name).text })));
+      else for (const item of elements ?? []) localExports.add((item.propertyName ?? item.name).text);
+    } else if (isImportEqualsDeclaration(node) && isExternalModuleReference(node.moduleReference)) {
+      add(node.moduleReference.expression, node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword),
+        undefined);
+    } else if (node.kind === SyntaxKind.ImportType) {
+      add(node.argument.literal, false, node.qualifier?.kind === SyntaxKind.Identifier ? [{ name: node.qualifier.text }] : undefined);
+    } else if (isCallExpression(node)) {
       const target = node.expression;
-      const opensNamespace = (isIdentifier(target) && namespaceOpeners.has(target.text))
-        || (isPropertyAccessExpression(target) && target.name.text === "openFeatureNamespace"
-          && isIdentifier(target.expression) && namespaceModules.has(target.expression.text));
-      const options = node.arguments[2];
-      if (opensNamespace && options && isObjectLiteralExpression(options) && options.properties.some((entry) =>
-        isPropertyAssignment(entry) && entry.name.text === "role"
-        && isStringLiteral(entry.initializer) && entry.initializer.text === "authority")) return true;
+      if (target.kind === SyntaxKind.ImportKeyword || (isIdentifier(target) && target.text === "require")
+        || (isPropertyAccessExpression(target) && target.name.text === "require")
+        || (target.kind === SyntaxKind.ElementAccessExpression && target.argumentExpression.text === "require")) {
+        add(node.arguments[0], false);
+      }
     }
-    return node.forEachChild((child) => isAuthorityNamespace(child) || undefined);
+    node.forEachChild(visit);
   }
-  return !!isAuthorityNamespace(source);
+  visit(source);
+  for (const entry of imports) {
+    if (entry.names?.some(({ local }) => localExports.has(local))) entry.exported = true;
+  }
+  return imports;
+}
+
+function onlyOpensOrdinaryNamespace(source, binding) {
+  // A simple const can establish the entire options object or its role. If the binding
+  // escapes, is ambiguous or could be written, keep the file within the authority scan.
+  const constants = new Map();
+  const identifierUses = new Map();
+  function visit(node, parent) {
+    if (node.kind === SyntaxKind.VariableDeclarationList && (node.flags & NodeFlags.Const) !== 0) {
+      for (const declaration of node.declarations) {
+        if (!isIdentifier(declaration.name)) continue;
+        const name = declaration.name.text;
+        constants.set(name, constants.has(name) ? undefined : declaration.initializer);
+      }
+    }
+    if (isIdentifier(node) && parent) {
+      const uses = identifierUses.get(node.text) ?? [];
+      uses.push({ node, parent });
+      identifierUses.set(node.text, uses);
+    }
+    node.forEachChild((child) => visit(child, node));
+  }
+  visit(source);
+  function literal(node, seen = new Set()) {
+    if (!node) return undefined;
+    if ([SyntaxKind.ParenthesizedExpression, SyntaxKind.AsExpression, SyntaxKind.SatisfiesExpression].includes(node.kind)) return literal(node.expression, seen);
+    if (!isIdentifier(node)) return node;
+    if (seen.has(node.text)) return undefined;
+    seen.add(node.text);
+    return literal(constants.get(node.text), seen);
+  }
+  return (identifierUses.get(binding) ?? []).every(({ node, parent }) => {
+    if (isImportSpecifier(parent) || parent.kind === SyntaxKind.TypeQuery) return true;
+    if (!isCallExpression(parent) || parent.expression !== node) return false;
+    const input = parent.arguments[2];
+    if (input && isIdentifier(input) && identifierUses.get(input.text)?.length !== 2) return false;
+    const options = literal(input);
+    if (!options || !isObjectLiteralExpression(options) || options.properties.length !== 1) return false;
+    const role = options.properties[0];
+    return isPropertyAssignment(role) && role.name.text === "role" && literal(role.initializer)?.text === "ordinary";
+  });
+}
+
+function isAuthorityDependency(entry, source) {
+  if (authorityApis.has(entry.path)) return true;
+  const exports = mixedExports.get(entry.path);
+  if (!exports) return false;
+  if (!entry.names) return true;
+  return entry.names.some(({ name, local }) => {
+    const boundary = exports.get(name);
+    return boundary === "authority" || (boundary === "namespace" && (entry.exported || !onlyOpensOrdinaryNamespace(source, local)));
+  });
 }
 
 // These adapters implement the checked effects and may depend directly on the OS.
 const authorityAdapters = new Set([
   "src/main/storage/feature-namespace.ts",
   "src/main/storage/rewrite-keeping-bytes.ts",
+  // Lock ownership is established before the Ave home can be sealed.
+  "src/main/host-instance-lock.ts",
   "src/permissions/approval-persistence-guard.ts",
+  // The holder provisions a system temporary directory outside the Ave home.
+  "src/permissions/seatbelt-holder-boot.ts",
   "src/plugins/installed-entry-fs.ts",
   "src/plugins/plugin-storage-layout.ts",
   "src/shared/ave-home-authority.ts",
   "src/shared/ave-home-configuration-access.ts",
+  "src/shared/ave-home-configuration.ts",
   "src/shared/ave-home-trust.ts",
 ]);
-const candidates = globSync("src/**/*.{ts,tsx}", { exclude: ["**/__tests__/**", "**/*.test.ts", "**/*.test.tsx"] })
-  .map((path) => path.replaceAll("\\", "/"))
-  .filter((path) => !authorityAdapters.has(path) && /(?:ave-home-authority|ave-home-trust|feature-namespace)[.]js/u.test(readFileSync(path, "utf8")));
+const candidates = globSync("src/**/*.{ts,tsx,mts,cts}", { exclude: ["**/__tests__/**", "**/*.test.ts", "**/*.test.tsx"] })
+  .map((path) => path.replaceAll("\\", "/"));
 const namedBoundaries = new Set(authorityModules);
 const paths = [...new Set([...authorityModules, ...candidates])].sort();
 const sources = parseSourceFiles(paths.map((file) => resolve(file)));
+const importsByFile = new Map(paths.map((file) => {
+  const source = sources.get(resolve(file));
+  assert.ok(source, `Cannot inspect module ${file}`);
+  return [file, dependencies(file, source)];
+}));
+// A barrel exposes the checked API even when it has no raw operations of its own.
+let changed;
+do {
+  changed = false;
+  for (const [file, imports] of importsByFile) {
+    const path = file.replace(/\.[cm]?tsx?$/u, "");
+    if (!authorityApis.has(path) && imports.some((entry) => entry.exported && isAuthorityDependency(entry, sources.get(resolve(file))))) {
+      authorityApis.add(path);
+      changed = true;
+    }
+  }
+} while (changed);
 for (const file of paths) {
   const source = sources.get(resolve(file));
-  assert.ok(source, `Cannot inspect authority module ${file}`);
-  if (!namedBoundaries.has(file) && !declaresAuthority(source)) continue;
+  if (authorityAdapters.has(file)) continue;
+  if (!namedBoundaries.has(file) && !importsByFile.get(file).some((entry) => isAuthorityDependency(entry, source))) continue;
   for (const violation of violations(source)) {
     console.error(`${file}: import a bound authority writer in place of ${violation}`);
     process.exitCode = 1;

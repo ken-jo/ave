@@ -1,11 +1,8 @@
 import { createHash } from "node:crypto";
 import {
   closeSync,
-  constants,
-  fchmodSync,
   fstatSync,
   lstatSync,
-  openSync,
   type BigIntStats,
 } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
@@ -14,6 +11,7 @@ import { isMissingPathError, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
 import { createLogger } from "../lib/logger.js";
 import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { isRecord, hasOnlyKeys } from "../shared/is-record.js";
 import { readAveHomeConfigurationFile, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 
@@ -82,11 +80,6 @@ function isSameRegularFile(left: BigIntStats, right: BigIntStats): boolean {
     && left.size === right.size;
 }
 
-function openSecretFileNoFollow(path: string): number {
-  const noFollow = process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0);
-  return openSync(path, constants.O_RDONLY | noFollow);
-}
-
 function documentFingerprint(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
@@ -99,13 +92,13 @@ function repairSecretFileMode(path: string, mode: number): boolean {
     if (!before.isFile() || before.isSymbolicLink()) {
       throw new SecretDocumentValidationError("Secret document must be a regular file");
     }
-    fd = openSecretFileNoFollow(path);
+    fd = openReadOnlyFileSync(path, { noFollow: true });
     const opened = fstatSync(fd, { bigint: true });
     if (!isSameRegularFile(before, opened)) {
       throw new SecretDocumentValidationError("Secret document changed during mode repair");
     }
     const changed = (opened.mode & 0o777n) !== BigInt(mode);
-    if (changed) fchmodSync(fd, mode);
+    if (changed) bindAveHomeFilesSync(path).chmodDescriptor(fd, mode);
     if (!isSameRegularFile(opened, lstatSync(path, { bigint: true }))) {
       throw new SecretDocumentValidationError("Secret document changed during mode repair");
     }
