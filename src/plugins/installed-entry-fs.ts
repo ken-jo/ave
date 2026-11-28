@@ -83,6 +83,8 @@ export async function parkUnattributedPluginState(
   options: {
     now?: () => number;
     randomSuffix?: () => string;
+    home?: string;
+    admitCarry?: () => void;
   } = {},
 ): Promise<string | null> {
   return renameAsideUnder(dir, pluginsRoot, PARKED_PLUGIN_STATE_SUBDIR, options);
@@ -93,7 +95,7 @@ async function renameAsideUnder(
   dir: string,
   pluginsRoot: string,
   subdir: string,
-  options: { now?: () => number; randomSuffix?: () => string },
+  options: { now?: () => number; randomSuffix?: () => string; home?: string; admitCarry?: () => void },
 ): Promise<string | null> {
   const now = options.now ?? Date.now;
   const randomSuffix =
@@ -101,12 +103,15 @@ async function renameAsideUnder(
 
   const parent = join(pluginsRoot, subdir);
   // Propagate permission and disk errors; recursive mkdir is safe across concurrent removals.
-  await bindAveHomeFiles(parent).mkdir(parent, { recursive: true });
+  options.admitCarry?.();
+  await bindAveHomeFiles(parent, options.home).mkdir(parent, { recursive: true });
 
   const basename = dir.split(/[\\/]/).pop() ?? "plugin";
   const moved = join(parent, `${basename}-${now()}-${randomSuffix()}`);
   try {
-    await bindAveHomeFiles(moved).rename(dir, moved);
+    options.admitCarry?.();
+    const roots = options.home === undefined ? undefined : { sourceHome: options.home, destinationHome: options.home };
+    await bindAveHomeFiles(moved).rename(dir, moved, undefined, roots);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;

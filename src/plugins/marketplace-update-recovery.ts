@@ -60,8 +60,8 @@ function recoveryDataCarry(paths: PluginPaths, pluginId: string): PluginDataCarr
   return {
     onConflict: "resolve",
     unattributedRoot: ownedInstallDir(paths, pluginId),
-    moveAside: async (conflictingDataDir) => {
-      const parked = await parkUnattributedPluginState(conflictingDataDir, paths.pluginsRoot);
+    moveAside: async (conflictingDataDir, admission) => {
+      const parked = await parkUnattributedPluginState(conflictingDataDir, paths.pluginsRoot, admission);
       // Log the parked path: no registry row or sweeper otherwise makes retained bytes discoverable.
       log.warn(
         { pluginId, source: conflictingDataDir, parked },

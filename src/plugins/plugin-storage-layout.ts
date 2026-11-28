@@ -4,7 +4,7 @@ import { constants, cpSync, realpathSync, type BigIntStats, type Stats } from "n
 import { cp, link, lstat, mkdir, open, readdir, readlink, realpath, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
-import { bindAveHomeAuthority, bindAveHomeFiles, renameAveHomeDirectory, type AveHomeMoveRoots } from "../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, bindAveHomeFiles, bindAveHomeMove, renameAveHomeDirectory, type AveHomeMoveRoots } from "../shared/ave-home-authority.js";
 import { isWindowsAveHomeAuthorityPath } from "../shared/ave-home-trust.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -124,7 +124,7 @@ export async function carryPluginStateDirs(
     if (!await pathExists(source)) continue;
     if (await pathExists(target)) {
       if (policy.onConflict === "reject") throw new Error(`[plugin-storage-layout] ${target} appeared during the carry`);
-      if (!await clearCarryDestination(source, target, fromRoot, toRoot, policy)) continue;
+      if (!await clearCarryDestination(source, target, fromRoot, toRoot, policy, authorityRoots)) continue;
     }
     await bindAveHomeFiles(target).rename(source, target, undefined, authorityRoots);
     moved = true;
@@ -146,7 +146,7 @@ export type PluginDataCarryPolicy =
       onConflict: "resolve";
       /** Only the live install path can receive stray writes; backup state remains authoritative during recovery. */
       unattributedRoot: string;
-      moveAside: (conflictingDataDir: string) => Promise<void>;
+      moveAside: (conflictingDataDir: string, admission: { home?: string; admitCarry: () => void }) => Promise<void>;
     };
 
 async function clearCarryDestination(
@@ -155,13 +155,17 @@ async function clearCarryDestination(
   fromRoot: string,
   toRoot: string,
   policy: Extract<PluginDataCarryPolicy, { onConflict: "resolve" }>,
+  authorityRoots?: AveHomeMoveRoots,
 ): Promise<boolean> {
+  const admitCarry = bindAveHomeMove(source, target, authorityRoots);
   if (await isEmptyDirectory(target)) {
-    await bindAveHomeFiles(target).rmdir(target);
+    admitCarry();
+    await bindAveHomeFiles(target, authorityRoots?.destinationHome).rmdir(target);
     return true;
   }
   if (await isEmptyDirectory(source)) {
-    await bindAveHomeFiles(source).rmdir(source);
+    admitCarry();
+    await bindAveHomeFiles(source, authorityRoots?.sourceHome).rmdir(source);
     return false;
   }
   const sourceIsUnattributed = isSamePluginPath(fromRoot, policy.unattributedRoot);
@@ -174,7 +178,9 @@ async function clearCarryDestination(
     );
   }
   const loser = sourceIsUnattributed ? source : target;
-  await policy.moveAside(loser);
+  const home = sourceIsUnattributed ? authorityRoots?.sourceHome : authorityRoots?.destinationHome;
+  admitCarry();
+  await policy.moveAside(loser, { home, admitCarry });
   if (await pathExists(loser)) {
     throw new Error(
       `[plugin-storage-layout] conflicting plugin data directory was not moved aside: ${loser}`,

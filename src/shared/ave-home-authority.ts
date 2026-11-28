@@ -63,7 +63,7 @@ export interface AveHomeMoveRoots {
   readonly destinationHome: string;
 }
 
-function bindAveHomeMove(from: string, to: string, roots?: AveHomeMoveRoots): () => void {
+export function bindAveHomeMove(from: string, to: string, roots?: AveHomeMoveRoots): () => void {
   const source = bindAveHomeAuthority(from, roots?.sourceHome);
   const destination = bindAveHomeAuthority(to, roots?.destinationHome);
   if (source[EFFECT_ROOT] === destination[EFFECT_ROOT]) return destination;
@@ -73,8 +73,8 @@ function bindAveHomeMove(from: string, to: string, roots?: AveHomeMoveRoots): ()
   };
 }
 
-export function bindAveHomeFiles(destination: string) {
-  const admit = bindAveHomeAuthority(destination);
+export function bindAveHomeFiles(destination: string, home?: string) {
+  const admit = bindAveHomeAuthority(destination, home);
   return {
     mkdir: (path: string, options?: Parameters<typeof mkdir>[1]) => {
       admit();
