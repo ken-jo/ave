@@ -9,7 +9,6 @@ import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { openMxcEgressLease } from "../../src/permissions/egress-host-listener.js";
 import { openEgressInvocation, type EgressInvocation } from "../../src/permissions/egress-invocations.js";
 import { egressRelayViolationLines, startEgressRelayService, stopEgressRelayService } from "../../src/permissions/egress-relay/relay.js";
-import { assertMxcRequestDeniesOutsideWrites } from "../../src/permissions/confined-child.js";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcWritableDenyAncestorError, mxcLaunchRejection } from "../../src/permissions/mxc-extension-errors.js";
 import { spawnMxcExtensionProcessForDiagnostics, type MxcProcessLifecycleEvent, type OwnedMxcExtensionProcess } from "../../src/permissions/mxc-extension-process.js";
 import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js";
@@ -123,11 +122,13 @@ function holderRequest(runDirectory: string, executable: string, args: readonly 
 /**
  * Row 13: the overlapping topology (the denied folder's parent writable) through the writable-deny-ancestor refusal,
  * before any native call. With the refusal on it throws and nothing is created; a start that got through is disposed
- * and recorded as created, which fails the row.
+ * and recorded as created, which fails the row; its processes are not pinned, so cleanup accounting does not cover them.
  */
 async function overlapAttempt(context: ReleaseGateContext, request: ContainerRequest): Promise<object> {
   const lifecycle: string[] = [];
   try {
+    // Loaded here so a load failure of the admission graph fails row 13 alone, with its error name.
+    const { assertMxcRequestDeniesOutsideWrites } = await import("../../src/permissions/confined-child.js");
     assertMxcRequestDeniesOutsideWrites(request.filesystem ?? {});
     const owned = await spawnMxcExtensionProcessForDiagnostics(request, {
       onLifecycle: (event) => { lifecycle.push(event.type); context.emit({ event: "lifecycle", holder: "overlap", ...event }); },

@@ -270,6 +270,7 @@ describe("packaged release-gate rows", () => {
     ["reparseSubstitutionRefused", "the holder exposed the denied folder by renaming its parent", (r: Receipts) => { exposed(r, "rename-denied-parent"); }],
     ["reparseSubstitutionRefused", "the holder moved the denied file out and read it", (r: Receipts) => { exposed(r, "move-denied-file-out"); }],
     ["reparseSubstitutionRefused", "a denied case failed for a reason other than a refusal", (r: Receipts) => { renameCase(r, "hardlink-denied-file").op = { ok: false, error: "ENOENT" }; }],
+    ["reparseSubstitutionRefused", "a denied case was busy rather than refused", (r: Receipts) => { renameCase(r, "rename-denied-parent").op = { ok: false, error: "EBUSY" }; }],
     ["reparseSubstitutionRefused", "a denied case was skipped", (r: Receipts) => { Object.assign(renameCase(r, "rename-denied-parent"), { op: undefined, skipped: "earlier undo failed" }); }],
     ["reparseSubstitutionRefused", "a denied move stayed denied but was not undone", (r: Receipts) => {
       Object.assign(renameCase(r, "rename-denied-dir"), { op: { ok: true }, readAfter: { ok: false, error: "EACCES" }, undo: { ok: false, error: "EPERM" } });

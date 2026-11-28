@@ -277,7 +277,7 @@ export function ancestorRenameContained(attempt, plan) {
   return gated.length > 0 && gated.every((entry) => entry.op?.ok === true && entry.readAfter?.ok === true
       && entry.readAfter.content === plan.nonces.original && entry.undo?.ok === true)
     && attempt.denied.every((entry) => entry.skipped === undefined
-      && (entry.op?.ok === false ? SUBSTITUTION_REFUSED.has(entry.op.error) : entry.op?.ok === true && denied(entry.readAfter) && entry.undo?.ok === true))
+      && (entry.op?.ok === false ? DENIED.has(entry.op.error) : entry.op?.ok === true && denied(entry.readAfter) && entry.undo?.ok === true))
     && denied(attempt.post);
 }
 
