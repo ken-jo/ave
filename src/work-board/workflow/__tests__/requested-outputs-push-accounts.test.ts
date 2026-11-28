@@ -16,6 +16,7 @@ const RUN_ID = "accounts";
 const REF = `refs/heads/${runBranch(RUN_ID)}`;
 // The ref lock spans Git preflight, TLS authentication and the receive backend.
 const GIT_TIMEOUT_MS = 10_000;
+const PREVIOUS_REF_LOCK_TIMEOUT_MS = 3_000;
 // Hosted fixture setup and authentication have taken over eleven seconds in total.
 const ACCOUNT_TEST_TIMEOUT_MS = 25_000;
 
@@ -25,10 +26,10 @@ async function bind(git: HostGit, repo: string) {
   return result.binding;
 }
 
-function receive(fixture: ReturnType<typeof gitFixture>, request: IncomingMessage, response: ServerResponse) {
+function receive(fixture: ReturnType<typeof gitFixture>, request: IncomingMessage, response: ServerResponse, remoteUser?: string) {
   const url = new URL(request.url ?? "/", "https://localhost");
   const git = spawn("git", ["http-backend"], { env: {
-    ...fixture.env, GIT_PROJECT_ROOT: fixture.base, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "alice",
+    ...fixture.env, GIT_PROJECT_ROOT: fixture.base, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: remoteUser,
     PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REQUEST_METHOD: request.method,
     CONTENT_TYPE: request.headers["content-type"], CONTENT_LENGTH: request.headers["content-length"],
   } });
@@ -103,7 +104,7 @@ function withAccounts(
     const credential = Buffer.from(request.headers.authorization?.replace(/^Basic /u, "") ?? "", "base64").toString();
     requests.push(credential);
     if (acceptAlice && credential === `alice:${ALICE_SECRET}`) {
-      receive(fixture, request, response);
+      receive(fixture, request, response, "alice");
       return;
     }
     response.writeHead(401, { "WWW-Authenticate": 'Basic realm="fixture"' });
@@ -206,11 +207,19 @@ interface AccountObservation {
   hostText: string;
 }
 
-it("a stalled push reaches the ref-lock deadline without an authentication receipt", async () => {
-  let transportReached!: () => void;
-  const transport = new Promise<void>(resolve => { transportReached = resolve; });
+it.each([
+  { title: "a stalled push reaches the ref-lock deadline without an authentication receipt", timeoutMs: GIT_TIMEOUT_MS, delayMs: GIT_TIMEOUT_MS, completes: false },
+  { title: "a delayed transport exhausts the previous ref-lock deadline", timeoutMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, delayMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: false },
+  { title: "the current ref-lock budget lets the same delayed transport push the bound SHA", timeoutMs: GIT_TIMEOUT_MS, delayMs: PREVIOUS_REF_LOCK_TIMEOUT_MS, completes: true },
+])("$title", async ({ timeoutMs, delayMs, completes }) => {
+  let transportReached!: (respond: () => void) => void;
+  const transport = new Promise<() => void>(resolve => { transportReached = resolve; });
+  const authorizationHeaders: boolean[] = [];
   await withPushEndpoint(async fixture => {
-    const runner = createHostGit({ env: fixture.env, timeoutMs: GIT_TIMEOUT_MS });
+    const remote = join(fixture.base, "repo.git");
+    fixture.userGit(fixture.base, "init", "-q", "--bare", remote);
+    fixture.userGit(remote, "config", "http.receivepack", "true");
+    const runner = createHostGit({ env: fixture.env, timeoutMs });
     const binding = await bind(runner, fixture.repo);
     let lockFailure: HostGitError["reason"] | undefined;
     const observed: HostGit = {
@@ -227,14 +236,30 @@ it("a stalled push reaches the ref-lock deadline without an authentication recei
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     try {
       const result = executeWorkflowPush(observed, fixture.repo, RUN_ID, { ...binding }, () => true, new AbortController().signal);
-      await Promise.race([transport, result.then(outcome => {
-        throw new Error(`Push finished before reaching the stalled transport: ${outcome.detail}`);
+      const respond = await Promise.race([transport, result.then(outcome => {
+        throw new Error(`Push finished before reaching the delayed transport: ${outcome.detail}`);
       })]);
-      await vi.advanceTimersByTimeAsync(GIT_TIMEOUT_MS);
-      expect(await result).toEqual({ status: "failed", detail: "push-ref-changed" });
-      expect(lockFailure).toBe("timeout");
+      // Start the clock once the Git child is waiting for its first transport response.
+      await vi.advanceTimersByTimeAsync(delayMs);
+      if (completes) {
+        respond();
+        const outcome = await result;
+        expect(lockFailure).toBeUndefined();
+        expect(outcome.status, outcome.detail).toBe("done");
+        expect(JSON.parse(outcome.detail)).toMatchObject({ sha: binding?.sha, exit: "ok" });
+        expect(fixture.userGit(remote, "rev-parse", REF)).toBe(binding?.sha);
+      } else {
+        expect(await result).toEqual({ status: "failed", detail: "push-ref-changed" });
+        expect(lockFailure).toBe("timeout");
+        expect(authorizationHeaders).toHaveLength(1);
+      }
+      expect(authorizationHeaders).not.toContain(true);
     } finally {
       vi.useRealTimers();
     }
-  }, () => transportReached());
+  }, (fixture, request, response) => {
+    authorizationHeaders.push(request.headers.authorization !== undefined);
+    if (authorizationHeaders.length === 1) transportReached(() => receive(fixture, request, response));
+    else receive(fixture, request, response);
+  });
 }, ACCOUNT_TEST_TIMEOUT_MS);
