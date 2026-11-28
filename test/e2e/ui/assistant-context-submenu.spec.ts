@@ -28,7 +28,9 @@ test("command button stays inside the action bar at narrow width", async ({ app,
     const trail = document.querySelector(trailing) as HTMLElement | null;
     const status = document.querySelector(statusRow) as HTMLElement | null;
     const permissionCell = document.querySelector(permission) as HTMLElement | null;
-    if (!btn || !bar || !trail || !status || !permissionCell) {
+    const help = trail?.querySelector('[data-testid="composer-shortcuts-button"]');
+    const send = trail?.querySelector('[data-testid="composer-send-button"]');
+    if (!btn || !bar || !trail || !status || !permissionCell || !help || !send) {
       return { ok: false as const };
     }
     const btnRect = btn.getBoundingClientRect();
@@ -49,6 +51,10 @@ test("command button stays inside the action bar at narrow width", async ({ app,
       barRight: barRect.right,
       trailingRight: trailRect.right,
       statusRight: statusRect.right,
+      statusInsideActionBar: bar.contains(status),
+      statusWrap: getComputedStyle(status).flexWrap,
+      helpLeft: help.getBoundingClientRect().left,
+      sendRight: send.getBoundingClientRect().right,
       statusParentRight: statusParentRect.right,
       statusOverflow: status.scrollWidth - status.clientWidth,
       statusChildren: Array.from(status.children, child => {
@@ -77,7 +83,10 @@ test("command button stays inside the action bar at narrow width", async ({ app,
   expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.barRight);
   expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.vw);
   expect(geometry.trailingRight).toBeLessThanOrEqual(geometry.barRight);
-  // The status row sits below the bordered input box, not inside its action bar: it must fit its own container.
+  expect(geometry.statusInsideActionBar).toBe(true);
+  expect(geometry.statusWrap).toBe("nowrap");
+  expect(geometry.statusRight).toBeLessThanOrEqual(geometry.helpLeft);
+  expect(geometry.sendRight).toBeLessThanOrEqual(geometry.barRight);
   expect(geometry.statusRight).toBeLessThanOrEqual(geometry.statusParentRight);
   expect(geometry.statusRight).toBeLessThanOrEqual(geometry.vw);
   expect(geometry.statusOverflow).toBeLessThanOrEqual(0);

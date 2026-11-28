@@ -2,7 +2,7 @@ import "../../../../../test/renderer/setup.js";
 import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { assert, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { assert, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { installMockAveApi, makeMockAveNamespace, mockJudgeGet, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { deferred } from "../../../../../test/renderer/helpers.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -15,7 +15,7 @@ import {
 import type { SubscriptionProviderView } from "../SubscriptionProvidersSection.js";
 import { subscriptionRuntimeDescriptor } from "../../../../shared/subscription-runtime.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { getVendorOption } from "../../constants.js";
 import { activeLlmRouteModel, freshAllVendorBlocks, llmImageInputKey, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../../shared/llm-vendor-defaults.js";
 import { resolveContextWindowForRoute } from "../../../../shared/context-budget.js";
@@ -1474,10 +1474,25 @@ describe("LlmTab provider cards", () => {
     expect(within(row).queryByTestId(`llm-tab:connection-blocked:${runtime}`)).not.toBeInTheDocument();
   });
 
-  it("offers exactly the two OpenAI sign-ins, and no API key, on the subscription row", async () => {
-    installSubscription([codexView({
+  it.each([
+    ["en", "ChatGPT", "ChatGPT", "ChatGPT subscription", "ChatGPT plan (Sign in with ChatGPT)", "Continue with ChatGPT"],
+    ["ko", "ChatGPT", "ChatGPT", "ChatGPT 구독", "ChatGPT 플랜 (ChatGPT 계정으로 로그인)", "ChatGPT 계정으로 계속하기"],
+    ["en", "Primary Example", "Paired Example", "Primary Example subscription", "Paired Example plan (Sign in with Paired Example)", "Continue with Paired Example"],
+    ["ko", "Primary Example", "새봄", "Primary Example 구독", "새봄 플랜 (새봄 계정으로 로그인)", "새봄 계정으로 계속하기"],
+  ])("offers %s sign-ins for %s and %s on the subscription row", async (locale, subscriptionPlanName, pairedPlanName, subscriptionLabel, planLabel, continueLabel) => {
+    const previousLocale = getLocale();
+    onTestFinished(() => { setLocale(previousLocale); });
+    setLocale(locale);
+    const subscription = codexView({
       status: { runtime: "ready", connection: "connected", models: [] },
-    }), chatgptPlanView()], { logout: vi.fn() });
+    });
+    const plan = chatgptPlanView({
+      status: { runtime: "ready", connection: "signed-out", models: [], notice: "sign-in-failed" },
+    });
+    installSubscription([
+      { ...subscription, descriptor: { ...subscription.descriptor, planName: subscriptionPlanName } },
+      { ...plan, descriptor: { ...plan.descriptor, planName: pairedPlanName } },
+    ], { logout: vi.fn() });
     await renderTab(makeApi({ hasApiKey: storedKeysFor("openai") }));
     // Plan usage joins the OpenAI subscription row; it is never a second subscription row.
     expect(screen.queryByTestId("llm-tab:connection:chatgpt-plan")).not.toBeInTheDocument();
@@ -1488,19 +1503,24 @@ describe("LlmTab provider cards", () => {
       "llm-tab:sign-in-method:codex:plan",
     ]);
     expect(screen.queryByTestId("llm-tab:sign-in-method:codex:api")).not.toBeInTheDocument();
-    // The existing Codex choice keeps its label; plan usage has its own.
-    expect(screen.getByTestId("llm-tab:sign-in-method:codex:subscription"))
-      .toHaveAccessibleName(t("subscriptionProvidersSection.methodSubscription", { plan: "ChatGPT" }));
-    expect(screen.getByTestId("llm-tab:sign-in-method:codex:plan"))
-      .toHaveAccessibleName(t("subscriptionProvidersSection.methodChatgptPlan", { plan: "ChatGPT" }));
-    fireEvent.click(screen.getByTestId("llm-tab:sign-in-method:codex:plan"));
+    const subscriptionOption = within(chooser).getByTestId("llm-tab:sign-in-method:codex:subscription");
+    const planOption = within(chooser).getByTestId("llm-tab:sign-in-method:codex:plan");
+    expect(subscriptionOption).toHaveAccessibleName(subscriptionLabel);
+    expect(subscriptionOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: subscriptionPlanName }));
+    expect(planOption).toHaveAccessibleName(planLabel);
+    expect(planOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: pairedPlanName }));
+    fireEvent.click(planOption);
     expect(screen.getByTestId("subscription-provider:chatgpt-plan:login-browser"))
-      .toHaveTextContent(t("subscriptionProvidersSection.chatgptPlanContinue"));
+      .toHaveAccessibleName(continueLabel);
+    expect(screen.getByTestId("subscription-provider:chatgpt-plan:billing-disclosure"))
+      .toHaveTextContent(pairedPlanName);
+    expect(screen.getByTestId("subscription-provider:chatgpt-plan:notice"))
+      .toHaveTextContent(continueLabel);
     expect(screen.queryByTestId("subscription-provider:codex:login-browser")).not.toBeInTheDocument();
     expect(screen.queryByTestId("llm-api-key-input")).not.toBeInTheDocument();
     // Plan usage runs no executable, so there is nothing to pick or forget.
     expect(screen.queryByTestId("subscription-provider:chatgpt-plan:configure-runtime")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("llm-tab:sign-in-method:codex:subscription"));
+    fireEvent.click(subscriptionOption);
     expect(screen.getByTestId("subscription-provider:codex:logout")).toBeInTheDocument();
     expect(screen.queryByTestId("subscription-provider:chatgpt-plan:login-browser")).not.toBeInTheDocument();
     // The key is the OpenAI API row's.
@@ -1508,26 +1528,49 @@ describe("LlmTab provider cards", () => {
     expect(screen.getByTestId("llm-tab:connection:openai")).toBeInTheDocument();
   });
 
-  it("opens on plan usage when chat runs on it and marks that route active", async () => {
-    installSubscription(
-      [codexView(), chatgptPlanView({
+  it("localizes reconnect copy for a Korean plan name ending in a consonant", () => {
+    const previousLocale = getLocale();
+    onTestFinished(() => { setLocale(previousLocale); });
+    setLocale("ko");
+
+    expect(t("subscriptionProvidersSection.chatgptPlanErrorReconnectRequired", { planName: "새봄" }))
+      .toBe("새봄 플랜을 계속 사용하려면 설정에서 새봄 계정으로 다시 로그인하세요.");
+  });
+
+  it.each([
+    ["en", "ChatGPT", "ChatGPT plan"],
+    ["ko", "ChatGPT", "ChatGPT 플랜"],
+    ["en", "Example", "Example plan"],
+    ["ko", "Example", "Example 플랜"],
+  ])("shows the %s badge for %s and opens on the active plan route", async (locale, planName, label) => {
+    const previousLocale = getLocale();
+    setLocale(locale);
+    try {
+      const plan = chatgptPlanView({
         status: {
           runtime: "ready",
           connection: "connected",
           models: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }],
           capabilities: { chat: true },
         },
-      })],
-      { manageUsage: vi.fn() },
-      { kind: "subscription", provider: "chatgpt-plan", model: "gpt-6.1-sol" },
-    );
-    await renderTab(makeApi());
-    expect(screen.getByTestId("llm-tab:connection-route:codex:plan")).toHaveAttribute("data-active", "true");
-    expect(screen.getByTestId("llm-tab:connection-route:codex:subscription")).toHaveAttribute("data-active", "false");
-    fireEvent.click(screen.getByTestId("llm-tab:connection:codex:toggle"));
-    expect(screen.getByTestId("llm-tab:sign-in-method:codex:plan")).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByTestId("subscription-provider:chatgpt-plan:plan-in-use")).toBeInTheDocument();
-    expect(screen.getByTestId("subscription-provider:chatgpt-plan:manage-usage")).toBeInTheDocument();
+      });
+      installSubscription(
+        [codexView(), { ...plan, descriptor: { ...plan.descriptor, planName } }],
+        { manageUsage: vi.fn() },
+        { kind: "subscription", provider: "chatgpt-plan", model: "gpt-6.1-sol" },
+      );
+      await renderTab(makeApi());
+      const badge = screen.getByTestId("llm-tab:connection-route:codex:plan");
+      expect(badge).toHaveAttribute("data-active", "true");
+      expect(badge.textContent).toBe(label);
+      expect(screen.getByTestId("llm-tab:connection-route:codex:subscription")).toHaveAttribute("data-active", "false");
+      fireEvent.click(screen.getByTestId("llm-tab:connection:codex:toggle"));
+      expect(screen.getByTestId("llm-tab:sign-in-method:codex:plan")).toHaveAttribute("aria-checked", "true");
+      expect(screen.getByTestId("subscription-provider:chatgpt-plan:plan-in-use")).toBeInTheDocument();
+      expect(screen.getByTestId("subscription-provider:chatgpt-plan:manage-usage")).toBeInTheDocument();
+    } finally {
+      setLocale(previousLocale);
+    }
   });
 
   it("marks only plan models that accept images with the vision badge", async () => {

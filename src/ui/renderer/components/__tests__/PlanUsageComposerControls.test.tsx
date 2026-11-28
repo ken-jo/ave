@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
-import { t } from "../../../../i18n/runtime.js";
+import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
+import * as subscriptionRuntime from "../../../../shared/subscription-runtime.js";
 import type { AppSettings } from "../../types.js";
 import { PlanUsageComposerControls } from "../PlanUsageComposerControls.js";
 
@@ -39,6 +40,11 @@ function openPicker() {
   return screen.findByTestId("plan-speed-picker");
 }
 
+const initialLocale = getLocale();
+afterEach(() => {
+  vi.restoreAllMocks();
+  setLocale(initialLocale);
+});
 beforeEach(() => {
   getSettings.mockReset();
   updateSettings.mockReset();
@@ -48,11 +54,32 @@ beforeEach(() => {
 });
 
 describe("PlanUsageComposerControls", () => {
-  it("shows Using ChatGPT plan beside the model with the current speed while chat spends the plan", async () => {
+  it.each([
+    ["en", "ChatGPT", "ChatGPT plan"],
+    ["ko", "ChatGPT", "ChatGPT 플랜"],
+    ["en", "Example", "Example plan"],
+    ["ko", "Example", "Example 플랜"],
+  ])("shows the %s plan label for %s on the speed trigger and in the picker", async (locale, planName, label) => {
+    setLocale(locale);
+    const resolveDescriptor = subscriptionRuntime.subscriptionRuntimeDescriptor;
+    vi.spyOn(subscriptionRuntime, "subscriptionRuntimeDescriptor").mockImplementation((id) => {
+      const descriptor = resolveDescriptor(id);
+      return id === "chatgpt-plan" ? { ...descriptor, planName } : descriptor;
+    });
     getSettings.mockResolvedValue(planSettings("gpt-6.1-sol"));
     render(<PlanUsageComposerControls />);
-    expect(await screen.findByTestId("iab-status-plan-in-use")).toHaveTextContent(t("subscriptionProvidersSection.chatgptPlanInUse"));
-    expect(screen.getByTestId("iab-status-plan-speed")).toHaveAttribute("data-speed", "medium");
+    const planLabel = await screen.findByTestId("iab-status-plan-in-use");
+    const trigger = screen.getByTestId("iab-status-plan-speed");
+    const speedTitle = t("bottomActionRow.planSpeed");
+    const speed = t("bottomActionRow.planSpeedMedium");
+
+    expect.soft(planLabel.textContent).toBe(label);
+    expect.soft(trigger).toHaveAccessibleName(`${label} · ${speedTitle}: ${speed}`);
+    expect(trigger).toHaveAttribute("data-speed", "medium");
+
+    const picker = await openPicker();
+    const usageRow = within(picker).getByTestId("plan-usage-in-use");
+    expect(within(usageRow).getByText(label)).toBeInTheDocument();
   });
 
   it("renders nothing, without throwing, on a surface that has no renderer api", () => {
@@ -62,14 +89,25 @@ describe("PlanUsageComposerControls", () => {
     expect(getSettings).not.toHaveBeenCalled();
   });
 
-  it("renders nothing on an API key or the Codex CLI", async () => {
-    getSettings.mockResolvedValue(fakeAppSettings({ llm: { activeChatRuntime: { kind: "api" } } }));
-    const { container, rerender } = render(<PlanUsageComposerControls />);
-    await waitFor(() => expect(getSettings).toHaveBeenCalled());
-    expect(container).toBeEmptyDOMElement();
-    getSettings.mockResolvedValue(fakeAppSettings({ llm: { activeChatRuntime: { kind: "subscription", provider: "codex" } } }));
-    rerender(<PlanUsageComposerControls key="codex" />);
-    await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
+  it.each([
+    ["en", "claude-code", "Claude plan"],
+    ["ko", "claude-code", "Claude 플랜"],
+    ["en", "kimi-code", "Kimi plan"],
+    ["ko", "kimi-code", "Kimi 플랜"],
+  ] as const)("shows a static %s plan label for %s", async (locale, provider, label) => {
+    setLocale(locale);
+    getSettings.mockResolvedValue(fakeAppSettings({ llm: { activeChatRuntime: { kind: "subscription", provider } } }));
+    render(<PlanUsageComposerControls />);
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByTestId("iab-status-plan-speed")).not.toBeInTheDocument();
+  });
+
+  it.each(["en", "ko"])("renders nothing on an API route in %s", async (locale) => {
+    setLocale(locale);
+    const settings = Promise.resolve(fakeAppSettings({ llm: { activeChatRuntime: { kind: "api" } } }));
+    getSettings.mockReturnValue(settings);
+    const { container } = render(<PlanUsageComposerControls />);
+    await act(async () => { await settings; });
     expect(container).toBeEmptyDOMElement();
   });
 

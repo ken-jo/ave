@@ -7,6 +7,7 @@ import type {
 import { t } from "../../i18n/index.js";
 import { isContextLengthError } from "../../engine/auto-compact.js";
 import { classifyChatGptPlanError } from "../../shared/chatgpt-plan.js";
+import { subscriptionRuntimeDescriptor } from "../../shared/subscription-runtime.js";
 import {
   normalizeSubscriptionUsageTelemetry,
   type SubscriptionChatRuntimeSelection,
@@ -52,7 +53,7 @@ function failureEvent(failure: ChatGptPlanResponseFailure): ErrorStreamEvent {
   const classified = classifyChatGptPlanError(failure);
   return {
     type: "error",
-    error: t(FAILURE_MESSAGE_KEYS[classified.code]),
+    error: planFailureMessage(classified.code),
     classification: classified.code,
     providerError: {
       origin: "provider",
@@ -79,10 +80,14 @@ function streamFailure(event: ErrorStreamEvent): ChatGptPlanResponseFailure {
   return { ...(code ? { code } : {}), ...(keepStatus ? { status } : {}) };
 }
 
+function planFailureMessage(code: keyof typeof FAILURE_MESSAGE_KEYS): string {
+  return t(FAILURE_MESSAGE_KEYS[code], { planName: subscriptionRuntimeDescriptor("chatgpt-plan").planName });
+}
+
 function unavailableEvent(code: keyof typeof FAILURE_MESSAGE_KEYS): ErrorStreamEvent {
   return {
     type: "error",
-    error: t(FAILURE_MESSAGE_KEYS[code]),
+    error: planFailureMessage(code),
     classification: code,
     providerError: {
       origin: "unknown",
@@ -212,7 +217,7 @@ export class ChatGptPlanTransport implements Pick<LLMProvider, "streamTurn" | "l
           // Compaction recognises this fixed wording; the provider's own text stays here.
           yield {
             type: "error",
-            error: t(FAILURE_MESSAGE_KEYS["chatgpt-plan-request-failed"]),
+            error: planFailureMessage("chatgpt-plan-request-failed"),
             classification: "chatgpt-plan-request-failed",
             providerError: {
               origin: "provider",

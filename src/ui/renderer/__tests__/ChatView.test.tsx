@@ -215,7 +215,7 @@ describe("ChatView", () => {
     });
   });
 
-  it("draws the session tasks chip in the composer status row, not in the queue dock", async () => {
+  it("draws the session tasks chip in the composer's action row after the context ring", async () => {
     const { container, emitSessionTasksChanged } = await renderApp({
       hasApiKey: true,
       history: {
@@ -250,10 +250,8 @@ describe("ChatView", () => {
       const statusRow = container.querySelector('[data-testid="iab-status-row"]');
       const ring = container.querySelector('[data-testid="iab-status-ring"]');
       expect(chip).not.toBeNull();
-      // The plan describes the SESSION's work, so it is a chip on the session line under the box, right after the context ring —
-      // not a band up in the queue dock over an empty toast reserve, and not inside the box.
       expect(queueDock?.contains(chip)).toBe(false);
-      expect(frame?.contains(chip)).toBe(false);
+      expect(frame?.contains(chip)).toBe(true);
       expect(statusRow?.contains(chip)).toBe(true);
       expect(ring?.nextElementSibling).toBe(chip);
     });

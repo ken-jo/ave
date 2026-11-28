@@ -19,7 +19,7 @@ test('plugins with UI views appear in the command menu', async ({ app: seededApp
   const trigger = mainWindow.locator(testIdSelector(TEST_IDS.slashPickerTrigger));
   await expect(trigger).toBeVisible({ timeout: 60_000 });
   if (process.platform === 'win32') {
-    await expect(mainWindow.getByTestId('sandbox-extension-status')).toContainText(/Developer override active|개발자 옵션 활성화/u);
+    await expect(mainWindow.getByTestId('sandbox-extension-status')).toHaveAccessibleDescription(/Developer override active|개발자 옵션 활성화/u);
   }
   await captureCommandMenus(app);
 

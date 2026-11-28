@@ -10,9 +10,8 @@ import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZon
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
 import { ComposerApiKeyChip, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
-import { AttachButton, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
+import { AttachButton, ComposerShellTasksHelp, ShortcutsButton, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
-import { ShellTasksPanel } from "./ShellTasksPanel.js";
 import { useSideChat } from "../hooks/use-side-chat.js";
 import { useChatScroll } from "../hooks/use-chat-scroll.js";
 import { useMessageQueue } from "../hooks/use-message-queue.js";
@@ -703,9 +702,10 @@ function SideChatSession({
                 runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
               }
             />
-            {sessionId && <ShellTasksPanel api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <ShortcutsButton />
+              {sessionId
+                ? <ComposerShellTasksHelp api={shellTasksApi} sessionId={sessionId} composerRef={composerRef} />
+                : <ShortcutsButton />}
               <TurnControlButton
                 isBusy={isStreaming}
                 hasDraft={hasDraft}
