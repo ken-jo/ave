@@ -19,11 +19,11 @@ vi.mock("node:fs", async (actual) => {
       if (missing.has(String(path))) throw Object.assign(new Error(`ENOENT: ${String(path)}`), { code: "ENOENT" });
       return fs.accessSync(path, mode);
     }) as typeof fs.accessSync,
-    readFileSync: ((path: Parameters<typeof fs.readFileSync>[0], options?: Parameters<typeof fs.readFileSync>[1]) => {
-      if (childrenUnreadable.on && /^\/proc\/\d+\/task\/\d+\/children$/u.test(String(path))) {
-        throw Object.assign(new Error(`EACCES: ${String(path)}`), { code: "EACCES" });
+    readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+      if (childrenUnreadable.on && /^\/proc\/\d+\/task\/\d+\/children$/u.test(String(args[0]))) {
+        throw Object.assign(new Error(`EACCES: ${String(args[0])}`), { code: "EACCES" });
       }
-      return fs.readFileSync(path, options);
+      return fs.readFileSync(...args);
     }) as typeof fs.readFileSync,
   };
 });
