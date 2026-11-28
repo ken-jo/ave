@@ -3176,7 +3176,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 {row.subscription && row.planSubscription ? (
                   <SignInMethodChoice
                     rowId={row.id}
-                    planName={row.subscription.descriptor.planName}
+                    subscriptionPlanName={row.subscription.descriptor.planName}
+                    pairedPlanName={row.planSubscription.descriptor.planName}
                     value={rowAuthMethod(row)}
                     onChange={(method) => chooseAuthMethod(row, method)}
                   />

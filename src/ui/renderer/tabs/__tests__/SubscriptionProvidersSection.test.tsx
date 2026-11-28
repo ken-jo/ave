@@ -519,7 +519,7 @@ describe("SignInMethodChoice", () => {
   ] as const)("discloses the subscription billing route before selection in %s, with no API key option", async (locale, subscriptionBilling) => {
     await loadLocaleMessages(locale);
     setLocale(locale);
-    render(<SignInMethodChoice rowId="codex" planName="ChatGPT" value={null} onChange={vi.fn()} />);
+    render(<SignInMethodChoice rowId="codex" subscriptionPlanName="ChatGPT" pairedPlanName="ChatGPT" value={null} onChange={vi.fn()} />);
     const group = screen.getByTestId("llm-tab:sign-in-method:codex");
     const billingDisclosures = within(group).getAllByText(subscriptionBilling);
     expect(billingDisclosures).toHaveLength(2);
@@ -533,7 +533,9 @@ describe("SignInMethodChoice", () => {
 
   it("asks with nothing chosen, then reports the sign-in picked", () => {
     const onChange = vi.fn();
-    const { rerender } = render(<SignInMethodChoice rowId="codex" planName="ChatGPT" value={null} onChange={onChange} />);
+    const { rerender } = render(
+      <SignInMethodChoice rowId="codex" subscriptionPlanName="ChatGPT" pairedPlanName="ChatGPT" value={null} onChange={onChange} />,
+    );
     const subscription = screen.getByTestId("llm-tab:sign-in-method:codex:subscription");
     const plan = screen.getByTestId("llm-tab:sign-in-method:codex:plan");
     expect(screen.getByRole("radiogroup", { name: "How do you want to sign in?" })).toBeInTheDocument();
@@ -544,7 +546,7 @@ describe("SignInMethodChoice", () => {
 
     fireEvent.click(plan);
     expect(onChange).toHaveBeenLastCalledWith("plan");
-    rerender(<SignInMethodChoice rowId="codex" planName="ChatGPT" value="plan" onChange={onChange} />);
+    rerender(<SignInMethodChoice rowId="codex" subscriptionPlanName="ChatGPT" pairedPlanName="ChatGPT" value="plan" onChange={onChange} />);
     expect(plan).toHaveAttribute("aria-checked", "true");
     expect(subscription).toHaveAttribute("aria-checked", "false");
     // Both options are buttons in one radio group, so Tab reaches the group and the arrow keys move between them (driven with
@@ -554,12 +556,12 @@ describe("SignInMethodChoice", () => {
   });
 
   it("selects nothing for a method it does not offer", () => {
-    render(<SignInMethodChoice rowId="codex" planName="ChatGPT" value="api" onChange={vi.fn()} />);
+    render(<SignInMethodChoice rowId="codex" subscriptionPlanName="ChatGPT" pairedPlanName="ChatGPT" value="api" onChange={vi.fn()} />);
     for (const radio of screen.getAllByRole("radio")) expect(radio).toHaveAttribute("aria-checked", "false");
   });
 
   it("names the plan by the provider's brand", () => {
-    render(<SignInMethodChoice rowId="claude" planName="Claude" value="subscription" onChange={vi.fn()} />);
+    render(<SignInMethodChoice rowId="claude" subscriptionPlanName="Claude" pairedPlanName="Claude" value="subscription" onChange={vi.fn()} />);
     expect(screen.getByRole("radio", { name: "Claude subscription" })).toHaveAttribute("aria-checked", "true");
   });
 });

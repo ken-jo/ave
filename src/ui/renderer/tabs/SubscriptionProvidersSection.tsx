@@ -625,13 +625,15 @@ export type ProviderSignInMethod = "subscription" | "plan" | "api";
  * neither radio is selected; switching must not sign out of the other. The API key is the vendor's own API row, never an option here. */
 export function SignInMethodChoice({
   rowId,
-  planName,
+  subscriptionPlanName,
+  pairedPlanName,
   value,
   onChange,
   disabled,
 }: {
   rowId: string;
-  planName: string;
+  subscriptionPlanName: string;
+  pairedPlanName: string;
   value: ProviderSignInMethod | null;
   onChange: (method: "subscription" | "plan") => void;
   disabled?: boolean;
@@ -639,10 +641,10 @@ export function SignInMethodChoice({
   const { t } = useTranslation();
   const labelId = useId();
   const optionId = (method: ProviderSignInMethod) => `${labelId}-${method}`;
-  const options: { method: "subscription" | "plan"; label: string }[] = [
-    { method: "subscription", label: t("subscriptionProvidersSection.methodSubscription", { plan: planName }) },
-    { method: "plan", label: t("subscriptionProvidersSection.methodChatgptPlan", { plan: planName }) },
-  ];
+  const options = [
+    { method: "subscription", labelKey: "subscriptionProvidersSection.methodSubscription", planName: subscriptionPlanName },
+    { method: "plan", labelKey: "subscriptionProvidersSection.methodChatgptPlan", planName: pairedPlanName },
+  ] as const;
   return (
     <div className="space-y-2" data-testid={`llm-tab:sign-in-method:${rowId}`}>
       <p id={labelId} className="text-sm font-medium">{t("subscriptionProvidersSection.methodQuestion")}</p>
@@ -655,26 +657,29 @@ export function SignInMethodChoice({
         disabled={disabled}
         className="flex flex-wrap gap-2"
       >
-        {options.map(({ method, label }) => (
-          <div
-            key={method}
-            className="flex items-center gap-2 rounded-md border px-3 py-2 has-[[data-state=checked]]:border-primary"
-          >
-            <RadioGroupItem
-              value={method}
-              id={optionId(method)}
-              aria-label={label}
-              aria-describedby={`${optionId(method)}-billing`}
-              data-testid={`llm-tab:sign-in-method:${rowId}:${method}`}
-            />
-            <Label htmlFor={optionId(method)} className="cursor-pointer text-sm font-normal">
-              <span className="block">{label}</span>
-              <span id={`${optionId(method)}-billing`} className="block text-xs text-muted-foreground">
-                {t("modelBilling.subscription", { plan: planName })}
-              </span>
-            </Label>
-          </div>
-        ))}
+        {options.map(({ method, labelKey, planName }) => {
+          const label = t(labelKey, { plan: planName });
+          return (
+            <div
+              key={method}
+              className="flex items-center gap-2 rounded-md border px-3 py-2 has-[[data-state=checked]]:border-primary"
+            >
+              <RadioGroupItem
+                value={method}
+                id={optionId(method)}
+                aria-label={label}
+                aria-describedby={`${optionId(method)}-billing`}
+                data-testid={`llm-tab:sign-in-method:${rowId}:${method}`}
+              />
+              <Label htmlFor={optionId(method)} className="cursor-pointer text-sm font-normal">
+                <span className="block">{label}</span>
+                <span id={`${optionId(method)}-billing`} className="block text-xs text-muted-foreground">
+                  {t("modelBilling.subscription", { plan: planName })}
+                </span>
+              </Label>
+            </div>
+          );
+        })}
       </RadioGroup>
     </div>
   );

@@ -1474,10 +1474,18 @@ describe("LlmTab provider cards", () => {
     expect(within(row).queryByTestId(`llm-tab:connection-blocked:${runtime}`)).not.toBeInTheDocument();
   });
 
-  it("offers exactly the two OpenAI sign-ins, and no API key, on the subscription row", async () => {
-    installSubscription([codexView({
+  it.each([
+    ["ChatGPT", "ChatGPT"],
+    ["Primary Example", "Paired Example"],
+  ])("offers sign-ins for %s and %s on the subscription row", async (subscriptionPlanName, pairedPlanName) => {
+    const subscription = codexView({
       status: { runtime: "ready", connection: "connected", models: [] },
-    }), chatgptPlanView()], { logout: vi.fn() });
+    });
+    const plan = chatgptPlanView();
+    installSubscription([
+      { ...subscription, descriptor: { ...subscription.descriptor, planName: subscriptionPlanName } },
+      { ...plan, descriptor: { ...plan.descriptor, planName: pairedPlanName } },
+    ], { logout: vi.fn() });
     await renderTab(makeApi({ hasApiKey: storedKeysFor("openai") }));
     // Plan usage joins the OpenAI subscription row; it is never a second subscription row.
     expect(screen.queryByTestId("llm-tab:connection:chatgpt-plan")).not.toBeInTheDocument();
@@ -1488,19 +1496,24 @@ describe("LlmTab provider cards", () => {
       "llm-tab:sign-in-method:codex:plan",
     ]);
     expect(screen.queryByTestId("llm-tab:sign-in-method:codex:api")).not.toBeInTheDocument();
-    // The existing Codex choice keeps its label; plan usage has its own.
-    expect(screen.getByTestId("llm-tab:sign-in-method:codex:subscription"))
-      .toHaveAccessibleName(t("subscriptionProvidersSection.methodSubscription", { plan: "ChatGPT" }));
-    expect(screen.getByTestId("llm-tab:sign-in-method:codex:plan"))
-      .toHaveAccessibleName(t("subscriptionProvidersSection.methodChatgptPlan", { plan: "ChatGPT" }));
-    fireEvent.click(screen.getByTestId("llm-tab:sign-in-method:codex:plan"));
+    const subscriptionOption = within(chooser).getByTestId("llm-tab:sign-in-method:codex:subscription");
+    const planOption = within(chooser).getByTestId("llm-tab:sign-in-method:codex:plan");
+    expect(subscriptionOption).toHaveAccessibleName(
+      t("subscriptionProvidersSection.methodSubscription", { plan: subscriptionPlanName }),
+    );
+    expect(subscriptionOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: subscriptionPlanName }));
+    expect(planOption).toHaveAccessibleName(
+      t("subscriptionProvidersSection.methodChatgptPlan", { plan: pairedPlanName }),
+    );
+    expect(planOption).toHaveAccessibleDescription(t("modelBilling.subscription", { plan: pairedPlanName }));
+    fireEvent.click(planOption);
     expect(screen.getByTestId("subscription-provider:chatgpt-plan:login-browser"))
       .toHaveTextContent(t("subscriptionProvidersSection.chatgptPlanContinue"));
     expect(screen.queryByTestId("subscription-provider:codex:login-browser")).not.toBeInTheDocument();
     expect(screen.queryByTestId("llm-api-key-input")).not.toBeInTheDocument();
     // Plan usage runs no executable, so there is nothing to pick or forget.
     expect(screen.queryByTestId("subscription-provider:chatgpt-plan:configure-runtime")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("llm-tab:sign-in-method:codex:subscription"));
+    fireEvent.click(subscriptionOption);
     expect(screen.getByTestId("subscription-provider:codex:logout")).toBeInTheDocument();
     expect(screen.queryByTestId("subscription-provider:chatgpt-plan:login-browser")).not.toBeInTheDocument();
     // The key is the OpenAI API row's.
