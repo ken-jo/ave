@@ -272,7 +272,8 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 describe("remote authorization", () => {
   useConfigurationOwner();
 
-  it.runIf(process.platform === "win32").each(["held response", "refresh on reply", "reconnect"] as const)("keeps leased bundled OAuth calls alive across %s", async (outcome) => {
+  it.runIf(process.platform === "win32").each(["held response", "refresh on reply", "reconnect", "unleased reconnect"] as const)("handles bundled OAuth predecessors across %s", async (outcome) => {
+    const isReconnect = outcome === "reconnect" || outcome === "unleased reconnect";
     const root = mkdtempSync(join(tmpdir(), "bundled-oauth-lease-"));
     const boundary = bootWindowsHomeDriftFixture(root);
     const configPath = join(boundary.home, "mcp", "servers.json");
@@ -320,7 +321,7 @@ describe("remote authorization", () => {
       }
       if (requestUrl.pathname === "/token") {
         const grant = new URLSearchParams(String(init?.body));
-        if (outcome === "reconnect") expect(grant.get("code")).toBe("fixture-code");
+        if (isReconnect) expect(grant.get("code")).toBe("fixture-code");
         else {
           expect(grant.get("refresh_token")).toBe("fixture-refresh");
           refreshes += 1;
@@ -365,7 +366,7 @@ describe("remote authorization", () => {
     const manager = new McpManager(new McpGovernance(join(boundary.home, "policy.json")), registry, networkFetch, configPath,
       undefined, undefined, secrets, { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl });
     const runtime = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
-    if (outcome === "reconnect") manager.registerBundledCredentialSource("agent-plugin", {
+    if (isReconnect) manager.registerBundledCredentialSource("agent-plugin", {
       installedPackages: async () => new Set([item.name]),
       list: () => [{ ...declaration, packageName: item.name, serverName: "remote" }],
       reconnect: () => runtime.reconnect(item),
@@ -374,6 +375,15 @@ describe("remote authorization", () => {
       await runtime.activate(item, [{ name: "remote", digest }]);
       const predecessorTool = registry.listAll()[0];
       if (!predecessorTool?.mcpServerId || !predecessorTool.pluginGeneration) throw new Error("Missing predecessor tool");
+      if (outcome === "unleased reconnect") {
+        const context = { cwd: root, extraAllowedDirectories: [], metadata: {} };
+        await expect(manager.authenticate(stableId)).resolves.toEqual({ connected: true });
+        const successorTool = registry.listAll()[0];
+        expect(successorTool?.mcpServerId).toBe(predecessorTool.mcpServerId);
+        await expect(predecessorTool.execute({ call: "stale" }, context)).rejects.toThrow(/^MCP connection retired$/u);
+        await expect(successorTool?.execute({ call: "selected" }, context)).resolves.toMatchObject({ output: "selected", isError: false });
+        return;
+      }
       const owner = predecessorTool.pluginGeneration;
       const lastLease = outcome === "reconnect" ? undefined : runtime.acquireExact(owner.pluginId, owner.generationId);
       const oldCall = manager.callTool(predecessorTool.mcpServerId, "read", { call: "predecessor" });

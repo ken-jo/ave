@@ -178,6 +178,7 @@ export class McpManager {
   /** An OAuth session stays attached to its exact published client through retirement. */
   private readonly bundledOAuthClients = new Map<McpClient, McpOAuthSession>();
   private readonly bundledClientLeases = new Map<McpClient, { count: number; onDrain?: () => Promise<void> }>();
+  private readonly retiredBundledClients = new WeakSet<McpClient>();
   private oauthStoreWork: Promise<void> = Promise.resolve();
   /** Unreadable credential indexes pause cleanup until a successful rebuild. */
   private oauthIndexUnreadable = false;
@@ -1331,6 +1332,7 @@ export class McpManager {
         reconnect?.finalizations.push(saved);
       }
       for (const { id, client } of predecessors) {
+        this.retiredBundledClients.add(client);
         const disconnect = () => this.disconnectBundledCandidate(client, id, "replaced connection").then(() => undefined, () => undefined);
         const lease = this.bundledClientLeases.get(client);
         if (lease) lease.onDrain = disconnect;
@@ -2345,8 +2347,8 @@ export class McpManager {
     // client before awaiting the activation lease so retirement covers that interval.
     let clientLease: { count: number; onDrain?: () => Promise<void> } | undefined;
     if (process.platform === "win32") {
+      if (this.retiredBundledClients.has(client)) throw new Error("MCP connection retired");
       clientLease = this.bundledClientLeases.get(client) ?? { count: 0 };
-      if (clientLease.onDrain) throw new Error("MCP connection retired");
       clientLease.count += 1;
       this.bundledClientLeases.set(client, clientLease);
     }
