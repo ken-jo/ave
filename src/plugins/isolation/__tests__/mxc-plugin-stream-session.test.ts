@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { probePluginStreams } from "../../../../tools/mxc-probes/plugin-stream-session.js";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { observeManagedProcess } from "../../../../tools/mxc-probes/process-lifecycle.mjs";
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
 import { spawnManaged, getManagedChildProcessCount } from "../../../main/managed-child-processes.js";
 import { buildSafeChildEnv } from "../../../tools/safe-env.js";
@@ -34,7 +36,7 @@ describe("plugin acceptance fixture over portable process pipes", () => {
       };
       try {
         copyFileSync(new URL("../../../../tools/mxc-probes/plugin-stream-fixture.mjs", import.meta.url), join(directory, "plugin.mjs"));
-        const result = await probePluginStreams(owned, directory, overflow);
+        const result = await probePluginStreams(owned, directory, overflow, observeManagedProcess(owned));
         expect(result).toMatchObject({ passed: true, releases: 1, activeWatchers: 0 });
         if (!overflow) {
           // Each field is a measurement of this run, not a constant the probe asserts about itself.
