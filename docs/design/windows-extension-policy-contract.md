@@ -614,3 +614,73 @@ replacing installation or admitted paths. Refusal of reparse substitution of
 grant paths is a required readiness observation and native release-gate test.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.
+
+## Proposed container-only Windows behavior
+
+Apply this wording when Windows backend selection changes and the packaged
+extension release gate has been verified. Use the localized readiness reason
+from the capability snapshot for each unavailable surface.
+
+> On a Windows PC without containers, Ave starts its network relay and reports
+> that OS containment is unavailable. The relay itself provides no OS
+> containment. Agent shell commands, user hooks and terminal commands run on
+> the host after approval for one invocation or for the session. When
+> containers are unavailable for extensions, each eligible extension start
+> requires approval to run without OS isolation. If nobody can approve, it
+> stays unstarted. Eligible packaged installs can run local inference and
+> session indexing without containment when container absence is established.
+> Each feature has its own switch, enabled by default.
+
+The container readiness check or a rejected plan can refuse an extension
+start before consent is offered. Shell and extension readiness are reported
+separately because the extension release record can be missing even when
+shells can use containers. The packaged background switches depend on
+release eligibility and definitive container absence.
+
+**Known state on previously provisioned PCs.** The old sandbox account,
+Windows Filtering Platform filters and deny access-control entries can
+remain after this change. Leave them in place until the separate cleanup
+change. Ave does not select the account for containment. Home privacy checks
+still recognize existing deny entries. Keep the home privacy diagnostics and
+repair action available in Permissions when the old sandbox setup offer is
+removed.
+
+### Draft catalog entries for the selection change
+
+Use `osSandboxWindowsContainersUnavailable` for the PC status and pass
+`{reason}` from verified shell readiness. Extension cards use their own
+readiness reason. The input bar's setup action, the former backend's
+badge and readiness rows, and the install and repair copy tied to that
+backend leave with their callers. Keep the home privacy copy and its callers.
+
+`src/i18n/messages/en.ts`
+
+```ts
+"extensionStartCard.causeNoBackend": "Windows containers are unavailable for this extension.",
+"extensionStart.declinedNoBackend": "{name} stayed unstarted because you declined to run it without OS isolation.",
+"extensionStart.notStartedNoBackend": "{name} stayed unstarted because running it without OS isolation requires approval.",
+"inputActionBar.sandboxCauseWindowsContainerUnavailable": "Windows containers are unavailable ({reason})",
+"permissionsTab.osSandboxCapabilityWindows": "Ave can use Windows containers for individual shell commands and eligible extension processes. Shell and extension readiness are checked separately.",
+"permissionsTab.osSandboxWindowsContainersUnavailable": "Windows containers are unavailable on this PC ({reason}). The network relay starts. OS containment is unavailable.",
+"permissionsTab.osSandboxWindowsShellsApprovedHost": "Shell, user hook, and terminal commands run on the host after approval for one invocation or the session.",
+"permissionsTab.osSandboxWindowsExtensionsUnavailable": "Windows containers are unavailable for extensions ({reason}). Each eligible start requires approval to run without OS isolation.",
+"permissionsTab.osSandboxWindowsExtensionsBashHooks": "Bash hooks are refused when container confinement is required. A user hook approved to run on the host follows that approval.",
+"permissionsTab.osSandboxWindowsExtensionsEnvironment": "A container start is refused if the MCP server or hook sets NODE_OPTIONS or NODE_PATH.",
+"permissionsTab.osSandboxWindowsExtensionsReviewer": "The permission reviewer is told whether an MCP server is confined.",
+```
+
+`src/i18n/messages/ko.ts`
+
+```ts
+"extensionStartCard.causeNoBackend": "이 익스텐션에 Windows 컨테이너를 사용할 수 없습니다.",
+"extensionStart.declinedNoBackend": "OS 격리 없이 실행하는 것을 거부하여 {name} 항목을 시작하지 않았습니다.",
+"extensionStart.notStartedNoBackend": "OS 격리 없이 실행하려면 승인이 필요하므로 {name} 항목을 시작하지 않았습니다.",
+"inputActionBar.sandboxCauseWindowsContainerUnavailable": "Windows 컨테이너를 사용할 수 없음 ({reason})",
+"permissionsTab.osSandboxCapabilityWindows": "Ave는 개별 셸 명령과 지원되는 익스텐션 프로세스에 Windows 컨테이너를 사용할 수 있습니다. 셸과 익스텐션에서 컨테이너를 사용할 수 있는지 각각 확인합니다.",
+"permissionsTab.osSandboxWindowsContainersUnavailable": "이 PC에서 Windows 컨테이너를 사용할 수 없습니다 ({reason}). 네트워크 릴레이는 시작되며 OS 격리는 사용할 수 없습니다.",
+"permissionsTab.osSandboxWindowsShellsApprovedHost": "셸, 사용자 훅, 터미널 명령은 한 번 또는 세션 단위로 승인받은 후 호스트에서 실행됩니다.",
+"permissionsTab.osSandboxWindowsExtensionsUnavailable": "익스텐션에 Windows 컨테이너를 사용할 수 없습니다 ({reason}). OS 격리 없이 실행할 수 있는 경우에도 시작할 때마다 승인이 필요합니다.",
+"permissionsTab.osSandboxWindowsExtensionsBashHooks": "컨테이너 격리가 필요한 경우 Bash 훅의 실행을 거부합니다. 호스트에서 실행하도록 승인된 사용자 훅은 해당 승인에 따라 실행됩니다.",
+"permissionsTab.osSandboxWindowsExtensionsEnvironment": "MCP 서버나 훅이 NODE_OPTIONS 또는 NODE_PATH를 설정하면 컨테이너 시작을 거부합니다.",
+"permissionsTab.osSandboxWindowsExtensionsReviewer": "권한 검토 화면에 MCP 서버의 격리 여부를 표시합니다.",
+```
