@@ -50,7 +50,7 @@ import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
 import { canonicalizePathForMatch, caseFoldForMatch, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
-import { executableIdentity, verifyLinuxExecutable } from "./linux-executable-pin.js";
+import { executableIdentity, readPinnedLinuxExecutableIdentity } from "./linux-executable-pin.js";
 import { hardenLinuxSandboxWrap } from "./linux-sandbox-wrap.js";
 import { assertMacSandboxWrapperSize, hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
 import { onTailnetListenerPortsChanged, tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
@@ -3206,13 +3206,18 @@ async function verifyAsrtRuntime(
   let proof: LinuxSocketFilterProof | undefined;
   if (process.platform === "linux") {
     if (configuredHelper === undefined) throw new RuntimeProbeError("Unix socket filtering helper is unavailable");
-    try { proof = { path: configuredHelper, identity: executableIdentity(configuredHelper) }; }
-    catch (error) { throw new RuntimeProbeError("Unix socket filtering helper is unavailable", { cause: error }); }
     const pin = SECCOMP_VENDOR_PINS[process.arch];
-    if (pin === undefined || !await verifyLinuxExecutable(configuredHelper, pin)) {
+    const identity = pin === undefined ? undefined : await readPinnedLinuxExecutableIdentity(configuredHelper, pin);
+    if (identity === undefined) {
       throw new RuntimeProbeError("Unix socket filtering helper does not match its release pin");
     }
+    proof = { path: configuredHelper, identity };
   }
+  const requireCurrentHelper = () => {
+    if (proof !== undefined && !matchesLinuxSocketFilterProof(proof, SandboxManager.getConfig()?.seccomp?.applyPath)) {
+      throw new RuntimeProbeError("Unix socket filtering helper changed during runtime verification");
+    }
+  };
 
   const abortController = new AbortController();
   const invocation = openEgressInvocation({
@@ -3224,6 +3229,7 @@ async function verifyAsrtRuntime(
   try {
     await openEgressListener(SandboxManager, "sandbox runtime probe", invocation.token);
     listenerOpened = true;
+    requireCurrentHelper();
     // The probe uses the regular wrapper's default shell and initialized configuration with the fixed `true` command.
     const probe = await SandboxManager.wrapWithSandboxArgv(
       ASRT_LINUX_RUNTIME_PROBE_COMMAND,
@@ -3235,7 +3241,9 @@ async function verifyAsrtRuntime(
     );
     wrapped = true;
     if (process.platform === "darwin") assertMacSandboxWrapperSize(probe.argv);
-    await executeAsrtRuntimeProbe(process.platform === "linux" ? hardenLinuxSandboxWrap(probe) : probe, abortController);
+    const prepared = process.platform === "linux" ? hardenLinuxSandboxWrap(probe) : probe;
+    requireCurrentHelper();
+    await executeAsrtRuntimeProbe(prepared, abortController);
   } catch (error) {
     if (isAsrtLinuxRuntimeProbeError(error) || isAsrtMacRuntimeProbeError(error)) throw error;
     throw new RuntimeProbeError("configured ASRT wrapper could not be prepared", { cause: error });
@@ -3253,9 +3261,7 @@ async function verifyAsrtRuntime(
       }
     }
   }
-  if (proof !== undefined && !matchesLinuxSocketFilterProof(proof, configuredHelper)) {
-    throw new RuntimeProbeError("Unix socket filtering helper changed during the runtime probe");
-  }
+  requireCurrentHelper();
   return proof;
 }
 

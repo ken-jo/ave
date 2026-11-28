@@ -77,9 +77,15 @@ for the app only at the platform's standard locations, never on PATH:
   described the installed app as “크롬을 설치하는 것처럼”. Ave starts the
   system-installed app unconfined, as on macOS. It offers the engine and starts
   it only while this boot’s ASRT Linux runtime probe confirms that the pinned
-  AF_UNIX seccomp helper (`apply-seccomp`) is present and working. Otherwise the
-  status is `unsupported` with `linux-socket-filter-unavailable`, and Ave refuses
-  installation and launch.
+  AF_UNIX seccomp helper (`apply-seccomp`) is present and working. Ave hashes
+  the opened helper and takes its file identity from the same descriptor.
+  Before and after the probe, at engine decisions, and before spawn, Ave
+  checks that the live wrapper configuration still names that file identity.
+  The wrapper executes the helper by path inside its namespace and has no
+  interface for executing the verified descriptor. A same-user replacement
+  between the last check and execution is a known limit. If the proof fails
+  or stops matching, the status is `unsupported` with
+  `linux-socket-filter-unavailable`, and Ave refuses installation and launch.
 
 On aarch64 with LibreOffice 24.2.7, the live
 `/tmp/OSL_PIPE_<uid>_SingleOfficeIPC_*` socket was refused with `EPERM` at
