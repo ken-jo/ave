@@ -217,18 +217,19 @@ function dependencies(file, source) {
 }
 
 function onlyOpensOrdinaryNamespace(source, binding) {
-  // A simple const can establish the entire options object or its role. If the binding
-  // escapes, is ambiguous or could be written, keep the file within the authority scan.
+  // An ordinary role must be literal. An options object can come from a private
+  // file-scope const whose only reference is this call.
   const constants = new Map();
+  for (const statement of source.statements) {
+    if (statement.kind !== SyntaxKind.VariableStatement ||
+      (statement.declarationList.flags & NodeFlags.Const) === 0 ||
+      statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (isIdentifier(declaration.name)) constants.set(declaration.name.text, declaration.initializer);
+    }
+  }
   const identifierUses = new Map();
   function visit(node, parent) {
-    if (node.kind === SyntaxKind.VariableDeclarationList && (node.flags & NodeFlags.Const) !== 0) {
-      for (const declaration of node.declarations) {
-        if (!isIdentifier(declaration.name)) continue;
-        const name = declaration.name.text;
-        constants.set(name, constants.has(name) ? undefined : declaration.initializer);
-      }
-    }
     if (isIdentifier(node) && parent) {
       const uses = identifierUses.get(node.text) ?? [];
       uses.push({ node, parent });
@@ -237,23 +238,25 @@ function onlyOpensOrdinaryNamespace(source, binding) {
     node.forEachChild((child) => visit(child, node));
   }
   visit(source);
-  function literal(node, seen = new Set()) {
-    if (!node) return undefined;
-    if ([SyntaxKind.ParenthesizedExpression, SyntaxKind.AsExpression, SyntaxKind.SatisfiesExpression].includes(node.kind)) return literal(node.expression, seen);
-    if (!isIdentifier(node)) return node;
-    if (seen.has(node.text)) return undefined;
-    seen.add(node.text);
-    return literal(constants.get(node.text), seen);
+  function unwrap(node) {
+    while (node && [SyntaxKind.ParenthesizedExpression, SyntaxKind.AsExpression, SyntaxKind.SatisfiesExpression].includes(node.kind)) {
+      node = node.expression;
+    }
+    return node;
   }
   return (identifierUses.get(binding) ?? []).every(({ node, parent }) => {
     if (isImportSpecifier(parent) || parent.kind === SyntaxKind.TypeQuery) return true;
     if (!isCallExpression(parent) || parent.expression !== node) return false;
-    const input = parent.arguments[2];
-    if (input && isIdentifier(input) && identifierUses.get(input.text)?.length !== 2) return false;
-    const options = literal(input);
+    let options = unwrap(parent.arguments[2]);
+    if (options && isIdentifier(options)) {
+      if (identifierUses.get(options.text)?.length !== 2) return false;
+      options = unwrap(constants.get(options.text));
+    }
     if (!options || !isObjectLiteralExpression(options) || options.properties.length !== 1) return false;
     const role = options.properties[0];
-    return isPropertyAssignment(role) && role.name.text === "role" && literal(role.initializer)?.text === "ordinary";
+    if (!isPropertyAssignment(role) || role.name.text !== "role") return false;
+    const value = unwrap(role.initializer);
+    return value !== undefined && isStringLiteral(value) && value.text === "ordinary";
   });
 }
 
