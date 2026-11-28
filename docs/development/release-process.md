@@ -83,6 +83,25 @@ A future signed/notarized release requires a separate reviewed workflow and
 positive platform signature/notarization evidence. It must not be enabled by
 adding secrets to this unsigned workflow.
 
+## Windows release gates
+
+- **Extension containers.** Run the native release gate on the packaged x64
+  build, and on arm64 if a host exists. Then run
+  `node scripts/write-mxc-release-gate-record.mjs --arch <arch> --observations <file>`
+  before the release package build. Without that record the package confines no
+  extension in a container. See the
+  [extension policy contract](../design/windows-extension-policy-contract.md),
+  "Current delivery status".
+- **Toast cleanup.** Withhold any all-profile cleanup claim until the release
+  candidate passes three checks on a two-user VM. First, a packaged start exits
+  while the cleanup lock is held. Second, an already-elevated uninstall reports
+  cleanup exit 2 (an unattributable quarantine entry is left untouched) and
+  continues. Third, the second profile is cleaned with that user signed in and
+  signed out. See the
+  [toast lifecycle ADR](../architecture/all-profile-windows-toast-lifecycle-adr.md)
+  (status Proposed) and the
+  [all-profile toast cleanup checklist](../references/production-release-checklist.md#all-profile-toast-cleanup).
+
 ## Alerts release publication
 
 The alerts release is the version carrying the complete
