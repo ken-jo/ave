@@ -8,6 +8,7 @@ import {
   type SandboxWindowsSubstrateInfo,
 } from "../../shared/sandbox-capability-info.js";
 
+import { getMxcReleaseGateState } from "../../permissions/mxc-extension-admission.js";
 import SRT_WIN_PINS from "../../permissions/srt-win-pins.json" with { type: "json" };
 import {
   planWindowsExtensionHolder,
@@ -49,7 +50,16 @@ export function planWindowsSandbox(input: WindowsSandboxPlanInputs): WindowsSand
 
 function mxcCandidate(input: WindowsSandboxPlanInputs): boolean {
   return (input.mxc.state !== "unavailable" && input.shellRequested)
-    || (input.workerRequested && input.extensionMxc !== undefined && input.extensionMxc.state !== "unavailable");
+    || (input.workerRequested && extensionMxcFor(input).state === "available");
+}
+
+function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSandboxPlanInputs["extensionMxc"]> {
+  if (input.extensionMxc !== undefined) return input.extensionMxc;
+  const releaseGate = getMxcReleaseGateState();
+  if (releaseGate === undefined) return { state: "unavailable", reason: "native-validation-required" };
+  return releaseGate.state === "available" && input.mxc.state === "unavailable"
+    ? { state: "unavailable", reason: input.mxc.reason }
+    : releaseGate;
 }
 
 /** Retry failed session setup as proxy-only only while container shells remain a candidate and none has run. */
@@ -64,7 +74,7 @@ export function windowsSubstrateFor(input: WindowsSandboxPlanInputs, started: Wi
       : input.mxc.state === "available" ? "mxc" : "approved-host";
   const extensionPlan = planWindowsExtensionHolder({
     requested: input.workerRequested,
-    mxc: input.extensionMxc ?? { state: "unavailable", reason: "native-validation-required" },
+    mxc: extensionMxcFor(input),
     fallback: { version: input.fallbackVersion ?? SRT_WIN_PINS.version, ready: started === "srt-win" && input.srtWinReady },
     ...(input.admittedAncestorBackend !== undefined ? { admittedAncestorBackend: input.admittedAncestorBackend } : {}),
   });

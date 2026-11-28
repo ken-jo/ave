@@ -49,7 +49,7 @@ import { dirname, resolve } from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
-import { getHostShellExecutionPlan, isIssuedHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
+import { getHostShellExecutionPlan, getWindowsSandboxSubstrate, isIssuedHostShellExecutionPlan } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, getHostShellExecutionPlanCacheIdentity, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import {
   assertExtensionStartAllowed, isPluginWorkerConfinementActive,
@@ -66,6 +66,7 @@ import {
   type MxcBundledHolder,
   type WindowsBundledSpawn,
 } from "../sandbox/wrap-bundled-command.js";
+import { getMxcReleaseGateState } from "../permissions/mxc-extension-admission.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed, type SandboxTargetLaunch } from "../permissions/launcher-environment.js";
 
 const log = createLogger("hook-runner");
@@ -324,7 +325,12 @@ export async function runOneHookScript(
     ? isMxcExtensionBackendSelected()
     : userHook && containerShellPlan
       && (process.platform === "win32" ? isMxcExtensionBackendSelected() : process.platform === "darwin");
-  if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute) {
+  // Retain the provisioned account route during boot's transition to certified holders.
+  const hasProvisionedHookRoute = () => getMxcReleaseGateState() === undefined
+    && getWindowsSandboxSubstrate()?.extensions === "srt-win" && isPluginWorkerConfinementActive();
+  const provisionedHookRoute = process.platform === "win32" && userHook && containerShellPlan
+    && !containedRoute && hasProvisionedHookRoute();
+  if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute && !provisionedHookRoute) {
     return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
   }
   if (containedRoute && process.platform === "win32") {
@@ -382,6 +388,9 @@ export async function runOneHookScript(
       throw new Error("Hook shell execution policy changed before spawn");
     }
     assertCommandAllowed?.();
+    if (provisionedHookRoute && !hasProvisionedHookRoute()) {
+      throw new Error("Windows account route changed before hook spawn");
+    }
   };
   if (containedRoute) {
     // Its own holder: generation read and data write for a plugin hook, the admitted script read and cwd write for a user
@@ -407,19 +416,19 @@ export async function runOneHookScript(
       if (abortSignal?.aborted) return deny("Hook execution cancelled");
       return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
     }
-  } else if (sandboxEnabled && process.platform === "win32" && confinement) {
+  } else if (sandboxEnabled && process.platform === "win32" && (confinement || provisionedHookRoute)) {
     // Windows hooks use a stdio relay with read access to their generation and write access to their data.
     try {
       assertConfiguredLauncherEnvironment(runnable.env ?? {});
       await refreshCommandAllowed?.();
       windowsSpawn = await spawnWindowsBundledProcess({
-        label: `hook:${confinement.pluginId}`,
+        label: `hook:${confinement?.pluginId ?? "user"}`,
         command: spawnCmd,
         args: spawnArgs,
         baseEnv: spawnEnv,
         cwd,
-        allowRead: [confinement.generationRoot],
-        allowWrite: [confinement.dataDir],
+        allowRead: confinement ? [confinement.generationRoot] : userScriptReads,
+        allowWrite: confinement ? [confinement.dataDir] : [projectDir],
         egressOwner: hookEgressOwner,
         refreshStillValid: refreshCommandAllowed,
         assertStillValid: assertHookStillAdmitted,

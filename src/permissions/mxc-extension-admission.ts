@@ -56,8 +56,12 @@ export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGate
   };
 }
 
+export function getMxcReleaseGateState(): Exclude<WindowsExtensionMxcState, { state: "checking" }> | undefined {
+  return releaseGateEvidence === undefined ? undefined : classifyMxcReleaseGate(releaseGateEvidence);
+}
+
 export function hasMxcReleaseGateEvidence(): boolean {
-  return releaseGateEvidence !== undefined && classifyMxcReleaseGate(releaseGateEvidence).state === "available";
+  return getMxcReleaseGateState()?.state === "available";
 }
 
 export function assertMxcReleaseGateEvidence(): void {
