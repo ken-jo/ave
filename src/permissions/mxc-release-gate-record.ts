@@ -3,7 +3,9 @@
 import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isPackagedElectronProcess } from "../boot/dev-flags.js";
-import { admitWindowsReparse, readWindowsDacls, type WindowsDaclFacts } from "../shared/windows-path-facts.js";
+import {
+  admitWindowsReparse, readWindowsDacls, type WindowsDacl, type WindowsDaclFacts, type WindowsPathFacts,
+} from "../shared/windows-path-facts.js";
 import { getConfiguredHostResources } from "../main/host-resources.js";
 import { getLaunchIdentity, type LaunchIdentity } from "../main/launch-identity.js";
 import { containerTarget } from "../shared/container-platform.js";
@@ -45,7 +47,8 @@ export interface MxcReleaseGateRuntime {
 }
 
 export type MxcReleaseGateRecordFailure =
-  | "not-packaged" | "ineligible-runtime" | "missing" | "unreadable" | "malformed" | "wrong-schema" | "wrong-arch" | "build-mismatch";
+  | "not-packaged" | "ineligible-runtime" | "missing" | "unreadable" | "foreign-writer" | "malformed" | "wrong-schema" | "wrong-arch"
+  | "build-mismatch";
 
 export type MxcReleaseGateRecordResult =
   | { readonly ok: true; readonly evidence: MxcExtensionReleaseGateEvidence }
@@ -60,18 +63,58 @@ export function parseMxcReleaseGateRecord(text: string, build: MxcReleaseGateBui
   return parseRecordFormat(text, build);
 }
 
-/** Native facts for the record: every component from the volume root down, each opened relative to its parent without
- * following a link, on a local volume only, with the record's bytes read on that same held handle. */
-export type MxcReleaseGateRecordRead = (path: string) => WindowsDaclFacts | undefined;
+/** Native facts for a path: every component from the volume root down, each opened relative to its parent without
+ * following a link, on a local volume only, with the descriptors of the path and its parent; for the record (not a
+ * folder), its bytes read on that same held handle. */
+export type MxcReleaseGateRecordRead = (path: string, folder?: boolean) => WindowsDaclFacts | undefined;
 
-const readRecordNatively: MxcReleaseGateRecordRead = (path) => readWindowsDacls([path], { parent: true, content: true, access: true })[0];
+const readRecordNatively: MxcReleaseGateRecordRead = (path, folder = false) =>
+  readWindowsDacls([path], { parent: true, content: !folder, access: true })[0];
+
+const TRUSTED_WRITERS: ReadonlySet<string> = new Set(["S-1-5-18", "S-1-5-32-544"]);
+// Write and write-equivalent rights, generic forms included. On the record: its bytes, attributes, name or descriptor.
+// On a folder: removing, renaming or re-owning what it holds.
+const RECORD_WRITE_RIGHTS = 0x500d0116;
+const FOLDER_WRITE_RIGHTS = 0x500d0040;
+
+/** True unless only the user, SYSTEM and Administrators own it or hold write or write-equivalent rights on it. An
+ * unrestricted DACL or an entry type this cannot read counts as another writer; deny and inherit-only entries grant
+ * nothing here. LEAD decision 2026-11-28, pending owner correction. */
+function writableByOthers(dacl: WindowsDacl | null | undefined, user: string, rights: number): boolean {
+  if (dacl === null || dacl === undefined || dacl.nullDacl) return true;
+  const trusted = (sid: string | null): boolean => sid !== null && (sid === user || TRUSTED_WRITERS.has(sid));
+  if (!trusted(dacl.owner)) return true;
+  return dacl.aces.some(ace => {
+    if (ace.type === 1 || ace.type === 6) return false;
+    if (ace.type !== 0 && ace.type !== 5) return true;
+    return (ace.flags & 0x08) === 0 && (ace.mask & rights) !== 0 && !trusted(ace.sid);
+  });
+}
+
+type PathComponent = WindowsPathFacts["ancestors"][number];
+
+const sameObject = (left: PathComponent | undefined, right: PathComponent | undefined): boolean =>
+  left?.exists === true && right?.exists === true && left.volumeSerial === right.volumeSerial && left.fileId === right.fileId;
+
+/** The resources folder and the install root above it, read again for their descriptors, must be the record's own
+ * ancestors and writable by no other principal. */
+function installWritableByOthers(resourcesPath: string, record: WindowsDaclFacts, read: MxcReleaseGateRecordRead): boolean {
+  let folder: WindowsDaclFacts | undefined;
+  try { folder = read(resourcesPath, true); } catch { return true; }
+  return folder === undefined || admitWindowsReparse(folder, "evidence") !== true || folder.directory !== true
+    || folder.currentUserSid !== record.currentUserSid
+    || !sameObject(folder, record.ancestors.at(-2)) || !sameObject(folder.ancestors.at(-1), record.ancestors.at(-3))
+    || writableByOthers(folder.dacl, folder.currentUserSid, FOLDER_WRITE_RIGHTS)
+    || writableByOthers(folder.parent, folder.currentUserSid, FOLDER_WRITE_RIGHTS);
+}
 
 // On a Windows host UNC, device-namespace and relative forms never reach the native read; it refuses a drive letter
 // mapped to anything but a local volume before it opens the root.
 const DRIVE_PATH = /^[A-Za-z]:\\/u;
 const isRecordPathForm = (path: string): boolean => process.platform === "win32" ? DRIVE_PATH.test(path) : isAbsolute(path);
 
-type RecordText = { readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: MxcReleaseGateRecordFailure };
+type RecordText = { readonly ok: true; readonly text: string; readonly facts?: WindowsDaclFacts }
+  | { readonly ok: false; readonly reason: MxcReleaseGateRecordFailure };
 
 const UNREADABLE = { ok: false, reason: "unreadable" } as const;
 
@@ -90,7 +133,9 @@ function readPinnedRecord(path: string, read: MxcReleaseGateRecordRead): RecordT
   if (facts.exists !== true) return { ok: false, reason: "missing" };
   const hex = facts.contentHex;
   if (facts.directory || typeof hex !== "string" || hex.length > 2 * MAX_RECORD_BYTES) return UNREADABLE;
-  return { ok: true, text: Buffer.from(hex, "hex").toString("utf8") };
+  if (writableByOthers(facts.dacl, facts.currentUserSid, RECORD_WRITE_RIGHTS)
+      || writableByOthers(facts.parent, facts.currentUserSid, FOLDER_WRITE_RIGHTS)) return { ok: false, reason: "foreign-writer" };
+  return { ok: true, text: Buffer.from(hex, "hex").toString("utf8"), facts };
 }
 
 function readRecordFile(path: string): RecordText {
@@ -149,6 +194,7 @@ export async function loadPackagedMxcReleaseGateRecord(
   if (appVersion === "unknown") return { ok: false, reason: "build-mismatch" };
   const record = readPinnedRecord(mxcReleaseGateRecordPath(proc.resourcesPath, proc.arch), read);
   if (!record.ok) return record;
+  if (record.facts === undefined || installWritableByOthers(proc.resourcesPath, record.facts, read)) return { ok: false, reason: "foreign-writer" };
   let payload: MxcReleasePayload;
   try { payload = await measure(proc.resourcesPath, proc.arch); } catch { return { ok: false, reason: "unreadable" }; }
   return parseMxcReleaseGateRecord(record.text, { appVersion, arch: proc.arch, launcherSha256: pinnedLauncherSha256(target), payload });

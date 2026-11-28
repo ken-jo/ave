@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
-import type { WindowsDaclFacts } from "../../shared/windows-path-facts.js";
+import { readWindowsDacls, type WindowsDacl, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { pinnedLauncherSha256 } from "../mxc-launcher.js";
@@ -43,11 +44,13 @@ const USER = "S-1-5-21-1000-1000-1000-1001";
 const OWNED = { identity: { volumeSerial: "0x0000000000000001", fileId: "0x00000000000000000000000000000001" }, owner: USER,
   protected: true, nullDacl: false, aces: [{ type: 0, flags: 0, mask: 0x1f01ff, sid: USER }] };
 
-/** Facts the native read would report: the record's identity and the bytes read on its handle, with an optional reparse
- * tag on one named component and an optional step after the read. */
-function fakeRead(options: { reparseAt?: string; afterRead?: () => void } = {}) {
-  return (path: string): WindowsDaclFacts => {
-    const identity = { currentUserSid: USER, elevated: false, principals: {}, parent: OWNED };
+/** Facts the native read would report: the path's identity, its and its parent's descriptors (owner-only unless named in
+ * `dacls`) and, for the record, the bytes read on its handle, with an optional reparse tag on one named component and an
+ * optional step after the read. */
+function fakeRead(options: { reparseAt?: string; afterRead?: () => void; dacls?: Record<string, WindowsDacl> } = {}) {
+  return (path: string, folder = false): WindowsDaclFacts => {
+    const daclOf = (at: string) => options.dacls?.[at] ?? OWNED;
+    const identity = { currentUserSid: USER, elevated: false, principals: {}, parent: daclOf(dirname(path)) };
     if (!existsSync(path)) {
       return { exists: false, canonical: null, volumeSerial: null, fileId: null, volumeSerialNumber: null, fileIndex: null, changeTime: null,
         attributes: 0, reparseTag: 0, directory: false, reparseTarget: null, ancestors: [], ...identity, dacl: null, contentHex: null };
@@ -59,10 +62,24 @@ function fakeRead(options: { reparseAt?: string; afterRead?: () => void } = {}) 
         fileIndex: String(stats.ino), changeTime: null, attributes: reparseTag === 0 ? 0 : 0x400, reparseTag, directory, reparseTarget: null };
     };
     const ancestors = [dirname(dirname(dirname(path))), dirname(dirname(path)), dirname(path)].map(at => component(at, true));
+    if (folder) return { ...component(path, true), ancestors, ...identity, dacl: daclOf(path) };
     const contentHex = readFileSync(path).toString("hex");
     options.afterRead?.();
-    return { ...component(path, false), ancestors, ...identity, dacl: OWNED, contentHex };
+    return { ...component(path, false), ancestors, ...identity, dacl: daclOf(path), contentHex };
   };
+}
+
+function icacls(path: string, ...args: string[]): void {
+  const result = spawnSync("icacls", [path, ...args], { encoding: "utf8", windowsHide: true });
+  if (result.status !== 0) throw new Error(`icacls ${args.join(" ")} failed: ${result.stdout}${result.stderr}`);
+}
+
+/** Replaces the test folder's inherited entries with full control for the user, SYSTEM and Administrators only, as a
+ * per-user install folder has. */
+function protectOwnerOnly(path: string): void {
+  const user = readWindowsDacls([path], { access: true })[0]?.currentUserSid;
+  if (user === undefined) throw new Error("no current user");
+  icacls(path, "/inheritance:r", "/grant:r", `*${user}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F");
 }
 
 describe("release-gate record parsing", () => {
@@ -180,8 +197,67 @@ describe("release-gate record file", () => {
     expect(read).toHaveBeenCalledWith("C:\\resources\\mxc-release-gate\\x64.json");
   });
 
+  describe("writers other than the user, SYSTEM and Administrators", () => {
+    const OTHER = "S-1-5-32-545";
+    const withAce = (ace: { type: number; flags: number; mask: number; sid: string | null }, owner = USER) => ({ ...OWNED, owner, aces: [...OWNED.aces, ace] });
+    let install: string;
+    let resources: string;
+    let record: string;
+    const load = (dacls: Record<string, WindowsDacl>) => {
+      host.resources = { resourcePath: resources, isPackaged: true };
+      return loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath: resources },
+        fakeRead({ dacls }), PRODUCTION, measured);
+    };
+    beforeEach(() => {
+      install = join(dir, "Ave");
+      resources = join(install, "resources");
+      record = writeRecord(resources, text(RECORD));
+    });
+
+    it("accepts an install only the user, SYSTEM and Administrators can write, with foreign read and denied or inherit-only entries", async () => {
+      expect(await load({})).toEqual({ ok: true, evidence: EVIDENCE });
+      const trusted = { ...OWNED, owner: "S-1-5-32-544", aces: [...OWNED.aces, { type: 0, flags: 0, mask: 0x1f01ff, sid: "S-1-5-18" },
+        { type: 0, flags: 0, mask: 0x1f01ff, sid: "S-1-5-32-544" }, { type: 0, flags: 0, mask: 0x1200a9, sid: OTHER },
+        { type: 1, flags: 0, mask: 0x1f01ff, sid: OTHER }, { type: 0, flags: 0x0b, mask: 0x1f01ff, sid: OTHER }] };
+      expect(await load({ [record]: trusted, [dirname(record)]: trusted, [resources]: trusted, [install]: trusted })).toEqual({ ok: true, evidence: EVIDENCE });
+    });
+
+    it.each([
+      ["the record grants write data", "record", 0x2],
+      ["the record grants append", "record", 0x4],
+      ["the record grants delete", "record", 0x10000],
+      ["the record grants generic write", "record", 0x40000000],
+      ["the record folder grants delete-child", "folder", 0x40],
+      ["the record folder grants WRITE_DAC", "folder", 0x40000],
+      ["the resources folder grants WRITE_OWNER", "resources", 0x80000],
+      ["the install root grants generic all", "install", 0x10000000],
+      ["the install root grants delete-child", "install", 0x40],
+    ] as const)("refuses when %s to another principal", async (_label, where, mask) => {
+      const at = { record, folder: dirname(record), resources, install }[where];
+      expect(await load({ [at]: withAce({ type: 0, flags: 0, mask, sid: OTHER }) })).toEqual({ ok: false, reason: "foreign-writer" });
+    });
+
+    it("refuses another owner, an unrestricted DACL and an entry type it cannot read", async () => {
+      expect(await load({ [record]: { ...OWNED, owner: OTHER } })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [install]: { ...OWNED, owner: OTHER } })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [dirname(record)]: { ...OWNED, nullDacl: true, aces: [] } })).toEqual({ ok: false, reason: "foreign-writer" });
+      expect(await load({ [resources]: withAce({ type: 9, flags: 0, mask: 0x1200a9, sid: OTHER }) })).toEqual({ ok: false, reason: "foreign-writer" });
+    });
+
+    it("refuses a resources folder read that is not the record's own ancestor", async () => {
+      host.resources = { resourcePath: resources, isPackaged: true };
+      const other = join(dir, "Other", "resources");
+      mkdirSync(other, { recursive: true });
+      const base = fakeRead();
+      const read = (path: string, folder?: boolean) => base(folder === true ? other : path, folder);
+      expect(await loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath: resources },
+        read, PRODUCTION, measured)).toEqual({ ok: false, reason: "foreign-writer" });
+    });
+  });
+
   it.runIf(process.platform === "win32")("refuses a linked resources root and a junction at the record folder, natively, though the leaf ID matches", async () => {
     configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    protectOwnerOnly(dir);
     const packaged = (resourcesPath: string) => {
       host.resources = { resourcePath: resourcesPath, isPackaged: true };
       return loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath }, undefined, PRODUCTION, measured);
@@ -197,6 +273,22 @@ describe("release-gate record file", () => {
     mkdirSync(root);
     symlinkSync(join(real, "mxc-release-gate"), join(root, "mxc-release-gate"), "junction");
     expect(await packaged(root)).toEqual({ ok: false, reason: "unreadable" });
+  });
+
+  it.runIf(process.platform === "win32")("refuses a record whose real ACL lets another principal write it, its folder or the install root", async () => {
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+    protectOwnerOnly(dir);
+    const resourcesPath = join(dir, "Ave", "resources");
+    const record = writeRecord(resourcesPath, text(RECORD));
+    host.resources = { resourcePath: resourcesPath, isPackaged: true };
+    const load = () => loadPackagedMxcReleaseGateRecord({ platform: "win32", arch: "x64", versions: { electron: "45.3.4" }, resourcesPath }, undefined, PRODUCTION, measured);
+    expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
+    for (const [path, rights] of [[record, "W"], [dirname(record), "DC"], [resourcesPath, "WO"], [dirname(resourcesPath), "WDAC"]] as const) {
+      icacls(path, "/grant", `*S-1-5-32-545:(${rights})`);
+      expect(await load()).toEqual({ ok: false, reason: "foreign-writer" });
+      icacls(path, "/remove:g", "*S-1-5-32-545");
+      expect(await load()).toEqual({ ok: true, evidence: EVIDENCE });
+    }
   });
 
   it.runIf(process.platform === "win32")("refuses a linked record leaf natively", async (context) => {

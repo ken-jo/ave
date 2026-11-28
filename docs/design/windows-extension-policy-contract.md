@@ -157,12 +157,30 @@ At the start of `initSandboxGate`, a packaged Windows process registers it
 through `registerMxcReleaseGateEvidence`. The process must pass
 `isPackagedElectronProcess()`, must not be a test, end-to-end or
 resources-override runtime, and its host resources must be its own
-`process.resourcesPath`. Every component of the record path, the resources
-folder and its ancestors included, must be free of reparse points, and the
-opened file must be the pinned one. Boot then hashes the installed payload and
-requires the record's manifest to match it exactly. The trust boundary is the
-installed package directory, the same boundary that protects the launcher; the
-record is not signed. A missing, unreadable, linked, oversized, malformed,
+`process.resourcesPath`. The record path must be a drive-letter path on a local
+volume; UNC, device-namespace and mapped or network drive paths are refused
+before any read. Every component of the record path, the resources folder and
+its ancestors included, is opened relative to its parent without following a
+link and must be free of reparse points, and the record's bytes are read on
+that same held handle, never reopened by name. The record, its folder, the
+resources folder and the install root above it must be owned and writable
+(write, append, delete, `WRITE_DAC`, `WRITE_OWNER`, delete-child, or a
+generic form of these) only by the user, SYSTEM and Administrators; any other
+writer, an unrestricted DACL or an unreadable entry type refuses the record.
+Boot then hashes the installed payload and requires the record's manifest to
+match it exactly.
+
+Record trust model (LEAD decision 2026-11-28, pending owner correction): the
+record is trusted exactly as far as the install directory. Ave is a per-user
+install, so any principal that can write the record can also replace
+`app.asar` or the launcher beside it; authenticating the record alone would
+move no boundary. The payload manifest binds the record to the build it was
+measured on; it does not authenticate the record against tampering by the same
+user, which is out of scope as for every installed file. The ACL refusal above
+keeps other principals out of that boundary. The record is not signed; signing
+it to authenticate the release evidence is an owner option for later.
+
+A missing, unreadable, linked, foreign-writable, oversized, malformed,
 other-schema, other-arch, other-build or other-payload record registers
 nothing; boot logs the cause and keeps `native-validation-required`. With a
 registered record, boot holds the extension plan `checking` and waits, at most
