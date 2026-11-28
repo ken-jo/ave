@@ -1,5 +1,6 @@
 /** Duplicate font families fail installation; corrupt ledgers apply the first claimant deterministically. */
 import { join } from "node:path";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import {
   contentAssetUrl,
   installedFontStack,
@@ -52,6 +53,16 @@ export class InstalledContentService {
   ) {}
 
   async reload(): Promise<InstalledContentView> {
+    const prepared = await this.prepareReload();
+    publishAveHomeAuthority(bindAveHomeAuthority(), () => {
+      if (process.platform === "win32") prepared.validate();
+      prepared.publish();
+    });
+    return this.installed();
+  }
+
+  async prepareReload() {
+    const predecessor = this.view;
     const { loaded, broken } = await this.store.load();
     const fonts: InstalledFontView[] = [];
     const routineTemplates: AgentPluginRoutineTemplate[] = [];
@@ -107,12 +118,20 @@ export class InstalledContentService {
         }
       }
     }
-    this.view = { fonts, routineTemplates, broken: brokenViews };
-    this.served = served;
-    this.instructions = instructions;
-    this.agentPlugins = agentPlugins;
-    this.agentPluginRuntime = agentPluginRuntime;
-    return this.installed();
+    const view = { fonts, routineTemplates, broken: brokenViews };
+    return {
+      view, instructions, agentPlugins, agentPluginRuntime,
+      validate: () => {
+        if (this.view !== predecessor) throw new Error("Installed content changed during reload");
+      },
+      publish: () => {
+        this.view = view;
+        this.served = served;
+        this.instructions = instructions;
+        this.agentPlugins = agentPlugins;
+        this.agentPluginRuntime = agentPluginRuntime;
+      },
+    };
   }
 
   installed(): InstalledContentView {

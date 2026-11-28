@@ -22,6 +22,12 @@ import { unavailableSecretEncryption } from "../../../__tests__/support/host-run
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as aveHome from "../../../shared/ave-home.js";
 
+import { loadInstalledContent } from "../../../ipc/domains/marketplace-content.js";
+import { McpManager } from "../../../mcp/mcp-manager.js";
+import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { ToolRegistry } from "../../../tools/registry.js";
+import type { IpcDeps } from "../../../ipc/types.js";
+
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
 
@@ -105,6 +111,76 @@ describe("installed content mutation admission", () => {
       windowsHide: true, stdio: "pipe",
     });
   }
+
+  it.runIf(process.platform === "win32").each(["after load", "after runtime preparation"] as const)("retains each installed content view when reload admission is refused %s", async (phase) => {
+    await bootFixture();
+    const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
+    const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
+    const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settingsService);
+    const credentials = vi.spyOn(mcpManager, "registerBundledCredentialSource");
+    const publishMcp = vi.spyOn(mcpManager, "publishBundledGeneration");
+    const setInstalledAgentPlugins = vi.fn();
+    const skillStore = {
+      setInstalledPackages: vi.fn(), setInstalledAgentPlugins,
+      prepareInstalledAgentPlugins: (items: unknown) => () => setInstalledAgentPlugins(items),
+    };
+    const deps = { settingsService, mcpManager, skillStore, getMainWindow: () => null } as unknown as IpcDeps;
+    const snapshots = (version: string, label: string): { loaded: storeModule.LoadedContent[]; broken: [] } => {
+      const dir = join(root, "packages", version);
+      const origin = { sourceId: "fixture", sourceOrigin: "custom" as const, commit: "a".repeat(40),
+        packagePath: "content/fixture", version, contentSha256: "a".repeat(64), installedAt: "2026-09-24T00:00:00.000Z" };
+      const routines = Buffer.from(JSON.stringify({ version: 1, templates: [{ id: "daily", title: label, description: "Draft",
+        trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", prePrompt: "Write" }] }));
+      return { broken: [], loaded: [{
+        entry: { kind: "font", name: "fixture-font", version, origin }, dir,
+        content: { kind: "font", family: "Fixture Sans", faces: [{ file: "files/fixture.woff2", format: "woff2", weight: "400", style: "normal" }] },
+      }, {
+        entry: { kind: "agent-plugin", name: "team-kit", version, origin }, dir,
+        content: { kind: "agent-plugin", files: [{ path: "ai.agent-connector.ave/routines.json", data: routines }],
+          components: { skills: [], agents: [], prompts: [], hooks: [],
+            routineTemplates: [{ id: "daily", title: label, trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", digest: "a".repeat(64) }],
+            mcpServers: { notes: { transport: "http", url: "https://notes.example.test/mcp", auth: "api-key", apiKeyHeader: `X-${label}`, digest: "a".repeat(64) } },
+          } },
+      }] };
+    };
+    const load = vi.spyOn(ContentStore.prototype, "load").mockResolvedValueOnce(snapshots("1.0.0", "Old"));
+    const runtime = await loadInstalledContent(deps, "fixture-token", join(root, "packages"));
+    const priorAsset = runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2");
+    const priorView = runtime.service.installed();
+    const source = credentials.mock.calls[0]?.[1];
+    expect(priorView.routineTemplates).toMatchObject([{ title: "Old" }]);
+    expect(priorAsset?.path).toContain("1.0.0");
+    expect(source?.list()).toMatchObject([{ apiKeyHeader: "X-Old" }]);
+    setInstalledAgentPlugins.mockClear();
+    publishMcp.mockClear();
+    const prepare = mcpManager.prepareBundledGeneration.bind(mcpManager);
+    const stagedMcp = vi.spyOn(mcpManager, "prepareBundledGeneration");
+    try {
+      load.mockImplementationOnce(async () => {
+        if (phase === "after load") restamp();
+        return snapshots("2.0.0", "New");
+      });
+      if (phase === "after runtime preparation") {
+        stagedMcp.mockImplementationOnce(async (...args) => {
+          const prepared = await prepare(...args);
+          restamp();
+          return prepared;
+        });
+      }
+      await expect(runtime.reload()).rejects.toMatchObject({ reason: "permissions" });
+      expect(runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2")).toEqual(priorAsset);
+      expect(runtime.service.installed()).toEqual(priorView);
+      expect(source?.list()).toMatchObject([{ apiKeyHeader: "X-Old" }]);
+      expect(setInstalledAgentPlugins).not.toHaveBeenCalled();
+      expect(publishMcp).not.toHaveBeenCalled();
+      if (phase === "after runtime preparation") expect(stagedMcp).toHaveBeenCalledOnce();
+    } finally {
+      stagedMcp.mockRestore();
+      publishMcp.mockRestore();
+      load.mockRestore();
+      credentials.mockRestore();
+    }
+  });
 
   it.runIf(process.platform === "win32")("refuses ledger staging after the writer finishes directory preparation", async () => {
     await bootFixture();
