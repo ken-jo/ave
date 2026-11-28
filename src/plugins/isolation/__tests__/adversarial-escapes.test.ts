@@ -65,6 +65,7 @@ import { resolveProcessLaunch } from "../../process-entry.js";
 // Global setup owns the immutable shipped entry until all children finish.
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
 import { installPythonSmoke } from "./python-smoke-harness.js";
+import { bindContainmentListener } from "./containment-listener.js";
 import { sandboxCasesRequired, sandboxCasesRun } from "./sandbox-cases.js";
 import { approvedExtensionStart } from "../../../__tests__/support/approved-extension-start.js";
 import { pluginChildStartKey } from "../../../permissions/extension-start-consent.js";
@@ -247,17 +248,7 @@ beforeAll(async () => {
     listenerConnections.push(socket.remoteAddress ?? "unknown");
     socket.destroy();
   });
-  // Use a known Windows destination outside the proxy permits.
-  const port = process.platform === "win32" ? 28743 : 0;
-  const server = listener;
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  listenerPort = (server.address() as { port: number }).port;
+  listenerPort = await bindContainmentListener(listener, process.platform === "win32" ? getWindowsProxyPortRange() : undefined);
 });
 
 afterAll(async () => {
