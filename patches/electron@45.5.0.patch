@@ -1,5 +1,5 @@
 diff --git a/install.js b/install.js
-index 1d0f702..52a9ad8 100755
+index 1d0f70202..52a9ad8b9 100755
 --- a/install.js
 +++ b/install.js
 @@ -42,6 +42,7 @@ downloadArtifact({
