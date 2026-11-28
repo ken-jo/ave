@@ -39,6 +39,31 @@ it("places only the compact five-file summary above the composer and its status 
   expect(summary.querySelector("[data-diff-kind]")).toBeNull();
   expect(screen.queryByTestId("turn-change-review")).toBeNull();
 });
+it("summarizes running commands inside composer help and keeps management reachable", async () => {
+  const { api } = await summaryApp();
+  await settledSummary(api);
+  const actions = screen.getByTestId("input-action-bar");
+  fireEvent.click(within(actions).getByTestId("composer-shortcuts-button"));
+  const help = screen.getByTestId("composer-shortcuts-popover");
+  expect(within(help).getByText("Ctrl+B", { selector: "kbd" })).toBeInTheDocument();
+  expect(within(help).getByText(t("shellTasks.noneRunning"), { exact: false })).toBeInTheDocument();
+  expect(screen.queryByTestId("shell-tasks-trigger")).toBeNull();
+
+  api.chatListShellTasks.mockResolvedValue([{
+    shellId: "command", command: "wait-for-work", startedAt: "", status: "running",
+    backgrounded: true, canBackground: false, canStop: true, output: "ready",
+  }]);
+  expect(await within(help).findByText(
+    t("shellTasks.runningCount", { count: 1 }), { exact: false }, SUMMARY_SETTLE,
+  )).toBeInTheDocument();
+  const commands = within(help).getByLabelText(t("shellTasks.title"), { selector: "summary" });
+  commands.focus();
+  expect(commands).toHaveFocus();
+  fireEvent.click(commands);
+  await act(async () => fireEvent.click(within(help).getByRole("button", { name: t("shellTasks.stop") })));
+  expect(api.chatControlShellTask).toHaveBeenCalledWith("settled-review-session", "stop", "command");
+});
+
 it("Show more reveals the first latest file in the existing Files tab with the Changed filter", async () => {
   const { api } = await summaryApp();
   await settledSummary(api);

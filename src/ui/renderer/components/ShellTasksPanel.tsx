@@ -9,13 +9,13 @@ import type { AveApi } from "../types.js";
 import type { ComposerHandle } from "./Composer.js";
 import { matchesShortcut, useShortcutHint } from "../hooks/use-shortcuts.js";
 
-export function ShellTasksPanel({ api, sessionId, composerRef }: {
+interface ShellTasksPanelProps {
   api: Pick<AveApi, "chatListShellTasks" | "chatControlShellTask">;
   sessionId: string;
   composerRef: RefObject<ComposerHandle | null>;
-}) {
-  const { t } = useTranslation();
-  const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
+}
+
+export function useShellTasks({ api, sessionId, composerRef }: ShellTasksPanelProps) {
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<ShellTask[]>([]);
   const [error, setError] = useState(false);
@@ -82,6 +82,13 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [composerRef, handleAction]);
 
+  return { open, setOpen, tasks, error, working, handleAction };
+}
+
+export function ShellTasksPanel(props: ShellTasksPanelProps) {
+  const { t } = useTranslation();
+  const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
+  const { open, setOpen, ...commands } = useShellTasks(props);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <Button variant="ghost" size="sm" className="h-6 gap-1 px-1.5 text-xs" data-testid="shell-tasks-trigger" aria-label={t("shellTasks.title")} title={t("shellTasks.shortcut", { shortcut: backgroundHint })}>
@@ -91,8 +98,20 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
     <PopoverContent className="w-96 max-w-[90vw] space-y-3" aria-label={t("shellTasks.title")}>
       <h3 className="text-sm font-semibold">{t("shellTasks.title")}</h3>
       <p className="text-xs text-muted-foreground">{t("shellTasks.shortcut", { shortcut: backgroundHint })}</p>
+      {commands.error && <p role="alert" className="text-xs text-destructive">{t("shellTasks.unavailable")}</p>}
+      <ShellTaskCommands {...commands} />
+    </PopoverContent>
+  </Popover>;
+}
+
+export function ShellTaskCommands({ tasks, working, handleAction }: Pick<
+  ReturnType<typeof useShellTasks>,
+  "tasks" | "working" | "handleAction"
+>) {
+  const { t } = useTranslation();
+  const backgroundHint = useShortcutHint("composer.backgroundCommand") ?? "";
+  return <>
       <p className="text-xs text-muted-foreground">{t("shellTasks.limits", { shortcut: backgroundHint })}</p>
-      {error && <p role="alert" className="text-xs text-destructive">{t("shellTasks.unavailable")}</p>}
       {tasks.length === 0 && <EmptyState role="status" className="p-0" title={t("shellTasks.empty")} />}
       <ul className="max-h-80 space-y-3 overflow-y-auto" aria-label={t("shellTasks.title")}>
         {tasks.map((task) => <li key={task.shellId} className="space-y-1 rounded border border-border p-2">
@@ -104,6 +123,5 @@ export function ShellTasksPanel({ api, sessionId, composerRef }: {
           {task.outputTruncated && <p className="text-xs text-muted-foreground">{t("shellTasks.outputPreview")}</p>}
         </li>)}
       </ul>
-    </PopoverContent>
-  </Popover>;
+  </>;
 }

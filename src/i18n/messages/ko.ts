@@ -5579,6 +5579,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "shellTasks.empty": "이 대화에서 관리 중인 명령이 없습니다.",
   "shellTasks.unavailable": "여기서는 이 명령을 전환하거나 중지할 수 없습니다. 이미 완료되었거나 실행 범위에 따라 포그라운드에 유지해야 할 수 있습니다.",
   "shellTasks.running": "실행 중",
+  "shellTasks.runningCount": "실행 중 {count}개",
+  "shellTasks.noneRunning": "실행 중인 명령 없음",
   "shellTasks.exited": "완료",
   "shellTasks.killed": "중지됨",
   "shellTasks.failed": "실패",

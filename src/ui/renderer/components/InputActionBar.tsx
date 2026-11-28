@@ -38,8 +38,10 @@ import { PlanUsageComposerControls } from "./PlanUsageComposerControls.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import type { ShortcutId } from "../../../shared/shortcuts.js";
+import { ShellTaskCommands, useShellTasks } from "./ShellTasksPanel.js";
 
 export interface InputActionBarProps {
+  helpSlot?: ReactNode;
   // Leading; slash/command picker (folds plugins/mcp/skills inside its own categories, so
   // there is no separate plugin grid button: the sidebar already surfaces plugins + marketplace).
   plugins: PluginEntry[];
@@ -113,6 +115,7 @@ const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
 };
 
 export function InputActionBar({
+  helpSlot,
   plugins,
   onSelectPlugin,
   onInsertSlashCommand,
@@ -172,7 +175,7 @@ export function InputActionBar({
         className="ml-auto flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
-        <ShortcutsButton />
+        {helpSlot ?? <ShortcutsButton />}
         {/* Reasoning control lives in the status row (between model and dot). */}
         <TurnControlButton
           isBusy={isBusy}
@@ -985,11 +988,15 @@ export function makeBottomActionSendHandler(
 
 /** ShortcutsButton; fixed-size "?" affordance. Hover surfaces a "단축키" tooltip; click opens a tidy popover
  * listing every composer keybinding. Fixed form (h-[26px] w-[26px]) keeps the action row layout stable. */
-export function ShortcutsButton() {
+export function ShortcutsButton({ open, onOpenChange, children }: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children?: ReactNode;
+} = {}) {
   const { t } = useTranslation();
   const label = t("bottomActionRow.shortcuts");
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
@@ -1016,9 +1023,34 @@ export function ShortcutsButton() {
           <ShortcutRow id="composer.sendNow" label={t("bottomActionRow.shortcutImmediate")} />
           <ShortcutRow id="composer.stop" label={t("bottomActionRow.shortcutCancel")} />
           <ShortcutRow id="app.commandPalette" label={t("bottomActionRow.shortcutPalette")} />
+          {children}
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0]) {
+  const { t } = useTranslation();
+  const { open, setOpen, ...commands } = useShellTasks(props);
+  const runningCount = commands.tasks.filter((task) => task.status === "running").length;
+  const runningStatusId = useId();
+  return (
+    <ShortcutsButton open={open} onOpenChange={setOpen}>
+      <div className="mt-1 min-w-0 border-t border-border pt-1">
+        <ShortcutRow id="composer.backgroundCommand" label={t("shellTasks.moveBackground")} />
+        <details className="space-y-2 px-1 text-caption">
+          <summary className="cursor-pointer rounded focus-visible:ring-1 focus-visible:ring-input-bar-focus"
+            aria-label={t("shellTasks.title")} aria-describedby={runningStatusId}>
+            {t("shellTasks.title")} · <span id={runningStatusId}>{runningCount > 0
+              ? t("shellTasks.runningCount", { count: runningCount })
+              : t("shellTasks.noneRunning")}</span>
+          </summary>
+          <ShellTaskCommands {...commands} />
+        </details>
+        {commands.error && <p role="alert" className="px-1 text-caption text-destructive">{t("shellTasks.unavailable")}</p>}
+      </div>
+    </ShortcutsButton>
   );
 }
 

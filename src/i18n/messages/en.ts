@@ -5577,6 +5577,8 @@ export const en = {
   "shellTasks.empty": "No managed commands in this conversation.",
   "shellTasks.unavailable": "This command cannot be moved or stopped here. It may have finished, or its execution limits require it to stay in the foreground.",
   "shellTasks.running": "Running",
+  "shellTasks.runningCount": "Running: {count}",
+  "shellTasks.noneRunning": "None running",
   "shellTasks.exited": "Finished",
   "shellTasks.killed": "Stopped",
   "shellTasks.failed": "Failed",
