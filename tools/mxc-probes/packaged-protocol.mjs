@@ -1,5 +1,5 @@
 import path from "node:path";
-import { lstat, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { assertOrdinaryTree, withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
 import { PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
@@ -127,8 +127,8 @@ async function ordinaryTreeSize(root, excludedFile) {
     const file = path.join(root, entry.name);
     if (file === excludedFile) continue;
     const info = await lstat(file);
-    if (info.isSymbolicLink()) throw new Error("Cannot size redirected retained evidence");
-    total += info.isDirectory() ? await ordinaryTreeSize(file, excludedFile) : info.size;
+    // A link counts as itself; its target is never entered.
+    total += info.isDirectory() && !info.isSymbolicLink() ? await ordinaryTreeSize(file, excludedFile) : info.size;
     if (!Number.isSafeInteger(total)) throw new Error("Retained evidence size exceeds integer bound");
   }
   return total;
@@ -145,12 +145,31 @@ export function exactOwnedPath(root, candidate) {
 // fails. A finalization failure can never be converted into a measured verdict.
 // Recursive removal must never traverse a link or junction planted in the run tree: it would delete the target's
 // contents outside the owned directory. Removal runs only after every process is verified dead, so nothing writes meanwhile.
-async function removeOrdinaryTree(root, options) {
+// Links and junctions are removed as links first, so the remaining tree is ordinary before recursive removal.
+export async function removeRetainedTree(root, options) {
+  await removeLinks(root);
   await assertOrdinaryTree(root);
   return rm(root, options);
 }
 
-export async function finalizePackagedObservation(result, root, cleanupVerified, io = { remove: removeOrdinaryTree, write: writeFile, measure: retainedTreeSize }) {
+/** Removes a link or junction itself, never its target. */
+export async function removeLink(file) {
+  await unlink(file).catch((error) => {
+    if (error?.code !== "EPERM" && error?.code !== "EISDIR") throw error;
+    return rmdir(file);
+  });
+}
+
+async function removeLinks(root) {
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const file = path.join(root, entry.name);
+    const info = await lstat(file);
+    if (info.isSymbolicLink()) await removeLink(file);
+    else if (info.isDirectory()) await removeLinks(file);
+  }
+}
+
+export async function finalizePackagedObservation(result, root, cleanupVerified, io = { remove: removeRetainedTree, write: writeFile, measure: retainedTreeSize }) {
   // Missing launch evidence is unknown, never proof that no process existed.
   result.spawned = result.spawned !== false;
   result.retainedTempRemovalSafe = result.spawned === false || (cleanupVerified

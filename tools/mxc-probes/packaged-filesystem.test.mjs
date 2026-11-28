@@ -110,7 +110,7 @@ test("retained deletion status distinguishes no launch from uncertain process de
   ]) assert.equal((await finalizePackagedObservation({ ...evidence, ...partial }, root, true, io)).retainedTempRemovalSafe, false);
 });
 
-test("verified removal refuses a run tree containing a link and leaves the link target intact", async () => {
+test("verified removal removes a link in the run tree as a link and leaves its target intact", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "packaged-link-refusal-"));
   try {
     const run = path.join(root, "run"), outside = path.join(root, "outside");
@@ -121,9 +121,8 @@ test("verified removal refuses a run tree containing a link and leaves the link 
     await symlink(outside, path.join(run, "planted"), process.platform === "win32" ? "junction" : "dir");
     const result = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
       processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, run, true);
-    assert.equal(result.tempRemoved, false);
-    assert.equal(result.verdict, "inconclusive");
-    assert.equal(result.finalizationErrors?.[0]?.stage, "remove-temp");
+    assert.equal(result.tempRemoved, true);
+    assert.equal(result.finalizationErrors, undefined);
     assert.equal(await readFile(path.join(outside, "keep.txt"), "utf8"), "keep");
   } finally { await rm(root, { recursive: true, force: true }); }
 });

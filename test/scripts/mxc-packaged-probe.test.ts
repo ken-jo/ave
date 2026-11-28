@@ -1,11 +1,11 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
 // @ts-expect-error standalone probe utilities do not emit declarations
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, plantedDllRejected, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
 
 const executable = path.resolve(tmpdir(), "packaged-probe", "Ave.exe");
 
@@ -286,6 +286,37 @@ describe("negative-control identity and limited stdio claims", () => {
   it("does not claim that local writable thresholds establish end-to-end backpressure", () => {
     expect(stdioObservation(completeStdioFrame()).passed).toBe(true);
     expect(stdioObservation({ ...completeStdioFrame(), backpressureWrites: 0 }).passed).toBe(true);
+  });
+});
+
+describe("retained evidence with a junction left in it", () => {
+  const fixture = () => {
+    const base = mkdtempSync(path.join(tmpdir(), "ave-retained-junction-"));
+    const root = path.join(base, "root"), outside = path.join(base, "outside"), link = path.join(root, "substitution-control", "image");
+    mkdirSync(path.join(root, "app"), { recursive: true }); mkdirSync(path.join(root, "substitution-control")); mkdirSync(outside);
+    writeFileSync(path.join(root, "app", "payload.bin"), Buffer.alloc(1234)); writeFileSync(path.join(outside, "kept.bin"), Buffer.alloc(99));
+    symlinkSync(path.join(root, "app"), link, "junction");
+    symlinkSync(outside, path.join(root, "outside-link"), "junction");
+    return { base, root, outside, link };
+  };
+
+  it("sizes each link as itself without entering its target", async () => {
+    const { base, root, link } = fixture();
+    try {
+      expect(await retainedTreeSize(root)).toBe(1234 + lstatSync(link).size + lstatSync(path.join(root, "outside-link")).size);
+      const result = await finalizePackagedObservation({ observations: [{ passed: false }] }, root, false);
+      expect(result.finalizationErrors).toBeUndefined();
+      expect(result.tempSizeBytes).toBeGreaterThan(1234);
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it("removes the links as links, then the tree, leaving every target outside intact", async () => {
+    const { base, root, outside } = fixture();
+    try {
+      await removeRetainedTree(root, { recursive: true });
+      expect(existsSync(root)).toBe(false);
+      expect(readFileSync(path.join(outside, "kept.bin"))).toHaveLength(99);
+    } finally { rmSync(base, { recursive: true, force: true }); }
   });
 });
 

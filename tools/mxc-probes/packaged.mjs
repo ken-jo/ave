@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir, release } from "node:os";
 import { setTimeout as pause } from "node:timers/promises";
@@ -8,7 +8,7 @@ import { openPackagedObserver } from "./packaged-observer.mjs";
 import { writeProbeJson } from "./packaged-processes.mjs";
 import { fixtureAnchor, pinRuntimeProcesses, unaccountedHolderRoles } from "./process-lifecycle.mjs";
 import { loadBudgets, safeEnvironment } from "./probe-common.mjs";
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, ownerHandleObservationPassed, packagedObservation, packagedProbeOptions, pinnedProcessIdentity, plantedDllRejected, removeLink, stdioObservation, terminatePinnedProcess } from "./packaged-protocol.mjs";
 import { copyPackagedTree } from "./packaged-filesystem.mjs";
 import { measureMxcReleasePayload } from "../../scripts/lib/mxc-release-payload.mjs";
 import { RELEASE_GATE_HOLDER_ROLES, releaseGatePlan, releaseGateRows } from "./packaged-release-gate.mjs";
@@ -283,15 +283,16 @@ async function main(result) {
       const name = `substitution-${substitute ? "swapped" : "control"}`;
       const imageSha256 = await sha256(copiedExecutable);
       let link, decoyImage, decoySha256, result;
-      const run = await launch(name, "substitution", async (directory) => {
-        link = path.join(directory, "image"); await symlink(copyRoot, link, "junction");
-        const decoy = path.join(directory, "decoy"); await mkdir(decoy);
-        decoyImage = path.join(decoy, path.basename(copiedExecutable));
-        await copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), decoyImage);
-        decoySha256 = await sha256(decoyImage);
-        await writeProbeJson(directory, "substitution.json", { substitute, link, decoy });
-      });
+      // Launch sits inside the try: a refused start must still remove the junctions prepare created.
       try {
+        const run = await launch(name, "substitution", async (directory) => {
+          link = path.join(directory, "image"); await symlink(copyRoot, link, "junction");
+          const decoy = path.join(directory, "decoy"); await mkdir(decoy);
+          decoyImage = path.join(decoy, path.basename(copiedExecutable));
+          await copyFile(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), decoyImage);
+          decoySha256 = await sha256(decoyImage);
+          await writeProbeJson(directory, "substitution.json", { substitute, link, decoy });
+        });
         const outcome = await run.waitFor((frame) => frame.event === "substitution-result", true);
         const pinned = run.frames.find((frame) => frame.event === "container-pinned");
         if (pinned) adoptContainer(run, pinned);
@@ -304,7 +305,7 @@ async function main(result) {
           unverified: [...accounting.unverifiedProcesses, ...unaccountedHolderRoles(run.frames, run.records, accounting.unverifiedProcesses)],
           processDeathVerified: accounting.processDeathVerified };
       } finally {
-        for (const entry of [link, `${link}-original`]) await lstat(entry).then((found) => (found.isSymbolicLink() ? unlink(entry) : undefined), () => {});
+        if (link) for (const entry of [link, `${link}-original`]) await lstat(entry).then((found) => (found.isSymbolicLink() ? removeLink(entry) : undefined), () => {});
       }
       const linksGone = (await Promise.all([link, `${link}-original`].map((entry) => lstat(entry).then(() => false, (error) => error.code === "ENOENT")))).every(Boolean);
       return { ...result, fixturesRestored: linksGone && (await sha256(decoyImage)) === decoySha256 && (await sha256(copiedExecutable)) === imageSha256 };
@@ -326,7 +327,7 @@ async function main(result) {
       const restore = async () => {
         const fixtures = {};
         for (const [kind, target] of Object.entries(links)) {
-          await lstat(target).then((entry) => (entry.isSymbolicLink() ? unlink(target) : undefined), () => {});
+          await lstat(target).then((entry) => (entry.isSymbolicLink() ? removeLink(target) : undefined), () => {});
           await lstat(target).then(() => {}, () => rename(`${target}-original`, target)).catch(() => {});
           const entry = await stat(target, { bigint: true }).catch(() => undefined);
           fixtures[kind] = entry !== undefined && identities[kind] !== undefined && !(await lstat(target)).isSymbolicLink()
