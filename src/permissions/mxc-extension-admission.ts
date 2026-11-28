@@ -76,10 +76,6 @@ export function getWindowsNoRecordPolicy(): "ask" | "developer-unconfined" | "re
   return windowsDeveloperOptIn ? "developer-unconfined" : "ask";
 }
 
-export function _resetWindowsNoRecordPolicyForTest(): void {
-  windowsDeveloperOptIn = undefined;
-}
-
 export function hasMxcReleaseGateEvidence(): boolean {
   return getMxcReleaseGateState()?.state === "available";
 }
