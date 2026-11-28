@@ -24,7 +24,7 @@ owns state transitions. The following table defines the legacy start guard:
 | Readiness | Selected backend | Legacy start guard |
 | --- | --- | --- |
 | `off` | `none` | Existing opt-out behavior and privacy checks. |
-| `checking` | `none` | Per-holder candidate only; never published as the boot snapshot (see below). Refuse until the bounded readiness queue settles. |
+| `checking` | `none` | A per-holder candidate, or boot's bounded container start check (see below). Refuse until it settles. |
 | `ready` | `mxc` | Refuse legacy transport; only the explicit native entry may proceed. |
 | `fallback` | `srt-win` | Retain existing pinned account-backed admission and release. |
 | `unavailable` | `none` | Preserve settled initial degraded-host behavior and privacy/approval checks; no confinement relaxation. An expired readiness deadline with no ready fallback settles here with reason `readiness-deadline` and takes the same per-start ask as any other no-backend start (owner decision 2026-11-25). |
@@ -32,11 +32,13 @@ owns state transitions. The following table defines the legacy start guard:
 
 The native entry always requires `ready` plus `mxc`. A checking record
 is not permission to run and the synchronous guard itself does not queue.
-The caller awaits the readiness resolver before retrying admission. Boot has no
-extension readiness settler, so `setWindowsSandboxSubstrate()` refuses a
-checking plan outright and boot inputs exclude it by type: a published checking
-plan would refuse every start for the whole session with nothing to resolve it.
-`checking` exists only as the per-holder resolver's transient candidate.
+The caller awaits the readiness resolver before retrying admission. Boot
+publishes a checking plan only for its own container start check, which it
+settles before boot completes: `setWindowsSandboxSubstrate()` refuses any other
+checking plan, and the check ends within `mxcExtensionReadinessMs` at the
+probe's result or `readiness-deadline`, so no extension start sees it. Outside
+that bounded transition `checking` is the per-holder resolver's transient
+candidate.
 
 Republishing the substrate for an unrelated change, such as the shell probe
 settling, keeps the identical extension plan object. Admission receipts and live
