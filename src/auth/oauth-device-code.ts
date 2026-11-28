@@ -14,7 +14,7 @@ export interface DeviceCodePrompt {
 
 export interface DeviceCodePresentation {
   available(): boolean;
-  show(prompt: DeviceCodePrompt, controller: AbortController): Promise<() => void>;
+  show(prompt: DeviceCodePrompt, controller: AbortController, admitPresentation?: () => void): Promise<() => void>;
 }
 
 export type DeviceAuthorizationErrorCode =
@@ -42,8 +42,8 @@ const CONNECTION_TIMEOUT_CODES = new Set([
 const MAX_ERROR_CAUSE_DEPTH = 8;
 
 export class DeviceAuthorizationError extends Error {
-  constructor(readonly code: DeviceAuthorizationErrorCode) {
-    super(MESSAGES[code]);
+  constructor(readonly code: DeviceAuthorizationErrorCode, options?: ErrorOptions) {
+    super(MESSAGES[code], options);
     this.name = "DeviceAuthorizationError";
   }
 }
@@ -55,6 +55,7 @@ interface DeviceAuthorizationOptions {
   resource?: string;
   fetchFn: typeof fetch;
   presentation: DeviceCodePresentation;
+  admitPresentation?: () => void;
   signal: AbortSignal;
   allowLoopback?: boolean;
 }
@@ -89,7 +90,7 @@ function positiveSeconds(raw: unknown): raw is number {
 
 function abortError(controller: AbortController): DeviceAuthorizationError {
   const reason: unknown = controller.signal.reason;
-  return reason instanceof DeviceAuthorizationError ? reason : new DeviceAuthorizationError("oauth-device-canceled");
+  return reason instanceof DeviceAuthorizationError ? reason : new DeviceAuthorizationError("oauth-device-canceled", { cause: reason });
 }
 
 function assertActive(controller: AbortController): void {
@@ -187,7 +188,7 @@ async function requestBody(
   assertActive(controller);
   if (outcome.ok) return outcome.value;
   if (outcome.reason === "ceiling" || isOAuthConnectionTimeout(outcome.error)) return "timeout";
-  throw new DeviceAuthorizationError("oauth-device-failed");
+  throw new DeviceAuthorizationError("oauth-device-failed", { cause: outcome.error });
 }
 
 /** The caller selects this grant explicitly; the host owns all polling and cancellation. */
@@ -235,11 +236,15 @@ export async function authorizeDeviceCode(options: DeviceAuthorizationOptions): 
     }
     stopExpiry = expireAt(controller, expiresAt);
     const shown = await runWithCeiling(async () => {
-      dismiss = await options.presentation.show(prompt, controller);
+      const admit = options.admitPresentation;
+      admit?.();
+      dismiss = admit
+        ? await options.presentation.show(prompt, controller, admit)
+        : await options.presentation.show(prompt, controller);
       if (controller.signal.aborted) closePresentation();
     }, Math.min(expiresAt - Date.now(), MAX_TIMER_DELAY_MS), controller.signal, "Device authorization presentation");
     assertActive(controller);
-    if (!shown.ok) throw new DeviceAuthorizationError("oauth-device-failed");
+    if (!shown.ok) throw new DeviceAuthorizationError("oauth-device-failed", { cause: shown.error });
     let interval = (data.interval === undefined ? DEFAULT_INTERVAL_SECONDS : data.interval as number) * 1000;
     const tokenBody = new URLSearchParams({ grant_type: DEVICE_CODE_GRANT_TYPE, device_code: data.device_code, client_id: options.clientId });
     if (options.resource !== undefined) tokenBody.set("resource", options.resource);
@@ -272,7 +277,7 @@ export async function authorizeDeviceCode(options: DeviceAuthorizationOptions): 
   } catch (error) {
     if (controller.signal.aborted) throw abortError(controller);
     if (error instanceof DeviceAuthorizationError) throw error;
-    throw new DeviceAuthorizationError("oauth-device-failed");
+    throw new DeviceAuthorizationError("oauth-device-failed", { cause: error });
   } finally {
     stopExpiry?.();
     options.signal.removeEventListener("abort", cancel);
@@ -339,7 +344,7 @@ export async function discoverDeviceAuthorizationMetadata(
   } catch (error) {
     if (controller.signal.aborted) throw abortError(controller);
     if (error instanceof DeviceAuthorizationError) throw error;
-    throw new DeviceAuthorizationError("oauth-device-failed");
+    throw new DeviceAuthorizationError("oauth-device-failed", { cause: error });
   } finally {
     options.signal?.removeEventListener("abort", cancel);
     controller.abort();

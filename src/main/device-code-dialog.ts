@@ -80,7 +80,7 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       const parent = parentWindow();
       return parent !== null && !parent.isDestroyed();
     },
-    async show(prompt, controller) {
+    async show(prompt, controller, admitPresentation) {
       const unattended = approvalPresentationDenial();
       if (unattended) throw new Error(unattended);
       const parent = parentWindow();
@@ -105,13 +105,16 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       isolatedSession.setPermissionCheckHandler(() => false);
       isolatedSession.setDevicePermissionHandler(() => false);
       isolatedSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "file://*/*"] }, (_details, callback) => callback({ cancel: true }));
-      const window = presentRequiredApproval(() => new BrowserWindow({
-        parent, modal: !isBackgroundE2eRuntime(), show: false, width: 600, height: 470,
-        minWidth: 460, minHeight: 430, resizable: true, minimizable: false, maximizable: false,
-        title: t("deviceCode.title"), autoHideMenuBar: true,
-        webPreferences: { session: isolatedSession, sandbox: true, contextIsolation: true,
-          nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false },
-      }));
+      const window = presentRequiredApproval(() => {
+        admitPresentation?.();
+        return new BrowserWindow({
+          parent, modal: !isBackgroundE2eRuntime(), show: false, width: 600, height: 470,
+          minWidth: 460, minHeight: 430, resizable: true, minimizable: false, maximizable: false,
+          title: t("deviceCode.title"), autoHideMenuBar: true,
+          webPreferences: { session: isolatedSession, sandbox: true, contextIsolation: true,
+            nodeIntegration: false, webviewTag: false, navigateOnDragDrop: false, devTools: false },
+        });
+      });
       window.setMenu(null);
       markAsAuthOwned(window.webContents);
       let finished = false;
@@ -144,6 +147,13 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         else if (event.url === actions.openUri || (completeUri !== undefined && event.url === actions.openComplete)) {
           const target = event.url === actions.openUri ? uri : completeUri;
           if (target === undefined) throw new Error("Device verification link is unavailable");
+          try {
+            admitPresentation?.();
+          } catch (error) {
+            controller.abort(error);
+            close();
+            return;
+          }
           void shell.openExternal(target).catch(() => { cancel(); });
         }
       });

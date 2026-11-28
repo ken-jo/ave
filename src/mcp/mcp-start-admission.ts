@@ -7,6 +7,6 @@ export function withMcpStartAdmission<T>(admit: (() => void) | undefined, action
   return transportStartAdmission.run(admit, action);
 }
 
-export function assertMcpStartAdmission(): void {
-  transportStartAdmission.getStore()?.();
+export function getMcpStartAdmission(): (() => void) | undefined {
+  return transportStartAdmission.getStore();
 }

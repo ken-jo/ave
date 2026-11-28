@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import { listenFetchLoopback } from "../../shared/fetch-loopback-listener.js";
@@ -9,6 +10,16 @@ import { MCP_CLIENT_METADATA_DOCUMENT_URL, McpOAuthSession, type McpOAuthSecrets
 import type { McpHttpServerConfig } from "../types.js";
 import type { OAuthLoginOptions } from "../../main/oauth-login.js";
 import { MCP_PROTOCOL_VERSION } from "../protocol-constants.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import * as networkGuard from "../../core/network-guard.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { McpManager } from "../mcp-manager.js";
+import { McpGovernance } from "../mcp-governance.js";
+import { bundledConfigId } from "../bundled-credential.js";
+import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../plugin-mcp-projection.js";
 
 interface Fixture {
   base: string;
@@ -255,6 +266,83 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 }
 
 describe("remote authorization", () => {
+  useConfigurationOwner();
+
+  it.runIf(process.platform === "win32").each(["bundled entry", "user discovery", "user listener", "user browser"] as const)(
+    "refuses the explicit OAuth effect at %s after home drift",
+    async (phase) => {
+      const state = await fixture();
+      const { secrets, networkFetch, catchers, openAuthorizationUrl } = createSession(state);
+      const parent = mkdtempSync(join(tmpdir(), "ave-oauth-home-"));
+      const boundary = bootWindowsHomeDriftFixture(parent);
+      const configPath = join(boundary.home, "mcp", "servers.json");
+      const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
+      const governance = new McpGovernance(join(boundary.home, "mcp", "policy.json"));
+      const manager = new McpManager(governance, new ToolRegistry(), networkFetch, configPath, undefined, undefined, secrets,
+        { secrets, redirectCatchers: catchers, openAuthorizationUrl });
+      const catcher = vi.spyOn(catchers, "open");
+      const ensurePublicHttpUrl = networkGuard.ensurePublicHttpUrl;
+      const dns = vi.spyOn(networkGuard, "ensurePublicHttpUrl");
+      const validate = vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
+      try {
+        let serverId = config.id;
+        if (phase === "bundled entry") {
+          const owner = { pluginId: "oauth-kit", generationId: "fixture-generation" };
+          const url = "https://oauth.example.test/mcp";
+          dns.mockResolvedValue(new URL(url));
+          vi.mocked(networkFetch).mockImplementation(async () => new Response("{}", { status: 404 }));
+          const projection = prepareBundledMcpProjection({ ...owner, pluginVersion: "1.0.0",
+            activationId: owner.generationId, localId: "remote", fingerprint: "b".repeat(64) },
+          { transport: "http", url, auth: "oauth", oauth: {} }, "d".repeat(64));
+          const trust = new PluginMcpTrustStore();
+          trust.approve(projection);
+          manager.registerBundledCredentialSource("plugin", {
+            installedPackages: async () => new Set([owner.pluginId]),
+            list: () => [{ packageName: owner.pluginId, serverName: "remote", transport: "http", url, auth: "oauth", oauth: {} }],
+            reconnect: async () => {},
+          });
+          await manager.discardBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+          serverId = bundledConfigId({ kind: "plugin", name: owner.pluginId }, "remote");
+          boundary.restamp();
+        } else {
+          await writeAuthorityFileAtomicAtPath(configPath, JSON.stringify({ servers: [config] }));
+          if (phase === "user listener") {
+            vi.mocked(networkFetch).mockImplementation(async (input, init) => {
+              const response = await fetch(input, init);
+              if (String(input).endsWith("/.well-known/oauth-authorization-server")) boundary.restamp();
+              return response;
+            });
+          } else {
+            dns.mockImplementation(async (url, options) => {
+              const parsed = await ensurePublicHttpUrl(url, options);
+              if (phase === "user discovery" || parsed.pathname === "/authorize") boundary.restamp();
+              return parsed;
+            });
+          }
+        }
+        const outcome: unknown = await manager.authenticate(serverId).catch((error: unknown) => error);
+        expect({
+          outcome,
+          dispatched: vi.mocked(networkFetch).mock.calls.length > 0,
+          listenerStarts: catcher.mock.calls.length,
+          browserStarts: openAuthorizationUrl.mock.calls.length,
+        }).toMatchObject({
+          outcome: { reason: "permissions", path: configPath },
+          dispatched: phase === "user listener" || phase === "user browser",
+          listenerStarts: phase === "user browser" ? 1 : 0,
+          browserStarts: 0,
+        });
+      } finally {
+        dns.mockRestore();
+        validate.mockRestore();
+        catcher.mockRestore();
+        await manager.disconnectAll();
+        boundary.close();
+        await cleanupTmpDir(parent);
+      }
+    },
+  );
+
   it("preserves a network failure during discovery as the cause of the authentication error", async () => {
     const state = await fixture();
     const { session, networkFetch } = createSession(state);

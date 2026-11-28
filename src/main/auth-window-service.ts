@@ -253,7 +253,8 @@ export async function openOAuthInAuthWindow(
   }
 }
 
-async function announceSystemBrowserLogin(parent: BaseWindow, url: string): Promise<void> {
+async function announceSystemBrowserLogin(parent: BaseWindow, url: string, admitPresentation?: () => void): Promise<void> {
+  admitPresentation?.();
   void showNativeMessage(parent, {
     type: "info", title: t("oauthWindow.title"), message: t("oauthWindow.systemBrowser"),
   }).catch(() => undefined);
@@ -268,7 +269,7 @@ async function openSystemBrowserLogin(parent: BaseWindow, url: string, options: 
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new AuthWindowEndedError("timeout", "OAuth login timeout")), options.timeoutMs);
       }),
-      announceSystemBrowserLogin(parent, url).then(() => options.completion),
+      announceSystemBrowserLogin(parent, url, options.admitPresentation).then(() => options.completion),
     ]);
   } finally {
     clearTimeout(timer);
@@ -385,6 +386,7 @@ async function openAuthWindowInternal(
   }
 
   const authWindow = presentRequiredApproval(() => {
+    oauth?.admitPresentation?.();
     // Remote pages and their child windows share an isolated session without host privileges.
     const window = new BrowserWindow({
       parent,
@@ -461,16 +463,16 @@ async function openAuthWindowInternal(
       handedOff = true;
       if (!authWindow.isDestroyed()) authWindow.close();
       log.info(`[auth-window:system-browser] ${new URL(authorizationUrl).host}`);
-      void cleanUp().then(() => announceSystemBrowserLogin(parent, url)).then(() => {
+      void cleanUp().then(() => announceSystemBrowserLogin(parent, url, oauth?.admitPresentation)).then(() => {
         if (!policy.harvestCookies) return;
         finish(() => {
           clearTimeout(timer);
           reject(new Error("Login continued in the system browser; session cookies are unavailable"));
         });
-      }, () => {
+      }, (error: unknown) => {
         finish(() => {
           clearTimeout(timer);
-          reject(new AuthWindowEndedError("browser-unavailable", "Unable to open the system browser"));
+          reject(new AuthWindowEndedError("browser-unavailable", "Unable to open the system browser", { cause: error }));
         });
       });
     };

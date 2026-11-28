@@ -29,6 +29,7 @@ import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespac
 import { createLogger } from "../lib/logger.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { withMcpStartAdmission } from "./mcp-start-admission.js";
 import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
 import { t } from "../i18n/index.js";
 import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
@@ -834,8 +835,9 @@ export class McpManager {
       if (!config || config.transport !== "http" || config.auth !== "oauth") return { connected: false, errorCode: "mcp-auth-failed" };
       if (!this.governance.validateServer(config).valid) return { connected: false, errorCode: "mcp-auth-failed" };
       if (epoch !== this.oauthEpoch(serverId)) return { connected: false, errorCode: "mcp-auth-failed" };
+      this.admitConfigEffect();
       const session = this.oauthSessionFor(config)!;
-      await session.authenticate();
+      await withMcpStartAdmission(this.admitConfigEffect, () => session.authenticate());
       return await this.withConfigLock(() => this.withServerLifecycleLock(serverId, async (): Promise<McpAuthenticationResult> => {
         const current = (await this.loadFromConfig()).find((item) => item.id === serverId);
         if (epoch !== this.oauthEpoch(serverId) || !current || JSON.stringify(current) !== JSON.stringify(config) || this.oauthSessions.get(serverId)?.session !== session) {
@@ -853,6 +855,7 @@ export class McpManager {
         return { connected: true };
       }));
     } catch (error) {
+      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
       const status = this.oauthSessions.get(serverId)?.session.getStatus();
       if (status === "required" || status === "error") {
         const client = this.clients.get(serverId);
@@ -896,8 +899,10 @@ export class McpManager {
     const source = ref ? this.bundledCredentialSources.get(ref.packageRef.kind) : undefined;
     if (!entry || !ref || !source) return { connected: false, errorCode: "mcp-auth-failed" };
     try {
-      await entry.session.authenticate();
+      this.admitConfigEffect();
+      await withMcpStartAdmission(this.admitConfigEffect, () => entry.session.authenticate());
     } catch (error) {
+      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
       return { connected: false, errorCode: oauthErrorCode(error, entry.session.getStatus()) };
     }
     const isThisServer = (serverId: string): boolean => this.bundledOAuthRuntimeIds.get(serverId) === stableId;

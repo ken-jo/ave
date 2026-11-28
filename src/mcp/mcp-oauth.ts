@@ -2,7 +2,8 @@ import { authorizeDeviceCode, discoverDeviceAuthorizationMetadata, isOAuthConnec
 import { createDpopFetch, DpopKey, DpopError, negotiateDpop } from "../auth/oauth-dpop.js";
 import { createHash, randomBytes } from "node:crypto";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
-import { assertMcpStartAdmission } from "./mcp-start-admission.js";
+import { getMcpStartAdmission } from "./mcp-start-admission.js";
+import type { HostFetchTransport } from "../main/host-fetch-guard.js";
 import {
   discoverAuthorizationServerMetadata,
   discoverOAuthProtectedResourceMetadata,
@@ -31,6 +32,13 @@ import { runWithCeiling } from "../tools/executor-ceiling.js";
 import type { McpAuthErrorCode, McpAuthStatus, McpHttpServerConfig } from "./types.js";
 import { isValidOAuthClientId } from "./safe-names.js";
 import { MCP_PROTOCOL_VERSION } from "./protocol-constants.js";
+
+function homeAdmissionRefusal(error: unknown): AveHomeConfigurationRefusedWriteError | undefined {
+  for (let depth = 0; depth < 8 && error instanceof Error; depth += 1) {
+    if (error instanceof AveHomeConfigurationRefusedWriteError) return error;
+    error = error.cause;
+  }
+}
 
 export interface McpOAuthSecrets {
   getSecret(key: string): Promise<string | null>;
@@ -372,8 +380,18 @@ export class McpOAuthSession {
   }
 
   private readonly dispatch: typeof fetch = (input, init) => {
-    assertMcpStartAdmission();
-    return this.dependencies.networkFetch(input, init);
+    const admit = getMcpStartAdmission();
+    admit?.();
+    const transport: typeof fetch & Partial<HostFetchTransport> = this.dependencies.networkFetch;
+    if (admit && transport.sendWithHandoff) {
+      return input instanceof Request
+        ? transport.sendWithHandoff(input.url, {
+          method: input.method, headers: input.headers, body: input.body, credentials: input.credentials,
+          signal: input.signal, ...init,
+        }, admit)
+        : transport.sendWithHandoff(String(input), init ?? {}, admit);
+    }
+    return transport(input, init);
   };
 
   private readonly authFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -416,7 +434,8 @@ export class McpOAuthSession {
       return new Response(new Uint8Array(Buffer.concat(chunks)), { status: response.status, headers: response.headers });
     }, TOOL_TIMEOUT_POLICY.networkFetchDefaultMs, signal, "MCP authorization");
     if (!outcome.ok) {
-      if (outcome.error instanceof AveHomeConfigurationRefusedWriteError) throw outcome.error;
+      const refusal = homeAdmissionRefusal(outcome.error);
+      if (refusal) throw refusal;
       if (outcome.reason === "ceiling" || isOAuthConnectionTimeout(outcome.error)) {
         throw new DOMException("MCP authorization timed out", "TimeoutError");
       }
@@ -560,6 +579,7 @@ export class McpOAuthSession {
   private async authorizeInteractively(): Promise<void> {
     const previousStatus = this.status;
     const stepUp = this.pendingStepUp;
+    const admitPresentation = getMcpStartAdmission();
     let handle: string | undefined;
     let client: OAuthClientInformationFull | undefined;
     let source: ClientSource | undefined;
@@ -591,13 +611,17 @@ export class McpOAuthSession {
           fetchFn: key ? this.tokenFetch(discovery, key) : this.authFetch,
           presentation: presentation, signal: this.controller.signal,
           allowLoopback: this.config.allowPrivateNetworks === true,
+          admitPresentation,
         });
         await this.completeAuthorization(discovery, client, source, tokens, key, stepUp);
         return;
       }
       const state = randomBytes(32).toString("base64url");
       // The loopback IP literal: RFC 8252 §7.3 obliges the server to accept any port for it.
-      const catcher = await this.dependencies.redirectCatchers.open(this.ownerKey, { state, redirectHost: "127.0.0.1" });
+      admitPresentation?.();
+      const catcher = await this.dependencies.redirectCatchers.open(this.ownerKey, {
+        state, redirectHost: "127.0.0.1", ...(admitPresentation ? { admitListen: admitPresentation } : {}),
+      });
       handle = catcher.handle;
       this.assertActive();
       issuer = discovery.issuer;
@@ -618,8 +642,10 @@ export class McpOAuthSession {
         async (signal) => {
           signal.addEventListener("abort", closeCatcher, { once: true });
           try {
+            admitPresentation?.();
             await this.dependencies.openAuthorizationUrl(authorization.authorizationUrl.href, {
               completion: callback, onCancel: closeCatcher, timeoutMs: TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs,
+              ...(admitPresentation ? { admitPresentation } : {}),
             });
           } finally {
             signal.removeEventListener("abort", closeCatcher);
@@ -643,6 +669,11 @@ export class McpOAuthSession {
       this.assertActive();
       await this.completeAuthorization(discovery, client, source, tokens, key, stepUp);
     } catch (error) {
+      const refusal = homeAdmissionRefusal(error);
+      if (refusal) {
+        this.status = previousStatus;
+        throw refusal;
+      }
       if (this.controller.signal.aborted) this.status = "required";
       else if (this.credentials?.tokens && (previousStatus === "authenticated" || previousStatus === "insufficient_scope")) {
         // A cancelled or failed step-up leaves the working grant (and its tools) in place.
@@ -745,7 +776,8 @@ export class McpOAuthSession {
       await accepted;
       return true;
     } catch (error) {
-      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+      const refusal = homeAdmissionRefusal(error);
+      if (refusal) throw refusal;
       if (!isCurrent() && this.credentialGeneration !== acceptedGeneration) return Boolean(this.credentials?.tokens);
       if (error instanceof InvalidGrantError || error instanceof InvalidClientError || error instanceof UnauthorizedClientError || error instanceof McpOAuthBindingChangedError) {
         this.credentialGeneration += 1;
@@ -855,7 +887,8 @@ export class McpOAuthSession {
       }
       throw new Error(AUTH_REQUIRED);
     } catch (error) {
-      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+      const refusal = homeAdmissionRefusal(error);
+      if (refusal) throw refusal;
       throw new Error(this.status === "required" ? AUTH_REQUIRED : AUTH_FAILED);
     }
   }

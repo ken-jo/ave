@@ -13,7 +13,7 @@ export const FETCH_BAD_PORTS: readonly number[] = Object.freeze([
 const MAX_LISTEN_ATTEMPTS = 10;
 
 /** Bind an ephemeral IPv4 loopback port that browser and Fetch clients can reach. */
-export async function listenFetchLoopback(server: Server): Promise<number> {
+export async function listenFetchLoopback(server: Server, admitListen?: () => void): Promise<number> {
   for (let attempt = 1; attempt <= MAX_LISTEN_ATTEMPTS; attempt += 1) {
     await new Promise<void>((resolve, reject) => {
       const cleanup = (): void => {
@@ -34,6 +34,7 @@ export async function listenFetchLoopback(server: Server): Promise<number> {
       server.once("listening", onListening);
       server.once("close", onClose);
       try {
+        admitListen?.();
         server.listen(0, "127.0.0.1");
       } catch (error) {
         cleanup();
