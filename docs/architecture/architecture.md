@@ -3710,7 +3710,12 @@ already ended. At the ready byte the placeholder folders are validated again and
 a changed one stops the holder by name; the staged request's bytes are compared
 with what Ave wrote after the launcher read them. A stop sends TERM
 to the holder's own process, waits, then TERM to bwrap and KILL to its group,
-and is verified only when all three residents are gone. Otherwise the stop is
+and is verified only when every member of the resident set read at the ready
+byte is gone (four or five processes: both bwraps, the launcher shell when it
+did not exec, the helper, and the holder under the bridge when online). A set
+that cannot be read at all (a kernel without `/proc` children) refuses the
+start even when its run already ended, so the canary reports the route
+unavailable there. Otherwise the stop is
 "cleanup unverified" and the existing quarantine applies. A per-holder marker
 under the runtime root lets the next boot stop a holder an exited Ave left
 running, matched by start time and executable, before the first listener opens.
