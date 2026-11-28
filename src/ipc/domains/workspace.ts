@@ -55,6 +55,7 @@ import { buildEditorArgv, launchEditor } from "../../main/editor-command.js";
 import { readUserEditableFile, saveUserFileEdit, type UserFileEditError } from "../../memory/code-checkpoints.js";
 import { decodeEditableText, encodeEditableText, type EditableTextRefusal } from "../../shared/editable-text.js";
 import { isWindowsNetworkOrDevicePath } from "../../shared/shell-native-path.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import {
   searchWorkspaceFiles,
   WORKSPACE_FILE_QUERY_MAX_CHARS,
@@ -82,6 +83,10 @@ function validateWorkspaceDirectoryAddition(rawPath: string): ReturnType<typeof 
 // Record picker, drop or undo provenance in widening audits; dropped paths have no native-picker authority, and an undo
 // re-adds only the main-owned path a removal just took out.
 type PickGesture = "dialog" | "drop" | "undo";
+
+function isWindowsHomePermissionsRefusal(error: unknown): error is AveHomeConfigurationRefusedWriteError {
+  return process.platform === "win32" && error instanceof AveHomeConfigurationRefusedWriteError && error.reason === "permissions";
+}
 
 function prunePendingPicks(now: number): void {
   for (const [token, pending] of pendingPicks) {
@@ -122,7 +127,8 @@ export interface WorkspacePickRootResult {
   pendingPath?: string;
   // Bind acknowledgment to the exact main-owned path; tokens expire and are single-use.
   ackToken?: string;
-  error?: string;
+  error?: "unauthorized" | "ack-unknown" | "ack-expired" | "invalid-path" | "path-not-allowed" | "sensitive-path"
+    | "not-a-dir" | "not-found" | "settings-unreadable" | "ave-home-permissions-unverified" | "persist-failed";
 }
 
 // Dropped paths require validation and acknowledgment even without warnings; preparation grants no scope.
@@ -656,6 +662,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
       };
     } catch (error: unknown) {
       auditLifecycleWarning(source, root, "prune-path-grants", error);
+      if (isWindowsHomePermissionsRefusal(error)) throw error;
       const lifecycleError = new Error("workspace-root-grant-prune-failed");
       (lifecycleError as Error & { code: string }).code = stableErrorCode(error);
       throw lifecycleError;
@@ -869,6 +876,9 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
       // Unparseable settings require repair; retrying the folder pick cannot fix them.
       if (error instanceof PermissionSettingsUnreadableError) {
         return { ok: false, error: "settings-unreadable", warnings: verdict.adjacencyWarnings };
+      }
+      if (isWindowsHomePermissionsRefusal(error)) {
+        return { ok: false, error: "ave-home-permissions-unverified", warnings: verdict.adjacencyWarnings };
       }
       return { ok: false, error: "persist-failed", warnings: verdict.adjacencyWarnings };
     }

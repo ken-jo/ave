@@ -81,6 +81,15 @@ describe("App add-project flow", () => {
     expect(toasts.map((node) => node.textContent).join(" ").trim().length).toBeGreaterThan(0);
   });
 
+  it("gives restart and permissions guidance when a project add is refused for home permissions", async () => {
+    const { getByTestId, findAllByTestId } = mountApp({ ok: false, error: "ave-home-permissions-unverified" });
+    await clickAddProject(getByTestId);
+
+    fireEvent.click(screen.getByTestId("notification-bell"));
+    const toasts = await findAllByTestId("notification-history-row");
+    expect(toasts.map((node) => node.textContent).join(" ")).toContain("Ave 홈 폴더의 접근 권한을 확인하지 못했습니다. Ave를 다시 시작해 권한을 복구하세요. 문제가 계속되면 설정 → 권한을 확인한 뒤 프로젝트를 다시 추가하세요.");
+  });
+
   /** A settings file main could not fully read reaches the user here or nowhere: the project list is the only surface that
    * would otherwise render the gap as an ordinary absence of projects. */
   it("says the settings file could not be read instead of drawing an empty project list", async () => {

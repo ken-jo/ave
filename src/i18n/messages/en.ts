@@ -2671,6 +2671,7 @@ export const en = {
   "formatIpcError.invalidScenarioId": "The selected guide tour item is invalid.",
   "formatIpcError.writeFailed": "Failed to save settings.",
   "formatIpcError.settingsUnreadable": "Your settings file could not be read, so projects cannot be listed or added. The file was left untouched — repair or restore ~/.ave/config/settings.json.",
+  "formatIpcError.aveHomePermissionsUnverified": "Ave couldn’t verify that its home folder is private. Restart Ave to repair its permissions. If the problem continues, see Settings → Permissions, then try adding the project again.",
   "formatIpcError.settingsPendingRemovalsMalformed": "Some project-removal entries in your settings file could not be read. They were kept as they are and skipped, so those removals will not finish until ~/.ave/config/settings.json is repaired.",
   "formatIpcError.rateLimited": "Too many requests. Please try again in a moment.",
   "formatIpcError.crossServerCallDenied": "This app tried to use a tool that does not belong to its own server. The request was blocked.",

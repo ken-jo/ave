@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { EventEmitter } from "node:events";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ISOLATED_APP_FRAME_URL } from "../../../__tests__/test-helpers.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
 
 const {
   handlers,
@@ -52,7 +53,8 @@ vi.mock("electron", () => ({
   shell: { showItemInFolder: showItemInFolderMock },
 }));
 
-vi.mock("../../../permissions/permission-settings-store.js", () => ({
+vi.mock("../../../permissions/permission-settings-store.js", async (importOriginal) => ({
+  PermissionSettingsUnreadableError: (await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>()).PermissionSettingsUnreadableError,
   readPermissionSettings: () => ({
     permissions: {
       additionalDirectories: additionalDirectories.value,
@@ -621,6 +623,31 @@ describe("workspace handlers", () => {
       expect(pruneRoutineScopes.mock.invocationCallOrder[0]).toBeLessThan(
         addAllowedDirectoryPersistMock.mock.invocationCallOrder[0]!,
       );
+    } finally {
+      registerWorkspaceHandlers(deps);
+      await cleanupTmpDir(picked);
+    }
+  });
+
+  it.each([
+    { reason: "permissions", expected: process.platform === "win32" ? "ave-home-permissions-unverified" : "persist-failed" },
+    { reason: "pending", expected: "persist-failed" },
+    { reason: "recovery", expected: "persist-failed" },
+    { reason: "io", expected: "persist-failed" },
+  ] as const)("returns the expected project add code for a $reason prune failure", async ({ reason, expected }) => {
+    const picked = mkdtempSync(join(tmpdir(), "ave-ws-prune-refusal-"));
+    const hiddenPath = join(picked, "private-store");
+    const error = reason === "io" ? new Error(hiddenPath) : new AveHomeConfigurationRefusedWriteError(hiddenPath, "prune grants", reason);
+    showOpenDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [picked] });
+    registerWorkspaceHandlers(withSandboxRuntime({
+      getMainWindow: () => null,
+      conversationLoop: { permissionManager: { prunePathGrantsUnderRoot: vi.fn().mockRejectedValue(error) } },
+    }));
+    try {
+      const result = await invoke(CHANNELS.workspace.pickRoot, OK_FRAME);
+      expect(result).toMatchObject({ ok: false, error: expected });
+      expect(JSON.stringify(result)).not.toContain(hiddenPath);
+      expect(addAllowedDirectoryPersistMock).not.toHaveBeenCalled();
     } finally {
       registerWorkspaceHandlers(deps);
       await cleanupTmpDir(picked);
