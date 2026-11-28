@@ -8,16 +8,20 @@ export function observeRunStreams(streams, onError = () => {}) {
   const entries = Object.entries(streams).filter(([, stream]) => stream != null).map(([source, stream]) => {
     const reading = source !== "stdin";
     let eof = reading ? stream.readableEnded === true : stream.writableFinished === true;
-    let error, closedDuringDisposal;
+    let errored = false, error, closedDuringDisposal;
     stream.once(reading ? "end" : "finish", () => { eof = true; });
-    stream.on("error", (failure) => { error ??= failure; onError(source, failure); });
+    stream.on("error", (failure) => {
+      if (!errored) error = failure?.message;
+      errored = true;
+      onError(source, failure);
+    });
     const closed = new Promise((resolve) => {
       const terminal = () => { closedDuringDisposal = disposing; resolve(); };
       if (stream.closed) terminal();
       else stream.once("close", terminal);
     });
     return { source, closed, outcome() {
-      if (error) return { state: "error", error: error.message };
+      if (errored) return { state: "error", error: error || "stream error" };
       if (eof) return { state: reading ? "eof" : "finished" };
       if (closedDuringDisposal) return { state: "disposed" };
       if (!reading) return { state: "closed" };
@@ -35,14 +39,14 @@ export function observeRunStreams(streams, onError = () => {}) {
 // Its exit notification supplies death evidence, and close supplies the pipe barrier.
 export function observeDirectChild(child, { onExit, onClose, onError } = {}) {
   const transport = observeRunStreams({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr }, onError);
-  let exit, error;
-  child.on("error", (failure) => { error ??= failure; onError?.("child", failure); });
+  let exit, childError;
+  child.on("error", (failure) => { childError ??= failure?.message || "process error"; onError?.("child", failure); });
   child.once("exit", (code, signal) => { exit = { code, signal }; onExit?.(exit); });
   const terminal = new Promise((resolve) => {
     child.once("close", (code, signal) => {
       onClose?.();
       const processDeathVerified = exit !== undefined && exit.code === code && exit.signal === signal;
-      resolve({ code, signal, processDeathVerified, error: error?.message });
+      resolve({ code, signal, processDeathVerified, childError });
     });
   });
   return { terminal, transport };
@@ -65,8 +69,9 @@ export async function completeRun({ terminal, transport, timeoutMs, onTimeout, v
   const death = verifyDeath ? await verifyDeath(exit) : { processDeathVerified: exit.processDeathVerified === true };
   // Snapshot after death accounting so errors during that wait stay visible.
   const streams = transport.snapshot();
-  const failed = Object.entries(streams).find(([, state]) => state.error);
-  const transportError = failed ? failed[0] + ": " + failed[1].error : undefined;
+  const failed = Object.entries(streams).find(([, { state }]) => state === "error" || state === "premature-close");
+  const transportError = exit.childError !== undefined ? "child: " + exit.childError
+    : failed ? failed[0] + ": " + failed[1].error : undefined;
   return { exit, streams, transportClean: transportError === undefined, transportError, ...death };
 }
 

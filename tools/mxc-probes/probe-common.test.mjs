@@ -86,6 +86,15 @@ test("capture retains a late pipe error after a valid receipt and exit zero", as
   assert.equal(result.stdout, '{"verdict":"measured"}\n');
 });
 
+test("capture rejects a child error with an empty message even with a matching exit", async () => {
+  const child = new EventEmitter();
+  const rejected = assert.rejects(captureChild(child, 500), /child: process error/);
+  child.emit("exit", 0, null);
+  child.emit("error", new Error());
+  child.emit("close", 0, null);
+  await rejected;
+});
+
 test("a stalled child is bounded and cannot be reported as completed", async () => {
   const { processGroupPollMs } = await loadBudgets();
   const result = await captureChild(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {

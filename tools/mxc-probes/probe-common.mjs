@@ -111,7 +111,7 @@ export async function captureChild(child, timeoutMs) {
       return { exit: { code: null, signal: null }, transportError: failure.message };
     });
   }
-  if (final.exit.error) throw new Error(final.exit.error);
+  if (final.exit.childError !== undefined) throw new Error(final.transportError);
   return { code: final.exit.code, signal: final.exit.signal, stdout, stderr, timedOut,
     processDeathVerified: final.processDeathVerified === true,
     transportClean: final.transportClean === true && final.processDeathVerified === true, transportError: final.transportError };

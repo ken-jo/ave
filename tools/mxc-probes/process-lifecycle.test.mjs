@@ -40,6 +40,15 @@ test("a zero exit does not hide a late SDK stream error", async () => {
   await rejected;
 });
 
+test("a late SDK stream error with an empty message fails completion", async () => {
+  const child = pipedRecord();
+  child.streams.stdout.end('{"verdict":"measured"}\n');
+  const rejected = assert.rejects(finishProcess(child, 500, verified), /stderr: stream error/);
+  await new Promise((resolve) => setImmediate(resolve));
+  child.streams.stderr.destroy(new Error());
+  await rejected;
+});
+
 test("a valid SDK receipt followed by premature close fails completion", async () => {
   const child = pipedRecord();
   child.streams.stdout.write('{"verdict":"measured"}\n');
