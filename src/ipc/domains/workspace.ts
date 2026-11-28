@@ -55,7 +55,7 @@ import { buildEditorArgv, launchEditor } from "../../main/editor-command.js";
 import { readUserEditableFile, saveUserFileEdit, type UserFileEditError } from "../../memory/code-checkpoints.js";
 import { decodeEditableText, encodeEditableText, type EditableTextRefusal } from "../../shared/editable-text.js";
 import { isWindowsNetworkOrDevicePath } from "../../shared/shell-native-path.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import {
   searchWorkspaceFiles,
   WORKSPACE_FILE_QUERY_MAX_CHARS,
@@ -84,8 +84,16 @@ function validateWorkspaceDirectoryAddition(rawPath: string): ReturnType<typeof 
 // re-adds only the main-owned path a removal just took out.
 type PickGesture = "dialog" | "drop" | "undo";
 
-function isWindowsHomePermissionsRefusal(error: unknown): error is AveHomeConfigurationRefusedWriteError {
-  return process.platform === "win32" && error instanceof AveHomeConfigurationRefusedWriteError && error.reason === "permissions";
+function isWindowsHomePermissionsRefusal(error: unknown): boolean {
+  if (process.platform !== "win32") return false;
+  if (error instanceof AveHomeConfigurationUntrustedError) {
+    try {
+      assertAveHomeRootWritable(aveHome(), error.path);
+    } catch (rootError) {
+      return rootError instanceof AveHomeConfigurationRefusedWriteError && rootError.reason === "permissions";
+    }
+  }
+  return error instanceof AveHomeConfigurationRefusedWriteError && error.reason === "permissions";
 }
 
 function prunePendingPicks(now: number): void {

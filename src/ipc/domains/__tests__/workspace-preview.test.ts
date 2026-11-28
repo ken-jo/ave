@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { EventEmitter } from "node:events";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ISOLATED_APP_FRAME_URL } from "../../../__tests__/test-helpers.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError } from "../../../shared/ave-home.js";
+import * as aveHome from "../../../shared/ave-home.js";
 
 const {
   handlers,
@@ -650,6 +651,28 @@ describe("workspace handlers", () => {
       expect(addAllowedDirectoryPersistMock).not.toHaveBeenCalled();
     } finally {
       registerWorkspaceHandlers(deps);
+      await cleanupTmpDir(picked);
+    }
+  });
+
+  it.runIf(process.platform === "win32").each([
+    { drifted: true, expected: "ave-home-permissions-unverified" },
+    { drifted: false, expected: "persist-failed" },
+  ])("classifies project settings persistence when the home boundary has drifted: $drifted", async ({ drifted, expected }) => {
+    const picked = mkdtempSync(join(tmpdir(), "ave-ws-config-refusal-"));
+    const hiddenPath = join(picked, "private-store");
+    const check = vi.spyOn(aveHome, "assertAveHomeRootWritable").mockImplementation(() => {
+      if (drifted) throw new AveHomeConfigurationRefusedWriteError(hiddenPath, "add project", "permissions");
+    });
+    addAllowedDirectoryPersistMock.mockRejectedValueOnce(new AveHomeConfigurationUntrustedError(hiddenPath, "Unverified boundary"));
+    showOpenDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [picked] });
+    try {
+      const result = await invoke(CHANNELS.workspace.pickRoot, OK_FRAME);
+      expect(result).toMatchObject({ ok: false, error: expected });
+      expect(JSON.stringify(result)).not.toContain(hiddenPath);
+      expect(addAllowedDirectoryPersistMock).toHaveBeenCalledOnce();
+    } finally {
+      check.mockRestore();
       await cleanupTmpDir(picked);
     }
   });
