@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { resolve } from "node:path";
+import { writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { createLogger } from "../lib/logger.js";
 import { normalizeHost, urlHostMatchesAllowList } from "../main/host-allow-list.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
@@ -329,8 +328,7 @@ export class PluginBackgroundEffectApprovals {
 
   private persist(approvals: ReadonlyMap<string, ApprovalRecord>): void {
     if (!this.path) return;
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     const body: ApprovalsFile = { version: 2, approvals: [...approvals.values()], ...(this.upgradeReviewed ? { upgradeReviewed: true } : {}) };
-    writeUtf8FileAtomicSync(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    writeAveHomeAuthorityFile(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
   }
 }

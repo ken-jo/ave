@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
-import { assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT } from "../ave-home.js";
+import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError } from "../ave-home.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { WINDOWS_OWNER_CLAIM_SOURCE } from "../windows-owner-claim.js";
@@ -150,6 +150,14 @@ function requireRestorePrivilege(context: TestContext): void {
 
 describe("ensureAveHomePrivate", () => {
   const home = useTempPaths("ave-home-privacy-", ".ave");
+  it("leaves a missing parent untouched when the Windows helper refuses the root", () => {
+    const root = join(home(), ".ave");
+    const readDacls = vi.fn(() => { throw new Error("Root parent is missing"); });
+
+    expect(ensureAveHomePrivate(root, { platform: "win32", readDacls })).toMatchObject({ enforcement: "none" });
+    expect(readDacls).toHaveBeenCalledOnce();
+    expect(existsSync(dirname(root))).toBe(false);
+  });
   it.runIf(process.platform === "win32")("keeps unconfigured host resources distinct from untrusted configuration", async () => {
     vi.resetModules();
     const resources = await import("../../main/host-resources.js");
@@ -195,16 +203,11 @@ describe("ensureAveHomePrivate", () => {
   });
   it("protects the default home with only mocked profile and filesystem access", () => {
     vi.stubEnv("AVE_HOME", undefined);
-    const mkdir = vi.mocked(mkdirSync);
-    const original = mkdir.getMockImplementation()!;
-    mkdir.mockImplementation(() => undefined);
-    try {
-      const dir = resolve(tmpdir(), "example", ".ave");
-      expect(ensureAveHomePrivate(undefined, { platform: "win32", readDacls: (paths) => paths.map(descriptor) }))
-        .toEqual({ enforcement: "win32-dacl", home: dir, sid: OWNER_SID });
-    } finally {
-      mkdir.mockImplementation(original);
-    }
+    vi.mocked(mkdirSync).mockClear();
+    const dir = resolve(tmpdir(), "example", ".ave");
+    expect(ensureAveHomePrivate(undefined, { platform: "win32", readDacls: (paths) => paths.map(descriptor) }))
+      .toEqual({ enforcement: "win32-dacl", home: dir, sid: OWNER_SID });
+    expect(mkdirSync).not.toHaveBeenCalled();
   });
   it("accepts an elevated group owner while granting access only to the token user", () => {
     expect(check((entry) => ({ ...entry, elevated: true, ownerSid: "S-1-5-32-544" })).result.enforcement).toBe("win32-dacl");
@@ -577,47 +580,42 @@ describe("ensureAveHomePrivate", () => {
     ]);
     expect(vi.mocked(execFileSync).mock.calls).toHaveLength(before);
   });
-  describe("narrow root repair request", () => {
-    // The pre-write facts decide whether the helper is asked to repair; the helper re-checks on its pinned handle.
-    function inheritedRoot(path: string, extra: Array<{ type: number; flags: number; mask: number; sid: string }> = []): windowsPathFacts.WindowsDaclFacts {
+  describe("root repair request", () => {
+    function inheritedRoot(path: string): windowsPathFacts.WindowsDaclFacts {
       const base = nativeDescriptor(path);
       return { ...base, dacl: { ...base.dacl!, protected: false, aces: [
         { type: 0, flags: 0x13, mask: 0x1f01ff, sid: OWNER_SID }, { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-18" },
-        { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-32-544" }, ...extra] } };
+        { type: 0, flags: 0x13, mask: 0x1f01ff, sid: "S-1-5-32-544" }] } };
     }
-    function requestFor(facts: (path: string) => windowsPathFacts.WindowsDaclFacts): { repairRoot: boolean } {
+    function requestFor(facts: (path: string) => windowsPathFacts.WindowsDaclFacts, bootRepair = false): { repairRoot: boolean } {
       const dir = home();
       vi.spyOn(windowsPathFacts, "readWindowsDacls").mockImplementation((paths) => paths.map(facts));
       // The helper itself is native; only its request is under test here.
       vi.spyOn(windowsNativeHost, "runWindowsNative").mockImplementation((operation) => operation());
       vi.mocked(execFileSync).mockImplementationOnce(() => JSON.stringify([{ path: dir }]));
-      readWindowsDirectoryDacls([dir], true);
+      readWindowsDirectoryDacls([dir], true, undefined, bootRepair);
       const call = vi.mocked(execFileSync).mock.calls.at(-1)!;
       return JSON.parse((call[2] as { env: Record<string, string> }).env.AVE_DACL_REQUEST!) as { repairRoot: boolean };
     }
-    it("asks for the repair on the inherited-only root", () => {
-      expect(requestFor((path) => inheritedRoot(path)).repairRoot).toBe(true);
+    it("asks the boot helper to inspect and repair the root", () => {
+      expect(requestFor(inheritedRoot, true).repairRoot).toBe(true);
     });
-    it("does not ask with an explicit foreign entry", () => {
-      expect(requestFor((path) => inheritedRoot(path, [{ type: 0, flags: 0, mask: 0x1200a9, sid: "S-1-1-0" }])).repairRoot).toBe(false);
+    it("leaves repairs at boot even for a legacy inherited root", () => {
+      expect(requestFor(inheritedRoot).repairRoot).toBe(false);
     });
     it("does not ask for an already protected root", () => {
       expect(requestFor((path) => nativeDescriptor(path)).repairRoot).toBe(false);
     });
   });
-  it("repairs the root only on request, on the pinned home handle, before RootSafe reads it back", () => {
+  it("repairs the root only on request and verifies it on the same handle", () => {
     const script = (windowsDirectoryProtectionRequest([home()], undefined, true).options as { input: string }).input;
-    const repair = script.indexOf("$request.repairRoot -and [HomeDirectoryDacl]::RepairInheritedRoot($handle,");
-    expect(repair).toBeGreaterThan(script.indexOf("$handle = $homeHandle;"));
-    expect(repair).toBeLessThan(script.indexOf("$refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle)"));
-    // The native repair re-checks the shape, writes only the DACL, and verifies through the unchanged predicates.
-    expect(script).toContain("if (!RootRepairable(Read(home), user)) return false;");
-    // Native run 4: SetSecurityInfo's propagation turned the workspace's stale inherited entries into explicit ones. The root is
-    // written alone, as a protected owner-only descriptor, with no propagation into children.
+    expect(script).toContain("if ($request.repairRoot) {");
+    expect(script).toContain("[HomeDirectoryDacl]::OpenBootHome(");
     expect(script).toContain('Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");');
     expect(script).toContain("ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |");
     expect(script).not.toMatch(/SetSecurityInfo\(home,/);
-    expect(script).toContain("if (!RootSafe(repaired, user, elevated, readMask) || !OwnerOnly(repaired, user, elevated))");
+    expect(script).toContain("var current = ReadHomeDescriptor(home);");
+    expect(script).toContain("!SameAces(dacl, current.DiscretionaryAcl)");
   });
   it("opens the workspace for its DACL only, with full sharing, since it is the process's own cwd", () => {
     // CI run 41469456420: a request that could include DELETE was a sharing violation against the cwd handle, so the check skipped.
@@ -631,7 +629,6 @@ describe("ensureAveHomePrivate", () => {
       const rootSafe = script.indexOf("$refused = -not [HomeDirectoryDacl]::RootSafe([HomeDirectoryDacl]::Read($handle)");
       const workspace = script.indexOf("if (-not $refused) { $workspaceState = [HomeDirectoryDacl]::ReinheritWorkspace($handle, $identity.User) }");
       expect(workspace).toBeGreaterThan(rootSafe);
-      expect(script).not.toMatch(/RepairInheritedRoot\([^)]*\)\s*\{[^}]*ReinheritWorkspace/);
     }
   });
   it("keeps the pre-lock create a no-op off Windows, so a POSIX start cannot fail before bootstrap", () => {
@@ -833,6 +830,32 @@ describe("ensureAveHomePrivate", () => {
   it.runIf(process.platform === "win32")("refuses a home junction without changing its target", () => { checkJunction("home"); });
   it.runIf(process.platform === "win32")("refuses a secrets junction without changing its target", () => { checkJunction("secrets"); });
   it.runIf(process.platform === "win32")("refuses a subscription-runtimes junction without changing its target", () => { checkJunction("subscription-runtimes"); });
+  it.runIf(process.platform === "win32")("refuses an inherited group grant and admits a home created by boot under the same parent", () => {
+    const dir = home();
+    const parent = dirname(dir);
+    setFixtureOwner(parent);
+    const authenticatedUsers = "S-1-5-11";
+    execFileSync(win32SystemBinary("icacls"), [parent, "/grant:r", `*${authenticatedUsers}:(OI)(CI)M`, "/q"], { windowsHide: true });
+    mkdirSync(dir);
+    setFixtureOwner(dir);
+    const [before] = readWindowsDirectoryDacls([dir]);
+    expect(before).toMatchObject({ ownerSid: before.currentUserSid, protected: false });
+    expect(before.rules).toContainEqual(expect.objectContaining({ sid: authenticatedUsers, isInherited: true, inheritanceFlags: 3 }));
+    const inherited = sddl(dir);
+    const refused = ensureAveHomePrivate(dir);
+    expect(refused).toMatchObject({ enforcement: "none", category: "extra-principals", extraPrincipals: expect.arrayContaining([expect.objectContaining({ sid: authenticatedUsers })]) });
+    setAveHomePrivacyAtBoot(refused);
+    expect(() => assertAveHomeAuthorityEffect(dir, dir)).toThrow(WindowsAveHomeDaclRefusedError);
+    expect(sddl(dir)).toBe(inherited);
+    expect(existsSync(join(dir, "secrets"))).toBe(false);
+
+    const freshHome = join(parent, "fresh-home");
+    expect(createAveHomeIfAbsent(freshHome)).toBe("created");
+    const sealed = ensureAveHomePrivate(freshHome);
+    expect(sealed).toMatchObject({ enforcement: "win32-dacl", rootIdentity: expect.any(String) });
+    setAveHomePrivacyAtBoot(sealed);
+    expect(() => assertAveHomeAuthorityEffect(freshHome, freshHome)).not.toThrow();
+  });
   it.runIf(process.platform === "win32")("refuses an existing home owned by another account and leaves its DACL unchanged", (context) => {
     requireRestorePrivilege(context);
     const dir = home();
@@ -840,7 +863,7 @@ describe("ensureAveHomePrivate", () => {
     execFileSync(win32SystemBinary("icacls"), [dir, "/setowner", "*S-1-5-18", "/q"], { encoding: "utf-8", windowsHide: true });
     const before = sddl(dir);
     const result = ensureAveHomePrivate(dir);
-    expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "invalid-owner-grant", reason: "Home protection was refused before writing" });
+    expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "invalid-owner-grant", reason: "Directory is owned by another account" });
     expect(sddl(dir)).toBe(before);
     expect(existsSync(join(dir, "secrets"))).toBe(false);
   });
@@ -879,6 +902,7 @@ describe("ensureAveHomePrivate", () => {
   });
   function checkRelocatedDirectory(name: string): void {
     const dir = join(home(), name);
+    mkdirSync(dirname(dir), { recursive: true });
     const before = vi.mocked(execFileSync).mock.calls.length;
     const result = ensureAveHomePrivate(dir);
     expect(result, refusal(result)).toMatchObject({ enforcement: "win32-dacl" });

@@ -386,7 +386,7 @@ describe("parent directive delivery into a live sub-agent run", () => {
   });
 
   function childStore(): MemoryManager {
-    const store = new MemoryManager({ aveDir: openFeatureNamespace("subagent").dir });
+    const store = new MemoryManager({ aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir });
     stores.push(store);
     store.load();
     return store;

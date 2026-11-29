@@ -10,7 +10,7 @@ import {
   LOOPBACK_RANGES,
 } from "./egress-relay/address-set.js";
 import { BlockList, isIP } from "node:net";
-import { openFeatureNamespace, preparePrivateFileDirectory, writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, prepareAuthorityFileDirectory, writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { assertAveHomeInputWritable, readAveHomeInput, readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -279,7 +279,7 @@ function parseGrant(path: string, entry: unknown, index: number): PersistentEgre
 }
 
 export function egressGrantFilePath(): string {
-  return join(openFeatureNamespace("permissions").dir, "shell-egress-hosts.json");
+  return join(openFeatureNamespace("permissions", undefined, { role: "authority" }).dir, "shell-egress-hosts.json");
 }
 
 // The identity of one grant, for the tokens that used it.
@@ -603,14 +603,14 @@ export class EgressGrantStore {
       try {
         if (authority || signal) {
           const isCurrent = () => signal?.aborted !== true && (authority?.isCurrent() ?? true);
-          await preparePrivateFileDirectory(this.filePath);
+          await prepareAuthorityFileDirectory(this.filePath);
           signal?.throwIfAborted();
           await commitApprovalFile(this.filePath, body, {
             refresh: async () => isCurrent() && (authority === undefined || await authority.refresh()),
             isCurrent,
           });
-        } else if (this.filePath === egressGrantFilePath()) await openFeatureNamespace("permissions").writeJson("shell-egress-hosts.json", file);
-        else await writeFileAtomicAtPath(this.filePath, body);
+        } else if (this.filePath === egressGrantFilePath()) await openFeatureNamespace("permissions", undefined, { role: "authority" }).writeJson("shell-egress-hosts.json", file);
+        else await writeAuthorityFileAtomicAtPath(this.filePath, body);
         this.persistent = { grants: next, digest: sha256Hex(body) };
         return { landedAfterFailure: false };
       } catch (error) {

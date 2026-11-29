@@ -6,7 +6,7 @@ import type {
 } from "../plugins/public-contract.js";
 
 // `~/.ave/onboarding/` namespace — shares the directory with `tour-state.json`.
-const ns = openFeatureNamespace("onboarding");
+const ns = openFeatureNamespace("onboarding", undefined, { role: "ordinary" });
 const PROPOSALS_FILE = "proposals.json";
 
 // Keep the firstTask record ID stable so stored answers continue to name the same proposal.

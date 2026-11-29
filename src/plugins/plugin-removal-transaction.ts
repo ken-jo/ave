@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { constants, existsSync } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { lstat, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { sameFileIdentity } from "../lib/file-identity.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
-import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { bindAveHomeFiles, openReadOnlyFile, retryAveHomeRename, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import type { PluginPaths } from "./plugin-paths.js";
 import { readPluginRegistry, validatePluginRegistryEntries } from "./registry.js";
@@ -44,8 +43,8 @@ export interface RemovalTransactionJournal {
 }
 
 export interface ReconcileOptions {
-  renamePath?: typeof rename;
-  retry?: Parameters<typeof retryOnTransientFsLock>[1];
+  renamePath?: typeof import("node:fs/promises").rename;
+  retry?: Parameters<typeof retryAveHomeRename>[3];
 }
 
 export interface RemovalTransactionFailure {
@@ -97,7 +96,7 @@ async function assertOwnedTransactionRoot(paths: PluginPaths): Promise<string> {
 
 async function ensureOwnedDirectory(path: string, expectedCanonicalPath: string, label: string): Promise<void> {
   try {
-    await mkdir(path, { mode: 0o700 });
+    await bindAveHomeFiles(path).mkdir(path, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
@@ -259,7 +258,7 @@ function assertJournal(paths: PluginPaths, value: unknown, expectedTransactionId
 async function persistJournal(paths: PluginPaths, journal: RemovalTransactionJournal): Promise<void> {
   await assertOwnedTransactionDirectory(paths, journal.transactionId);
   const checked = assertJournal(paths, journal, journal.transactionId);
-  writeUtf8FileAtomicSync(journalPath(paths, checked.transactionId), `${JSON.stringify(checked, null, 2)}\n`, 0o600);
+  writeAveHomeAuthorityFile(journalPath(paths, checked.transactionId), `${JSON.stringify(checked, null, 2)}\n`, 0o600);
   await assertOwnedTransactionDirectory(paths, journal.transactionId);
 }
 
@@ -272,10 +271,7 @@ export async function readRemovalTransactionJournal(
   }
   await assertOwnedTransactionDirectory(paths, transactionId);
   const path = journalPath(paths, transactionId);
-  const noFollow = process.platform !== "win32" && typeof constants.O_NOFOLLOW === "number"
-    ? constants.O_NOFOLLOW
-    : 0;
-  const handle = await open(path, constants.O_RDONLY | noFollow);
+  const handle = await openReadOnlyFile(path);
   try {
     const opened = await handle.stat({ bigint: true });
     const linked = await lstat(path, { bigint: true });
@@ -335,7 +331,7 @@ export async function stageRemovalTransaction(paths: PluginPaths, journal: Remov
   for (const mapping of journal.mappings) {
     if (!existsSync(mapping.originalPath)) continue;
     await assertOwnedTransactionDirectory(paths, journal.transactionId);
-    await retryOnTransientFsLock(() => rename(mapping.originalPath, mapping.stagedPath));
+    await retryAveHomeRename(mapping.originalPath, mapping.stagedPath);
   }
 }
 
@@ -351,9 +347,10 @@ async function removeTransactionStaged(paths: PluginPaths, journal: RemovalTrans
   await assertOwnedTransactionDirectory(paths, journal.transactionId);
   for (const mapping of journal.mappings) {
     await assertOwnedTransactionDirectory(paths, journal.transactionId);
-    await removePluginTreeNowOrAtBoot(mapping.stagedPath, paths.pluginsRoot, removeOwnedPluginTree);
+    await removePluginTreeNowOrAtBoot(mapping.stagedPath, paths.pluginsRoot, (path) => removeOwnedPluginTree(path, "authority"));
   }
-  await rm(transactionDir(paths, journal.transactionId), { recursive: true, force: true });
+  const directory = transactionDir(paths, journal.transactionId);
+  await bindAveHomeFiles(directory).remove(directory, { recursive: true, force: true });
 }
 
 async function restoreTransactionStaged(
@@ -368,12 +365,10 @@ async function restoreTransactionStaged(
     if (originalExists && !stagedExists) continue;
     if (originalExists === stagedExists) throw new Error(`Ambiguous removal transaction path state: ${mapping.pluginId}`);
     await assertOwnedTransactionDirectory(paths, journal.transactionId);
-    await retryOnTransientFsLock(
-      () => (options.renamePath ?? rename)(mapping.stagedPath, mapping.originalPath),
-      options.retry,
-    );
+    await retryAveHomeRename(mapping.stagedPath, mapping.originalPath, options.renamePath, options.retry);
   }
-  await rm(transactionDir(paths, journal.transactionId), { recursive: true, force: true });
+  const directory = transactionDir(paths, journal.transactionId);
+  await bindAveHomeFiles(directory).remove(directory, { recursive: true, force: true });
 }
 
 function registryProjection(registry: PluginRegistryEntry[], pluginIds: string[]): PluginRegistryEntry[] {

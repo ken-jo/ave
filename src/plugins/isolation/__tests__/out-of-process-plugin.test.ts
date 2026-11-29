@@ -91,6 +91,8 @@ vi.mock("../../../permissions/windows-acl-grant-holder.js", async () => {
   const { createSerialQueue } = await vi.importActual<typeof import("../../../lib/with-file-lock.js")>("../../../lib/with-file-lock.js");
   const turns = createSerialQueue();
   return {
+    // The fake holder uses host fixture directories, which may have POSIX spellings.
+    assertWindowsPluginGrantRequests: () => undefined,
     holdWindowsFilesystemGrant: async (opts: {
       label: string; allowRead: readonly string[]; allowWrite: readonly string[]; assertStillValid?: () => void;
     }) => {
@@ -199,7 +201,7 @@ import type {
 import { servePluginChild } from "../plugin-child-main.js";
 import { createOutOfProcessPluginFactory, PluginSandboxGrantError, pluginFactoryDeadlineMs, spawnConfinedPluginChild } from "../out-of-process-plugin.js";
 import { TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../../shared/tool-timeout-policy.js";
-import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { approvedExtensionStart } from "../../../__tests__/support/approved-extension-start.js";
 import { EXTENSION_START_CONSENT_REQUIRED_CODE, isExtensionStartConsentRequired, pluginChildStartKey, type ExtensionStartAuthority } from "../../../permissions/extension-start-consent.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
@@ -2193,6 +2195,26 @@ describe("on Windows a confined child holds a grant on its own directories for e
     }, { sandboxActive: false });
   });
 
+  it("uses the simulated grant boundary for POSIX fixture spellings", async () => {
+    const layout = aveLayout();
+    await asWindows(layout, async () => {
+      const authority = await import("../../../shared/ave-home-authority.js");
+      const reachedAdmission = new Error("Reached home admission");
+      const admit = vi.spyOn(authority, "bindAveHomeAuthority").mockImplementation(() => { throw reachedAdmission; });
+      try {
+        await expect(spawnConfinedPluginChild({
+          pluginId: PLUGIN_ID,
+          envelope: { read: ["/tmp/plugin-fixture/g1"], write: ["/tmp/plugin-fixture/data"] },
+          socketDir: join(layout.own, "sockets"),
+          launch: { kind: "entry", childEntryPath: join(layout.home, "entry.mjs") },
+        })).rejects.toBe(reachedAdmission);
+        expect(windowsGrant.calls).toHaveLength(0);
+      } finally {
+        admit.mockRestore();
+      }
+    });
+  });
+
   it("grants the envelope and the throwaway HOME before the spawn, and releases it when the child exits", async () => {
     const layout = aveLayout();
     await asWindows(layout, async () => {
@@ -2300,6 +2322,22 @@ describe("on Windows a confined child holds a grant on its own directories for e
     });
     return underFactoryDeadline(() => Promise.resolve(factory(hostContext(fakeHostApi(), layout.context))));
   }
+
+  it("refuses a queued plugin grant if Windows home admission changes before the turn", async () => {
+    const layout = aveLayout();
+    await asWindows(layout, async () => {
+      windowsGrant.onRequest = () => setAveHomeConfigurationRefusedAtBoot(layout.home);
+      spawnConfinedChild.mockRejectedValue(new Error("unexpected child spawn"));
+      try {
+        const outcome = await construct(layout);
+        expect.soft(windowsGrant.granted).toEqual([]);
+        expect.soft(spawnConfinedChild).not.toHaveBeenCalled();
+        expect(outcome).toMatchObject({ reason: "permissions" });
+      } finally {
+        _resetAveHomePrivacyForTest();
+      }
+    });
+  });
 
   it("applies no grant when the factory deadline passes while the grant turn is queued, and the next turn still runs", async () => {
     const layout = aveLayout();

@@ -1,10 +1,11 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { aveHome } from "../../shared/ave-home.js";
+import { _resetAveHomePrivacyForTest, aveHome, getAveHomePrivacyDiagnostic, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
+import { writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { currentUvTarget, resolveBundledUvBinaryPath } from "../uv-runtime.js";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 
@@ -41,6 +42,7 @@ describe("materializing the packaged uv binary into the runtime boundary", () =>
   beforeEach(async () => {
     await initializeAveHomeFixture(aveHome());
   });
+  afterEach(_resetAveHomePrivacyForTest);
   function packagedResources(): { resourcesPath: string; target: ReturnType<typeof currentUvTarget> } {
     const target = currentUvTarget();
     const resourcesPath = mkdtempSync(join(tmpdir(), "ave-uv-boundary-resources-"));
@@ -68,5 +70,25 @@ describe("materializing the packaged uv binary into the runtime boundary", () =>
       expect(binary.startsWith(join(aveHome(), "runtime", "uv", target.dir))).toBe(true);
       expect(readFileSync(binary, "utf8")).toBe("uv-binary-fixture");
     } finally { rmSync(resourcesPath, { recursive: true, force: true }); }
+  });
+
+  it.runIf(process.platform === "win32")("refuses an authority write after replacement of the sealed home", () => {
+    const home = aveHome();
+    const original = `${home}-original`;
+    const destination = join(home, "authority.json");
+    writeAveHomeAuthorityFile(destination, "original");
+    renameSync(home, original);
+    try {
+      mkdirSync(home);
+      protectAveHomeFixture(home);
+      expect(() => writeAveHomeAuthorityFile(destination, "replacement")).toThrow(WindowsAveHomeDaclRefusedError);
+      expect(getAveHomePrivacyDiagnostic()).toMatchObject({ category: "read-back-failed", reason: "Home root identity changed" });
+      expect(existsSync(destination)).toBe(false);
+      expect(readFileSync(join(original, "authority.json"), "utf8")).toBe("original");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      renameSync(original, home);
+      rmSync(destination, { force: true });
+    }
   });
 });

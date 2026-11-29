@@ -14,7 +14,10 @@ vi.mock("node:path", async original => {
   return { ...actual, ...actual.win32 };
 });
 vi.mock("node:os", async original => ({ ...await original<typeof import("node:os")>(), homedir: () => "C:\\Users\\owner" }));
-vi.mock("../../shared/ave-home.js", () => ({ aveHome: () => "C:\\Users\\owner\\.ave" }));
+vi.mock("../../shared/ave-home.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/ave-home.js")>(),
+  aveHome: () => "C:\\Users\\owner\\.ave",
+}));
 vi.mock("node:fs", async original => {
   const actual = await original<typeof import("node:fs")>();
   const path = await import("node:path");

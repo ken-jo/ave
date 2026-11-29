@@ -7,15 +7,16 @@
  * The gate is active for the one home boot evaluated in this process. A process that never booted (tests of single stores) reads
  * these files as before, the same scope slice 1 gives `isInRefusedAveHome`.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats, type WriteFileOptions } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AtomicWriteTicket } from "../lib/atomic-file.js";
-import { AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, type AveHomeRefusalReason } from "./ave-home.js";
+import { assertAveHomeRootWritable, AveHomeConfigurationRefusedWriteError, aveHomeRefusalReason, isAveHomeConfigurationRefused, isInRefusedAveHome, removeWindowsItemNoFollow, type AveHomeRefusalReason } from "./ave-home.js";
 import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAveHomeTrustManifestBytes, writeAveHomeTrustManifestSync } from "./ave-home-configuration-access.js";
 import { readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
+import { bindAveHomeAuthority } from "./ave-home-authority.js";
 
 export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
 
@@ -294,6 +295,7 @@ function verdict(trust: ActiveTrust, key: string, hash: string, uids: Iterable<n
  * Loaders parse exactly the returned buffer and never reopen the path. Outside the gate this is a plain read, so a single store
  * under test behaves as before; a home refused at boot still reads untrusted.
  */
+/** @authorityBoundary */
 export function readAveHomeInputSync(path: string, { requireRegularFile = false } = {}): AveHomeInput {
   const gate = gateFor(path);
   // A file that is (or sits inside) a first-level item of skills/, agents/ or commands/ is vouched for by that whole item.
@@ -439,6 +441,7 @@ function persist(trust: ActiveTrust): void {
 /** Refuse a write that the gate does not allow; return the key to record, or undefined when the path is outside the gate. */
 function admitWrite(path: string, action: string): { trust: ActiveTrust; key: string; kind: "file" | "entry" } | undefined {
   const gate = gateFor(path);
+  if (gate !== undefined) assertAveHomeRootWritable(gate.trust.home, path, action);
   if (gate === undefined || gate.kind === "inside") {
     if (gate !== undefined && gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, action, gate.trust.unavailable);
     return undefined;
@@ -527,6 +530,19 @@ function stage(trust: ActiveTrust, key: string, kind: "file" | "entry", hash: st
   };
 }
 
+export function isWindowsAveHomeAuthorityPath(path: string): boolean {
+  return process.platform === "win32" && active !== undefined && homeSegments(active.home, path) !== undefined;
+}
+
+function guardWritePhase(path: string): void {
+  if (process.platform !== "win32") return;
+  // Manifest-owned inputs use their trust record. Other stores bind their logical destinations.
+  const gate = gateFor(path);
+  if (!gate) return;
+  assertAveHomeRootWritable(gate.trust.home, path);
+  if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, gate.trust.unavailable);
+}
+
 /** The atomic-file guard: every whole-file write of a covered input is admitted, staged and recorded. */
 function guardWrite(path: string, content: string | Uint8Array): AtomicWriteTicket | undefined {
   const admitted = admitWrite(path, `change ${path}`);
@@ -552,13 +568,23 @@ export function batchAveHomeInputWritesSync<T>(write: () => T): T {
 
 /** Record a write that does not go through the atomic-file helpers: `bytes` is exactly what `write` puts at `path`. */
 export function recordAveHomeInputWriteSync<T>(path: string, bytes: string | Uint8Array, write: () => T): T {
+  const admit = bindAveHomeAuthority(path);
+  admit();
   const ticket = guardWrite(path, bytes);
   if (ticket === undefined) return write();
   let result: T;
-  try { result = write(); }
+  try {
+    admit();
+    result = write();
+  }
   catch (error) { ticket.failed(); throw error; }
   ticket.committed();
   return result;
+}
+
+/** @authorityBoundary */
+export function writeAveHomeInputFileSync(path: string, bytes: string | Uint8Array, options?: WriteFileOptions): void {
+  recordAveHomeInputWriteSync(path, bytes, () => writeFileSync(path, bytes, options));
 }
 
 /** Drop the entry of an input Ave deleted, so old bytes restored later do not match a stale hash. */
@@ -567,6 +593,7 @@ export function forgetAveHomeInputSync(path: string): void {
   if (gate === undefined || gate.kind === "inside" || gate.trust.unavailable !== undefined) return;
   if (gate.trust.manifest.entries[gate.key] === undefined) return;
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
+  assertAveHomeRootWritable(gate.trust.home, path);
   delete gate.trust.manifest.entries[gate.key];
   persist(gate.trust);
 }
@@ -754,7 +781,7 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
   const refusal = isAveHomeConfigurationRefused(root) ? aveHomeRefusalReason(root) : undefined;
   if (refusal !== undefined) {
     active = { home: root, unavailable: refusal, manifest: { version: 1, state: "bootstrapped:false", entries: {} }, withdrawn: new Map(), evidenceClean: false, pendingAtBoot: true };
-    setAtomicWriteGuard(guardWrite);
+    setAtomicWriteGuard(guardWrite, guardWritePhase);
     return { pending: true, unavailable: refusal };
   }
   const inputs = listAveHomeCoveredInputs(root);
@@ -785,7 +812,7 @@ export function evaluateAveHomeTrustAtBoot(home: string): AveHomeTrustVerdict {
   if (changed && isAveHomeConfigurationOwner()) persist(active);
   const pending = reviewRows(active).length > 0;
   active = { ...active, pendingAtBoot: pending };
-  setAtomicWriteGuard(guardWrite);
+  setAtomicWriteGuard(guardWrite, guardWritePhase);
   return { pending, state: manifest.state };
 }
 
@@ -999,6 +1026,7 @@ export function approveAveHomeTrustItems(snapshotId: string, keys?: readonly str
   for (const row of selected) {
     if (!row.approvable || row.hash === undefined) throw new AveHomeTrustReviewError("not-approvable", `${row.path} cannot be approved; remove it instead.`);
   }
+  assertAveHomeRootWritable(trust.home, trust.home, "approve trusted files");
   const before = structuredClone(trust.manifest);
   for (const row of selected) trust.manifest.entries[foldKey(row.key)] = { current: row.hash! };
   if (keys === undefined) trust.manifest.state = "bootstrapped:true";
@@ -1014,6 +1042,7 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): void {
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
   const row = reviewRow(rows, key);
   if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
+  assertAveHomeRootWritable(trust.home, row.path);
   removeNoFollow(row.path, trust.home);
   const manifestKey = foldKey(row.key);
   if (trust.manifest.entries[manifestKey] !== undefined) {

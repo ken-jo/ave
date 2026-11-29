@@ -1,6 +1,7 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { resolveHostProgram } from "../shared/host-program-path.js";
@@ -234,9 +235,12 @@ export async function runOneHookScript(
   if (runnable.handlerType === "http") {
     if (!runnable.http) return deny("HTTP hook definition is missing");
     if (runnable.validateTrust && !runnable.validateTrust()) return deny("Hook definition changed before execution");
+    const validateTrust = runnable.validateTrust;
+    const admitHook = validateTrust || runnable.confinement ? bindAveHomeAuthority() : undefined;
     try {
       const response = await runHttpHook(runnable.http, JSON.parse(stdinJson) as ScriptHookStdin, {
-        hookId: runnable.id, runtime: options.httpHooks, timeoutMs, signal: abortSignal, validateTrust: runnable.validateTrust,
+        hookId: runnable.id, runtime: options.httpHooks, timeoutMs, signal: abortSignal,
+        validateTrust: admitHook ? () => { admitHook(); return validateTrust?.() ?? true; } : validateTrust,
       });
       return hookOutcome(forensics, deny, { code: 0, stdout: response.stdout, stderr: "", stdoutCapped: false,
         timedOut: false, cancelled: abortSignal?.aborted === true, timeoutMs, hookId: runnable.id,
@@ -382,6 +386,7 @@ export async function runOneHookScript(
   const hookEgressOwner: WorkerEgressOwner = confinement
     ? { kind: "worker", role: "hook", pluginId: confinement.pluginId }
     : { kind: "worker", role: "hook", pluginId: undefined, instanceId: sha256Hex(runnable.id) };
+  const admitHook = runnable.validateTrust || confinement ? bindAveHomeAuthority() : undefined;
   const assertHookStillAdmitted = (): void => {
     abortSignal?.throwIfAborted();
     if (runnable.validateTrust && !runnable.validateTrust()) throw new Error("Hook definition changed before execution");
@@ -392,6 +397,7 @@ export async function runOneHookScript(
     if (provisionedHookRoute && !hasProvisionedHookRoute()) {
       throw new Error("Windows account route changed before hook spawn");
     }
+    admitHook?.();
   };
   if (containedRoute) {
     // Its own holder: generation read and data write for a plugin hook, the admitted script read and cwd write for a user
@@ -505,8 +511,10 @@ export async function runOneHookScript(
   }
 
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
+    const executable = sandboxArgv || /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
+    admitHook?.();
     const child = spawnManaged(
-      sandboxArgv || /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv), spawnArgs,
+      executable, spawnArgs,
       { cwd, env: spawnEnv, stdio: targetLaunch?.withStdio(["pipe", "pipe", "pipe"]) ?? ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
       { label: "hook:script" }, onSpawn,
     );

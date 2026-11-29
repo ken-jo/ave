@@ -15,6 +15,7 @@ vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     connect = connect;
     disconnect = disconnect;
+    setPublicationTargets() {}
     constructor(config: McpServerConfig) { constructed.push(config); }
     getState() { return { id: "local-notes", status: "connected", registeredTools: [] }; }
   },

@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { statSync } from "node:fs";
 import { posix as posixPath, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
@@ -196,6 +197,7 @@ export async function spawnMxcPluginChild(
   /** Attached before the post-spawn recheck, so even a child terminated inside this call is reported. */
   onTerminating?: () => void,
 ): Promise<MxcPluginChild> {
+  const admitStart = bindAveHomeAuthority();
   let admitted: MxcConfinedChildSpawn;
   try {
     launch.assertCurrent();
@@ -223,6 +225,7 @@ export async function spawnMxcPluginChild(
       assertStillValid: () => {
         launch.assertCurrent();
         if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
+        admitStart();
       },
       // Checked on a snapshot of the exact request admission later consumes, so this is the request that runs. A macOS
       // launch is composed from these very command, arguments and directory, so there is no request to compare.

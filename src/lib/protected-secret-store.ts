@@ -17,7 +17,7 @@ import {
 import { join } from "node:path";
 import { platform } from "node:process";
 import { aveHome } from "../shared/ave-home.js";
-import { isMissingPathError, PRIVATE_FILE_MODE, writeUtf8FileAtomicSync } from "./atomic-file.js";
+import { isMissingPathError, PRIVATE_FILE_MODE, withBoundAtomicWrite, writeUtf8FileAtomicSync } from "./atomic-file.js";
 import { readStableRegularFileUtf8 } from "./stable-regular-file.js";
 import { renameFileOnceSync } from "./transient-fs-lock-retry.js";
 
@@ -46,9 +46,13 @@ function hardenSecretDirectory(dir: string): void {
 }
 
 /** Atomic secret replacement uses exclusive 0600 staging, fsync, retried rename, and directory fsync; no post-rename chmod. */
-function atomicWriteSecretFile(dir: string, path: string, value: string): void {
-  hardenSecretDirectory(dir);
-  writeUtf8FileAtomicSync(path, value, PRIVATE_FILE_MODE);
+function atomicWriteSecretFile(dir: string, path: string, value: string, admit?: () => void): void {
+  const write = () => {
+    hardenSecretDirectory(dir);
+    writeUtf8FileAtomicSync(path, value, PRIVATE_FILE_MODE);
+  };
+  if (admit) withBoundAtomicWrite(path, admit, write);
+  else write();
 }
 
 function assertSecretReadLimit(maxBytes: number): void {
@@ -146,6 +150,7 @@ export class SafeStorageSecretStore implements SecretStore {
     dir: string | undefined,
     private readonly unreadablePolicy: "quarantine" | "reject",
     private readonly access: "read-write" | "existing-read-only",
+    private readonly admitWrite?: () => void,
   ) {
     this.dir = dir ?? join(aveHome(), "secrets");
   }
@@ -160,9 +165,13 @@ export class SafeStorageSecretStore implements SecretStore {
     unreadablePolicy: "quarantine" | "reject" = "quarantine",
     access: "read-write" | "existing-read-only" = "read-write",
     migrateEntry: (name: string) => boolean = () => true,
+    admitWrite?: () => void,
   ): Promise<SafeStorageSecretStore> {
-    const store = new SafeStorageSecretStore(safeStorage, dir, unreadablePolicy, access);
-    if (access === "read-write") hardenSecretDirectory(store.dir);
+    const store = new SafeStorageSecretStore(safeStorage, dir, unreadablePolicy, access, admitWrite);
+    if (access === "read-write") {
+      admitWrite?.();
+      hardenSecretDirectory(store.dir);
+    }
     if (!await safeStorage.isAsyncEncryptionAvailable()) {
       throw new Error("Electron safeStorage encryption is not available");
     }
@@ -252,7 +261,7 @@ export class SafeStorageSecretStore implements SecretStore {
         // The OS key rotated: rewrap the same data key; entries need no change.
         const rewrapped = await this.wrap(unwrapped.value);
         if (this.readStored(this.keyPath, SAFE_STORAGE_DATA_KEY_FILE_BYTES) === stored) {
-          atomicWriteSecretFile(this.dir, this.keyPath, rewrapped);
+          atomicWriteSecretFile(this.dir, this.keyPath, rewrapped, this.admitWrite);
         }
       }
       return;
@@ -277,19 +286,25 @@ export class SafeStorageSecretStore implements SecretStore {
   private async publishDataKey({ key, wrapped }: { key: Buffer; wrapped: string }): Promise<void> {
     // Publish with link(2) so a concurrent opener never sees a partial key and exactly one minted key wins.
     const staging = `${this.keyPath}.staging-${randomBytes(8).toString("hex")}`;
-    atomicWriteSecretFile(this.dir, staging, wrapped);
     try {
-      linkSync(staging, this.keyPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      key.fill(0);
+      atomicWriteSecretFile(this.dir, staging, wrapped, this.admitWrite);
+      try {
+        this.admitWrite?.();
+        linkSync(staging, this.keyPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        key.fill(0);
+        this.admitWrite?.();
+        unlinkSync(staging);
+        await this.loadDataKey();
+        return;
+      }
+      this.admitWrite?.();
       unlinkSync(staging);
-      await this.loadDataKey();
-      return;
+      this.dataKey = createSecretKey(key);
+    } finally {
+      key.fill(0);
     }
-    unlinkSync(staging);
-    this.dataKey = createSecretKey(key);
-    key.fill(0);
   }
 
   private async migrateLegacyEntries(migrateEntry: (name: string) => boolean): Promise<void> {
@@ -323,7 +338,7 @@ export class SafeStorageSecretStore implements SecretStore {
       if (this.access === "existing-read-only") {
         this.legacyValues.set(name, value);
       } else if (this.readStored(p, MAX_SAFE_STORAGE_FILE_BYTES) === stored) {
-        atomicWriteSecretFile(this.dir, p, this.seal(name, value));
+        atomicWriteSecretFile(this.dir, p, this.seal(name, value), this.admitWrite);
       }
     }
   }
@@ -388,8 +403,9 @@ export class SafeStorageSecretStore implements SecretStore {
   ): void {
     const createdAt = new Date().toISOString();
     const quarantinedPath = this.quarantinePath(path, createdAt);
+    this.admitWrite?.();
     renameFileOnceSync(path, quarantinedPath);
-    try { chmodSync(quarantinedPath, 0o600); } catch {  }
+    try { this.admitWrite?.(); chmodSync(quarantinedPath, 0o600); } catch {  }
 
     const marker = {
       schemaVersion: 1,
@@ -403,11 +419,12 @@ export class SafeStorageSecretStore implements SecretStore {
     };
     try {
       const markerPath = `${path}.recovery-${createdAt.replace(/[:.]/g, "-")}.json`;
+      this.admitWrite?.();
       writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, {
         encoding: "utf-8",
         mode: 0o600,
       });
-      try { chmodSync(markerPath, 0o600); } catch {  }
+      try { this.admitWrite?.(); chmodSync(markerPath, 0o600); } catch {  }
     } catch {
       /* The quarantined ciphertext is the critical forensic artifact. */
     }
@@ -457,7 +474,7 @@ export class SafeStorageSecretStore implements SecretStore {
     this.requireOpen();
     const p = this.path(name);
     if (this.unreadablePolicy === "reject") this.read(name);
-    atomicWriteSecretFile(this.dir, p, this.seal(name, value));
+    atomicWriteSecretFile(this.dir, p, this.seal(name, value), this.admitWrite);
   }
 }
 

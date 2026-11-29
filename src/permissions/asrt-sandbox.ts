@@ -20,6 +20,7 @@ import { normalizePathForSandbox } from "@anthropic-ai/sandbox-runtime/dist/sand
 import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, globPatternBaseDir, isUncPath, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
 import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { assertWindowsGrantGrammar, expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
+import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, setWindowsAclRecoveryListener, WindowsSandboxError, type WindowsAclRecoveryReport, type WindowsAdmission } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
 import { readAsrtSignalReleaseClaim } from "./asrt-signal-ownership.js";
 import { getSrtWinArchitecture, getSrtWinIntegrityEpoch, invalidateSrtWinIntegrity, markSrtWinRuntimeReleased, markSrtWinRuntimeReleasePending, prepareSrtWinExecutable, srtWinPrivateDirectories } from "./srt-win-integrity.js";
@@ -49,7 +50,7 @@ import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
-import { canonicalizePathForMatch, caseFoldForMatch, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
 import { executableIdentity, readPinnedLinuxExecutableIdentity } from "./linux-executable-pin.js";
 import { hardenLinuxSandboxWrap } from "./linux-sandbox-wrap.js";
 import { assertMacSandboxWrapperSize, hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
@@ -2241,7 +2242,21 @@ function windowsMachineRoots(): string[] {
   ].filter((path): path is string => Boolean(path));
 }
 
-function assertWindowsMachineRootWriteGrants(grants: readonly (string | ExpandedWindowsGrant)[]): void {
+/** Plugin envelopes name literal directories. Native path resolution stays at pinned admission. */
+export function assertWindowsPluginGrantRequests(read: readonly string[], write: readonly string[]): void {
+  for (const path of [...read, ...write]) {
+    const spelling = classifyWindowsSpelling(path, "win32");
+    if (spelling.kind !== "local-drive" || spelling.driveAlias !== undefined) {
+      throw new Error(`Windows filesystem grant requires a literal local absolute path: ${path}`);
+    }
+  }
+  assertWindowsMachineRootWriteGrants(write, path => foldCanonicalPathSeparators(win32.resolve(path)));
+}
+
+function assertWindowsMachineRootWriteGrants(
+  grants: readonly (string | ExpandedWindowsGrant)[],
+  canonicalize = canonicalizePathForMatch,
+): void {
   if (process.platform !== "win32") return;
   const machineRoots = windowsMachineRoots();
   for (const grant of grants) {
@@ -2249,8 +2264,8 @@ function assertWindowsMachineRootWriteGrants(grants: readonly (string | Expanded
     const base = typeof grant === "string" ? grant : windowsGrantBase(grant);
     const patternTail = typeof grant === "string" ? undefined : grant.patternTail;
     for (const root of machineRoots) {
-      if (!isGrantPathWithin(base, root)) continue;
-      if (patternTail === undefined || !isGrantPathWithin(root, base) || patternTail.includes("**")) {
+      if (!isGrantPathWithin(base, root, canonicalize)) continue;
+      if (patternTail === undefined || !isGrantPathWithin(root, base, canonicalize) || patternTail.includes("**")) {
         throw new Error(`Windows write grant ${typeof grant === "string" ? grant : grant.original} contains machine root ${root}`);
       }
     }

@@ -27,7 +27,7 @@ import {
 const UPSTREAM_PROXY_DIAGNOSTIC_URL = "https://example.com/";
 import { errorMessage } from "../../shared/error-message.js";
 import { exactCanonicalStringify } from "../../shared/exact-json.js";
-import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyFailure, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, aveHome, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
 import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustReview, removeAveHomeTrustItem, type AveHomeTrustReviewView } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { getWindowsProfileReadDenyWarnings } from "../../permissions/asrt-sandbox.js";
@@ -350,7 +350,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       logPermissionEvent("sandbox_status_contract_violation", {  }, "warn");
       shell = { state: "error", setting: storedShellSetting, envForced, causes: [] };
     }
-    const privacyFailure = getAveHomePrivacyFailure();
+    const privacyFailure = getAveHomePrivacyDiagnostic();
     return {
       platform,
       enabled,

@@ -1,6 +1,6 @@
 /** Locks serialize writes; plain reads may still observe the pre-write value. */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, realpath, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, realpath, rmSync, symlinkSync, type Stats } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,6 +9,11 @@ import { FileLockReleaseError, createSerialQueue, withFileLock, withInProcessFil
 
 import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { withAveHomeAuthorityLock } from "../../shared/ave-home-authority.js";
+
+registerConfigurationOwner();
 
 let tmpDir: string;
 let testFile: string;
@@ -37,6 +42,49 @@ async function incrementUnderLock(): Promise<void> {
 }
 
 describe("withFileLock", () => {
+  it.runIf(process.platform === "win32")("refuses the next acquisition mutation after drift during contention", async () => {
+    const fixture = bootWindowsHomeDriftFixture(tmpDir);
+    const target = join(fixture.home, "coordination");
+    const lockPath = `${target}.lock`;
+    let release: (() => Promise<void>) | undefined;
+    let restamped = false;
+    try {
+      release = await lockfile.lock(target, { realpath: false });
+      const originalLock = lockfile.lock;
+      const defaultFs = createRequire(createRequire(import.meta.url).resolve("proper-lockfile"))("graceful-fs");
+      const lock = vi.spyOn(lockfile, "lock").mockImplementationOnce((file, options) => {
+        const fs = options?.fs ?? defaultFs;
+        return originalLock(file, {
+          ...options,
+          fs: {
+            ...fs,
+            stat(path: string, done: (error: NodeJS.ErrnoException | null, stats?: Stats) => void) {
+              fs.stat(path, (error: NodeJS.ErrnoException | null, stats?: Stats) => {
+                if (error || path !== lockPath || restamped || !release) return done(error, stats);
+                const unlock = release;
+                release = undefined;
+                restamped = true;
+                fixture.restamp();
+                void unlock().then(() => done(null, stats), done);
+              });
+            },
+          },
+        });
+      });
+      const work = vi.fn(async () => undefined);
+      try {
+        await expect(withAveHomeAuthorityLock(target, work)).rejects.toMatchObject({ reason: "permissions" });
+        expect(restamped).toBe(true);
+        expect(work).not.toHaveBeenCalled();
+        expect(existsSync(lockPath)).toBe(false);
+        expect(existsSync(target)).toBe(false);
+      } finally { lock.mockRestore(); }
+    } finally {
+      await release?.();
+      fixture.close();
+    }
+  });
+
   it("serialises concurrent writes — no lost updates", async () => {
     const N = 5;
     await Promise.all(Array.from({ length: N }, () => incrementUnderLock()));

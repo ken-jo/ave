@@ -42,7 +42,7 @@ function get(url: string, headers: Record<string, string> = {}): Promise<{ statu
 describe("plan-usage host id", () => {
   it("creates one opaque UUIDv4 URN under AVE_HOME and reuses it", async () => {
     const home = isolatedHome();
-    const namespace = openFeatureNamespace("chatgpt-plan");
+    const namespace = openFeatureNamespace("chatgpt-plan", undefined, { role: "ordinary" });
     const first = await loadOrCreateChatGptPlanHostId(namespace);
     expect(isChatGptPlanHostId(first)).toBe(true);
     expect(first.startsWith("urn:uuid:")).toBe(true);
@@ -54,7 +54,7 @@ describe("plan-usage host id", () => {
     const home = isolatedHome();
     mkdirSync(join(home, "chatgpt-plan"), { recursive: true });
     writeFileSync(join(home, "chatgpt-plan", "host.json"), JSON.stringify({ extAgentHostId: "user@example.com" }));
-    await expect(loadOrCreateChatGptPlanHostId(openFeatureNamespace("chatgpt-plan"))).rejects.toThrow(/host id/);
+    await expect(loadOrCreateChatGptPlanHostId(openFeatureNamespace("chatgpt-plan", undefined, { role: "ordinary" }))).rejects.toThrow(/host id/);
   });
 });
 

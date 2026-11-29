@@ -1,14 +1,29 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import { listenFetchLoopback } from "../../shared/fetch-loopback-listener.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
-import { MCP_CLIENT_METADATA_DOCUMENT_URL, McpOAuthSession, type McpOAuthSecrets } from "../mcp-oauth.js";
+import { MCP_CLIENT_METADATA_DOCUMENT_URL, McpOAuthSession, tryMcpOAuthCredentialKey, type McpOAuthSecrets } from "../mcp-oauth.js";
 import type { McpHttpServerConfig } from "../types.js";
 import type { OAuthLoginOptions } from "../../main/oauth-login.js";
 import { MCP_PROTOCOL_VERSION } from "../protocol-constants.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import * as networkGuard from "../../core/network-guard.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { McpManager } from "../mcp-manager.js";
+import { McpGovernance } from "../mcp-governance.js";
+import { bundledConfigId } from "../bundled-credential.js";
+import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../plugin-mcp-projection.js";
+import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
+import type { InstalledAgentPluginRuntime } from "../../marketplace/content/service.js";
 
 interface Fixture {
   base: string;
@@ -255,6 +270,355 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 }
 
 describe("remote authorization", () => {
+  useConfigurationOwner();
+
+  it.runIf(process.platform === "win32").each(["held response", "refresh on reply", "reconnect", "unleased reconnect"] as const)("handles bundled OAuth predecessors across %s", async (outcome) => {
+    const isReconnect = outcome === "reconnect" || outcome === "unleased reconnect";
+    const root = mkdtempSync(join(tmpdir(), "bundled-oauth-lease-"));
+    const boundary = bootWindowsHomeDriftFixture(root);
+    const configPath = join(boundary.home, "mcp", "servers.json");
+    const issuer = "https://oauth.example.test";
+    const url = `${issuer}/mcp`;
+    const digest = "b".repeat(64);
+    const declaration = { transport: "http", url, auth: "oauth", oauth: { clientId: "fixture" } } as const;
+    // Exercise the activation lease port with a host-owned OAuth projection
+    // supplied directly, outside the portable package parser.
+    const item = {
+      name: "oauth-kit", version: "1.0.0", dir: root, generationId: "a".repeat(64),
+      content: { kind: "agent-plugin", files: [], components: {
+        skills: [], prompts: [], agents: [], routineTemplates: [], hooks: [],
+        mcpServers: { remote: { ...declaration, digest } },
+      } },
+    } as unknown as InstalledAgentPluginRuntime;
+    const stableId = bundledConfigId({ kind: "agent-plugin", name: item.name }, "remote");
+    const key = tryMcpOAuthCredentialKey({ id: stableId, ...declaration });
+    if (key === undefined) throw new Error("Missing fixture credential key");
+    const stored = new Map([[key, JSON.stringify({
+      serverUrl: url, issuer, resource: url, clientSource: "preregistered",
+      client: { client_id: "fixture", redirect_uris: [], token_endpoint_auth_method: "none" },
+      tokens: { access_token: "fixture-bearer", token_type: "Bearer", refresh_token: "fixture-refresh" },
+    })]]);
+    const secrets: McpOAuthSecrets = {
+      getSecret: async (id) => stored.get(id) ?? null,
+      setSecret: async (id, value) => { stored.set(id, value); },
+      deleteSecret: async (id) => { stored.delete(id); },
+      canStoreEncrypted: async () => true,
+    };
+    const firstRequest = deferred<AbortSignal>();
+    const releaseResponse = deferred<void>();
+    let predecessorRequests = 0;
+    let refreshes = 0;
+    let issuedToken = false;
+    const networkFetch: typeof fetch = async (input, init) => {
+      const requestUrl = new URL(input instanceof Request ? input.url : String(input));
+      if (requestUrl.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+        return Response.json({ resource: url, authorization_servers: [issuer] });
+      }
+      if (requestUrl.pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
+          response_types_supported: ["code"], code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none"] });
+      }
+      if (requestUrl.pathname === "/token") {
+        const grant = new URLSearchParams(String(init?.body));
+        if (isReconnect) expect(grant.get("code")).toBe("fixture-code");
+        else {
+          expect(grant.get("refresh_token")).toBe("fixture-refresh");
+          refreshes += 1;
+        }
+        issuedToken = true;
+        return Response.json({ access_token: "rotated-bearer", token_type: "Bearer", refresh_token: "rotated-refresh" });
+      }
+      if (!(input instanceof Request) || input.url !== url) throw new Error("Unexpected fixture request");
+      const message = await input.clone().json() as { method: string; id?: number; params?: { arguments?: { call?: string } } };
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      if (message.method === "tools/call") {
+        const call = message.params?.arguments?.call;
+        expect(input.headers.get("authorization")).toBe(issuedToken ? "Bearer rotated-bearer" : "Bearer fixture-bearer");
+        if (call === "predecessor" && predecessorRequests++ === 0) {
+          firstRequest.resolve(input.signal);
+          await releaseResponse.promise;
+          input.signal.throwIfAborted();
+          if (outcome === "refresh on reply") return new Response(null, { status: 401, headers: { "www-authenticate": "Bearer" } });
+        }
+        return Response.json({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: call }] } });
+      }
+      const result = message.method === "server/discover"
+        ? { supportedVersions: [MCP_PROTOCOL_VERSION], capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+        : { tools: [{ name: "read", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id: message.id, result });
+    };
+    const dns = vi.spyOn(networkGuard, "ensurePublicHttpUrl").mockResolvedValue(new URL(url));
+    const transportGuard = vi.spyOn(networkGuard, "fetchPublicHttpResponse").mockImplementation((target, options) => {
+      if (!options.fetchImpl) throw new Error("Missing fixture transport");
+      return options.fetchImpl(target, options);
+    });
+    const stage = vi.spyOn(McpOAuthSession.prototype, "stageReplacement");
+    const dispose = vi.spyOn(McpOAuthSession.prototype, "dispose");
+    const registry = new ToolRegistry();
+    const openAuthorizationUrl = async (authorizationUrl: string, login: OAuthLoginOptions) => {
+      const params = new URL(authorizationUrl).searchParams;
+      const redirect = new URL(params.get("redirect_uri") ?? "");
+      redirect.search = new URLSearchParams({ state: params.get("state") ?? "", code: "fixture-code" }).toString();
+      await fetch(redirect);
+      await login.completion;
+    };
+    const manager = new McpManager(new McpGovernance(join(boundary.home, "policy.json")), registry, networkFetch, configPath,
+      undefined, undefined, secrets, { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl });
+    const runtime = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
+    if (isReconnect) manager.registerBundledCredentialSource("agent-plugin", {
+      installedPackages: async () => new Set([item.name]),
+      list: () => [{ ...declaration, packageName: item.name, serverName: "remote" }],
+      reconnect: () => runtime.reconnect(item),
+    });
+    try {
+      await runtime.activate(item, [{ name: "remote", digest }]);
+      const predecessorTool = registry.listAll()[0];
+      if (!predecessorTool?.mcpServerId || !predecessorTool.pluginGeneration) throw new Error("Missing predecessor tool");
+      if (outcome === "unleased reconnect") {
+        const context = { cwd: root, extraAllowedDirectories: [], metadata: {} };
+        await expect(manager.authenticate(stableId)).resolves.toEqual({ connected: true });
+        const successorTool = registry.listAll()[0];
+        expect(successorTool?.mcpServerId).toBe(predecessorTool.mcpServerId);
+        await expect(predecessorTool.execute({ call: "stale" }, context)).rejects.toThrow(/^MCP connection retired$/u);
+        await expect(successorTool?.execute({ call: "selected" }, context)).resolves.toMatchObject({ output: "selected", isError: false });
+        return;
+      }
+      const owner = predecessorTool.pluginGeneration;
+      const lastLease = outcome === "reconnect" ? undefined : runtime.acquireExact(owner.pluginId, owner.generationId);
+      const oldCall = manager.callTool(predecessorTool.mcpServerId, "read", { call: "predecessor" });
+      void oldCall.catch(() => {});
+      try {
+        const signal = await Promise.race([firstRequest.promise, oldCall.then(() => { throw new Error("Predecessor did not wait"); })]);
+        const replacement = outcome === "reconnect" ? undefined :
+          await runtime.activate({ ...item, version: "1.1.0", generationId: "c".repeat(64) });
+        if (!replacement) await expect(manager.authenticate(stableId)).resolves.toEqual({ connected: true });
+        const predecessor = stage.mock.contexts[0];
+        expect(predecessor).toBeInstanceOf(McpOAuthSession);
+        expect(signal.aborted).toBe(false);
+        expect(dispose.mock.contexts).not.toContain(predecessor);
+        const selectedId = registry.listAll()[0]?.mcpServerId;
+        if (!selectedId) throw new Error("Missing selected tool");
+        expect(selectedId === predecessorTool.mcpServerId).toBe(outcome === "reconnect");
+        await expect(manager.callTool(selectedId, "read", { call: "selected" })).resolves.toMatchObject({ text: "selected" });
+        releaseResponse.resolve();
+        await expect(oldCall).resolves.toMatchObject({ text: "predecessor" });
+        expect(refreshes).toBe(outcome === "refresh on reply" ? 1 : 0);
+        expect(stored.get(key)).toContain(issuedToken ? "rotated-refresh" : "fixture-refresh");
+        if (replacement) {
+          expect(dispose.mock.contexts).not.toContain(predecessor);
+          lastLease?.release();
+          await replacement.retired;
+        }
+        await vi.waitFor(() => expect(dispose.mock.contexts).toContain(predecessor));
+        await expect(manager.callTool(selectedId, "read", { call: "selected" })).resolves.toMatchObject({ text: "selected" });
+      } finally {
+        releaseResponse.resolve();
+        await oldCall.catch(() => {});
+        lastLease?.release();
+      }
+    } finally {
+      await manager.disconnectAll();
+      dns.mockRestore();
+      transportGuard.mockRestore();
+      stage.mockRestore();
+      dispose.mockRestore();
+      boundary.close();
+      await cleanupTmpDir(root);
+    }
+  });
+
+  it.runIf(process.platform === "win32").each(["drift", "rotating grant"] as const)("keeps the live grant after a same-identity candidate's 401 with %s", async (fault) => {
+    const state = await fixture();
+    const bearer = fault === "drift" ? "fixture-live" : "access-secret-1";
+    if (fault === "drift") state.tokenResponseBody = JSON.stringify({ access_token: bearer, token_type: "Bearer", expires_in: 3600 });
+    const { store, secrets, catchers, openAuthorizationUrl } = createSession(state);
+    const parent = mkdtempSync(join(tmpdir(), "mcp-oauth-replacement-"));
+    const boundary = bootWindowsHomeDriftFixture(parent);
+    const configPath = join(boundary.home, "mcp", "servers.json");
+    const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
+    await writeAuthorityFileAtomicAtPath(configPath, JSON.stringify({ servers: [config] }));
+    const governance = new McpGovernance(join(boundary.home, "mcp", "policy.json"));
+    vi.spyOn(governance, "getApproval").mockReturnValue({ status: "approved" } as NonNullable<ReturnType<McpGovernance["getApproval"]>>);
+    vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "validateRequestCapability").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "validateToolRegistration").mockReturnValue({ valid: true });
+    const registry = new ToolRegistry();
+    const setSecret = secrets.setSecret;
+    const admit = bindAveHomeAuthority(configPath);
+    secrets.setSecret = async (key, value) => { admit(); await setSecret(key, value); };
+    let rejectCandidate = false;
+    const networkFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!(input instanceof Request) || input.url !== state.resource) return fetch(input, init);
+      const message = await input.clone().json() as { method: string; id?: number };
+      expect(input.headers.get("authorization")).toBe(`Bearer ${bearer}`);
+      if (message.method === "server/discover" && rejectCandidate) {
+        if (fault === "drift") boundary.restamp();
+        return new Response(null, { status: 401 });
+      }
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      const result = message.method === "server/discover"
+        ? { supportedVersions: [MCP_PROTOCOL_VERSION], capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+        : message.method === "tools/call" ? { content: [{ type: "text", text: "still connected" }] }
+          : { tools: [{ name: "read", inputSchema: { type: "object" } }] };
+      return Response.json({ jsonrpc: "2.0", id: message.id, result });
+    });
+    const manager = new McpManager(governance, registry, networkFetch, configPath, undefined, undefined, secrets,
+      { secrets, redirectCatchers: catchers, openAuthorizationUrl });
+    try {
+      expect(await manager.authenticate(config.id)).toEqual({ connected: true });
+      const tool = registry.listAll()[0];
+      expect(tool?.mcpServerId).toBe(config.id);
+      const record = [...store.entries()].find(([, value]) => value.includes(bearer));
+      if (!record) throw new Error("The selected grant was not stored");
+      expect(record[1]).toContain(bearer);
+      rejectCandidate = true;
+      const candidate = manager.connectServer(config, { force: true });
+      if (fault === "drift") await expect(candidate).rejects.toMatchObject({ reason: "permissions" });
+      else await expect(candidate).rejects.toThrow();
+      if (fault === "rotating grant") expect(state.grants.map((grant) => grant.get("grant_type"))).toEqual(["authorization_code"]);
+      expect(registry.listAll()[0]).toBe(tool);
+      expect(store.get(record[0])).toBe(record[1]);
+      await expect(manager.callTool(config.id, "read", {})).resolves.toMatchObject({ text: "still connected" });
+    } finally {
+      await manager.disconnectAll();
+      boundary.close();
+      await cleanupTmpDir(parent);
+    }
+  });
+
+  it.each(["darwin", "linux"] as const)("uses the ordinary host transport for discovery and MCP requests on %s", async (platform) => {
+    const state = await fixture();
+    const { secrets, catchers, openAuthorizationUrl } = createSession(state);
+    const directory = mkdtempSync(join(tmpdir(), "mcp-oauth-transport-"));
+    const configPath = join(directory, "servers.json");
+    const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
+    writeFileSync(configPath, JSON.stringify({ servers: [config] }));
+    const governance = new McpGovernance(join(directory, "policy.json"));
+    vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "getApproval").mockReturnValue({ status: "approved" } as NonNullable<ReturnType<McpGovernance["getApproval"]>>);
+    vi.spyOn(governance, "validateToolRegistration").mockReturnValue({ valid: true });
+    vi.spyOn(governance, "validateRequestCapability").mockReturnValue({ valid: true });
+    const dispatch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request && input.url === state.resource) {
+        const message = await input.clone().json() as { method: string; id?: number };
+        if (message.id === undefined) return new Response(null, { status: 202 });
+        const result = message.method === "server/discover"
+          ? { supportedVersions: [MCP_PROTOCOL_VERSION], capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+          : message.method === "tools/call" ? { content: [{ type: "text", text: "ok" }] } : { tools: [] };
+        return Response.json({ jsonrpc: "2.0", id: message.id, result });
+      }
+      return fetch(input, init);
+    };
+    const networkFetch = Object.assign(vi.fn(dispatch), {
+      sendWithHandoff: vi.fn((input: string, init: RequestInit, beforeSend: () => void) => {
+        beforeSend();
+        const requestInit = { ...init, duplex: "half" };
+        return dispatch(input === state.resource ? new Request(input, requestInit) : input, init);
+      }),
+    });
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!originalPlatform) throw new Error("The process platform is unavailable");
+    Object.defineProperty(process, "platform", { ...originalPlatform, value: platform });
+    const manager = new McpManager(governance, new ToolRegistry(), networkFetch, configPath, undefined, undefined, secrets,
+      { secrets, redirectCatchers: catchers, openAuthorizationUrl });
+    const connect = vi.spyOn(manager, "connectServer");
+    try {
+      const outcome = await manager.authenticate(config.id);
+      expect(outcome, String(connect.mock.settledResults[0]?.value)).toEqual({ connected: true });
+      await expect(manager.callTool(config.id, "read", {})).resolves.toMatchObject({ text: "ok" });
+      expect(networkFetch.sendWithHandoff).not.toHaveBeenCalled();
+      expect(networkFetch.mock.calls.some(([input]) => String(input).includes("/.well-known/oauth-authorization-server"))).toBe(true);
+      const resource = networkFetch.mock.calls.findLast(([input]) => input instanceof Request && input.url === state.resource);
+      const [request, init] = resource ?? [];
+      if (!(request instanceof Request)) throw new Error("The transport did not receive an OAuth resource request");
+      expect(init).toBeUndefined();
+      expect(request.method).toBe("POST");
+      expect(request.headers.get("authorization")).toBe("Bearer access-secret-1");
+    } finally {
+      try { await manager.disconnectAll(); }
+      finally {
+        Object.defineProperty(process, "platform", originalPlatform);
+        await cleanupTmpDir(directory);
+      }
+    }
+  });
+
+  it.runIf(process.platform === "win32").each(["bundled entry", "user discovery", "user listener", "user browser"] as const)(
+    "refuses the explicit OAuth effect at %s after home drift",
+    async (phase) => {
+      const state = await fixture();
+      const { secrets, networkFetch, catchers, openAuthorizationUrl } = createSession(state);
+      const parent = mkdtempSync(join(tmpdir(), "ave-oauth-home-"));
+      const boundary = bootWindowsHomeDriftFixture(parent);
+      const configPath = join(boundary.home, "mcp", "servers.json");
+      const config: McpHttpServerConfig = { id: "remote", transport: "http", url: state.resource, auth: "oauth", allowPrivateNetworks: true };
+      const governance = new McpGovernance(join(boundary.home, "mcp", "policy.json"));
+      const manager = new McpManager(governance, new ToolRegistry(), networkFetch, configPath, undefined, undefined, secrets,
+        { secrets, redirectCatchers: catchers, openAuthorizationUrl });
+      const catcher = vi.spyOn(catchers, "open");
+      const ensurePublicHttpUrl = networkGuard.ensurePublicHttpUrl;
+      const dns = vi.spyOn(networkGuard, "ensurePublicHttpUrl");
+      const validate = vi.spyOn(governance, "validateServer").mockReturnValue({ valid: true });
+      try {
+        let serverId = config.id;
+        if (phase === "bundled entry") {
+          const owner = { pluginId: "oauth-kit", generationId: "fixture-generation" };
+          const url = "https://oauth.example.test/mcp";
+          dns.mockResolvedValue(new URL(url));
+          vi.mocked(networkFetch).mockImplementation(async () => new Response("{}", { status: 404 }));
+          const projection = prepareBundledMcpProjection({ ...owner, pluginVersion: "1.0.0",
+            activationId: owner.generationId, localId: "remote", fingerprint: "b".repeat(64) },
+          { transport: "http", url, auth: "oauth", oauth: {} }, "d".repeat(64));
+          const trust = new PluginMcpTrustStore();
+          trust.approve(projection);
+          manager.registerBundledCredentialSource("plugin", {
+            installedPackages: async () => new Set([owner.pluginId]),
+            list: () => [{ packageName: owner.pluginId, serverName: "remote", transport: "http", url, auth: "oauth", oauth: {} }],
+            reconnect: async () => {},
+          });
+          await manager.discardBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+          serverId = bundledConfigId({ kind: "plugin", name: owner.pluginId }, "remote");
+          boundary.restamp();
+        } else {
+          await writeAuthorityFileAtomicAtPath(configPath, JSON.stringify({ servers: [config] }));
+          if (phase === "user listener") {
+            vi.mocked(networkFetch).mockImplementation(async (input, init) => {
+              const response = await fetch(input, init);
+              if (String(input).endsWith("/.well-known/oauth-authorization-server")) boundary.restamp();
+              return response;
+            });
+          } else {
+            dns.mockImplementation(async (url, options) => {
+              const parsed = await ensurePublicHttpUrl(url, options);
+              if (phase === "user discovery" || parsed.pathname === "/authorize") boundary.restamp();
+              return parsed;
+            });
+          }
+        }
+        const outcome: unknown = await manager.authenticate(serverId).catch((error: unknown) => error);
+        expect({
+          outcome,
+          dispatched: vi.mocked(networkFetch).mock.calls.length > 0,
+          listenerStarts: catcher.mock.calls.length,
+          browserStarts: openAuthorizationUrl.mock.calls.length,
+        }).toMatchObject({
+          outcome: { reason: "permissions", path: configPath },
+          dispatched: phase === "user listener" || phase === "user browser",
+          listenerStarts: phase === "user browser" ? 1 : 0,
+          browserStarts: 0,
+        });
+      } finally {
+        dns.mockRestore();
+        validate.mockRestore();
+        catcher.mockRestore();
+        await manager.disconnectAll();
+        boundary.close();
+        await cleanupTmpDir(parent);
+      }
+    },
+  );
+
   it("preserves a network failure during discovery as the cause of the authentication error", async () => {
     const state = await fixture();
     const { session, networkFetch } = createSession(state);

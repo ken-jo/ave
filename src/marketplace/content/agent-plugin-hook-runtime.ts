@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -11,6 +12,7 @@ import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import type { HookComponentConsent } from "../../shared/git-marketplace.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
+import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
 
 interface ActiveHooks {
   item: InstalledAgentPluginRuntime;
@@ -55,7 +57,7 @@ export class AgentPluginHookRuntime {
 
   private async trustStore(): Promise<PluginHookTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust").childDir("hooks");
+    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("hooks");
     this.trust = new PluginHookTrustStore(join(dir, "approvals.json"));
     return this.trust;
   }
@@ -140,7 +142,7 @@ export class AgentPluginHookRuntime {
     });
   }
 
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = []): Promise<HookActivation> {
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<HookActivation> {
     const old = this.active.get(item.name);
     const selected = new Set<number>();
     for (const consent of consents) {
@@ -151,6 +153,7 @@ export class AgentPluginHookRuntime {
       selected.add(consent.index);
     }
     if (item.content.components.hooks.length === 0) {
+      if (commit) return this.prepareRemoval(item.name, commit);
       if (!old) return { rollback: async () => undefined, retired: Promise.resolve() };
       // Close admission now; retain old files until its running hooks drain.
       this.manager.removePluginGeneration(`agent-plugin/${item.name}`, old.activationId);
@@ -158,7 +161,10 @@ export class AgentPluginHookRuntime {
       return { rollback: async () => { await this.restore(old); }, retired: this.waitForDrain(old) };
     }
     if (old && old.item.version === item.version && old.item.generationId === item.generationId
-      && old.item.dir === item.dir && selected.size === 0) return { rollback: async () => undefined, retired: Promise.resolve() };
+      && old.item.dir === item.dir && selected.size === 0) {
+      await commit?.();
+      return { rollback: async () => undefined, retired: Promise.resolve() };
+    }
     const activationId = randomUUID();
     const projections = await this.projections(item, activationId);
     const trust = await this.trustStore();
@@ -170,16 +176,28 @@ export class AgentPluginHookRuntime {
       // Carry approval only when the active generation has identical hook bytes.
       const carried = carryApprovals(trust, old?.projections ?? [], projections);
       for (const { to } of carried) newlyApproved.push(to);
-      assertCarriedApprovalsHold(trust, carried);
       const publication = this.manager.preparePluginGeneration(projections, trust,
         { pluginId: `agent-plugin/${item.name}`, generationId: activationId });
-      this.active.set(item.name, { item, activationId, projections, leases: 0, drained: [] });
-      publication.publish();
-      if (old) this.manager.removePluginGeneration(`agent-plugin/${item.name}`, old.activationId);
+      const validate = () => assertCarriedApprovalsHold(trust, carried);
+      const publish = () => {
+        publication.publish();
+        this.active.set(item.name, { item, activationId, projections, leases: 0, drained: [] });
+        if (old) this.manager.removePluginGeneration(`agent-plugin/${item.name}`, old.activationId);
+      };
+      if (commit) await commit({ validate, publish });
+      else {
+        validate();
+        publish();
+      }
     } catch (error) {
       if (old) this.active.set(item.name, old);
       else this.active.delete(item.name);
-      for (const projection of newlyApproved) trust.revoke(projection);
+      for (const projection of newlyApproved) {
+        try { trust.revoke(projection); }
+        catch (rollbackError) {
+          if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw rollbackError;
+        }
+      }
       throw error;
     }
     return {
@@ -193,16 +211,39 @@ export class AgentPluginHookRuntime {
   }
 
   /** Transactional rollback undoes activation; retirement resolves after replaced hooks drain. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = []): Promise<HookActivation> {
-    return this.serialize(() => this.publishOne(item, consents));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<HookActivation> {
+    return this.serialize(() => this.publishOne(item, consents, commit));
+  }
+
+  private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<HookActivation> {
+    const old = this.active.get(name);
+    await commit({
+      validate() {},
+      publish: () => {
+        if (!old) return;
+        this.manager.removePluginGeneration(`agent-plugin/${name}`, old.activationId);
+        this.active.delete(name);
+      },
+    });
+    return { rollback: async () => undefined, retired: old ? this.waitForDrain(old) : Promise.resolve() };
   }
 
   async deactivate(name: string): Promise<void> {
     await this.serialize(() => this.removeOne(name));
   }
 
-  async sync(packages: readonly InstalledAgentPluginRuntime[]): Promise<void> {
+  async sync(packages: readonly InstalledAgentPluginRuntime[], commit?: ContentProjectionCommit): Promise<void> {
     await this.serialize(async () => {
+      if (commit) {
+        const names = new Set(packages.map((item) => item.name));
+        const preparations: Array<(publish: ContentProjectionCommit) => Promise<HookActivation>> =
+          packages.map((item) => (publish) => this.publishOne(item, [], publish));
+        for (const name of this.active.keys()) {
+          if (!names.has(name)) preparations.push((publish) => this.prepareRemoval(name, publish));
+        }
+        await commitContentProjections(preparations, commit);
+        return;
+      }
       const desired = new Set<string>();
       for (const item of packages) {
         if (item.content.components.hooks.length > 0) desired.add(item.name);

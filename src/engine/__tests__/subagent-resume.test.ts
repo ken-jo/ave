@@ -145,7 +145,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
 
   function makeSubStore(): MemoryManager {
     const store = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     memoryStores.push(store);
     store.load();
@@ -1988,7 +1988,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     toolRegistry.register(noopTool("noop"));
     const subStore = makeSubStore();
     const mailbox = new ParentDirectiveMailbox(
-      openFeatureNamespace("0d5778ef-74e6-4d32-8936-a88d06a3d2b7"),
+      openFeatureNamespace("0d5778ef-74e6-4d32-8936-a88d06a3d2b7", undefined, { role: "ordinary" }),
     );
     const runner = new SubAgentRunner({
       parentDeps: buildLoopDeps(toolRegistry),
@@ -2072,7 +2072,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     toolRegistry.register(noopTool("noop"));
     const subStore = makeSubStore();
     const mailbox = new ParentDirectiveMailbox(
-      openFeatureNamespace("7ee34789-8f56-4296-8361-8fdc94b7a3e1"),
+      openFeatureNamespace("7ee34789-8f56-4296-8361-8fdc94b7a3e1", undefined, { role: "ordinary" }),
     );
     const runner = new SubAgentRunner({
       parentDeps: buildLoopDeps(toolRegistry),
@@ -3107,7 +3107,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     let runner!: SubAgentRunner;
     toolRegistry.register(createAgentSendTool({ getRuntime: () => runner as unknown as import("../../tools/agent-send.js").AgentSendRuntime }));
     const subStore = makeSubStore();
-    const namespace = openFeatureNamespace("subagent-messaging");
+    const namespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });
     const mailbox = new A2AAgentMessageMailbox(namespace);
     const parentDeliver = vi.fn(
       async (input: {
@@ -3204,7 +3204,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     let runner!: SubAgentRunner;
     toolRegistry.register(createAgentSendTool({ getRuntime: () => runner as unknown as import("../../tools/agent-send.js").AgentSendRuntime }));
     const subStore = makeSubStore();
-    const namespace = openFeatureNamespace("subagent-messaging");
+    const namespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });
     const mailbox = new A2AAgentMessageMailbox(namespace);
     const parentDeliver = vi.fn(async () => ({
       ok: false as const,

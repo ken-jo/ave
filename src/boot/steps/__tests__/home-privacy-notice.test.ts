@@ -14,7 +14,7 @@ import { CHANNELS } from "../../../contract/app-contract.js";
 import { NotificationService } from "../../../main/notification-service.js";
 import { translate } from "../../../i18n/index.js";
 import { isModelFacingKey } from "../../../i18n/model-facing.js";
-import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved } from "../home-privacy-notice.js";
+import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved, notifyHomeTrustPending } from "../home-privacy-notice.js";
 
 function notificationFixture() {
   const show = vi.fn();
@@ -27,6 +27,14 @@ function notificationFixture() {
   });
   return { show, present, notificationService };
 }
+
+it.skipIf(process.platform !== "win32")("keeps the home permissions repair destination visible in the delivered notice", () => {
+  const { present, notificationService } = notificationFixture();
+  const host = createBootHostFixture({ desktop: createDesktopHostFixture() });
+  notifyHomeTrustPending({ pending: true, unavailable: "permissions" }, { host, notificationService });
+  expect(present).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining("설정 > 권한") }));
+  expect(present).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining("다시 시작") }));
+});
 
 it("names an outside root configuration copy in a system boot notice", () => {
   const { show, present, notificationService } = notificationFixture();

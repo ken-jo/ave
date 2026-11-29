@@ -38,6 +38,11 @@ import { sweepOrphanUninstallDirs } from "../orphan-uninstall-sweeper.js";
 import { TOMBSTONE_SUBDIR, restoreOwnerAccess } from "../installed-entry-fs.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 import { readPluginDataFixture, seedPluginDataFixture } from "./test-helpers.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { ensureAveHomePrivate } from "../../shared/ave-home.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+
+registerConfigurationOwner();
 
 describe("durable plugin removal transactions", () => {
   let root: string;
@@ -67,6 +72,41 @@ describe("durable plugin removal transactions", () => {
     await writeFile(paths.registryPath, `${JSON.stringify({ version: 1, plugins: entries })}\n`);
     return entries;
   }
+
+  it.runIf(process.platform === "win32")("keeps the removal journal and live payload when the home drifts before staging", async () => {
+    const boundary = bootWindowsHomeDriftFixture(root);
+    try {
+      paths = {
+        pluginsRoot: join(boundary.home, "plugins"),
+        registryPath: join(boundary.home, "plugins", "registry.json"),
+        cacheRoot: join(boundary.home, "plugins", ".cache"),
+      };
+      const before = [{ id: "alpha", manifestPath: "alpha/plugin.json", enabled: true }];
+      await mkdir(join(paths.pluginsRoot, "alpha"), { recursive: true });
+      await writeFile(join(paths.pluginsRoot, "alpha", "plugin.json"), JSON.stringify({ id: "alpha" }));
+      await updatePluginRegistry(paths.registryPath, (registry) => { registry.plugins = before; });
+      const journal = await createRemovalTransaction(paths, {
+        kind: "uninstall",
+        pluginIds: ["alpha"],
+        registryBefore: before,
+        registryAfter: [],
+        originals: [{ pluginId: "alpha", path: join(paths.pluginsRoot, "alpha") }],
+      });
+
+      boundary.restamp();
+      await expect(stageRemovalTransaction(paths, journal)).rejects.toMatchObject({ reason: "permissions" });
+      expect(existsSync(join(paths.pluginsRoot, "alpha", "plugin.json"))).toBe(true);
+      const [mapping] = journal.mappings;
+      if (!mapping) throw new Error("Missing removal fixture mapping");
+      expect(existsSync(mapping.stagedPath)).toBe(false);
+
+      expect(ensureAveHomePrivate(boundary.home)).toMatchObject({ enforcement: "win32-dacl" });
+      await expect(reconcileRemovalTransaction(paths, journal.transactionId)).resolves.toBe("restored");
+      expect(existsSync(join(paths.pluginsRoot, "alpha", "plugin.json"))).toBe(true);
+    } finally {
+      boundary.close();
+    }
+  });
 
   it.each([1, 2])("restores every staged path after a crash following rename %i", async (renameCount) => {
     const before = await seed();
@@ -321,7 +361,7 @@ describe("restoring owner access before a staged plugin tree is removed", () => 
       await symlink(outside, join(tree, "link"));
       await chmod(outside, 0o500);
       await chmod(join(tree, "locked"), 0o000);
-      await restoreOwnerAccess(tree);
+      await restoreOwnerAccess(tree, "ordinary");
       expect(statSync(join(tree, "locked")).mode & 0o700).toBe(0o700);
       expect(statSync(outside).mode & 0o777).toBe(0o500);
     },
@@ -339,7 +379,7 @@ describe("restoring owner access before a staged plugin tree is removed", () => 
         await rm(swapped, { recursive: true });
         await symlink(outside, swapped);
         await chmod(outside, mode);
-        await expect(restoreOwnerAccess(swapped)).rejects.toMatchObject({ code: expect.stringMatching(/^(ELOOP|ENOTDIR)$/) });
+        await expect(restoreOwnerAccess(swapped, "ordinary")).rejects.toMatchObject({ code: expect.stringMatching(/^(ELOOP|ENOTDIR)$/) });
         expect(lstatSync(outside).mode & 0o777).toBe(mode);
       }
     },

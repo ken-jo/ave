@@ -23,6 +23,8 @@ import { BareRepo } from "../repo.js";
 import { classifyRemoteFailure, GIT_TIMEOUTS_MS, GitRunner, type GitRemote, type GitResult } from "../run-git.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { gitFixtureEnv } from "../../../__tests__/support/git-fixture-env.mjs";
+import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 
 // Each immutable token view owns a real broker; matching views share its listener and detected executable. Runner configs and tickets stay private.
 let sharedRuntime: TestGitRunner;
@@ -157,6 +159,30 @@ describe("GitRunner invocation contract", () => {
 });
 
 describe("GitRunner proxy from PAC", () => {
+  registerConfigurationOwner();
+
+  it.runIf(process.platform === "win32")("refuses checkout Git start after the PAC lookup restamps home", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "market-git-home-"));
+    const boundary = bootWindowsHomeDriftFixture(parent);
+    const runtime = await createRunner({
+      resolveProxy: async () => { boundary.restamp(); return "DIRECT"; },
+      lookup: async () => ["1.1.1.1"],
+    });
+    const spawn = vi.spyOn(GitRunner.prototype as unknown as { spawnGit: () => Promise<GitResult> }, "spawnGit")
+      .mockRejectedValue(new Error("Unexpected Git start"));
+    try {
+      const target = remote("https://git.example.com/acme/tools");
+      await expect(runtime.runner.run(["ls-remote", target.url.url], { remote: target, timeoutMs: 5000 }))
+        .rejects.toMatchObject({ reason: "permissions" });
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      spawn.mockRestore();
+      await runtime.cleanup();
+      boundary.close();
+      await cleanupTmpDir(parent);
+    }
+  });
+
   it.each([
     ["SOCKS socks.corp.example:1080", "http.proxy=socks4://socks.corp.example:1080"],
     ["SOCKS5 socks.corp.example:1080; DIRECT", "http.proxy=socks5://socks.corp.example:1080"],

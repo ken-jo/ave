@@ -5,13 +5,15 @@ import {
   CORP_CA_PEM,
 } from "../../__tests__/support/corp-ca-fixtures.js";
 
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
   execFile: vi.fn(),
 }));
 
 // The file system is faked, so the trust store tool is resolved by name rather than looked up on this host.
 vi.mock("../../shared/host-program-path.js", () => ({ resolveHostProgram: (name: string) => `/usr/bin/${name}` }));
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
   closeSync: vi.fn(),
   fstatSync: vi.fn(),
   fsyncSync: vi.fn(),
@@ -20,7 +22,8 @@ vi.mock("node:fs", () => ({
   readFileSync: vi.fn(),
 }));
 
-vi.mock("node:fs/promises", () => ({
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
   open: vi.fn(async () => ({
     writeFile: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
@@ -28,9 +31,15 @@ vi.mock("node:fs/promises", () => ({
   rm: vi.fn(async () => undefined),
 }));
 
+vi.mock("../storage/feature-namespace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../storage/feature-namespace.js")>()),
+  writeAuthorityFileAtomicAtPath: vi.fn(async () => undefined),
+}));
+
 import * as cpMock from "node:child_process";
 import * as fsMock from "node:fs";
 import * as fspMock from "node:fs/promises";
+import { writeAuthorityFileAtomicAtPath } from "../storage/feature-namespace.js";
 
 const mockedExecFile = vi.mocked(cpMock.execFile);
 const mockedCloseSync = vi.mocked(fsMock.closeSync);
@@ -92,6 +101,9 @@ describe("writeSubprocessTrustBundle", () => {
     const { writeSubprocessTrustBundle } = await import("../corp-ca-runtime.js");
     await writeSubprocessTrustBundle("-----BEGIN CERTIFICATE-----\ncorp\n-----END CERTIFICATE-----");
 
+    if (process.platform === "win32") {
+      for (const [, body] of vi.mocked(writeAuthorityFileAtomicAtPath).mock.calls) written.push(String(body));
+    }
     expect(written).toHaveLength(1);
     const bundle = written[0]!;
     expect(bundle).toContain("corp");

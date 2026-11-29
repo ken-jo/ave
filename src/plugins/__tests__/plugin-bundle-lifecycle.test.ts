@@ -20,6 +20,11 @@ import { PluginMcpTrustStore } from "../../mcp/plugin-mcp-projection.js";
 import { ContributionTrustReviewStaleError } from "../plugin-contribution-trust.js";
 import { makeTestTreeWritable } from "./test-helpers.js";
 import { agentPluginsDocument } from "./test-helpers.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { updatePluginRegistry } from "../registry.js";
+
+registerConfigurationOwner();
 
 const roots: string[] = [];
 
@@ -149,6 +154,55 @@ afterEach(async () => {
 });
 
 describe("PluginBundleLifecycle", () => {
+  it.runIf(process.platform === "win32")("keeps the active generation and projections when drift follows registry commit", async () => {
+    const { root, pluginRoot, cacheRoot, manifest } = await fixture();
+    const boundary = bootWindowsHomeDriftFixture(root);
+    const prepareRuntimeGeneration = vi.fn(() => ({ pluginId: manifest.id, handOver: vi.fn(), publish: vi.fn() }));
+    const onContributionsUpdated = vi.fn();
+    const lifecycle = makeLifecycle({
+      pluginRuntime: {
+        getPluginManifest: () => manifest,
+        getPluginRoot: () => pluginRoot,
+        getRuntimeGenerationProjection: () => runtimeProjection(manifest, pluginRoot),
+        prepareRuntimeGeneration,
+        postPublishRuntimeGeneration: vi.fn(),
+        prepareRuntimeRetirement: vi.fn(() => []),
+      } as never,
+      receiptCacheRoot: cacheRoot,
+      skillStore: new SkillStore({ userDir: join(root, "local-skills") }),
+      hookManager: new ScriptHookManager(),
+      mcpManager: {
+        bundledServerIdsForPlugin: vi.fn(() => []),
+        prepareBundledGeneration: vi.fn(async () => ({ records: [] })),
+        discardBundledGeneration: vi.fn(async () => undefined),
+      } as never,
+      onContributionsUpdated,
+    });
+    try {
+      await lifecycle.activate("sampleportal");
+      const active = lifecycle.getActive("sampleportal");
+      expect(active).toBeDefined();
+      onContributionsUpdated.mockClear();
+      const receiptRaw = await readFile(join(cacheRoot, "sampleportal", "install-receipt.json"), "utf8");
+      const next = { ...runtimeProjection(manifest, pluginRoot), activationId: "replacement" };
+      const registryPath = join(boundary.home, "plugins", "registry.json");
+      await expect(lifecycle.replaceRuntimeWithCommit(next, receiptRaw, async () => {
+        await updatePluginRegistry(registryPath, (registry) => {
+          registry.plugins = [{ id: manifest.id, manifestPath: "sampleportal/plugin.json", enabled: true }];
+        });
+        boundary.restamp();
+      })).rejects.toMatchObject({ publication: "withheld", cause: { reason: "permissions" } });
+      expect(lifecycle.getActive("sampleportal")).toEqual(active);
+      const candidate = prepareRuntimeGeneration.mock.results.at(-1)?.value;
+      expect(candidate?.handOver).not.toHaveBeenCalled();
+      expect(candidate?.publish).not.toHaveBeenCalled();
+      expect(onContributionsUpdated).not.toHaveBeenCalled();
+      expect(JSON.parse(await readFile(registryPath, "utf8")).plugins).toHaveLength(1);
+    } finally {
+      boundary.close();
+    }
+  });
+
   it("publishes extension prompts and routine templates only while their generation is active", async () => {
     const { root, pluginRoot, cacheRoot, manifest } = await fixture(undefined, true);
     const personaPromptStore = new PersonaPromptStore({ userDir: join(root, "local-prompts") });

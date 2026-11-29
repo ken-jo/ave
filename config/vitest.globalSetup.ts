@@ -211,10 +211,10 @@ async function removeRunDir(path: string): Promise<void> {
     if (code === "ENOENT" && !existsSync(path)) return;
     if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
     // Restore owner access without following links, then retry the walk.
-    await restoreOwnerAccess(path);
+    await restoreOwnerAccess(path, "ordinary");
     removeLinksUnder(path);
   }
-  await removeOwnedPluginTree(path);
+  await removeOwnedPluginTree(path, "ordinary");
 }
 
 const TMP_ENV = ["TMPDIR", "TEMP", "TMP"] as const;

@@ -6,6 +6,9 @@ import { mkdir, rm } from "node:fs/promises";
 import { mkdtempSync } from "node:fs";
 
 const mockConnect = vi.fn();
+const mockDisconnect = vi.fn().mockResolvedValue(undefined);
+const setPublicationTargets = vi.fn();
+const getApproval = vi.fn();
 const created = vi.hoisted(() => [] as unknown[]);
 const probe = vi.hoisted(() => ({ now: "no-backend" as "no-backend" | "confined" }));
 
@@ -13,7 +16,8 @@ vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     constructor(config: unknown) { created.push(config); }
     connect = mockConnect;
-    disconnect = vi.fn().mockResolvedValue(undefined);
+    disconnect = mockDisconnect;
+    setPublicationTargets = setPublicationTargets;
     getState = () => ({ id: "files", status: "connected" as const, registeredTools: [] });
   },
   scrubSecrets: (s: string) => s,
@@ -21,17 +25,20 @@ vi.mock("../mcp-client.js", () => ({
 vi.mock("../mcp-governance.js", () => ({
   McpGovernance: class {
     validateServer = () => ({ valid: true as const });
-    getApproval = () => ({ status: "approved" });
+    getApproval = getApproval;
     unregisterRuntimeApproval = vi.fn();
+    registerRuntimeApproval = vi.fn();
   },
 }));
-vi.mock("../../tools/registry.js", () => ({ ToolRegistry: class { unregisterByMcp = vi.fn(); } }));
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({ ...await original<typeof import("../../permissions/asrt-sandbox.js")>(), probeExtensionStart: () => probe.now }));
 
 import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { answerEachStart } from "../../__tests__/support/approved-extension-start.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { userServerFingerprint } from "../user-server-trust.js";
 import {
   __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartKey,
   setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
@@ -40,7 +47,7 @@ import {
 const testDir = mkdtempSync(join(tmpdir(), "ave-mcp-pending-"));
 const SERVER: McpServerConfig = { id: "files", transport: "http", url: "https://example.com/mcp" };
 
-async function makeManager() {
+async function makeManager(getSecret: () => Promise<string | null> = async () => null) {
   const { McpGovernance } = await import("../mcp-governance.js");
   const { ToolRegistry } = await import("../../tools/registry.js");
   return new McpManager(
@@ -50,12 +57,15 @@ async function makeManager() {
     join(testDir, "mcp-servers.json"),
     undefined,
     vi.fn(),
-    { getSecret: async () => null, setSecret: async () => undefined, deleteSecret: async () => undefined },
+    { getSecret, setSecret: async () => undefined, deleteSecret: async () => undefined },
   );
 }
 
 beforeEach(async () => {
   mockConnect.mockReset();
+  mockDisconnect.mockClear();
+  setPublicationTargets.mockClear();
+  getApproval.mockReset().mockReturnValue({ status: "approved" });
   created.length = 0;
   probe.now = "no-backend";
   await mkdir(testDir, { recursive: true });
@@ -64,6 +74,72 @@ afterEach(() => __resetExtensionStartsForTest());
 afterAll(async () => { await rm(testDir, { recursive: true, force: true }); });
 
 describe("an MCP server start that nothing confines", () => {
+  it.each(["darwin", "linux"] as const)("keeps a concurrent connection when a forced stdio start resumes on %s", async (platform) => {
+    const host = process.platform;
+    const retryLookup = deferred<string>();
+    const lookupStarted = deferred<void>();
+    const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+    const fingerprint = userServerFingerprint(config);
+    const manager = await makeManager(() => {
+      lookupStarted.resolve();
+      return retryLookup.promise;
+    });
+    setProcessPlatform(platform);
+    try {
+      mockConnect.mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"))
+        .mockResolvedValue(undefined);
+      await manager.connectServer(config);
+      await expect(manager.connectServer(config, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
+
+      getApproval.mockReturnValueOnce(undefined);
+      setExtensionStartAsker({ ask: answerEachStart(() => "yes"), notify: vi.fn() });
+      const retry = settlePendingExtensionStarts({ sessionId: "s1", attended: true });
+      try {
+        await Promise.race([lookupStarted.promise, retry]);
+        await manager.connectServer(config);
+      } finally {
+        retryLookup.resolve(fingerprint);
+        await retry;
+      }
+
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(mockDisconnect.mock.contexts).not.toContain(mockConnect.mock.contexts[2]);
+      expect(listPendingExtensionStarts()).toEqual([]);
+    } finally {
+      setProcessPlatform(host);
+    }
+  });
+
+  it.runIf(process.platform === "win32").each(["approved", "confined"] as const)(
+    "publishes a forced stdio replacement when the deferred start becomes %s",
+    async (outcome) => {
+      const manager = await makeManager();
+      const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+      mockConnect.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"))
+        .mockImplementationOnce(async () => {
+          const grant = takeExtensionStartGrant(mcpStdioStartKey(config.id));
+          expect(Boolean(grant)).toBe(outcome === "approved");
+        });
+      await manager.connectServer(config);
+      const original = mockConnect.mock.contexts[0];
+      await expect(manager.connectServer(config, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
+      expect(mockDisconnect.mock.contexts).not.toContain(original);
+
+      const ask = vi.fn(answerEachStart(() => "yes"));
+      setExtensionStartAsker({ ask, notify: vi.fn() });
+      if (outcome === "confined") probe.now = "confined";
+      await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
+
+      expect(ask).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(setPublicationTargets.mock.contexts.at(-1)).toBe(mockConnect.mock.contexts[2]);
+      expect(mockDisconnect.mock.contexts.at(-1)).toBe(original);
+      expect(mockDisconnect.mock.invocationCallOrder.at(-1) ?? -1).toBeGreaterThan(setPublicationTargets.mock.invocationCallOrder.at(-1) ?? Infinity);
+      expect(listPendingExtensionStarts()).toEqual([]);
+    },
+  );
+
   it("is left unconnected in the pending list, and a yes connects it again", async () => {
     const manager = await makeManager();
     mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend")).mockResolvedValue(undefined);

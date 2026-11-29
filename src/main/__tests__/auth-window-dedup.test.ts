@@ -155,6 +155,41 @@ beforeEach(() => {
 });
 
 describe("host OAuth auth window", () => {
+  it("refuses the embedded OAuth guest when home permissions change after the shell opens", async () => {
+    const { AveHomeConfigurationRefusedWriteError } = await import("../../shared/ave-home.js");
+    const catchers = new AuthRedirectCatchers();
+    const owner = "oauth-guest-fixture";
+    const catcher = await catchers.open(owner, { state: "fixture", redirectHost: "127.0.0.1" });
+    const close = vi.fn(() => catchers.close(owner, catcher.handle));
+    const refusal = new AveHomeConfigurationRefusedWriteError("fixture", "start authentication", "permissions");
+    let restamped = false;
+    const url = "https://login.example.test/authorize";
+    const completion = catchers.wait(owner, catcher.handle, 1_000);
+    const opened = openOAuthInAuthWindow(parent(), url, {
+      completion, onCancel: close, timeoutMs: 1_000,
+      admitPresentation: () => { if (restamped) throw refusal; },
+    });
+    const outcome = opened.catch((error: unknown) => error);
+    try {
+      const window = constructed[0];
+      expect(window.loadURL).toHaveBeenCalledWith(expect.stringMatching(/^data:/u));
+      restamped = true;
+      const preventDefault = vi.fn();
+      const preferences = {};
+      window.webContents.emit("will-attach-webview", { preventDefault }, preferences, { src: url });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(preferences).toEqual({});
+      await expect(outcome).resolves.toBe(refusal);
+      expect(window.isDestroyed()).toBe(true);
+      expect(close).toHaveBeenCalledOnce();
+      expect(shell.openExternal).not.toHaveBeenCalled();
+      await expect(fetch(catcher.redirectUri)).rejects.toThrow();
+    } finally {
+      close();
+      await outcome;
+    }
+  });
+
   it.each([false, true])("completes a resource login with refusal=%s through the production entry, same catcher and proof key", async refusal => {
     const { McpOAuthSession } = await import("../../mcp/mcp-oauth.js");
     const { openOAuthInAuthWindow } = await import("../auth-window-service.js");

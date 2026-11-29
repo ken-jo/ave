@@ -43,8 +43,10 @@ export async function renameDirectory(
   from: string,
   to: string,
   onRetry?: (attempt: number, code: string) => void,
+  beforeRename?: (path: string) => void,
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
+    beforeRename?.(to);
     try {
       await fsRename(from, to);
       return;

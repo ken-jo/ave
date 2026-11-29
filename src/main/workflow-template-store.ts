@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { openFeatureNamespace, writeFileAtomicAtPath, writeFileAtomicAtPathIf } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeAuthorityFileAtomicAtPath, writeAuthorityFileAtomicAtPathIf } from "./storage/feature-namespace.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { ChangeSignal } from "../lib/change-signal.js";
@@ -95,7 +95,7 @@ export class WorkflowTemplateStore {
   readonly changed = new ChangeSignal(error => log.warn("Template change listener failed: %s", String(error)));
   private readonly proposals = new Map<string, { sessionId: string; proposal: WorkflowTemplateProposal }>();
   private readonly proposalIdsBySession = new Map<string, Set<string>>();
-  constructor(private readonly filePath = join(openFeatureNamespace("work-board").dir, "templates.json"), private readonly now: () => number = Date.now) {}
+  constructor(private readonly filePath = join(openFeatureNamespace("work-board", undefined, { role: "authority" }).dir, "templates.json"), private readonly now: () => number = Date.now) {}
   private async readFile(): Promise<TemplatesFile> {
     const input = await readAveHomeInput(this.filePath);
     if (input.status === "absent") return emptyFile();
@@ -109,9 +109,9 @@ export class WorkflowTemplateStore {
     const body = `${JSON.stringify(file, null, 2)}\n`;
     if (proof?.origin === "tailnet-surface") {
       const { authority } = proof.remote;
-      if (!await authority.refreshCurrent() || !await writeFileAtomicAtPathIf(this.filePath, body, authority.isCurrent)) throw new WorkDecisionAuthorityError();
+      if (!await authority.refreshCurrent() || !await writeAuthorityFileAtomicAtPathIf(this.filePath, body, authority.isCurrent)) throw new WorkDecisionAuthorityError();
     } else {
-      await writeFileAtomicAtPath(this.filePath, body);
+      await writeAuthorityFileAtomicAtPath(this.filePath, body);
     }
     this.changed.emit();
   }

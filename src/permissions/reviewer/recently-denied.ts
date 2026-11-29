@@ -27,7 +27,7 @@ export class RecentlyDeniedStore {
   private pending: Promise<unknown> = Promise.resolve();
 
   constructor(
-    private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("permissions"),
+    private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("permissions", undefined, { role: "ordinary" }),
     private readonly onChanged?: (summary: { total: number }) => void,
   ) {}
 

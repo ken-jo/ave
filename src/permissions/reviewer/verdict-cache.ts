@@ -2,7 +2,8 @@
 import { resolve as pathResolve } from "node:path";
 import type { RiskVerdict } from "./risk-classifier.js";
 import type { ToolCategory, ToolSource, ToolTrustOrigin } from "../../tools/types.js";
-import { JsonlRecordFile } from "../../lib/jsonl-record-file.js";
+import { parseJsonlRecords, serializeJsonlRecords } from "../../lib/jsonl-record-file.js";
+import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { createLogger } from "../../lib/logger.js";
 import { aveHome, isInRefusedAveHome } from "../../shared/ave-home.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
@@ -136,7 +137,6 @@ export interface VerdictCacheLookupResult {
 }
 
 export class VerdictCache {
-  private readonly file: JsonlRecordFile<VerdictCacheEntry>;
   // In-memory mirror of the file. Loaded lazily on first read.
   private entries: VerdictCacheEntry[] | null = null;
   // Best-effort rewrites scheduled by synchronous lookup pruning.
@@ -146,7 +146,10 @@ export class VerdictCache {
 
   constructor(filePath?: string) {
     this.filePath = filePath ?? defaultPath();
-    this.file = new JsonlRecordFile<VerdictCacheEntry>(this.filePath, {
+  }
+
+  private parse(raw: string): VerdictCacheEntry[] {
+    return parseJsonlRecords(raw, {
       accept: (parsed): parsed is VerdictCacheEntry => {
         const entry = parsed as Partial<VerdictCacheEntry> | null;
         return Boolean(
@@ -157,9 +160,7 @@ export class VerdictCache {
           typeof entry.expiresAt === "number",
         );
       },
-      // A malformed line is dropped, not fatal: the cache file is non-authoritative scratch storage, and the next write produces a clean record.
       onMalformedLine: (line) => log.warn(`skipping malformed cache line: ${line.trim().slice(0, 80)}`),
-      onReadFailure: (err) => log.warn(`failed to read cache: %s`, (err as Error).message),
     });
   }
 
@@ -172,7 +173,7 @@ export class VerdictCache {
     try { input = readAveHomeInputSync(this.filePath); }
     catch (err) { log.warn(`failed to read cache: %s`, (err as Error).message); input = { status: "absent" as const }; }
     this.memoryOnly = input.status === "untrusted";
-    this.entries = input.status === "trusted" ? this.file.parse(input.bytes.toString("utf-8")) : [];
+    this.entries = input.status === "trusted" ? this.parse(input.bytes.toString("utf-8")) : [];
   }
 
   private memoryOnly = false;
@@ -232,7 +233,7 @@ export class VerdictCache {
     this.pruneExpiredAndCap(Date.now());
     if (this.unverified()) return;
     // A whole-file rewrite, never an append: the trust manifest records the hash of exactly the bytes written.
-    await this.file.rewrite(this.entries!);
+    await this.rewrite(this.entries!);
   }
 
   // Walk cache file and drop entries whose invalidationKey doesn't match the current context. Called when settings change. Returns the count of dropped entries (for audit/UX).
@@ -243,7 +244,7 @@ export class VerdictCache {
     this.entries = this.entries!.filter((e) => e.invalidationKey === ivk);
     const dropped = before - this.entries!.length;
     if (dropped > 0 && !this.unverified()) {
-      await this.file.rewrite(this.entries!);
+      await this.rewrite(this.entries!);
     }
     return dropped;
   }
@@ -269,10 +270,16 @@ export class VerdictCache {
     return this.entries.length !== before;
   }
 
+  private rewrite(entries: readonly VerdictCacheEntry[]): Promise<void> {
+    return withAveHomeAuthorityLock(this.filePath, async () => {
+      writeAveHomeAuthorityFile(this.filePath, serializeJsonlRecords(entries), 0o600);
+    });
+  }
+
   private scheduleRewrite(): void {
     if (this.unverified()) return;
     let pending: Promise<void>;
-    pending = this.file.rewrite(this.entries!)
+    pending = this.rewrite(this.entries!)
       .catch((err) => {
         log.warn(`failed to rewrite pruned cache: %s`, (err as Error).message);
       })

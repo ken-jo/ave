@@ -1,3 +1,4 @@
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 
 useConfigurationOwner();
@@ -17,23 +18,37 @@ const constructedConfigs: Array<Record<string, unknown>> = [];
 const constructedFetches: unknown[] = [];
 let discoveryReadOnlyHint = false;
 const oauth = vi.hoisted(() => ({ sessions: [] as Array<{ config: { id: string }; credentialKey: string; status: string; fetch: unknown; authenticate: () => Promise<void> }> }));
+const sandboxPreparation = vi.hoisted(() => ({ afterMkdir: undefined as ((path: string) => void) | undefined }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      const result = await actual.mkdir(...args);
+      sandboxPreparation.afterMkdir?.(String(args[0]));
+      return result;
+    },
+  };
+});
 vi.mock("../mcp-oauth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../mcp-oauth.js")>();
   return {
   ...actual,
-  McpOAuthSession: class {
+  McpOAuthSession: class McpOAuthSession {
     status = "required";
     readonly credentialKey: string;
     readonly fetch = vi.fn();
     constructor(readonly config: { id: string; url: string },
-      dependencies: { secrets: { getSecret(key: string): Promise<string | null> } }, options: { after?: Promise<void> } = {}) {
+      private readonly dependencies: { secrets: { getSecret(key: string): Promise<string | null> } },
+      options: { after?: Promise<void>; stage?: { predecessor?: McpOAuthSession } } = {}) {
       this.credentialKey = actual.tryMcpOAuthCredentialKey(config as Parameters<typeof actual.tryMcpOAuthCredentialKey>[0])!;
       const loadStored = async () => {
         if (await dependencies.secrets.getSecret(this.credentialKey) === "grant") this.status = "authenticated";
       };
       // Like the real session, a hand-off is not awaited by readiness: status stays "required" until it settles.
       if (options.after) void options.after.then(loadStored);
-      this.ready = options.after ? Promise.resolve() : loadStored();
+      if (options.stage?.predecessor) this.status = options.stage.predecessor.status;
+      this.ready = options.after || options.stage ? Promise.resolve() : loadStored();
       oauth.sessions.push(this);
     }
     private readonly ready: Promise<void>;
@@ -42,6 +57,12 @@ vi.mock("../mcp-oauth.js", async (importOriginal) => {
     getStatus() { return this.status; }
     getBlockedCode() { return undefined; }
     dispose() { this.status = "required"; }
+    matchesLaunchPolicy(config: Parameters<typeof actual.tryMcpOAuthCredentialKey>[0]) {
+      return actual.tryMcpOAuthCredentialKey(config) === this.credentialKey;
+    }
+    stageReplacement(config = this.config) { return new McpOAuthSession(config, this.dependencies, { stage: { predecessor: this } }); }
+    assertCandidateCurrent() {}
+    async publishCandidate() {}
   },
   };
 });
@@ -126,6 +147,132 @@ beforeEach(() => {
 });
 
 describe("McpManager bundled generation", () => {
+  it.runIf(process.platform === "win32")("keeps the bundled predecessor and its tools when credential reconnect encounters drift", async () => {
+    const fixture = bootWindowsHomeDriftFixture(mkdtempSync(join(root, "bundled-reconnect-drift-")));
+    const ref = { kind: "plugin", name: "sampleportal" } as const;
+    const toolRegistry = new ToolRegistry();
+    const stored = new Map<string, string>([[bundledCredentialKey(ref, "portal"), "fixture-old"]]);
+    const secrets = {
+      getSecret: async (key: string) => stored.get(key) ?? null,
+      setSecret: async (key: string, value: string) => { stored.set(key, value); },
+      deleteSecret: async (key: string) => { stored.delete(key); },
+    };
+    const manager = new McpManager(new McpGovernance(join(root, "policy-reconnect.json")), toolRegistry,
+      unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"), undefined, undefined, secrets);
+    const owner = { pluginId: "sampleportal", generationId: "reconnect" };
+    const projection = prepareBundledMcpProjection({ pluginId: owner.pluginId, pluginVersion: "1.0.0",
+      generationId: "a".repeat(64), activationId: owner.generationId, localId: "portal", fingerprint: "b".repeat(64) },
+    { transport: "http", url: "https://portal.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Token" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore(join(root, "trust-reconnect.json"));
+    trust.approve(projection);
+    manager.registerBundledCredentialSource(ref.kind, {
+      list: () => [{ packageName: ref.name, serverName: "portal", transport: "http", url: "https://portal.example.test/mcp",
+        auth: "api-key", apiKeyHeader: "X-Token" }],
+      installedPackages: async () => new Set([ref.name]),
+      reconnect: async () => {
+        await Promise.resolve();
+        fixture.restamp();
+        manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+      },
+    });
+    try {
+      manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust));
+      const predecessor = manager.listServers();
+      const predecessorTools = toolRegistry.listAll();
+      expect(predecessorTools).toHaveLength(1);
+      await expect(manager.setBundledApiKey(ref, "portal", "fixture-new")).resolves.toMatchObject({ connected: false });
+      expect(manager.listServers()).toEqual(predecessor);
+      expect(toolRegistry.listAll()).toEqual(predecessorTools);
+      expect(disconnect).not.toHaveBeenCalled();
+    } finally {
+      await manager.disconnectAll();
+      fixture.close();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses a bundled HTTP connection after credential lookup restamps the home", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-credential-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    const secrets = {
+      getSecret: async () => {
+        fixture.restamp();
+        return "fixture-key";
+      },
+      setSecret: vi.fn(),
+      deleteSecret: vi.fn(),
+    };
+    const registry = new ToolRegistry();
+    const manager = new McpManager(new McpGovernance(join(fixture.home, "governance", "mcp-policy.json")),
+      registry, unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"), undefined, undefined, secrets);
+    const owner = { pluginId: "sampleportal", generationId: "credential-generation" };
+    const projection = prepareBundledMcpProjection({ ...owner, pluginVersion: "1.0.0",
+      activationId: owner.generationId, localId: "portal", fingerprint: "b".repeat(64) },
+    { transport: "http", url: "https://portal.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Token" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore();
+    trust.approve(projection);
+
+    try {
+      await expect(manager.prepareBundledGeneration(owner, [projection], trust)).rejects.toMatchObject({ reason: "permissions" });
+      expect(constructedConfigs).toEqual([]);
+      expect(registry.listAll()).toEqual([]);
+    } finally {
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses bundled stdio at the end of sandbox preparation", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-sandbox-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    const registry = new ToolRegistry();
+    const manager = new McpManager(new McpGovernance(join(fixture.home, "governance", "mcp-policy.json")),
+      registry, unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"));
+    const owner = { pluginId: "sampleportal", generationId: "sandbox-generation" };
+    const projection = prepareBundledMcpProjection({ ...owner, pluginVersion: "1.0.0",
+      activationId: owner.generationId, localId: "portal", fingerprint: "b".repeat(64) },
+    { transport: "stdio", command: "fixture-program" }, "d".repeat(64));
+    const trust = new PluginMcpTrustStore();
+    trust.approve(projection);
+    sandboxPreparation.afterMkdir = (path) => {
+      if (path.endsWith(join("mcp", projection.serverId, "sandbox"))) fixture.restamp();
+    };
+    try {
+      await expect(manager.prepareBundledGeneration(owner, [projection], trust)).rejects.toMatchObject({ reason: "permissions" });
+      expect(constructedConfigs).toEqual([]);
+      expect(registry.listAll()).toEqual([]);
+    } finally {
+      sandboxPreparation.afterMkdir = undefined;
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("refuses to publish a generation prepared before home permissions drift", async () => {
+    const fixtureRoot = mkdtempSync(join(tmpdir(), "bundled-mcp-home-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    const registry = new ToolRegistry();
+    const manager = new McpManager(new McpGovernance(join(fixture.home, "governance", "mcp-policy.json")),
+      registry, unusedNetworkFetch, join(fixture.home, "mcp", "servers.json"));
+    const [projection] = preparePluginMcpGeneration(generation("prepared-generation"), fixtureRoot);
+    const trust = new PluginMcpTrustStore();
+    if (!projection) throw new Error("MCP projection fixture is missing");
+    trust.approve(projection);
+    const prepared = await manager.prepareBundledGeneration({
+      pluginId: "sampleportal", generationId: "prepared-generation",
+    }, [projection], trust);
+    try {
+      expect(prepared.records).toHaveLength(1);
+      fixture.restamp();
+      expect(() => manager.publishBundledGeneration(prepared)).toThrow(expect.objectContaining({ reason: "permissions" }));
+      expect(prepared.published).toBe(false);
+      expect(manager.listServers()).toEqual([]);
+    } finally {
+      await manager.discardBundledGeneration(prepared);
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
+  });
+
   it("withholds an app plugin's OAuth server until the Authenticate action, then connects it through its session", async () => {
     const stored = new Map<string, string>();
     const secrets = { getSecret: async (key: string) => stored.get(key) ?? null, setSecret: async (key: string, value: string) => { stored.set(key, value); },
@@ -161,7 +308,13 @@ describe("McpManager bundled generation", () => {
     expect(constructedFetches).toEqual([oauth.sessions[0].fetch]);
     expect(manager.listServers()).toMatchObject([{ id: projection.serverId, status: "connected", authStatus: "authenticated" }]);
     expect(await manager.authenticate(projection.serverId)).toEqual({ connected: true });
-    expect(oauth.sessions).toHaveLength(1);
+    if (process.platform === "win32") {
+      expect(oauth.sessions).toHaveLength(2);
+      expect(constructedFetches.at(-1)).toBe(oauth.sessions[1].fetch);
+      expect(oauth.sessions.map((entry) => entry.status)).toEqual(["required", "authenticated"]);
+    } else {
+      expect(oauth.sessions).toHaveLength(1);
+    }
   });
 
   it("indexes a declared bundled grant, under its session's key, when its source can vouch after an index rebuild", async () => {

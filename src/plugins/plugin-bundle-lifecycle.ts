@@ -860,7 +860,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       this.deps.onContributionsUpdated();
     } catch (error) {
       const activeGenerationId = this.coordinator.getActive(pluginId)?.generationId;
-      if (activeGenerationId === candidate.generationId) {
+      const withheld = isCommittedPluginGenerationPublicationError(error) && error.publication === "withheld";
+      if (!withheld && activeGenerationId === candidate.generationId) {
         if (isCommittedPluginGenerationPublicationError(error)) {
           const retirement = this.trackRetirement(error.transition.retired);
           const committed = Object.freeze({
@@ -907,7 +908,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         cleanupErrors.push(cleanupError);
       }
       if (
-        !activeBeforePreparation
+        !withheld && !activeBeforePreparation
         && activeGenerationId !== candidate.generationId
       ) {
         try {
@@ -1068,6 +1069,10 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       published = commitScope ? await commitScope(publish) : await publish();
       this.deps.onContributionsUpdated();
     } catch (error) {
+      if (isCommittedPluginGenerationPublicationError(error) && error.publication === "withheld") {
+        await this.deps.loopbackManager.discardGeneration(preparedLoopback);
+        throw error;
+      }
       if (isCommittedPluginGenerationPublicationError(error)) {
         const retirement = this.trackRetirement(error.transition.retired);
         const committed = Object.freeze({

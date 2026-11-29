@@ -120,7 +120,7 @@ export class AuthRedirectCatchers {
   // localhost matches registered redirect hosts; the IP-literal option follows RFC 8252 §7.3 arbitrary-port rules.
   // Both URI forms bind the listener to 127.0.0.1.
   // Internal host flows may supply their state; plugin callers always receive a fresh host-generated value.
-  async open(ownerKey: string, options: { state?: string; redirectHost?: "localhost" | "127.0.0.1" } = {}): Promise<AuthRedirectOpenResult> {
+  async open(ownerKey: string, options: { state?: string; redirectHost?: "localhost" | "127.0.0.1"; admitListen?: () => void } = {}): Promise<AuthRedirectOpenResult> {
     const state = options.state ?? randomBytes(32).toString("base64url");
     if (state.length === 0 || state.length > MAX_PARAM_VALUE_LENGTH) {
       throw new Error("authRedirect.open: state must be a non-empty bounded string");
@@ -135,7 +135,7 @@ export class AuthRedirectCatchers {
     this.byOwner.set(ownerKey, handle);
     try {
       const server = createServer();
-      const port = await listenFetchLoopback(server);
+      const port = await listenFetchLoopback(server, options.admitListen);
       const redirectUri = `http://${options.redirectHost ?? "localhost"}:${port}`;
       const catcher: LiveCatcher = {
         handle,

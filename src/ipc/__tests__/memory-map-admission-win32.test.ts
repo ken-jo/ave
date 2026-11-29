@@ -82,8 +82,8 @@ vi.mock('../../main/memory-map/model-manager-win32.js', async importOriginal => 
 vi.mock('../../main/storage/feature-namespace.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../main/storage/feature-namespace.js')>();
   return { ...actual, openFeatureNamespace: (name: string, root?: string) => {
-    if (name !== 'memory-map') return actual.openFeatureNamespace(name, root);
-    const handle = actual.openFeatureNamespace(name, state.root);
+    if (name !== 'memory-map') return actual.openFeatureNamespace(name, root, { role: "ordinary" });
+    const handle = actual.openFeatureNamespace(name, state.root, { role: "ordinary" });
     return { ...handle,
       readJson: async <T>(name: string, fallback: T) => {
         const saved = await handle.readJson(name, fallback);

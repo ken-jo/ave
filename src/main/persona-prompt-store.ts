@@ -1,5 +1,6 @@
 // Persona bodies are per-turn prompts; agent profiles and approval-gated skills have separate stores.
-import { readFile, readdir, realpath, rm } from "node:fs/promises";
+import { readFile, readdir, realpath } from "node:fs/promises";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import type { Dirent } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
@@ -7,7 +8,7 @@ import type { InstalledAgentPlugin } from "../marketplace/content/service.js";
 import type { AgentPluginTemplatePrompt } from "../shared/agent-plugin-prompt.js";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import { parsePackagePrompt } from "../marketplace/content/agent-plugin-components.js";
-import { openFeatureNamespace, writeFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { openFeatureNamespace, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { parseFrontmatterBlock, unquoteFrontmatterValue } from "./skill-store.js";
 
 const log = createLogger("ave");
@@ -15,7 +16,7 @@ const log = createLogger("ave");
 const LOCAL_PERSONA_PROMPT_ID = /^[a-zA-Z0-9_-]+$/;
 export const PERSONA_PROMPT_ID_ALLOWLIST = /^(?:[a-zA-Z0-9_-]+|(?:agent-plugin|extension):[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62})$/;
 const PERSONA_PROMPT_MAX_BODY_BYTES = 8 * 1024;
-const USER_PROMPTS_NAMESPACE = openFeatureNamespace("prompts");
+const USER_PROMPTS_NAMESPACE = openFeatureNamespace("prompts", undefined, { role: "authority" });
 
 export interface PersonaPromptFrontmatter {
   id: string;
@@ -77,6 +78,10 @@ export class PersonaPromptStore {
 
   // Replace package personas from the installed content store's verified bytes.
   setInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): void {
+    this.prepareInstalledAgentPlugins(packages)();
+  }
+
+  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
     const next = new Map<string, PersonaPrompt>();
     const nextTemplates = new Map<string, AgentPluginTemplatePrompt>();
     for (const { name: packageName, version, content } of packages) {
@@ -111,8 +116,10 @@ export class PersonaPromptStore {
         }
       }
     }
-    this.agentPluginPersonas = next;
-    this.agentPluginTemplates = nextTemplates;
+    return () => {
+      this.agentPluginPersonas = next;
+      this.agentPluginTemplates = nextTemplates;
+    };
   }
 
   // Prepare prompt replacement for one receipt-covered extension generation.
@@ -291,7 +298,7 @@ export class PersonaPromptStore {
       systemPromptAdd,
       filePath,
     };
-    await writeFileAtomicAtPath(filePath, renderPersonaPromptFile(prompt));
+    await writeAuthorityFileAtomicAtPath(filePath, renderPersonaPromptFile(prompt));
     return prompt;
   }
 
@@ -302,7 +309,7 @@ export class PersonaPromptStore {
     }
     const prompt = (await this.list()).find((item) => item.id === trimmed);
     if (!prompt) return false;
-    await rm(prompt.filePath);
+    await bindAveHomeFiles(prompt.filePath).remove(prompt.filePath, undefined);
     return true;
   }
 

@@ -1,7 +1,8 @@
 import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
  * Worker confinement is independent of shell confinement: disabled children receive no isolation relaxation; enabled wrapping is mandatory and failure prevents loading. */
-import { mkdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { sameFileIdentity, type FileIdentity } from "../../lib/file-identity.js";
 import type { Socket } from "node:net";
 import { Writable, type Readable } from "node:stream";
@@ -39,7 +40,7 @@ import {
   userDenyInsidePierceNotices,
 } from "../../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
-import { holdWindowsFilesystemGrant, type HeldWindowsGrant } from "../../permissions/windows-acl-grant-holder.js";
+import { assertWindowsPluginGrantRequests, holdWindowsFilesystemGrant, type HeldWindowsGrant } from "../../permissions/windows-acl-grant-holder.js";
 import { assertWriteGrantsOutsideConfinementState, ConfinementStateWriteGrantError, declaredConfinementStatePaths } from "../../permissions/confinement-state-paths.js";
 import {
   resolvePluginSocketDir,
@@ -487,6 +488,12 @@ export async function spawnConfinedPluginChild(
   const processLaunch = launch.kind === "process";
   if (processLaunch && processLaunchRefusedOnThisPlatform()) throw new ProcessEntryUnconfinedError();
   spec.assertStillValid?.();
+  const usesWindowsGrant = process.platform === "win32" && isPluginWorkerConfinementActive();
+  if (usesWindowsGrant) {
+    assertWindowsPluginGrantRequests(spec.envelope.read, spec.envelope.write);
+  }
+  const admitStart = bindAveHomeAuthority();
+  admitStart();
   const sandboxHome = createSandboxProcessHome();
   const socketDir = spec.socketDir;
   let socketDirRegistered = false;
@@ -520,7 +527,7 @@ export async function spawnConfinedPluginChild(
       assertAveHomeRuntimeBoundary();
     }
     for (const directory of [...spec.envelope.read, ...spec.envelope.write]) {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      bindAveHomeFilesSync(directory).mkdir(directory, { recursive: true, mode: 0o700 });
     }
     // Register Unix-socket directories before wrapping because profiles read shared configuration at generation time.
     // Use the directory, not the socket file, for every confined child within its own namespace.
@@ -530,7 +537,7 @@ export async function spawnConfinedPluginChild(
     }
     // Windows: the wrap takes denies only, so the child's own directories are granted to the shared `srt-sandbox` account for exactly the child's lifetime, against a holder the host owns; the model a delegated worker already uses (`worker-spawn.ts`). Without it the child reaches only
     // what the directories' existing ACLs admit, which under the default `<AVE_HOME>` in the user profile is nothing: not its entry, not its data. The grant is held to the plugin's own roots, because Windows has no `denyPluginsRoot` to stop an inheriting grant from covering a neighbour.
-    if (process.platform === "win32" && isPluginWorkerConfinementActive()) {
+    if (usesWindowsGrant) {
       // Each grant names the outermost envelope root only: `srt-win` stamps the ACE on what a path resolves to, and a root nested in another; `data/` under a runtime root that holds it, one chosen directory inside another; is a path the
       // inheriting grant on the outer root already covers, and naming it again would hand `srt-win` a spelling to resolve (`outermostContainingRoots`, decision 66). A chosen directory inside `data/` never gets here: derivation folds it into `data/`.
       const { allowRead, allowWrite } = withLocalityDecision(() => {
@@ -554,8 +561,11 @@ export async function spawnConfinedPluginChild(
         label: `plugin-child:${spec.pluginId}:asrt-win-acl`,
         allowRead,
         allowWrite,
-        // Refuses a turn that starts after the factory deadline, before any holder or ACL change.
-        assertStillValid: () => spec.assertStillValid?.(),
+        // Check again at the head of the grant queue, before the holder or ACL changes.
+        assertStillValid: () => {
+          spec.assertStillValid?.();
+          admitStart();
+        },
         sandboxHome: sandboxHome.path,
       });
       // The deadline may also pass during the turn; a refusal here releases the grant.
@@ -611,6 +621,7 @@ export async function spawnConfinedPluginChild(
       assertStillValid: () => {
         spec.assertStillValid?.();
         grant?.assertAlive();
+        admitStart();
       },
     });
     if (processLaunch && confinement !== "macos-sandbox" && confinement !== "linux-bubblewrap") {

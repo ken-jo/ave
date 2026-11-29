@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,10 @@ import { acceptHookTrust } from "../hook-trust-commands.js";
 import { readWindowsDacls, windowsPolicyDescriptor, windowsPolicyTrustFailure } from "../../shared/windows-path-facts.js";
 import { hookDirLayout, writeExecutableHook } from "./test-helpers.js";
 import * as hostWorkspaceGate from "../../shared/host-workspace-gate.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+
+registerConfigurationOwner();
 
 // Whether a real temp file is trusted depends on who runs the tests (an elevated runner owns it as an administrator), so
 // cases that need a fixed owner and DACL substitute them in the real native snapshot; the production trust check still
@@ -41,6 +45,27 @@ afterEach(async () => { injected.file = null; injected.parent = null; await clea
 const openPolicy = (): HookRuntimePolicy => ({ allowManagedHooksOnly: false, allowedHttpHookUrls: [], httpHookAllowedEnvVars: [], managedHooks: [] });
 
 describe("source-bound hook review", () => {
+  it.runIf(process.platform === "win32")("refuses new project hook trust while home permissions have drifted", async () => {
+    const boundary = bootWindowsHomeDriftFixture(root);
+    try {
+      const layout = hookDirLayout(boundary.home);
+      const project = join(root, "project");
+      writeExecutableHook(join(project, ".ave", "hooks"), "pre-project.sh");
+      const { manager } = await wireHookSystem({ ...layout, policy: openPolicy() });
+      const row = listRuntimeHookTrustState(manager, project).active.find((item) => item.hookSource === "project");
+      if (!row?.sourceId) throw new Error("Missing project hook fixture");
+      const before = existsSync(layout.lockfilePath) ? readFileSync(layout.lockfilePath) : undefined;
+      boundary.restamp();
+
+      await expect(reviewRuntimeHookTrust(manager, {
+        sourceId: row.sourceId, fileName: row.fileName, expectedSha256: row.sha256, action: "trust-project",
+      }, project)).rejects.toMatchObject({ reason: "permissions" });
+      expect(existsSync(layout.lockfilePath) ? readFileSync(layout.lockfilePath) : undefined).toEqual(before);
+    } finally {
+      boundary.close();
+    }
+  });
+
   it("refuses a definition swapped during asynchronous command approval", async () => {
     const layout = hookDirLayout(root);
     const marker = join(root, "unreviewed-executed");

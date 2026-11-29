@@ -71,5 +71,7 @@ export function notifyHomeTrustPending(
       : t("homePrivacy.contentPending");
   log.warn("boot: Ave folder content is not trusted until it is reviewed: %s", body);
   if (!ctx.host.desktop) return;
-  ctx.notificationService.deliver({ kind: "system", title: t("homePrivacy.contentPendingTitle"), body, bypassFocusGate: true });
+  const notice = process.platform === "win32" && verdict.unavailable === "permissions"
+    ? t("homePrivacy.permissionsUnverifiedNotice") : body;
+  ctx.notificationService.deliver({ kind: "system", title: t("homePrivacy.contentPendingTitle"), body: notice, bypassFocusGate: true });
 }

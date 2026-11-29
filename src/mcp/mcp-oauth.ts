@@ -1,6 +1,8 @@
 import { authorizeDeviceCode, discoverDeviceAuthorizationMetadata, isOAuthConnectionTimeout, DeviceAuthorizationError, DEVICE_CODE_GRANT_TYPE, type DeviceCodePresentation } from "../auth/oauth-device-code.js";
 import { createDpopFetch, DpopKey, DpopError, negotiateDpop } from "../auth/oauth-dpop.js";
 import { createHash, randomBytes } from "node:crypto";
+import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
+import { dispatchMcpRequest, getMcpStartAdmission, runMcpAdmittedTurn } from "./mcp-start-admission.js";
 import {
   discoverAuthorizationServerMetadata,
   discoverOAuthProtectedResourceMetadata,
@@ -30,6 +32,13 @@ import type { McpAuthErrorCode, McpAuthStatus, McpHttpServerConfig } from "./typ
 import { isValidOAuthClientId } from "./safe-names.js";
 import { MCP_PROTOCOL_VERSION } from "./protocol-constants.js";
 
+function homeAdmissionRefusal(error: unknown): WindowsAveHomeDaclRefusedError | undefined {
+  for (let depth = 0; depth < 8 && error instanceof Error; depth += 1) {
+    if (error instanceof WindowsAveHomeDaclRefusedError) return error;
+    error = error.cause;
+  }
+}
+
 export interface McpOAuthSecrets {
   getSecret(key: string): Promise<string | null>;
   setSecret(key: string, value: string): Promise<void>;
@@ -43,12 +52,14 @@ export interface McpOAuthDependencies {
   redirectCatchers: AuthRedirectCatchers;
   openAuthorizationUrl: OpenOAuthLogin;
   deviceCodePresentation?: DeviceCodePresentation;
+  admitEffect?: () => void;
 }
 
 export interface McpOAuthSessionOptions {
   /** Wait for same-key predecessor writes before loading rotated refresh tokens. */
   after?: Promise<void>;
   initialStatus?: McpAuthStatus;
+  stage?: { predecessor?: McpOAuthSession };
 }
 
 type ClientSource = "preregistered" | "metadata-document" | "dynamic";
@@ -191,8 +202,8 @@ export class McpOAuthSession {
   static async clearStoredCredentials(config: McpHttpServerConfig, secrets: McpOAuthSecrets): Promise<void> {
     const key = tryMcpOAuthCredentialKey(config);
     if (!key) return;
-    try { await secrets.deleteSecret(key); }
-    catch { throw new Error(AUTH_FAILED); }
+    try { await runMcpAdmittedTurn(() => secrets.deleteSecret(key)); }
+    catch (error) { throw homeAdmissionRefusal(error) ?? new Error(AUTH_FAILED); }
   }
 
   readonly fetch: typeof fetch;
@@ -218,16 +229,21 @@ export class McpOAuthSession {
   private readonly metadataDocumentRejected = new Set<string>();
   private readonly ready: Promise<void>;
   private readonly directLoad: Promise<void>;
+  private staged?: { predecessor?: McpOAuthSession; borrowedGeneration?: number; write?: () => Promise<void> };
+  private credentialSuccessor?: McpOAuthSession;
 
   constructor(private readonly config: McpHttpServerConfig, private readonly dependencies: McpOAuthDependencies,
     options: McpOAuthSessionOptions = {}) {
     this.serverUrl = secureUrl(config.url, config.allowPrivateNetworks === true).href;
     this.endpointResource = canonicalResource(new URL(this.serverUrl));
     this.credentialKey = mcpOAuthCredentialKey(config);
+    this.staged = options.stage;
     this.blocked = registrationBlock(config);
     if (this.blocked) {
       this.status = "error";
       this.ready = Promise.resolve();
+    } else if (this.staged?.predecessor) {
+      this.ready = this.loadPredecessor(this.staged.predecessor);
     } else if (options.after) {
       this.status = options.initialStatus ?? "required";
       this.ready = options.after.catch(() => {}).then(async () => {
@@ -252,6 +268,68 @@ export class McpOAuthSession {
    * waiting on a hand-off settles at once and keeps its initial status, so a pending removal never blocks callers.
    */
   whenReady(): Promise<void> { return this.directLoad; }
+
+  matchesLaunchPolicy(config: McpHttpServerConfig): boolean {
+    return this.credentialKey !== undefined && tryMcpOAuthCredentialKey(config) === this.credentialKey &&
+      (this.config.allowPrivateNetworks === true) === (config.allowPrivateNetworks === true);
+  }
+
+  stageReplacement(config = this.config): McpOAuthSession {
+    const predecessor = tryMcpOAuthCredentialKey(config) === this.credentialKey ? this : undefined;
+    return new McpOAuthSession(config, this.dependencies, { stage: { predecessor } });
+  }
+
+  private async loadPredecessor(predecessor: McpOAuthSession): Promise<void> {
+    await predecessor.ready;
+    await predecessor.refresh?.catch(() => false);
+    if (this.controller.signal.aborted || !this.staged) return;
+    this.staged.borrowedGeneration = predecessor.credentialGeneration;
+    if (!predecessor.matchesLaunchPolicy(this.config)) {
+      await this.loadStored();
+      return;
+    }
+    this.status = predecessor.status;
+    this.blocked = predecessor.blocked;
+    this.credentials = structuredClone(predecessor.credentials);
+    this.dpopKey = predecessor.dpopKey;
+    this.challengeProbeAvailable = predecessor.challengeProbeAvailable;
+    this.challengeMetadataUrl = predecessor.challengeMetadataUrl;
+    this.challengeScope = predecessor.challengeScope;
+    this.pendingStepUp = predecessor.pendingStepUp;
+    for (const [scope, attempts] of predecessor.stepUpAttempts) this.stepUpAttempts.set(scope, attempts);
+    for (const issuer of predecessor.metadataDocumentRejected) this.metadataDocumentRejected.add(issuer);
+  }
+
+  assertCandidateCurrent(): void {
+    const predecessor = this.staged?.predecessor;
+    const generation = this.staged?.borrowedGeneration;
+    if (generation !== undefined && predecessor &&
+      (predecessor.credentialGeneration !== generation || predecessor.refresh !== undefined)) throw new Error(AUTH_REQUIRED);
+  }
+
+  /** Transfer credential ownership while a bundled predecessor still serves leased calls. */
+  publishCandidate(predecessor?: McpOAuthSession): Promise<void> {
+    const staged = this.staged;
+    this.staged = undefined;
+    if (predecessor) predecessor.credentialSuccessor = this;
+    const write = staged?.write;
+    const previousWrite = (predecessor ?? staged?.predecessor)?.pendingWrite;
+    if (!write && !previousWrite) return Promise.resolve();
+    this.pendingWrite = Promise.resolve(previousWrite).catch(() => {}).then(() => {
+      if (!write) return;
+      this.assertActive();
+      return runMcpAdmittedTurn(write, this.dependencies.admitEffect);
+    });
+    return this.pendingWrite;
+  }
+
+  private writeCredentialEffect(write: () => Promise<void>): Promise<void> {
+    return runMcpAdmittedTurn(() => {
+      if (!this.staged) return write();
+      this.staged.write = write;
+      return Promise.resolve();
+    }, this.dependencies.admitEffect);
+  }
 
   private async loadStored(): Promise<void> {
     const generation = this.credentialGeneration;
@@ -350,7 +428,8 @@ export class McpOAuthSession {
   async clear(): Promise<void> {
     this.dispose();
     await this.pendingWrite.catch(() => {});
-    try { await this.dependencies.secrets.deleteSecret(this.credentialKey); }
+    if (this.credentialSuccessor) return;
+    try { await this.writeCredentialEffect(() => this.dependencies.secrets.deleteSecret(this.credentialKey)); }
     catch { throw new Error(AUTH_FAILED); }
   }
 
@@ -360,14 +439,18 @@ export class McpOAuthSession {
 
   private async save(): Promise<void> {
     this.assertActive();
+    if (this.credentialSuccessor) return;
     const serialized = JSON.stringify(this.credentials);
     this.pendingWrite = this.pendingWrite.catch(() => {}).then(async () => {
       this.assertActive();
-      await this.dependencies.secrets.setSecret(this.credentialKey, serialized);
+      await this.writeCredentialEffect(() => this.dependencies.secrets.setSecret(this.credentialKey, serialized));
     });
     await this.pendingWrite;
     this.assertActive();
   }
+
+  private readonly dispatch: typeof fetch = (input, init) =>
+    dispatchMcpRequest(this.dependencies.networkFetch, input, init, getMcpStartAdmission());
 
   private readonly authFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     this.assertActive();
@@ -376,11 +459,13 @@ export class McpOAuthSession {
     const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const signal = callerSignal ? AbortSignal.any([this.controller.signal, callerSignal]) : this.controller.signal;
     const outcome = await runWithCeiling(async (abortSignal) => {
-      await ensurePublicHttpUrl(url.href, {
+      const admit = this.dependencies.admitEffect ?? getMcpStartAdmission();
+      await runMcpAdmittedTurn(() => ensurePublicHttpUrl(url.href, {
         allowPrivateNetworks: this.config.allowPrivateNetworks === true,
         allowLoopback: this.config.allowPrivateNetworks === true,
-      });
-      const response = await this.dependencies.networkFetch(input, { ...init, redirect: "error", signal: abortSignal });
+      }), admit);
+      const response = await dispatchMcpRequest(this.dependencies.networkFetch, input, { ...init, redirect: "error", signal: abortSignal },
+        admit);
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel();
         throw new Error(AUTH_FAILED);
@@ -409,6 +494,8 @@ export class McpOAuthSession {
       return new Response(new Uint8Array(Buffer.concat(chunks)), { status: response.status, headers: response.headers });
     }, TOOL_TIMEOUT_POLICY.networkFetchDefaultMs, signal, "MCP authorization");
     if (!outcome.ok) {
+      const refusal = homeAdmissionRefusal(outcome.error);
+      if (refusal) throw refusal;
       if (outcome.reason === "ceiling" || isOAuthConnectionTimeout(outcome.error)) {
         throw new DOMException("MCP authorization timed out", "TimeoutError");
       }
@@ -552,6 +639,8 @@ export class McpOAuthSession {
   private async authorizeInteractively(): Promise<void> {
     const previousStatus = this.status;
     const stepUp = this.pendingStepUp;
+    const admit = this.dependencies.admitEffect ?? getMcpStartAdmission();
+    const admitPresentation = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
     let handle: string | undefined;
     let client: OAuthClientInformationFull | undefined;
     let source: ClientSource | undefined;
@@ -583,13 +672,17 @@ export class McpOAuthSession {
           fetchFn: key ? this.tokenFetch(discovery, key) : this.authFetch,
           presentation: presentation, signal: this.controller.signal,
           allowLoopback: this.config.allowPrivateNetworks === true,
+          admitPresentation,
         });
         await this.completeAuthorization(discovery, client, source, tokens, key, stepUp);
         return;
       }
       const state = randomBytes(32).toString("base64url");
       // The loopback IP literal: RFC 8252 §7.3 obliges the server to accept any port for it.
-      const catcher = await this.dependencies.redirectCatchers.open(this.ownerKey, { state, redirectHost: "127.0.0.1" });
+      admitPresentation?.();
+      const catcher = await this.dependencies.redirectCatchers.open(this.ownerKey, {
+        state, redirectHost: "127.0.0.1", ...(admitPresentation ? { admitListen: admitPresentation } : {}),
+      });
       handle = catcher.handle;
       this.assertActive();
       issuer = discovery.issuer;
@@ -598,10 +691,10 @@ export class McpOAuthSession {
       const authorization = await startAuthorization(discovery.issuer, { metadata: discovery.metadata, clientInformation: client,
         redirectUrl: catcher.redirectUri, state, scope: discovery.scope, resource: discovery.resource });
       if (key) authorization.authorizationUrl.searchParams.set("dpop_jkt", await key.thumbprint());
-      await ensurePublicHttpUrl(authorization.authorizationUrl.href, {
+      await runMcpAdmittedTurn(() => ensurePublicHttpUrl(authorization.authorizationUrl.href, {
         allowPrivateNetworks: this.config.allowPrivateNetworks === true,
         allowLoopback: this.config.allowPrivateNetworks === true,
-      });
+      }), admit);
       this.assertActive();
       const callback = this.dependencies.redirectCatchers.wait(this.ownerKey, handle, TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs);
       void callback.catch(() => undefined);
@@ -610,8 +703,10 @@ export class McpOAuthSession {
         async (signal) => {
           signal.addEventListener("abort", closeCatcher, { once: true });
           try {
+            admitPresentation?.();
             await this.dependencies.openAuthorizationUrl(authorization.authorizationUrl.href, {
               completion: callback, onCancel: closeCatcher, timeoutMs: TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs,
+              ...(admitPresentation ? { admitPresentation } : {}),
             });
           } finally {
             signal.removeEventListener("abort", closeCatcher);
@@ -635,6 +730,11 @@ export class McpOAuthSession {
       this.assertActive();
       await this.completeAuthorization(discovery, client, source, tokens, key, stepUp);
     } catch (error) {
+      const refusal = homeAdmissionRefusal(error);
+      if (refusal) {
+        this.status = previousStatus;
+        throw refusal;
+      }
       if (this.controller.signal.aborted) this.status = "required";
       else if (this.credentials?.tokens && (previousStatus === "authenticated" || previousStatus === "insufficient_scope")) {
         // A cancelled or failed step-up leaves the working grant (and its tools) in place.
@@ -678,6 +778,7 @@ export class McpOAuthSession {
     tokens: OAuthTokens, key: DpopKey | undefined, stepUp: string | undefined): Promise<void> {
     this.assertActive();
     validateTokens(tokens, Boolean(key));
+    if (this.staged) this.staged.borrowedGeneration = undefined;
     this.credentials = {
       serverUrl: this.serverUrl, issuer: discovery.issuer, resource: discovery.resource,
       resourceMetadataUrl: discovery.resourceMetadataUrl, resourceMetadataFromChallenge: discovery.resourceMetadataFromChallenge,
@@ -707,8 +808,37 @@ export class McpOAuthSession {
   }
 
   private refreshTokens(): Promise<boolean> {
+    if (this.credentialSuccessor) return this.refreshFromSuccessor(this.credentialSuccessor);
+    // Only the selected session may rotate a borrowed grant. A candidate can reuse a
+    // rotation already started by the live session, or retry after the selected grant changes.
+    const previous = this.staged?.predecessor;
+    if (previous && this.staged?.borrowedGeneration !== undefined) {
+      const generation = this.staged.borrowedGeneration;
+      return this.loadPredecessor(previous).then(() => this.staged?.borrowedGeneration !== generation && this.status === "authenticated");
+    }
     if (!this.refresh) this.refresh = this.refreshOnce().finally(() => { this.refresh = undefined; });
     return this.refresh;
+  }
+
+  /** Keep credentials within the same launch policy across any intervening replacements. */
+  private async refreshFromSuccessor(successor: McpOAuthSession): Promise<boolean> {
+    while (successor.matchesLaunchPolicy(this.config)) {
+      if (successor.credentialSuccessor) {
+        successor = successor.credentialSuccessor;
+        continue;
+      }
+      const stored = successor.credentials;
+      const hasNewBearer = stored?.tokens && stored.tokens.access_token !== this.credentials?.tokens?.access_token &&
+        (stored.expiresAt === undefined || stored.expiresAt > Date.now());
+      if (!hasNewBearer && !await successor.refreshTokens()) return false;
+      if (successor.credentialSuccessor) continue;
+      if (this.controller.signal.aborted || !successor.credentials?.tokens) return false;
+      this.credentials = structuredClone(successor.credentials);
+      this.dpopKey = successor.dpopKey;
+      this.credentialGeneration += 1;
+      return true;
+    }
+    return false;
   }
 
   private async refreshOnce(): Promise<boolean> {
@@ -725,6 +855,7 @@ export class McpOAuthSession {
       }
       const discovery = await this.discover();
       if (discovery.dpop !== Boolean(this.dpopKey)) throw new McpOAuthBindingChangedError();
+      if (this.credentialSuccessor) return this.refreshFromSuccessor(this.credentialSuccessor);
       if (!isCurrent()) return Boolean(this.credentials?.tokens);
       credentials.resourceMetadataUrl = discovery.resourceMetadataUrl;
       credentials.resourceMetadataFromChallenge = discovery.resourceMetadataFromChallenge;
@@ -737,6 +868,8 @@ export class McpOAuthSession {
       await accepted;
       return true;
     } catch (error) {
+      const refusal = homeAdmissionRefusal(error);
+      if (refusal) throw refusal;
       if (!isCurrent() && this.credentialGeneration !== acceptedGeneration) return Boolean(this.credentials?.tokens);
       if (error instanceof InvalidGrantError || error instanceof InvalidClientError || error instanceof UnauthorizedClientError || error instanceof McpOAuthBindingChangedError) {
         this.credentialGeneration += 1;
@@ -758,8 +891,11 @@ export class McpOAuthSession {
   }
 
   private async removeStoredCredentials(generation: number): Promise<void> {
+    if (this.credentialSuccessor) return;
     this.pendingWrite = this.pendingWrite.catch(() => {}).then(async () => {
-      if (this.credentialGeneration === generation) await this.dependencies.secrets.deleteSecret(this.credentialKey);
+      if (this.credentialGeneration === generation) {
+        await this.writeCredentialEffect(() => this.dependencies.secrets.deleteSecret(this.credentialKey));
+      }
     });
     await this.pendingWrite;
     this.assertActive();
@@ -791,11 +927,11 @@ export class McpOAuthSession {
         headers.delete("authorization");
         headers.delete("dpop");
         if (accessToken && !this.dpopKey) headers.set("authorization", `Bearer ${accessToken}`);
-        let resourceFetch = this.dependencies.networkFetch;
+        let resourceFetch = this.dispatch;
         if (accessToken && this.dpopKey) {
           if (this.resourceProofFetch?.key !== this.dpopKey || this.resourceProofFetch.token !== accessToken) {
             this.resourceProofFetch = { key: this.dpopKey, token: accessToken,
-              fetch: createDpopFetch(this.dpopKey, this.dependencies.networkFetch, "resource", accessToken) };
+              fetch: createDpopFetch(this.dpopKey, this.dispatch, "resource", accessToken) };
           }
           resourceFetch = this.resourceProofFetch.fetch;
         }
@@ -829,7 +965,7 @@ export class McpOAuthSession {
         this.captureChallenge(response);
         await response.body?.cancel();
       }
-      if (!refreshed && this.credentials?.tokens?.refresh_token) {
+      if (!refreshed && (this.credentialSuccessor || this.credentials?.tokens?.refresh_token)) {
         if (!await this.refreshTokens()) throw new Error(AUTH_REQUIRED);
         response = await send();
         if (response.status !== 401) return await settle(response);
@@ -845,7 +981,9 @@ export class McpOAuthSession {
         await this.save();
       }
       throw new Error(AUTH_REQUIRED);
-    } catch {
+    } catch (error) {
+      const refusal = homeAdmissionRefusal(error);
+      if (refusal) throw refusal;
       throw new Error(this.status === "required" ? AUTH_REQUIRED : AUTH_FAILED);
     }
   }

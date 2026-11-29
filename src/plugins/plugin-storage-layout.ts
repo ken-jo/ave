@@ -1,11 +1,12 @@
 // Separates receipt-covered payload, child-writable runtime state, and host-only storage.
 // Install swaps and recovery share these directory identities and mutation queues.
-import { constants, realpathSync, type BigIntStats, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { constants, cpSync, realpathSync, type BigIntStats, type Stats } from "node:fs";
+import { cp, link, lstat, mkdir, open, readdir, readlink, realpath, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
+import { bindAveHomeAuthority, bindAveHomeFiles, bindAveHomeMove, renameAveHomeDirectory, type AveHomeMoveRoots } from "../shared/ave-home-authority.js";
+import { isWindowsAveHomeAuthorityPath } from "../shared/ave-home-trust.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
-import { renameDirectory } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -102,6 +103,7 @@ export async function carryPluginStateDirs(
   fromRoot: string,
   toRoot: string,
   policy: PluginDataCarryPolicy,
+  authorityRoots?: AveHomeMoveRoots,
 ): Promise<boolean> {
   if (policy.onConflict === "reject") {
     for (const name of PLUGIN_STATE_DIR_NAMES) {
@@ -122,9 +124,9 @@ export async function carryPluginStateDirs(
     if (!await pathExists(source)) continue;
     if (await pathExists(target)) {
       if (policy.onConflict === "reject") throw new Error(`[plugin-storage-layout] ${target} appeared during the carry`);
-      if (!await clearCarryDestination(source, target, fromRoot, toRoot, policy)) continue;
+      if (!await clearCarryDestination(source, target, fromRoot, toRoot, policy, authorityRoots)) continue;
     }
-    await rename(source, target);
+    await bindAveHomeFiles(target).rename(source, target, undefined, authorityRoots);
     moved = true;
   }
   return moved;
@@ -144,7 +146,7 @@ export type PluginDataCarryPolicy =
       onConflict: "resolve";
       /** Only the live install path can receive stray writes; backup state remains authoritative during recovery. */
       unattributedRoot: string;
-      moveAside: (conflictingDataDir: string) => Promise<void>;
+      moveAside: (conflictingDataDir: string, admission: { home?: string; admitCarry: () => void }) => Promise<void>;
     };
 
 async function clearCarryDestination(
@@ -153,13 +155,17 @@ async function clearCarryDestination(
   fromRoot: string,
   toRoot: string,
   policy: Extract<PluginDataCarryPolicy, { onConflict: "resolve" }>,
+  authorityRoots?: AveHomeMoveRoots,
 ): Promise<boolean> {
+  const admitCarry = bindAveHomeMove(source, target, authorityRoots);
   if (await isEmptyDirectory(target)) {
-    await rmdir(target);
+    admitCarry();
+    await bindAveHomeFiles(target, authorityRoots?.destinationHome).rmdir(target);
     return true;
   }
   if (await isEmptyDirectory(source)) {
-    await rmdir(source);
+    admitCarry();
+    await bindAveHomeFiles(source, authorityRoots?.sourceHome).rmdir(source);
     return false;
   }
   const sourceIsUnattributed = isSamePluginPath(fromRoot, policy.unattributedRoot);
@@ -172,7 +178,9 @@ async function clearCarryDestination(
     );
   }
   const loser = sourceIsUnattributed ? source : target;
-  await policy.moveAside(loser);
+  const home = sourceIsUnattributed ? authorityRoots?.sourceHome : authorityRoots?.destinationHome;
+  admitCarry();
+  await policy.moveAside(loser, { home, admitCarry });
   if (await pathExists(loser)) {
     throw new Error(
       `[plugin-storage-layout] conflicting plugin data directory was not moved aside: ${loser}`,
@@ -232,7 +240,7 @@ export async function carryPluginSocketDirs(
   await withPluginRuntimeDirQueues([fromRoot, toRoot], async () => {
     // Without a surviving live root, recovery has no running socket owner to receive these entries.
     if (policy.onConflict === "keep-destination" && !await pathExists(toRoot)) return;
-    const move = (from: string, to: string): Promise<void> => renameDirectory(from, to, policy.onRetry);
+    const move = (from: string, to: string): Promise<void> => renameAveHomeDirectory(from, to, policy.onRetry);
     // Validate both roots and names before mutation so linked roots cannot redirect entry moves.
     await assertSocketDirectory(fromRoot);
     await assertSocketDirectory(toRoot);
@@ -287,14 +295,14 @@ export async function carryPluginSocketDirs(
                 await moveUnlessVanished(from, to, move);
               } else {
                 // Rename out of child reach before inspecting or linking.
-                await mkdir(staging, { recursive: true });
+                await bindAveHomeFiles(staging).mkdir(staging, { recursive: true });
                 const staged = resolve(staging, entry);
                 // A child may unlink its socket between enumeration and move.
                 if (await moveUnlessVanished(from, staged, move)) await placeStagedSocketEntry(staged, to, policy, fromRoot);
               }
             }
-            if (await pathExists(staging)) await rmdir(staging);
-            await rmdir(target);
+            if (await pathExists(staging)) await bindAveHomeFiles(staging).rmdir(staging);
+            await bindAveHomeFiles(target).rmdir(target);
           }
           await move(source, target);
           break;
@@ -356,8 +364,9 @@ async function refuseSocketEntryShape(
 /** Rename into host-only discard before recursive deletion so child writes cannot redirect traversal. */
 async function discardRuntimeEntry(root: string, path: string): Promise<void> {
   const discard = resolve(root, PLUGIN_SOCKET_DISCARD_DIR_NAME);
-  await mkdir(discard, { recursive: true });
-  await moveUnlessVanished(path, resolve(discard, `${randomUUID()}-${basename(path)}`), renameDirectory);
+  await bindAveHomeFiles(discard).mkdir(discard, { recursive: true });
+  await moveUnlessVanished(path, resolve(discard, `${randomUUID()}-${basename(path)}`),
+    (from, to) => renameAveHomeDirectory(from, to));
   await emptyDiscardDirectory(root);
 }
 
@@ -367,7 +376,7 @@ async function emptyDiscardDirectory(root: string): Promise<void> {
   // A live child may keep writing discarded entries; boot retries deletion.
   if (confinedProcessesMayBeRunning()) return;
   // Child-held locks or immutable files can prevent immediate discard cleanup.
-  await removeOwnedPluginTree(discard);
+  await removeOwnedPluginTree(discard, "authority");
 }
 
 /** Sweep live-root discard directories at boot; non-live roots are removed whole by recovery. */
@@ -418,13 +427,14 @@ async function placeStagedSocketEntry(
       await discardRuntimeEntry(root, to);
     }
     // Atomic link refuses a name newly bound by a live child; leave staging available for retry.
+    bindAveHomeAuthority(to)();
     await link(staged, to);
     // Verify the linked entry in case platform behavior followed an unexpected link.
     if (!await socketEntriesMatch(staged, to)) {
       throw new Error(`[plugin-storage-layout] linked socket entry does not match its staged source: ${to}`);
     }
   }
-  await unlink(staged);
+  await bindAveHomeFiles(staged).unlink(staged);
 }
 
 /** Drain interrupted staging into its own root’s sockets/ before removing staging. */
@@ -438,7 +448,7 @@ async function finishStagedSocketEntries(root: string, policy: PluginSocketCarry
   for (const entry of await readdir(staging)) {
     await placeStagedSocketEntry(resolve(staging, entry), resolve(sockets, entry), policy, root);
   }
-  await rmdir(staging);
+  await bindAveHomeFiles(staging).rmdir(staging);
 }
 
 /** Only a vanished source is benign; missing destination parents and other rename failures propagate. */
@@ -484,6 +494,29 @@ async function assertSocketDirectory(path: string): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
+  }
+}
+
+/** Copy guarded Windows payloads one entry at a time so asynchronous enumeration cannot authorize a later write. */
+export async function copyPluginPayload(from: string, to: string, filter: (source: string) => boolean): Promise<void> {
+  if (!isWindowsAveHomeAuthorityPath(to)) {
+    await cp(from, to, { recursive: true, verbatimSymlinks: true, filter });
+    return;
+  }
+  if (!filter(from)) return;
+  const entry = await lstat(from);
+  if (entry.isDirectory()) {
+    await bindAveHomeFiles(to).mkdir(to, { recursive: true });
+    for (const child of await readdir(from)) {
+      await copyPluginPayload(resolve(from, child), resolve(to, child), filter);
+    }
+  } else if (entry.isSymbolicLink()) {
+    bindAveHomeAuthority(to)();
+    cpSync(from, to, { verbatimSymlinks: true });
+  } else if (entry.isFile()) {
+    await bindAveHomeFiles(to).copyFile(from, to);
+  } else {
+    throw new Error("Unsupported plugin payload entry");
   }
 }
 
@@ -600,14 +633,14 @@ export async function migratePluginHostStorage(pluginsRoot: string): Promise<Plu
       }
       await withPluginRuntimeDirQueue(root, async () => {
         const staging = resolve(root, PLUGIN_HOST_STORAGE_MIGRATION_DIR_NAME);
-        if (await lstatOrUndefined(staging) !== undefined) await removeOwnedPluginTree(staging);
-        await mkdir(staging, { mode: 0o700 });
+        if (await lstatOrUndefined(staging) !== undefined) await removeOwnedPluginTree(staging, "authority");
+        await bindAveHomeFiles(staging).mkdir(staging, { mode: 0o700 });
         if (dataEntry.isDirectory()) {
           await copyStorageTree(data, staging, skipped, 1, async () => true);
         } else {
           skipped.push({ path: data, reason: "not a directory; nothing copied" });
         }
-        await renameDirectory(staging, storage);
+        await renameAveHomeDirectory(staging, storage);
       });
       migrated.push(root);
       hostStorageMigrationFailures.delete(root);
@@ -726,6 +759,7 @@ async function intoStaging(
   create: () => Promise<void>,
 ): Promise<boolean> {
   try {
+    bindAveHomeAuthority(target)();
     await create();
     return true;
   } catch (error) {

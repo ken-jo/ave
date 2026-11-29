@@ -45,7 +45,7 @@ vi.mock("../../permissions/confined-child.js", () => ({
 
 const { spawnWindowsBundledProcess } = await import("../wrap-bundled-command.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
-const { aveHome } = await import("../../shared/ave-home.js");
+const { aveHome, AveHomeConfigurationRefusedWriteError } = await import("../../shared/ave-home.js");
 
 function brokerChild(): EventEmitter & { pid: number | undefined } {
   return Object.assign(new EventEmitter(), { pid: 4321 as number | undefined });
@@ -113,6 +113,28 @@ describe("spawnWindowsBundledProcess", () => {
     expect(homeCleanup).toHaveBeenCalledTimes(1);
     // ASRT's per-command cleanup stays the caller's, as with the POSIX wrap.
     expect(asrtCleanup).not.toHaveBeenCalled();
+  });
+
+  it("checks caller admission before the Windows grant can take effect", async () => {
+    const refused = new AveHomeConfigurationRefusedWriteError(aveHome(), undefined, "permissions");
+    const granted = vi.fn();
+    holdGrant.mockImplementationOnce(async (opts) => {
+      await Promise.resolve();
+      (opts as { assertStillValid?: () => void }).assertStillValid?.();
+      granted();
+      return { assertAlive: () => undefined, onLost: () => undefined, release: grantRelease };
+    });
+    confinedSpawn.mockImplementationOnce(async (spec) => { spec.assertStillValid?.(); });
+    const assertStillValid = () => { throw refused; };
+
+    try {
+      await expect(spawnWindowsBundledProcess({ ...input, assertStillValid })).rejects.toBe(refused);
+      expect(granted).not.toHaveBeenCalled();
+      expect(confinedSpawn).not.toHaveBeenCalled();
+      expect(homeCleanup).toHaveBeenCalledTimes(1);
+    } finally {
+      confinedSpawn.mockReset();
+    }
   });
 
   it("keeps the grant, HOME and an owned command sandbox through an early hold release until the relay child exits", async () => {

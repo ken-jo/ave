@@ -1,11 +1,10 @@
 
 
 import { resolve } from "node:path";
-import { aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
+import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, isInRefusedAveHome } from "../shared/ave-home.js";
 import type { PermissionRule } from "./permission-manager.js";
 import { DEFAULT_EXECUTION_MODE, type ExecutionMode } from "../shared/permission-mode.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, unverifiedDenyRules, validateRuleList } from "./rules/rule-files.js";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "./shell-policy-handoff.js";
@@ -88,8 +87,15 @@ export async function updatePermissionsFile(
 ): Promise<void> {
   // The store reads as absent in a refused home; rewriting it from that view would erase the user's file.
   if (isInRefusedAveHome(filePath)) throw new AveHomeConfigurationRefusedWriteError(filePath);
+  const isWindowsHomeStore = process.platform === "win32"
+    && resolve(filePath).toLowerCase() === permissionsFilePath().toLowerCase();
+  const checkRoot = (): void => {
+    if (isWindowsHomeStore) assertAveHomeRootWritable(aveHome(), filePath);
+  };
   await withShellPolicyMutation(() => withPermissionsLock(filePath, async () => {
-    await withFileLock(filePath, async () => {
+    checkRoot();
+    await withAveHomeAuthorityLock(filePath, async () => {
+      checkRoot();
       assertApprovalPersistenceCurrent(authority);
       const existing = await readPermissionsFile(filePath);
       const file: PermissionsFile = existing ?? {
@@ -100,13 +106,14 @@ export async function updatePermissionsFile(
       };
       const inert = inertRulePatterns(existing?.rules);
       await mutator(file);
+      checkRoot();
       validateRuleList(filePath, file.rules, { keepInertWildcards: inert });
       file.updatedAt = new Date().toISOString();
       if (authority) {
-        await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority);
+        await commitApprovalFile(filePath, `${JSON.stringify(file, null, 2)}\n`, authority, checkRoot);
       } else {
-        writeUtf8FileAtomicSync(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+        writeAveHomeAuthorityFile(filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
-    }, { createTarget: authority === undefined });
+    }, { createTarget: authority === undefined && !isWindowsHomeStore });
   }));
 }

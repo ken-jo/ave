@@ -33,7 +33,7 @@ export async function noticeLegacyBoardKept(
 }
 
 export async function setupWorkBoard(ctx: BootContext): Promise<void> {
-  const workBoardStorage = createDirStorage(openFeatureNamespace("work-board").dir);
+  const workBoardStorage = createDirStorage(openFeatureNamespace("work-board", undefined, { role: "ordinary" }).dir);
   let keptBoards: readonly string[] = [];
   const workBoardMigrated = await migrateLegacyPluginBoardToWorkBoard((paths) => { keptBoards = paths; });
   if (keptBoards.length > 0) {

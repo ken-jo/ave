@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
 import { isValidCronExpression } from "../routines/cron-evaluator.js";
-import { readJsonFileOrEmpty, writeFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { readJsonFileOrEmpty, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -271,7 +271,7 @@ interface RoutinesFile {
 
 // Consolidated under ~/.ave/routine/ namespace (single directory for all routine data). Resolved through the feature-namespace helper so the
 // `~/.ave/<feature>/` location stays the single source of truth.
-const defaultPath = (): string => join(openFeatureNamespace("routine").dir, "routines.json");
+const defaultPath = (): string => join(openFeatureNamespace("routine", undefined, { role: "authority" }).dir, "routines.json");
 
 export function hasCurrentSkillMemoryRoutineEvidence(
   routine: RoutineRecord, digest: string | undefined, projectRoot: string,
@@ -343,14 +343,14 @@ function readFileOrEmpty(filePath: string): Promise<RoutinesFile> {
       else if (isCanonicalRecord(record)) routines.push(record);
     }
     return { version: 2, routines, invalid };
-  });
+  }, { authority: true });
 }
 
 async function writeFileAtomic(filePath: string, data: RoutinesFile): Promise<void> {
   // Delegates the 0o700-dir / 0o600-file / tmpfile+rename contract to the feature-namespace SOT helper. The injectable `filePath` (tests pass a temp path)
   // is preserved — the helper enforces the permission boundary on whatever parent directory the path resolves to.
   const stored = { version: data.version, routines: [...data.routines, ...data.invalid.map((held) => held.raw)] };
-  await writeFileAtomicAtPath(filePath, `${JSON.stringify(stored, null, 2)}\n`);
+  await writeAuthorityFileAtomicAtPath(filePath, `${JSON.stringify(stored, null, 2)}\n`);
 }
 
 // Deep clone a RoutineRecord to prevent callers from mutating shared cache refs.

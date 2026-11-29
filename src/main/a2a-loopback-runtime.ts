@@ -219,7 +219,7 @@ export async function createA2ALoopbackRuntime(
   const sessionId = permissionLogId(options.auditSessionId ?? "a2a-loopback");
   const scope = permissionLogId(options.auditScope ?? "a2a");
   const store = new A2ATaskStore({
-    namespace: options.namespace ?? openFeatureNamespace(A2A_TASK_FEATURE),
+    namespace: options.namespace ?? openFeatureNamespace(A2A_TASK_FEATURE, undefined, { role: "ordinary" }),
     maxTasks: MAX_HANDLERS * MAX_TASKS_PER_HANDLER,
     maxTasksPerHandler: MAX_TASKS_PER_HANDLER,
     maxHistoryMessages: MAX_HISTORY_MESSAGES,

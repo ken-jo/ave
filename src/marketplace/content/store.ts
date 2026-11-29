@@ -1,9 +1,10 @@
 /** Installs use unique directories and roll back failed activation without moving live files.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
-import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -91,8 +92,9 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
   const dataPlan = asDataPlan(plan);
   const descriptor: PackageDescriptor = await readDescriptorAtVersion(dataPlan, access);
   const rule = CONTENT_RULES[dataPlan.kind];
-  await mkdir(options.workRoot, { recursive: true });
-  const dest = await mkdtemp(join(options.workRoot, "content-"));
+  const scratch = bindAveHomeFiles(options.workRoot);
+  await scratch.mkdir(options.workRoot, { recursive: true });
+  const dest = await scratch.mkdtemp(join(options.workRoot, "content-"));
   try {
     const exported = await access.treeAt(dataPlan.versionCommit).exportPath(
       dataPlan.packagePath,
@@ -114,14 +116,14 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
     });
     return { plan: dataPlan, files, contentSha256: digestOf(files), content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
   } finally {
-    await rm(dest, { recursive: true, force: true });
+    await scratch.remove(dest, { recursive: true, force: true });
   }
 }
 
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
-  /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
-  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[]): Promise<{ retired: Promise<void> }>;
+  /** Complete validation, then await beforePublish when supplied before changing active state. */
+  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], beforePublish?: () => Promise<void>): Promise<{ retired: Promise<void> }>;
   /** Before the ledger drops the package; a throw leaves it installed. `content` is null when its files no longer parse. */
   deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string): Promise<void>;
   /** Publish approvals only after the store validates their binding to the installed generation. */
@@ -185,15 +187,20 @@ async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
 
 export class ContentStore {
   private queue: Promise<unknown> = Promise.resolve();
+  readonly #files: ReturnType<typeof bindAveHomeFiles>;
 
   private constructor(
     private readonly options: ContentStoreOptions,
     private readonly ledger: ContentLedger,
-  ) {}
+  ) {
+    this.#files = bindAveHomeFiles(options.root);
+  }
 
   /** Reads the ledger only; nothing is created until the first install. */
   static async open(options: ContentStoreOptions): Promise<ContentStore> {
-    return new ContentStore(options, await ContentLedger.open(join(options.root, "ledger.json")));
+    const ledger = await ContentLedger.open(join(options.root, "ledger.json"));
+    if (process.platform === "win32") await ledger.recoverPendingInstall();
+    return new ContentStore(options, ledger);
   }
 
   /** One install or uninstall at a time; reads see the last finished write. */
@@ -262,21 +269,38 @@ export class ContentStore {
       try {
         for (const file of staged.files) {
           const target = join(dir, ...file.path.split("/"));
-          await mkdir(dirname(target), { recursive: true });
-          await writeFile(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
+          await this.#files.mkdir(dirname(target), { recursive: true });
+          await this.#files.write(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
         }
-        await this.ledger.put(entry);
+        await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
         try {
-          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents);
+          const args = [staged.content, entry, previous, options.adopt === true, dir, options.componentConsents] as const;
+          if (process.platform === "win32") {
+            assertAveHomeAcceptsInstalls();
+            activated = await this.options.activation.activate(...args, () => this.ledger.finishPendingInstall());
+            if (this.ledger.hasPendingInstall) throw new Error("Content activation did not commit the pending install");
+          } else {
+            activated = await this.options.activation.activate(...args);
+          }
         } catch (error) {
-          await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
+          if (this.ledger.hasPendingInstall) {
+            try { await this.ledger.recoverPendingInstall(); }
+            catch (rollbackError) {
+              log.warn({ err: errorMessage(rollbackError) }, "content install will recover its predecessor on restart");
+              if (rollbackError instanceof WindowsAveHomeDaclRefusedError) throw rollbackError;
+            }
+          } else {
+            await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
+          }
           throw error;
         }
         if (previous) this.removeWhenRetired(previous, activated.retired);
         return { action, entry };
       } catch (error) {
-        await undo([["remove the new files", () => rm(dir, { recursive: true, force: true })]]);
+        if (process.platform !== "win32" || !this.ledger.hasRecordedInstall(entry.kind, entry.name, installId)) {
+          await undo([["remove the new files", () => this.#files.remove(dir, { recursive: true, force: true })]]);
+        }
         throw error;
       }
     });
@@ -290,7 +314,7 @@ export class ContentStore {
         // A same-version legacy reinstall leaves nothing to remove twice; a directory a live entry names is never removed.
         const current = this.ledger.get(previous.kind, previous.name);
         if (current && this.packageDir(current) === dir) return;
-        await rm(dir, { recursive: true, force: true });
+        await this.#files.remove(dir, { recursive: true, force: true });
       }))
       .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files stay until the next start"));
   }
@@ -300,8 +324,8 @@ export class ContentStore {
     return this.mutate(async () => {
       // A ledger pending review names nothing it can vouch for; sweeping by it would delete every installed package before the
       // user has reviewed anything. Nothing is swept until the ledger is approved.
-      if (this.ledger.pendingReview) {
-        log.warn("installed content sweep skipped: the installed content ledger is waiting for review");
+      if (this.ledger.pendingReview || this.ledger.hasPendingInstall) {
+        log.warn("installed content sweep skipped: the installed content ledger is awaiting review or recovery");
         return [];
       }
       const removed: string[] = [];
@@ -324,7 +348,7 @@ export class ContentStore {
               : SAFE_VERSION.test(child.name) ? [join(packageRoot, child.name)] : [];
             for (const candidate of candidates) {
               if (named.has(candidate)) continue;
-              await rm(candidate, { recursive: true, force: true });
+              await this.#files.remove(candidate, { recursive: true, force: true });
               removed.push(candidate);
             }
           }
@@ -353,10 +377,12 @@ export class ContentStore {
       const entry = this.ledger.get(kind, name);
       if (!entry) return null;
       assertNotRequiredByPolicy(policy, kind, name, entry.origin.sourceId, "uninstall");
+      this.ledger.assertNoPendingInstall();
       const loaded = await this.loadOne(entry);
       await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
-      await rm(join(this.options.root, kind, name), { recursive: true, force: true });
+      const target = join(this.options.root, kind, name);
+      await this.#files.remove(target, { recursive: true, force: true });
       return entry;
     });
   }
@@ -399,6 +425,7 @@ export class ContentStore {
       const plain = consents.map((consent): ComponentConsent => ("kind" in consent
         ? { kind: "hook", index: consent.index, digest: consent.digest }
         : { name: consent.name, digest: consent.digest }));
+      if (process.platform === "win32") assertAveHomeAcceptsInstalls();
       await this.options.activation.approveComponents(entry, loaded.content, loaded.dir, plain);
     });
   }

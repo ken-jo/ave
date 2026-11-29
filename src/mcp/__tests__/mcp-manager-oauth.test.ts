@@ -25,7 +25,7 @@ vi.mock("../mcp-oauth.js", async (importOriginal) => ({
   McpOAuthError: (await importOriginal<typeof import("../mcp-oauth.js")>()).McpOAuthError,
   tryMcpOAuthCredentialKey: (value: McpHttpServerConfig) => value.url.startsWith("https://")
     ? `mcp.oauth.${JSON.stringify([value.id, value.url, value.oauth])}` : undefined,
-  McpOAuthSession: class {
+  McpOAuthSession: class McpOAuthSession {
     static clearStoredCredentials = harness.clearStoredCredentials;
     status: McpAuthStatus = "required";
     readonly credentialKey: string;
@@ -46,9 +46,16 @@ vi.mock("../mcp-oauth.js", async (importOriginal) => ({
       throw new Error("MCP authentication required");
     });
     handOff = vi.fn(async () => { this.status = "required"; });
+    assertCandidateCurrent() {}
+    publishCandidate = vi.fn(async () => {});
+    stageReplacement(value = this.config) {
+      return new McpOAuthSession(value, undefined, { initialStatus: this.matchesLaunchPolicy(value) ? this.status : "required" });
+    }
     getStatus() { return this.status; }
     getBlockedCode() { return undefined; }
-    constructor(value: McpHttpServerConfig, _dependencies: unknown, readonly options?: { after?: Promise<void>; initialStatus?: McpAuthStatus }) {
+    matchesLaunchPolicy(value: McpHttpServerConfig) { return this.credentialKey === keyOf(value); }
+    constructor(private readonly config: McpHttpServerConfig, _dependencies: unknown, readonly options?: { after?: Promise<void>; initialStatus?: McpAuthStatus }) {
+      const value = config;
       this.credentialKey = `mcp.oauth.${JSON.stringify([value.id, value.url, value.oauth])}`;
       if (options?.initialStatus) this.status = options.initialStatus;
       harness.sessions.push(this);
@@ -67,12 +74,13 @@ vi.mock("../mcp-client.js", () => ({
     }
     async connect() { await harness.connect(); this.state.status = "connected"; this.state.registeredTools = ["mcp_team_read"]; }
     getState() { return this.state; }
+    setPublicationTargets() {}
   },
 }));
 
 import { McpManager } from "../mcp-manager.js";
 import type { McpGovernance } from "../mcp-governance.js";
-import type { ToolRegistry } from "../../tools/registry.js";
+import { ToolRegistry } from "../../tools/registry.js";
 import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
 
 let directory: string;
@@ -93,7 +101,7 @@ const hostFetch = vi.fn(async () => new Response(null, { status: 200 }));
 function manager(onDisconnected?: (serverId: string) => void) {
   return new McpManager(
     { validateServer, getApproval: () => ({ status: "approved" }), unregisterRuntimeApproval: vi.fn() } as unknown as McpGovernance,
-    { unregisterByMcp } as unknown as ToolRegistry,
+    Object.assign(new ToolRegistry(), { unregisterByMcp }),
     hostFetch as typeof fetch, path, undefined, onDisconnected, secrets,
     { redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl: async () => {}, secrets },
   );
@@ -226,6 +234,18 @@ describe("remote authorization lifecycle", () => {
     secretStore.set(keyOf(config), "grant");
     await owner.connectServer({ ...config, headers: { "x-team": "a" } }, { force: true }).catch(() => undefined);
     await vi.waitFor(() => expect(secretStore.get("mcp.oauth.index")).toBeDefined());
+    const moved = { ...config, url: "https://other.example.test/mcp" };
+    if (process.platform === "win32") {
+      expect(harness.sessions).toHaveLength(2);
+      const selected = harness.sessions[1];
+      expect(previous.handOff).not.toHaveBeenCalled();
+      expect(previous.dispose).toHaveBeenCalledOnce();
+      await expect(owner.connectServer(moved, { force: true })).rejects.toThrow("MCP authentication required");
+      expect(selected.dispose).not.toHaveBeenCalled();
+      expect(secretStore.get(keyOf(config))).toBe("grant");
+      expect(owner.getServerState(config.id)).toMatchObject({ status: "connected", authStatus: "authenticated" });
+      return;
+    }
     expect(harness.sessions).toHaveLength(2);
     // Same-identity sessions hand off refresh persistence before the successor reads credentials.
     expect(previous.handOff).toHaveBeenCalledTimes(1);
@@ -233,7 +253,6 @@ describe("remote authorization lifecycle", () => {
     expect(harness.sessions[1].options?.after).toBeInstanceOf(Promise);
     expect(previous.clear).not.toHaveBeenCalled();
     expect(secretStore.get(keyOf(config))).toBe("grant");
-    const moved = { ...config, url: "https://other.example.test/mcp" };
     await expect(owner.connectServer(moved, { force: true })).rejects.toThrow("MCP authentication required");
     await vi.waitFor(() => expect(secretStore.has(keyOf(config))).toBe(false));
     expect(harness.sessions[1].dispose).toHaveBeenCalled();
@@ -435,7 +454,8 @@ describe("remote authorization lifecycle", () => {
   it("withholds tools until an explicitly authorized server has a grant", async () => {
     const owner = manager();
     await expect(owner.connectServer(config)).rejects.toThrow("MCP authentication required");
-    expect(unregisterByMcp).toHaveBeenCalledWith(config.id);
+    if (process.platform === "win32") expect(unregisterByMcp).not.toHaveBeenCalled();
+    else expect(unregisterByMcp).toHaveBeenCalledWith(config.id);
     expect(owner.listServers()).toEqual([{ id: config.id, status: "disconnected", authStatus: "required", registeredTools: [] }]);
   });
 
@@ -472,12 +492,20 @@ describe("remote authorization lifecycle", () => {
     expect(JSON.stringify(result)).not.toContain("throwaway-access-secret");
   });
 
-  it("withdraws a previous client's tools after an interactive authentication failure", async () => {
+  it("keeps the selected Windows grant through a failed interactive replacement", async () => {
     const onDisconnected = vi.fn();
     const owner = manager(onDisconnected);
     await owner.authenticate(config.id);
+    unregisterByMcp.mockClear();
     harness.login = async () => { throw new Error("Sign-in rejected"); };
     expect(await owner.authenticate(config.id)).toEqual({ connected: false, errorCode: "mcp-auth-failed" });
+    if (process.platform === "win32") {
+      expect(unregisterByMcp).not.toHaveBeenCalled();
+      expect(harness.clients[0].disconnect).not.toHaveBeenCalled();
+      expect(onDisconnected).not.toHaveBeenCalled();
+      expect(owner.getServerState(config.id)).toEqual({ id: config.id, status: "connected", authStatus: "authenticated", registeredTools: ["mcp_team_read"] });
+      return;
+    }
     expect(unregisterByMcp).toHaveBeenCalledWith(config.id);
     expect(harness.clients[0].disconnect).toHaveBeenCalledTimes(1);
     expect(onDisconnected).toHaveBeenCalledExactlyOnceWith(config.id);

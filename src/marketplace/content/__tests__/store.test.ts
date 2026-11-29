@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   copyFixtureRepo,
   createFixtureRepo,
@@ -65,8 +65,9 @@ describe("content package store", () => {
   let retirement: Promise<void>;
 
   const activation: ContentActivation = {
-    async activate(content, entry, previous, adopt) {
+    async activate(content, entry, previous, adopt, _dir, _consents, beforePublish) {
       if (failActivation) throw new Error("settings write failed");
+      await beforePublish?.();
       activated.push({ op: "activate", key: `${entry.kind}:${entry.name}@${entry.version}`, content, previous: previous ? previous.version : null, adopt });
       return { retired: retirement };
     },
@@ -324,6 +325,27 @@ describe("content package store", () => {
     expect(installs("skill", "harbor")).toEqual([first.entry.origin.installId]);
   });
 
+  it.each(["darwin", "linux"] as const)("rejects a pending install before loading its candidate on %s", async (platform) => {
+    const { syncer, store } = await openHarborMarket();
+    const [row] = await rows(syncer);
+    assert(row, "Expected the candidate in the catalog");
+    const { entry } = await store.install(await stage(syncer, row));
+    expect((await store.load()).loaded.map((item) => item.entry)).toEqual([entry]);
+    const ledgerPath = join(root, "packages", "ledger.json");
+    writeFileSync(ledgerPath, text({
+      version: 1,
+      packages: [entry],
+      pendingInstall: { installId: entry.origin.installId, previous: null },
+    }));
+
+    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    try {
+      await expect(openStore()).rejects.toHaveProperty("message", `${ledgerPath}: unknown field`);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
   it("rethrows the activation error when the rollback's own ledger write fails too", async () => {
     const { commit, syncer, store } = await openHarborMarket();
     const first = await store.install(await stage(syncer, (await rows(syncer))[0]!));
@@ -331,17 +353,31 @@ describe("content package store", () => {
     const staged = await stage(syncer, (await rows(syncer))[0]!);
     const put = ContentLedger.prototype.put;
     let calls = 0;
-    vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
-      calls += 1;
-      return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
-    });
+    if (process.platform === "win32") {
+      vi.spyOn(ContentLedger.prototype, "recoverPendingInstall").mockRejectedValueOnce(new Error("disk full"));
+    } else {
+      vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
+        calls += 1;
+        return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
+      });
+    }
     failActivation = true;
     try {
       await expect(store.install(staged)).rejects.toThrow("settings write failed");
     } finally {
       vi.restoreAllMocks();
     }
-    expect(calls).toBe(2);
+    if (process.platform === "win32") {
+      expect(installs("skill", "harbor")).toHaveLength(2);
+      const ledgerPath = join(root, "packages", "ledger.json");
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).pendingInstall).toMatchObject({ previous: first.entry });
+      const reopened = await openStore();
+      expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([first.entry]);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toEqual({ version: 1, packages: [first.entry] });
+      await reopened.sweep();
+    } else {
+      expect(calls).toBe(2);
+    }
     expect(installs("skill", "harbor")).toEqual([first.entry.origin.installId]);
   });
 

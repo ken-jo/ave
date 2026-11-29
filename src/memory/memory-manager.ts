@@ -1,13 +1,14 @@
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync, rmSync, renameSync, watch, type FSWatcher } from "node:fs";
+import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve, basename } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { replaceUtf8FileAtomicSyncIf, isMissingPathError } from "../lib/atomic-file.js";
-import { readAveHomeInputSync, recordAveHomeInputWriteSync } from "../shared/ave-home-trust.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
+import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-home-trust.js";
 import { createLogger } from "../lib/logger.js";
 import {
   AGENTS_CUSTOM_DOC_NAME,
+  WindowsAveHomeDaclRefusedError,
   AGENTS_DOC_NAME,
   aveHome,
 } from "../shared/ave-home.js";
@@ -46,13 +47,13 @@ function readHomeDocIfPresent(path: string): string | null {
 
 /** Every whole-file write of a home document is recorded in the trust manifest; a write over one pending review is refused. */
 function writeHomeDocSync(path: string, content: string): void {
-  recordAveHomeInputWriteSync(path, content, () => writeFileSync(path, content, "utf-8"));
+  writeAveHomeInputFileSync(path, content, "utf-8");
 }
 
 function readUtf8FileSnapshotIfPresent(path: string, maxBytes = Number.POSITIVE_INFINITY): FileSnapshot | null {
   let fd: number | null = null;
   try {
-    fd = openSync(path, "r");
+    fd = openReadOnlyFileSync(path);
     const stat = fstatSync(fd);
     if (stat.size > maxBytes) {
       return { content: "", mtime: stat.mtime, mtimeMs: stat.mtimeMs, size: stat.size, tooLarge: true };
@@ -442,6 +443,7 @@ export interface PromptMemorySource {
 export class MemoryManager implements PromptMemorySource {
   private readonly aveDir: string;
   private readonly memoryDir: string;
+  private readonly files: ReturnType<typeof bindAveHomeFilesSync>;
   readonly sessions: SessionRepository;
   private readonly history: MemoryHistory;
   private persistentContextWatchers: FSWatcher[] = [];
@@ -458,14 +460,26 @@ export class MemoryManager implements PromptMemorySource {
     this.aveDir = resolve(options?.aveDir ?? aveHome());
     this.memoryDir = join(this.aveDir, "memories");
     this.history = new MemoryHistory(this.memoryDir);
-    mkdirSync(this.aveDir, { recursive: true });
-    this.migrateLegacyDirectory("memory", "memories");
-    mkdirSync(this.memoryDir, { recursive: true });
+    this.files = bindAveHomeFilesSync(this.aveDir);
+    this.preparePromptMemory(() => {
+      this.files.mkdir(this.aveDir, { recursive: true });
+      this.migrateLegacyDirectory("memory", "memories");
+      this.files.mkdir(this.memoryDir, { recursive: true });
+    });
     const createSessionRepository = options?.createSessionRepository;
     this.sessions = createSessionRepository === undefined
       ? new SessionRepository({ aveDir: this.aveDir })
       : createSessionRepository(this.aveDir);
-    this.ensureStructure();
+    this.preparePromptMemory(() => this.ensureStructure());
+  }
+
+  private preparePromptMemory(work: () => void): void {
+    try {
+      work();
+    } catch (error) {
+      if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
+      log.warn({ reason: error.reason }, "Prompt memory setup was withheld");
+    }
   }
 
   load(): void {
@@ -612,7 +626,7 @@ export class MemoryManager implements PromptMemorySource {
     const indexPath = join(this.memoryDir, "MEMORY.md");
     let result: MemoryConsolidationUpsertResult = { status: "sources-changed" };
 
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       const current = this.getConsolidationSnapshotForScope(snapshot.scope);
       if (current.sources.length === 0) {
         result = { status: "empty" };
@@ -645,7 +659,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      writeFileSync(join(this.memoryDir, filename), storedContent, "utf-8");
+      this.files.write(join(this.memoryDir, filename), storedContent, "utf-8");
       // Keep generated overviews out of navigation indexes and ordinary memory selection.
       this.removeMemoryIndexEntryLocked(filename, indexPath);
       result = {
@@ -810,7 +824,7 @@ export class MemoryManager implements PromptMemorySource {
     let priorContent: string | undefined;
     let fileDigest = "";
 
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       // One save rule: within a scope, a same-title save updates the existing memory whichever path wrote it. Should two files
       // share the title, only the newest is updated; the others stay as they are for the user to view or delete.
       const existing = this.findExistingManagedMemory(input.title, metadata.scope);
@@ -831,7 +845,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      writeFileSync(join(this.memoryDir, filename), storedContent, "utf-8");
+      this.files.write(join(this.memoryDir, filename), storedContent, "utf-8");
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, filename, input.title, input.content);
@@ -887,7 +901,7 @@ export class MemoryManager implements PromptMemorySource {
     let previousBody = "";
     let priorContent: string | undefined;
     let fileDigest = "";
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       const found = this.findManagedMemoryById(safeId);
       const scopeEntry = found
         ? this.entryFromMemoryMetadata(found.filename, found.title, found.content, found.metadata, "")
@@ -919,7 +933,7 @@ export class MemoryManager implements PromptMemorySource {
         `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(metadata)}${MEMORY_METADATA_SUFFIX}`,
         visibleContent,
       ].join("\n");
-      writeFileSync(join(this.memoryDir, found.filename), storedContent, "utf-8");
+      this.files.write(join(this.memoryDir, found.filename), storedContent, "utf-8");
       fileDigest = sha256Text(storedContent);
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, found.filename, input.title, input.content);
@@ -978,7 +992,7 @@ export class MemoryManager implements PromptMemorySource {
 
   async updateMemoryIndex(content: string): Promise<void> {
     const targetPath = join(this.memoryDir, "MEMORY.md");
-    await withFileLock(targetPath, async () => {
+    await withAveHomeAuthorityLock(targetPath, async () => {
       writeHomeDocSync(targetPath, content);
     });
     this.memoryIndex = this.readMemoryIndex();
@@ -987,7 +1001,7 @@ export class MemoryManager implements PromptMemorySource {
   async updateMemoryIndexIfUnchanged(expectedContent: string, nextContent: string): Promise<boolean> {
     const targetPath = join(this.memoryDir, "MEMORY.md");
     let didUpdate = false;
-    await withFileLock(targetPath, async () => {
+    await withAveHomeAuthorityLock(targetPath, async () => {
       const current = readHomeDocIfPresent(targetPath) ?? "";
       if (current !== expectedContent) return;
       writeHomeDocSync(targetPath, nextContent);
@@ -999,7 +1013,7 @@ export class MemoryManager implements PromptMemorySource {
 
   async updateMemoryIndexSections(sections: MemoryIndexSectionsPatch): Promise<void> {
     const targetPath = join(this.memoryDir, "MEMORY.md");
-    await withFileLock(targetPath, async () => {
+    await withAveHomeAuthorityLock(targetPath, async () => {
       const current = readHomeDocIfPresent(targetPath) ?? getDefaultMemoryIndex();
       writeHomeDocSync(targetPath, this.patchMemoryIndexSections(current, sections));
     });
@@ -1013,7 +1027,7 @@ export class MemoryManager implements PromptMemorySource {
     let deletedEntry: NoteEntry | undefined;
     const path = join(this.memoryDir, safeFilename);
     const indexPath = join(this.memoryDir, "MEMORY.md");
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_LEGACY_MEMORY_FILE_BYTES);
       if (snapshot?.tooLarge) {
         throw new Error("deleteMemory: memory file exceeds the supported size");
@@ -1072,7 +1086,7 @@ export class MemoryManager implements PromptMemorySource {
     const path = join(this.memoryDir, safeFilename);
     const indexPath = join(this.memoryDir, "MEMORY.md");
     let outcome = "changed" as "restored" | "changed";
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       const current = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!current || current.tooLarge || sha256Text(current.content) !== expectedDigest) return;
       const currentBody = this.parseMemoryNote(current.content).content;
@@ -1083,7 +1097,7 @@ export class MemoryManager implements PromptMemorySource {
         const holder = this.findExistingManagedMemory(title, metadata.scope);
         if (holder && holder.metadata.id.toLowerCase() !== metadata.id.toLowerCase()) return;
       }
-      writeFileSync(path, priorContent, "utf-8");
+      this.files.write(path, priorContent, "utf-8");
       if (metadata.scope.type === "global") {
         this.updateMemoryIndexLocked(indexPath, safeFilename, title, body);
       } else {
@@ -1113,7 +1127,7 @@ export class MemoryManager implements PromptMemorySource {
     const indexPath = join(this.memoryDir, "MEMORY.md");
     let deletedId: string | undefined;
     let outcome = "changed" as "deleted" | "changed";
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       const snapshot = readUtf8FileSnapshotIfPresent(path, MAX_MANAGED_MEMORY_FILE_BYTES);
       if (!snapshot || snapshot.tooLarge || sha256Text(snapshot.content) !== expectedDigest) return;
       const parsed = this.parseMemoryNote(snapshot.content);
@@ -1145,11 +1159,11 @@ export class MemoryManager implements PromptMemorySource {
     const path = join(this.memoryDir, safeFilename);
     const indexPath = join(this.memoryDir, "MEMORY.md");
     let outcome = "changed" as "restored" | "changed";
-    await withFileLock(indexPath, async () => {
+    await withAveHomeAuthorityLock(indexPath, async () => {
       if (existsSync(path)) return;
       if (this.findManagedMemoryById(metadata.id.toLowerCase())) return;
       if (this.findExistingManagedMemory(title, metadata.scope)) return;
-      writeFileSync(path, priorContent, "utf-8");
+      this.files.write(path, priorContent, "utf-8");
       let indexed = false;
       try {
         if (metadata.scope.type === "global") {
@@ -1171,7 +1185,7 @@ export class MemoryManager implements PromptMemorySource {
             log.warn("restoreDeletedMemory: index entry could not be rolled back: %s", (indexError as Error).message);
           }
         }
-        rmSync(path, { force: true });
+        this.files.remove(path, { force: true });
         throw error;
       }
       outcome = "restored";
@@ -1182,7 +1196,7 @@ export class MemoryManager implements PromptMemorySource {
 
   async updateAgentsMd(content: string): Promise<void> {
     const targetPath = join(this.aveDir, AGENTS_DOC_NAME);
-    await withFileLock(targetPath, async () => {
+    await withAveHomeAuthorityLock(targetPath, async () => {
       writeHomeDocSync(targetPath, content);
     });
     this.agentsMd = content;
@@ -1190,7 +1204,7 @@ export class MemoryManager implements PromptMemorySource {
 
   async updateAgentsCustomMd(content: string): Promise<void> {
     const targetPath = join(this.aveDir, AGENTS_CUSTOM_DOC_NAME);
-    await withFileLock(targetPath, async () => {
+    await withAveHomeAuthorityLock(targetPath, async () => {
       writeHomeDocSync(targetPath, content);
     });
     this.agentsCustomMd = content;
@@ -1228,8 +1242,8 @@ export class MemoryManager implements PromptMemorySource {
   ): Promise<boolean> {
     const targetPath = join(this.aveDir, name);
     let didWrite = false;
-    await withFileLock(targetPath, async () => {
-      didWrite = replaceUtf8FileAtomicSyncIf(
+    await withAveHomeAuthorityLock(targetPath, async () => {
+      didWrite = replaceAveHomeAuthorityFileIf(
         targetPath,
         nextContent,
         () => (readHomeDocIfPresent(targetPath) ?? "") === expectedContent,
@@ -1240,7 +1254,7 @@ export class MemoryManager implements PromptMemorySource {
 
   async updateUserPreferences(content: string): Promise<void> {
     const targetPath = join(this.aveDir, "user-preferences.md");
-    await withFileLock(targetPath, async () => {
+    await withAveHomeAuthorityLock(targetPath, async () => {
       writeHomeDocSync(targetPath, content);
     });
     this.userPreferences = content;
@@ -1272,7 +1286,7 @@ export class MemoryManager implements PromptMemorySource {
     // An existing document, trusted or pending review, is never touched.
     if (existsSync(path)) return;
     try {
-      recordAveHomeInputWriteSync(path, content, () => writeFileSync(path, content, { encoding: "utf-8", flag: "wx" }));
+      writeAveHomeInputFileSync(path, content, { encoding: "utf-8", flag: "wx" });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
@@ -1857,14 +1871,14 @@ export class MemoryManager implements PromptMemorySource {
     const currentPath = join(this.aveDir, currentName);
     if (!existsSync(legacyPath)) return;
     if (!existsSync(currentPath)) {
-      renameSync(legacyPath, currentPath);
+      this.files.rename(legacyPath, currentPath);
       return;
     }
     for (const entry of readdirSync(legacyPath)) {
       const source = join(legacyPath, entry);
       const target = join(currentPath, entry);
       if (existsSync(target)) continue;
-      renameSync(source, target);
+      this.files.rename(source, target);
     }
     log.warn(`${legacyName}/ exists alongside ${currentName}/; moved non-conflicting entries into ${currentName}/`);
   }

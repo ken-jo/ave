@@ -1,17 +1,14 @@
 // Hook hashes require explicit acceptance; new or changed hooks stay quarantined in .disabled. Fresh installs ship an empty protected directory without bootstrapping trust (docs/architecture/permission-policy-design.md).
 import {
   existsSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve as pathResolve } from "node:path";
-import { withFileLock } from "../lib/with-file-lock.js";
 import { createLogger } from "../lib/logger.js";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import type { ScriptHookType } from "./script-hook-types.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
@@ -73,7 +70,7 @@ export function defaultDisabledDir(): string {
 
 // Discovery requires the supply-chain root to exist with mode 0o700.
 export function ensureHooksDirectory(dir: string = defaultHooksDir()): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  bindAveHomeFilesSync(dir).mkdir(dir, { recursive: true, mode: 0o700 });
 }
 
 function hookTypeFromName(fileName: string): ScriptHookType | null {
@@ -323,12 +320,12 @@ export async function persistLockfile(
       acceptedAt: previousAcceptedAt?.get(h.fileName) ?? now,
     })),
   };
-  await withFileLock(lockfilePath, async () => {
+  await withAveHomeAuthorityLock(lockfilePath, async () => {
     const current = readLockfile(lockfilePath);
     if (current?.trustedProjects) next.trustedProjects = current.trustedProjects;
     next.hooks.push(...(current?.hooks.filter((entry) => entry.sourceId !== sourceId) ?? []));
-    mkdirSync(dirname(lockfilePath), { recursive: true, mode: 0o700 });
-    writeUtf8FileAtomicSync(lockfilePath, JSON.stringify(next, null, 2), 0o600);
+    bindAveHomeFilesSync(lockfilePath).mkdir(dirname(lockfilePath), { recursive: true, mode: 0o700 });
+    writeAveHomeAuthorityFile(lockfilePath, JSON.stringify(next, null, 2), 0o600);
   });
   return next;
 }
@@ -339,7 +336,8 @@ export function disableHook(
   disabledDir: string = defaultDisabledDir(),
   cause: HookDisableCause,
 ): string {
-  mkdirSync(disabledDir, { recursive: true, mode: 0o700 });
+  const effects = bindAveHomeFilesSync(disabledDir);
+  effects.mkdir(disabledDir, { recursive: true, mode: 0o700 });
   let dest = join(disabledDir, hook.fileName);
   if (existsSync(dest)) {
     const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -347,7 +345,7 @@ export function disableHook(
   }
   // A stale record from an earlier manual move must not survive a crash before the write.
   clearHookDisableCause(dest);
-  renameSync(hook.path, dest);
+  effects.rename(hook.path, dest);
   try {
     writeHookDisableCause(dest, cause);
   } catch (err) {

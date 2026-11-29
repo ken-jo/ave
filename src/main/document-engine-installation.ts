@@ -69,7 +69,7 @@ type ProgressState = DocumentEngineInstallationState & {
   version: "";
 };
 
-const namespace = openFeatureNamespace("document-engine");
+const namespace = openFeatureNamespace("document-engine", undefined, { role: "ordinary" });
 /** Per app and extension identity; a failed admission stays failed until its inputs or the lifecycle change. */
 const installations = new Map<string, Admission>();
 let networkFetch: typeof fetch | undefined;

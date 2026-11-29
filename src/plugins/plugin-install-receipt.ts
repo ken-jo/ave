@@ -1,7 +1,7 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { readAveHomeInput } from "../shared/ave-home-trust.js";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { PLUGIN_RUNTIME_DIR_NAMES } from "./plugin-storage-layout.js";
 import { createLogger } from "../lib/logger.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -373,7 +373,7 @@ async function writeInstallReceiptContent(
   content: string,
 ): Promise<void> {
   try {
-    writeUtf8FileAtomicSync(path, content, 0o600);
+    writeAveHomeAuthorityFile(path, content, 0o600);
   } catch (error) {
     if (!(error instanceof Error) || (error as { committed?: unknown }).committed !== true) throw error;
     const persisted = await readFile(path, "utf-8");

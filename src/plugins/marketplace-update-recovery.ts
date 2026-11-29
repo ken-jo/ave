@@ -1,6 +1,8 @@
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
 // Replacement recovery owns pendingUpdate until state is restored or committed; never delete unattributed state.
 // Park losing state outside swept namespaces and log its path.
-import { cp, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { isResolvedPathWithin } from "./plugin-storage-containment.js";
 import {
@@ -10,6 +12,7 @@ import {
   carryPluginStateDirs,
   carryPluginSocketDirs,
   pluginPayloadCopyFilter,
+  copyPluginPayload,
 } from "./plugin-storage-layout.js";
 import { parkUnattributedPluginState, removePluginTreeNowOrAtBoot } from "./installed-entry-fs.js";
 
@@ -29,7 +32,6 @@ import { escapeRegExp } from "../shared/escape-reg-exp.js";
 import { UUID_SOURCE } from "../shared/uuid.js";
 import { createLogger } from "../lib/logger.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { isMissingPathError } from "../lib/atomic-file.js";
 
 const log = createLogger("marketplace-update-recovery");
 
@@ -58,8 +60,8 @@ function recoveryDataCarry(paths: PluginPaths, pluginId: string): PluginDataCarr
   return {
     onConflict: "resolve",
     unattributedRoot: ownedInstallDir(paths, pluginId),
-    moveAside: async (conflictingDataDir) => {
-      const parked = await parkUnattributedPluginState(conflictingDataDir, paths.pluginsRoot);
+    moveAside: async (conflictingDataDir, admission) => {
+      const parked = await parkUnattributedPluginState(conflictingDataDir, paths.pluginsRoot, admission);
       // Log the parked path: no registry row or sweeper otherwise makes retained bytes discoverable.
       log.warn(
         { pluginId, source: conflictingDataDir, parked },
@@ -92,7 +94,7 @@ async function discardOwnedPluginRoot(
 }
 
 async function removeRecoveredTreeNow(path: string): Promise<void> {
-  await retryOnTransientFsLock(() => rm(path, { recursive: true, force: true }));
+  await retryOnTransientFsLock(() => bindAveHomeFiles(path).remove(path, { recursive: true, force: true }));
 }
 
 function assertOwnedBackupPath(
@@ -279,22 +281,18 @@ export async function recoverPendingPluginUpdate(
   await carryPluginSocketDirs(installDir, backupDir, RECOVERY_SOCKET_CARRY);
   await removePluginTreeNowOrAtBoot(installDir, paths.pluginsRoot, removeRecoveredTreeNow);
   if (pending.recoveryBackupMode === "rename") {
-    await retryOnTransientFsLock(() => rename(backupDir, installDir));
+    await retryOnTransientFsLock(() => bindAveHomeFiles(installDir).rename(backupDir, installDir));
   } else {
     const restoreStage = `${installDir}.recovery-${process.pid}-${Date.now()}`;
     await assertPayloadOnlyPluginTree(restoreStage);
-    await rm(restoreStage, { recursive: true, force: true });
-    await mkdir(dirname(restoreStage), { recursive: true });
+    await bindAveHomeFiles(restoreStage).remove(restoreStage, { recursive: true, force: true });
+    await bindAveHomeFiles(restoreStage).mkdir(dirname(restoreStage), { recursive: true });
     try {
-      await cp(backupDir, restoreStage, {
-        recursive: true,
-        verbatimSymlinks: true,
-        filter: pluginPayloadCopyFilter(backupDir),
-      });
-      await retryOnTransientFsLock(() => rename(restoreStage, installDir));
+      await copyPluginPayload(backupDir, restoreStage, pluginPayloadCopyFilter(backupDir));
+      await retryOnTransientFsLock(() => bindAveHomeFiles(installDir).rename(restoreStage, installDir));
     } catch (error) {
       await assertPayloadOnlyPluginTree(restoreStage)
-        .then(() => rm(restoreStage, { recursive: true, force: true }))
+        .then(() => bindAveHomeFiles(restoreStage).remove(restoreStage, { recursive: true, force: true }))
         .catch(() => undefined);
       throw error;
     }

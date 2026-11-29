@@ -1,13 +1,14 @@
 /** Owns recorded servers only; unreadable provenance stops changes.
  * Config and file swaps roll back on failure; updates retain the separate data directory. */
-import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { aveHomeTreeDigest, readAveHomeInput, readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import AdmZip from "adm-zip";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { chmod, mkdir, readdir, rm, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import type { McpServerConfig, ValidationResult } from "../../mcp/types.js";
 import { parseMcpRuntimeSpec } from "../../plugins/mcp-runtime-spec.js";
 import { assertSafeArtifactSlug } from "../../plugins/plugin-id.js";
@@ -204,7 +205,7 @@ export interface McpInstallerDeps {
   manager: {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }): Promise<{ connected: boolean; warning?: string }>;
     removeConfig(id: string): Promise<void>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig): ValidationResult;
@@ -233,8 +234,11 @@ async function exists(path: string): Promise<boolean> {
 
 export class McpInstaller implements McpInstallerPort {
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly files: ReturnType<typeof bindAveHomeFiles>;
 
-  constructor(private readonly deps: McpInstallerDeps) {}
+  constructor(private readonly deps: McpInstallerDeps) {
+    this.files = bindAveHomeFiles(deps.recordsPath);
+  }
 
   private serial<T>(run: () => Promise<T>): Promise<T> {
     return withInstalledStateMutation(() => {
@@ -272,7 +276,7 @@ export class McpInstaller implements McpInstallerPort {
 
   private async write(records: McpRecord[]): Promise<void> {
     const file: RecordFile = { version: 1, servers: records };
-    await writeFileAtomicAtPath(this.deps.recordsPath, `${JSON.stringify(file, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(this.deps.recordsPath, `${JSON.stringify(file, null, 2)}\n`);
   }
 
   /** The record for `name`; PACKAGE_ID_CONFLICT when the MCP config holds a server by that name this installer did not install. */
@@ -286,7 +290,15 @@ export class McpInstaller implements McpInstallerPort {
   }
 
   /** Replace the config of `previous` with `next`; a failed add puts the previous one back. */
-  private async swapConfig(previous: McpRecord | null, next: McpServerConfig): Promise<string | null> {
+  private async swapConfig(
+    previous: McpRecord | null,
+    next: McpServerConfig,
+    afterSave: () => Promise<void>,
+  ): Promise<string | null> {
+    if (process.platform === "win32") {
+      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, afterSave });
+      return added.connected ? null : added.warning ?? "the server did not connect";
+    }
     if (previous) await this.deps.manager.removeConfig(previous.name);
     try {
       const added = await this.deps.manager.addConfig(next);
@@ -302,12 +314,14 @@ export class McpInstaller implements McpInstallerPort {
     this.admit(record.name, record.runtime);
     const dataDir = this.dataDir(record.name);
     const createdDataDir = !(await exists(dataDir));
-    await mkdir(dataDir, { recursive: true });
+    await this.files.mkdir(dataDir, { recursive: true });
     try {
       return await this.register(records, previous, record, zipBuffer);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
-      if (createdDataDir) await rm(dataDir, { recursive: true, force: true });
+      if (createdDataDir && !(error instanceof WindowsAveHomeDaclRefusedError)) {
+        await this.files.remove(dataDir, { recursive: true, force: true });
+      }
       throw error;
     }
   }
@@ -318,8 +332,9 @@ export class McpInstaller implements McpInstallerPort {
       const tree = record.origin?.filesTree;
       if (typeof tree === "string") installingTrees.set(record.name, tree);
       let connectionWarning: string | null;
-      try { connectionWarning = await this.swapConfig(previous, this.configFor(record)); }
+      try { connectionWarning = await this.swapConfig(previous, this.configFor(record), () => this.write(next)); }
       finally { installingTrees.delete(record.name); }
+      if (process.platform === "win32") return connectionWarning;
       try {
         await this.write(next);
       } catch (error) {
@@ -339,14 +354,17 @@ export class McpInstaller implements McpInstallerPort {
           if (!extracted.has(entry) || !isResolvedPathWithin(installDir, target)) {
             throw new Error(`MCP server ${record.name}: executable zip entry ${JSON.stringify(entry)} was not extracted as named`);
           }
-          await chmod(target, 0o755);
+          await this.files.chmod(target, 0o755);
         }
         return register();
       });
       return result;
     }
     const connectionWarning = await register();
-    if (previous?.hasFiles) await rm(this.deps.files.installDirFor(record.name), { recursive: true, force: true });
+    if (previous?.hasFiles) {
+      const oldFiles = this.deps.files.installDirFor(record.name);
+      await this.files.remove(oldFiles, { recursive: true, force: true });
+    }
     return connectionWarning;
   }
 
@@ -417,10 +435,13 @@ export class McpInstaller implements McpInstallerPort {
         await this.deps.manager.addConfig(this.configFor(current));
         throw error;
       }
-      if (current.hasFiles) await rm(this.deps.files.installDirFor(name), { recursive: true, force: true });
+      if (current.hasFiles) {
+        const target = this.deps.files.installDirFor(name);
+        await this.files.remove(target, { recursive: true, force: true });
+      }
       const dataDir = this.dataDir(name);
       if (options.removeData) {
-        await rm(dataDir, { recursive: true, force: true });
+        await this.files.remove(dataDir, { recursive: true, force: true });
         return { keptDataDir: null };
       }
       return { keptDataDir: (await exists(dataDir)) ? dataDir : null };

@@ -2428,7 +2428,7 @@ describe("SubAgentRunner — subagent session namespace isolation (PR-A)", () =>
     const mainMemoryManager = new MemoryManager({ aveDir: tmpHome });
     mainMemoryManager.load();
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
 
@@ -2489,7 +2489,7 @@ describe("SubAgentRunner — subagent session namespace isolation (PR-A)", () =>
       ],
     ]);
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
     const runner = new SubAgentRunner({
@@ -2572,7 +2572,7 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
 
   it("persists routing metadata before provider validation so failed runs remain addressable", async () => {
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
     const toolRegistry = new ToolRegistry();
@@ -2627,7 +2627,7 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
 
   it('tags the persisted sub-agent session `sessionKind: "subagent"` and round-trips the resume metadata fields', async () => {
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
     const { run, restore } = spawnWith(
@@ -2668,7 +2668,7 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
 
   it("omits profileModel/profileMode from metadata when the spawn did not supply them", async () => {
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
     const { run, restore } = spawnWith(
@@ -2702,7 +2702,7 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
 
   it("derives the origin tag from a HASH of the origin id (not a raw slice) and keeps the id regex-valid", async () => {
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
     // Origin tags must not embed a raw slice of the parent session ID.
@@ -2740,7 +2740,7 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
     const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
     trace.setGlobalTracerProvider(provider);
     const subAgentMemoryManager = new MemoryManager({
-      aveDir: openFeatureNamespace("subagent").dir,
+      aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
     });
     subAgentMemoryManager.load();
     const { run, restore } = spawnWith(

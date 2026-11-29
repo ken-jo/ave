@@ -5,8 +5,8 @@ const { atomicWriteMock, readFileMock } = vi.hoisted(() => ({
   readFileMock: vi.fn(),
 }));
 
-vi.mock("../../lib/atomic-file.js", async () => ({
-  isMissingPathError: (await vi.importActual<typeof import("../../lib/atomic-file.js")>("../../lib/atomic-file.js")).isMissingPathError,
+vi.mock("../../lib/atomic-file.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/atomic-file.js")>()),
   writeUtf8FileAtomicSync: atomicWriteMock,
   replaceUtf8FileAtomicSyncIf: (filePath: string, body: string, canCommit: () => boolean) => {
     if (!canCommit()) return false;
@@ -20,7 +20,8 @@ vi.mock("../../lib/with-file-lock.js", async (importOriginal) => ({
   withFileLock: async <T>(_filePath: string, fn: () => Promise<T>): Promise<T> => fn(),
 }));
 
-vi.mock("node:fs/promises", () => ({
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
   mkdir: vi.fn(async () => undefined),
   open: vi.fn(async () => ({
     writeFile: vi.fn(async () => undefined),

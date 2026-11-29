@@ -4,6 +4,15 @@ import { join, dirname } from "node:path";
 import {
   writeFileAtomicAtPath,
 } from "../main/storage/feature-namespace.js";
+import { PROPOSALS_FILE, type ProposalsFile } from "./board-file.js";
+
+export function workBoardProposalsPath(boardFile: string): string {
+  return join(dirname(boardFile), PROPOSALS_FILE);
+}
+
+export async function writeWorkBoardProposals(boardFile: string, proposals: ProposalsFile): Promise<void> {
+  await writeFileAtomicAtPath(workBoardProposalsPath(boardFile), `${JSON.stringify(proposals, null, 2)}\n`);
+}
 
 /** Paths are feature-relative; absence returns null for JSON and empty text, with exists gating first reads. */
 export interface WorkBoardStorage {

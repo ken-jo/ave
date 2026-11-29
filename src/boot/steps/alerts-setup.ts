@@ -79,7 +79,7 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
       configApplied: (pluginId) => { setImmediate(() => restartMigratedPlugin(pluginId)); },
       warn: (message) => log.warn(message),
     },
-    dir: () => openFeatureNamespace("alerts").dir,
+    dir: () => openFeatureNamespace("alerts", undefined, { role: "ordinary" }).dir,
     settings: {
       get: () => settingsService.get("alerts"),
       set: (next) => settingsService.set("alerts", next),

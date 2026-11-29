@@ -1,10 +1,10 @@
 // Store project rules under app home, never in the repository; identity uses the eligible repository root or cwd canonical realpath and only rules-language specifiers are persisted.
-import { mkdir, readdir } from "node:fs/promises";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { withFileLock } from "../../lib/with-file-lock.js";
-import { writeUtf8FileAtomicSync, isMissingPathError, PRIVATE_DIR_MODE } from "../../lib/atomic-file.js";
+import { bindAveHomeFiles, openNonblockingReadOnlyFileSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { isMissingPathError, PRIVATE_DIR_MODE } from "../../lib/atomic-file.js";
 import { captureApprovalWorkingDirectory } from "../user-approval-store.js";
 import { captureShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
 import { caseFoldForMatch } from "../sensitive-paths.js";
@@ -50,7 +50,7 @@ function readRepositoryMetadata(path: string): string {
   const entry = repositoryEntry(path);
   if (!entry.isFile()) throw new Error("Invalid repository metadata");
   const flags = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
-  const fd = process.platform === "win32" ? localFs.open(admitLocalRoute(path).verdict, flags) : openSync(path, flags);
+  const fd = process.platform === "win32" ? localFs.open(admitLocalRoute(path).verdict, flags) : openNonblockingReadOnlyFileSync(path);
   try {
     const opened = fstatSync(fd);
     if (!opened.isFile() || opened.size > MAX_REPOSITORY_METADATA_BYTES) throw new Error("Invalid repository metadata");
@@ -248,8 +248,8 @@ export async function updateProjectRulesFile(
   assertAveHomeInputWritable(location.filePath);
   return withShellPolicyMutation(async () => {
     assertApprovalPersistenceCurrent(authority);
-    await mkdir(dirname(location.filePath), { recursive: true, mode: PRIVATE_DIR_MODE });
-    return withFileLock(location.filePath, async () => {
+    await bindAveHomeFiles(location.filePath).mkdir(dirname(location.filePath), { recursive: true, mode: PRIVATE_DIR_MODE });
+    return withAveHomeAuthorityLock(location.filePath, async () => {
       const existing = await readProjectRulesFile(location);
       const file: ProjectRulesFile = existing ?? {
         version: 1,
@@ -264,7 +264,7 @@ export async function updateProjectRulesFile(
       if (authority) {
         await commitApprovalFile(location.filePath, `${JSON.stringify(file, null, 2)}\n`, authority);
       } else {
-        writeUtf8FileAtomicSync(location.filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
+        writeAveHomeAuthorityFile(location.filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
       return file;
     }, { createTarget: authority === undefined });

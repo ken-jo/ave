@@ -1,8 +1,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
+import { bindAveHomeAuthority, withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { withFileLock } from "../lib/with-file-lock.js";
 import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { defaultLockfilePath, diffAgainstLockfile, disableHook, readLockfile, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, discoverHookTrustFiles } from "./hook-config-trust.js";
@@ -97,6 +96,7 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
       if (source.kind === "project") continue;
       const loaded = trustedSource(source, controller);
       if (signatures.get(source.id) === loaded.signature) continue;
+      if (loaded.shHooks.length > 0 || loaded.configEntries.length > 0) bindAveHomeAuthority(controller.lockfilePath)();
       signatures.set(source.id, loaded.signature);
       manager.setTrustedSourceRegistry(source.id, loaded.shHooks, loaded.configEntries);
     }
@@ -110,6 +110,7 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
         if (!source) return [];
         controller.sources.set(source.id, source);
         const loaded = trustedSource(source, controller);
+        if (loaded.shHooks.length > 0 || loaded.configEntries.length > 0) bindAveHomeAuthority(controller.lockfilePath)();
         return buildHookRegistry(loaded.shHooks, loaded.configEntries);
       }
       if (existsSync(join(root, ".git"))) return [];
@@ -171,10 +172,10 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
     const listed = listHookTrustState(opts);
     const row = [...listed.active, ...listed.disabled].find((entry) => entry.fileName === request.fileName);
     if (!row || row.sha256 !== request.expectedSha256) return { ok: false, error: "hook-review-stale" };
-    await withFileLock(controller.lockfilePath, async () => {
+    await withAveHomeAuthorityLock(controller.lockfilePath, async () => {
       const lockfile = readLockfile(controller.lockfilePath) ?? { schemaVersion: 1 as const, updatedAt: new Date().toISOString(), hooks: [] };
       lockfile.trustedProjects = [...new Set([...(lockfile.trustedProjects ?? []), projectRoot])];
-      writeUtf8FileAtomicSync(controller.lockfilePath, JSON.stringify(lockfile, null, 2), 0o600);
+      writeAveHomeAuthorityFile(controller.lockfilePath, JSON.stringify(lockfile, null, 2), 0o600);
     });
     return listRuntimeHookTrustState(manager, currentProjectRoot);
   }

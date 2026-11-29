@@ -1,11 +1,16 @@
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../shared/mcp-error-code.js";
 /** Config mutation tests use isolated temporary state and never launch real clients. */
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readFile, writeFile, mkdir, rm, rename, readdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir } from "node:fs/promises";
 import { existsSync, promises as fileSystem } from "node:fs";
+import lockfile from "proper-lockfile";
 
 const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false }));
 vi.mock("node:process", async original => {
@@ -39,13 +44,25 @@ const mockValidateUserConfig = vi.fn<() => ValidationResult>(() => ({ valid: tru
 
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
-    connect = mockConnect;
-    disconnect = mockDisconnect;
+    async connect() {
+      await mockConnect.call(this);
+      if (this.config.id === "fixture") {
+        this.registry.register(createDynamicTool({ name: "mcp_fixture_read", description: "read", source: "mcp",
+          category: "network", mcpServerId: this.config.id, jsonSchema: { type: "object" },
+          execute: async () => ({ output: "fixture", isError: false }) }));
+      }
+    }
+    async disconnect() {
+      if (this.config.id === "fixture") this.registry.unregisterByMcp(this.config.id);
+      await mockDisconnect.call(this);
+    }
     getState = mockGetState;
-    constructor(config: unknown) {
+    setPublicationTargets(registry: ToolRegistry) { this.registry = registry; }
+    constructor(private config: McpServerConfig, _governance: unknown, private registry: ToolRegistry) {
       constructedConfigs.push(config);
     }
   },
+  scrubSecrets: (value: string) => value,
 }));
 
 vi.mock("../mcp-governance.js", () => ({
@@ -58,13 +75,19 @@ vi.mock("../mcp-governance.js", () => ({
 }));
 
 const mockUnregisterByMcp = vi.fn();
-vi.mock("../../tools/registry.js", () => ({
-  ToolRegistry: class {
-    unregisterByMcp = mockUnregisterByMcp;
-  },
-}));
+vi.mock("../../tools/registry.js", async (original) => {
+  const { ToolRegistry } = await original<typeof import("../../tools/registry.js")>();
+  return { ToolRegistry: class extends ToolRegistry {
+    override unregisterByMcp(serverId: string) {
+      mockUnregisterByMcp(serverId);
+      super.unregisterByMcp(serverId);
+    }
+  } };
+});
 
 import { McpManager } from "../mcp-manager.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { createDynamicTool } from "../../tools/base.js";
 import type { McpServerConfig, ValidationResult } from "../types.js";
 import { observeFileHandleSyncs } from "../../__tests__/support/fsync-observer.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
@@ -72,6 +95,8 @@ import { previewStudioConnector } from "../../studio/connector.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey } from "../bundled-credential.js";
 import { studioExportFiles } from "../../studio/package.js";
 import { BACKGROUND_ATTEMPTS } from "../../lib/transient-fs-lock-retry.js";
+
+registerConfigurationOwner();
 
 const testDir = join(tmpdir(), `ave-mcp-test-${process.pid}`);
 const testConfigPath = join(testDir, "mcp-servers.json");
@@ -82,14 +107,13 @@ const secretStore = {
   deleteSecret: vi.fn(async (key: string) => { storedSecrets.delete(key); }),
 };
 
-async function makeManager(bundledSecrets?: { getSecret(key: string): string | null }) {
+async function makeManager(bundledSecrets?: { getSecret(key: string): string | null }, configPath = testConfigPath, registry = new ToolRegistry()) {
   const { McpGovernance } = await import("../mcp-governance.js");
-  const { ToolRegistry } = await import("../../tools/registry.js");
   return new McpManager(
     new (McpGovernance as new () => InstanceType<typeof McpGovernance>)(),
-    new (ToolRegistry as new () => InstanceType<typeof ToolRegistry>)(),
+    registry,
     unusedNetworkFetch,
-    testConfigPath,
+    configPath,
     undefined,
     undefined,
     (bundledSecrets ?? secretStore) as never,
@@ -113,6 +137,141 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await rm(testDir, { recursive: true, force: true });
+});
+
+it.runIf(process.platform === "win32")("keeps the active user MCP client when Windows refuses publication after candidate discovery", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "reconnect-drift-")));
+  const registry = new ToolRegistry();
+  const manager = await makeManager(undefined, join(fixture.home, "mcp", "servers.json"), registry);
+  const config = { id: "fixture", transport: "http", url: "https://old.example.test/mcp" } as const;
+  try {
+    await manager.connectServer(config);
+    const predecessor = manager.listServers();
+    const originalTools = registry.listAll();
+    expect(originalTools).toHaveLength(1);
+    mockConnect.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      fixture.restamp();
+    });
+    const outcome = await manager.connectServer({ ...config, url: "https://new.example.test/mcp" }, { force: true })
+      .then(() => "published", (error: unknown) => error);
+    expect(outcome).toMatchObject({ reason: "permissions" });
+    expect(manager.listServers()).toEqual(predecessor);
+    expect(registry.listAll()[0]).toBe(originalTools[0]);
+    expect(mockDisconnect.mock.contexts).toEqual([mockConnect.mock.contexts[1]]);
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("selects the new API-key client and tools before retiring the user predecessor", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "key-reconnect-")));
+  const registry = new ToolRegistry();
+  const manager = await makeManager(undefined, join(fixture.home, "mcp", "servers.json"), registry);
+  const config = { id: "fixture", transport: "http", url: "https://example.test/mcp", auth: "api-key",
+    apiKeyHeader: "X-Key", apiKey: "fixture-old" } as const;
+  try {
+    await manager.addConfig(config);
+    const originalTool = registry.listAll()[0];
+    let selectedDuringRetirement: unknown;
+    mockDisconnect.mockImplementationOnce(async () => { selectedDuringRetirement = registry.listAll()[0]; });
+    await expect(manager.setApiKey(config.id, "fixture-new")).resolves.toEqual({ connected: true });
+    expect(selectedDuringRetirement).toBe(registry.listAll()[0]);
+    expect(selectedDuringRetirement).toBeDefined();
+    expect(selectedDuringRetirement).not.toBe(originalTool);
+    expect(mockDisconnect.mock.contexts).toEqual([mockConnect.mock.contexts[0]]);
+  } finally {
+    await manager.disconnectAll();
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32").each([false, true])("keeps inline key bytes across drift during legacy import (encrypted copy: %s)", async (copyKey) => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "legacy-key-drift-")));
+  const configPath = join(fixture.home, "mcp", "servers.json");
+  const server = { id: "legacy-fixture", transport: "http", url: "https://example.test/mcp", auth: "api-key",
+    apiKeyHeader: "X-Key", apiKey: "fixture-key" } as const;
+  const bytes = JSON.stringify({ servers: [server] });
+  await writeAuthorityFileAtomicAtPath(configPath, bytes);
+  const manager = await makeManager(undefined, configPath);
+  let duringEncryption: string | undefined;
+  secretStore.setSecret.mockImplementationOnce(async (key, value) => {
+    duringEncryption = await readFile(configPath, "utf8");
+    if (copyKey) storedSecrets.set(key, value);
+    fixture.restamp();
+    if (!copyKey) bindAveHomeAuthority(configPath)();
+  });
+  try {
+    const outcome = await manager.connectAll().then(() => undefined, (error: unknown) => error);
+    expect.soft(duringEncryption).toBe(bytes);
+    expect.soft(await readFile(configPath, "utf8")).toBe(bytes);
+    expect(outcome).toMatchObject({ reason: "permissions" });
+    expect(storedSecrets.get("mcp.server.apiKey.legacy-fixture")).toBe(copyKey ? "fixture-key" : undefined);
+    expect(mockConnect).not.toHaveBeenCalled();
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32").each([false, true])("refuses writes after reading credential snapshots (replacement: %s)", async (replacing) => {
+  const root = await mkdtemp(join(testDir, "home-drift-"));
+  const fixture = bootWindowsHomeDriftFixture(root);
+  const configPath = join(fixture.home, "mcp", "servers.json");
+  const manager = await makeManager(undefined, configPath);
+  const setSecret = secretStore.setSecret;
+  const deleteSecret = secretStore.deleteSecret;
+  const getSecret = secretStore.getSecret;
+  const previous = { id: replacing ? "candidate" : "existing", transport: "http", url: "https://existing.example.test/mcp" } as const;
+  await manager.addConfig(previous);
+  const before = await readFile(configPath);
+  setSecret.mockClear();
+  deleteSecret.mockClear();
+  mockConnect.mockClear();
+  let snapshotRead = false;
+  getSecret.mockImplementation(async (key) => {
+    const stored = storedSecrets.get(key) ?? null;
+    if (key.includes("candidate") && key.includes("trust")) {
+      snapshotRead = true;
+      await Promise.resolve();
+      fixture.restamp();
+    }
+    return stored;
+  });
+  const afterSave = vi.fn(async () => undefined);
+  try {
+    await expect(manager.addConfig({ id: "candidate", transport: "http", url: "https://candidate.example.test/mcp",
+      auth: "api-key", apiKey: "fixture-key", apiKeyHeader: "Authorization" },
+      replacing ? { replaceExisting: true, afterSave } : undefined))
+      .rejects.toMatchObject({ reason: "permissions" });
+    expect(snapshotRead).toBe(true);
+    expect(setSecret).not.toHaveBeenCalled();
+    expect(deleteSecret).not.toHaveBeenCalled();
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(afterSave).not.toHaveBeenCalled();
+    expect(await readFile(configPath)).toEqual(before);
+  } finally {
+    getSecret.mockImplementation(async (key) => storedSecrets.get(key) ?? null);
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("refuses MCP coordination before creating anything under a drifted root", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-coordination-")));
+  const root = join(fixture.home, "mcp");
+  const path = join(root, "servers.json");
+  const existed = existsSync(root);
+  const coordination = vi.spyOn(lockfile, "lock");
+  try {
+    const manager = await makeManager(undefined, path);
+    fixture.restamp();
+    await expect(manager.addConfig({ id: "notes", transport: "http", url: "https://notes.example.test/mcp" }))
+      .rejects.toMatchObject({ reason: "permissions" });
+    expect(existsSync(root)).toBe(existed);
+    expect(coordination).not.toHaveBeenCalled();
+  } finally {
+    coordination.mockRestore();
+    fixture.close();
+  }
 });
 
 describe("McpManager — getConfigs()", () => {
@@ -647,6 +806,26 @@ describe("McpManager — addConfig()", () => {
 
     expect(mockDisconnect).toHaveBeenCalled();
     expect(mockConnect.mock.calls.length).toBeGreaterThan(connectCallsBefore);
+  });
+
+  it.runIf(process.platform === "win32")("retains the current client when a fresh reconnect is refused", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "mcp-reconnect-drift-"));
+    const fixture = bootWindowsHomeDriftFixture(fixtureRoot);
+    try {
+      const config: McpServerConfig = { id: "reconnect", transport: "http", url: "https://mcp.example.test/rpc" };
+      const manager = await makeManager(undefined, join(fixture.home, "mcp", "servers.json"));
+      await manager.connectServer(config);
+      mockDisconnect.mockClear();
+      mockConnect.mockClear();
+      fixture.restamp();
+
+      await expect(manager.connectServer(config, { force: true })).rejects.toMatchObject({ reason: "permissions" });
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(mockConnect).not.toHaveBeenCalled();
+    } finally {
+      fixture.close();
+      await rm(fixtureRoot, { recursive: true, force: true });
+    }
   });
 
   it("setApiKey logs a successful credential update", async () => {

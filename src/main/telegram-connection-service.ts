@@ -2,7 +2,8 @@
 // errors can embed tokens in URLs.
 import { createHash } from "node:crypto";
 import { SecretEncryptionUnavailableError } from "../data/secret-document-store.js";
-import { AveHomeConfigurationUntrustedError } from "../shared/ave-home.js";
+import { AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
+import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import {
   TELEGRAM_PAIRING_CODE_TTL_MS,
   isTelegramApprovalDurationPreset,
@@ -529,6 +530,7 @@ export function createTelegramConnectionService(
 
   // Verify identity and webhook ownership before durable activation; never take over another deployment’s webhook.
   const verifyBot = async (botToken: string): Promise<VerifiedBot> => {
+    const admitProbe = bindAveHomeAuthority();
     let client: TelegramBotApiClient;
     try {
       client = makeClient(botToken);
@@ -537,8 +539,10 @@ export function createTelegramConnectionService(
     }
     let identity: TelegramBotApiResult<TelegramBotIdentity>;
     try {
+      admitProbe();
       identity = await client.getMe();
-    } catch {
+    } catch (error) {
+      if (error instanceof WindowsAveHomeDaclRefusedError) return UNAVAILABLE;
       return failure("telegram-provider-unreachable");
     }
     if (!identity.ok) return providerFailure(identity.reason);
@@ -547,8 +551,10 @@ export function createTelegramConnectionService(
     }
     let webhook: TelegramBotApiResult<TelegramWebhookStatus>;
     try {
+      admitProbe();
       webhook = await client.getWebhookInfo();
-    } catch {
+    } catch (error) {
+      if (error instanceof WindowsAveHomeDaclRefusedError) return UNAVAILABLE;
       return failure("telegram-provider-unreachable");
     }
     if (!webhook.ok) return providerFailure(webhook.reason);

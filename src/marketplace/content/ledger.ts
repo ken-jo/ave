@@ -1,13 +1,14 @@
 /** Ledger entries bind installed bytes and provenance; unreadable ledgers stop the store.
  * Current installs have unique payload directories; legacy installs use version directories. */
-import { lstat, realpath, rm, rmdir } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
-import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
@@ -41,9 +42,15 @@ export interface LedgerEntry {
   origin: ContentOrigin;
 }
 
+interface PendingInstall {
+  installId: string;
+  previous: LedgerEntry | null;
+}
+
 interface LedgerFile {
   version: 1;
   packages: LedgerEntry[];
+  pendingInstall?: PendingInstall;
 }
 
 const log = createMarketplaceLogger("content-ledger");
@@ -62,13 +69,14 @@ function ledgerKey(kind: ContentKind, name: string): string {
   return `${kind}:${name}`;
 }
 
-function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPayloadDirs: string[]; retiredCount: number } {
+function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPayloadDirs: string[]; retiredCount: number; pendingInstall?: PendingInstall } {
   const fail = (why: string): never => {
     throw new Error(`${path}: ${why}`);
   };
   const value = parseStrictJson(text);
   if (!isRecord(value)) return fail("not an object");
-  if (Object.keys(value).some((key) => key !== "version" && key !== "packages")) fail("unknown field");
+  const allowsPendingInstall = process.platform === "win32";
+  if (Object.keys(value).some((key) => key !== "version" && key !== "packages" && !(allowsPendingInstall && key === "pendingInstall"))) fail("unknown field");
   if (value.version !== 1) fail("version must be 1");
   if (!Array.isArray(value.packages)) fail("packages must be a list");
   const seen = new Set<string>();
@@ -121,7 +129,24 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
       }
     } else entries.push(entry as unknown as LedgerEntry);
   });
-  return { entries, retiredPayloadDirs, retiredCount };
+  if (value.pendingInstall === undefined) return { entries, retiredPayloadDirs, retiredCount };
+  const pending = value.pendingInstall;
+  if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
+    || pending.previous === undefined) return fail("invalid pending install");
+  const candidates = entries.filter((entry) => entry.origin.installId === pending.installId);
+  const [candidate] = candidates;
+  if (!candidate || candidates.length !== 1) return fail("pending install does not identify one replacement");
+  let previous: LedgerEntry | null = null;
+  if (pending.previous !== null) {
+    const predecessor = parse(JSON.stringify({ version: 1, packages: [pending.previous] }), path).entries[0];
+    if (!predecessor || predecessor.kind !== candidate.kind || predecessor.name !== candidate.name
+      || predecessor.origin.installId === candidate.origin.installId
+      || (predecessor.origin.installId === undefined && !SAFE_LEGACY_VERSION.test(predecessor.version))) {
+      return fail("invalid pending install predecessor");
+    }
+    previous = predecessor;
+  }
+  return { entries, retiredPayloadDirs, retiredCount, pendingInstall: { installId: pending.installId, previous } };
 }
 
 /** A missing directory permits an interrupted cleanup to resume; tampered paths fail with their location. */
@@ -150,6 +175,7 @@ async function retiredPathExists(root: string, relative: string): Promise<boolea
 
 /** Validate every target before deleting payloads; prune only empty package-owned parent directories. */
 async function removeRetiredPayloads(root: string, payloadDirs: readonly string[]): Promise<number> {
+  const files = bindAveHomeFiles(root);
   const existing: string[] = [];
   const parents = new Set<string>();
   for (const relative of payloadDirs) {
@@ -158,10 +184,10 @@ async function removeRetiredPayloads(root: string, payloadDirs: readonly string[
     if (parent.endsWith("/.installs")) parents.add(parent);
     parents.add(relative.split("/").slice(0, 2).join("/"));
   }
-  for (const path of existing) await rm(path, { recursive: true, force: true });
+  for (const path of existing) await files.remove(path, { recursive: true, force: true });
   for (const relative of parents) {
     if (!await retiredPathExists(root, relative)) continue;
-    try { await rmdir(join(root, relative)); }
+    try { await files.rmdir(join(root, relative)); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (!isMissingPathError(error) && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
@@ -179,6 +205,7 @@ export class ContentLedger {
      * nothing and is never rewritten from that empty view. A mutation re-reads it, so an approval made since is honoured.
      */
     public pendingReview = false,
+    private pendingInstall?: PendingInstall,
   ) {}
 
   static async open(path: string): Promise<ContentLedger> {
@@ -186,38 +213,82 @@ export class ContentLedger {
     // pending review installs nothing.
     const input = await readAveHomeInput(path);
     if (input.status === "untrusted") return new ContentLedger(path, new Map(), true);
-    const parsed = input.status === "absent" ? { entries: [], retiredPayloadDirs: [], retiredCount: 0 } : parse(input.bytes.toString("utf8"), path);
+    const parsed: ReturnType<typeof parse> = input.status === "absent" ? { entries: [], retiredPayloadDirs: [], retiredCount: 0 } : parse(input.bytes.toString("utf8"), path);
     if (parsed.retiredCount > 0) {
       await withInstalledStateMutation(async () => {
         const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), parsed.retiredPayloadDirs);
-        await writeFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries }, null, 2)}\n`);
+        await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries, pendingInstall: parsed.pendingInstall }, null, 2)}\n`);
         log.info({ entriesRemoved: parsed.retiredCount, payloadsRemoved }, "Retired content migrated");
       });
     }
-    return new ContentLedger(path, new Map(parsed.entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])));
+    return new ContentLedger(path, new Map(parsed.entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])), false, parsed.pendingInstall);
   }
 
   get(kind: ContentKind, name: string): LedgerEntry | undefined {
-    return this.entries.get(ledgerKey(kind, name));
+    return this.entriesAfterRecovery().get(ledgerKey(kind, name));
   }
 
+  /** Only committed entries are visible, even if persisting recovery fails. */
   list(kind?: ContentKind): LedgerEntry[] {
-    const all = [...this.entries.values()];
+    const all = [...this.entriesAfterRecovery().values()];
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
-  async put(entry: LedgerEntry): Promise<void> {
+  /** A failed install keeps its payload while the on-disk journal still names it. */
+  hasRecordedInstall(kind: ContentKind, name: string, installId: string): boolean {
+    return this.entries.get(ledgerKey(kind, name))?.origin.installId === installId;
+  }
+
+  get hasPendingInstall(): boolean {
+    return this.pendingInstall !== undefined;
+  }
+
+  async put(entry: LedgerEntry, previous?: LedgerEntry | null): Promise<void> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
+      this.assertNoPendingInstall();
       const next = new Map(this.entries);
       next.set(ledgerKey(entry.kind, entry.name), entry);
-      await this.write(next);
+      if (previous === undefined) {
+        await this.write(next);
+        return;
+      }
+      const { installId } = entry.origin;
+      if (installId === undefined) throw new Error("Pending install requires an install ID");
+      await this.write(next, { installId, previous });
     });
+  }
+
+  /** Commit the prepared replacement before the activation publishes it. */
+  async finishPendingInstall(): Promise<void> {
+    if (this.pendingInstall) await this.write(this.entries);
+  }
+
+  /** Recover before the boot sweep can remove the predecessor's payload. */
+  async recoverPendingInstall(): Promise<void> {
+    if (!this.pendingInstall) return;
+    await withInstalledStateMutation(() => this.write(this.entriesAfterRecovery()));
+  }
+
+  private entriesAfterRecovery(): Map<string, LedgerEntry> {
+    const pending = this.pendingInstall;
+    if (!pending) return this.entries;
+    const next = new Map(this.entries);
+    const candidate = [...next].find(([, entry]) => entry.origin.installId === pending.installId);
+    if (!candidate) throw new Error("Pending install is missing its replacement");
+    if (pending.previous === null) next.delete(candidate[0]);
+    else next.set(candidate[0], pending.previous);
+    return next;
+  }
+
+  assertNoPendingInstall(): void {
+    if (this.pendingInstall) throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "permissions");
   }
 
   async remove(kind: ContentKind, name: string): Promise<boolean> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
+      this.assertNoPendingInstall();
       const key = ledgerKey(kind, name);
       if (!this.entries.has(key)) return false;
       const next = new Map(this.entries);
@@ -232,25 +303,31 @@ export class ContentLedger {
     if (!this.pendingReview) return;
     const reopened = await ContentLedger.open(this.path);
     if (reopened.pendingReview) throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
-    const entries = reopened.list();
     this.entries.clear();
-    for (const entry of entries) this.entries.set(ledgerKey(entry.kind, entry.name), entry);
+    for (const [key, entry] of reopened.entries) this.entries.set(key, entry);
     this.pendingReview = false;
+    this.pendingInstall = reopened.pendingInstall;
   }
 
   /** The file is written first, so a failed write leaves memory and disk agreeing. */
-  private async write(next: Map<string, LedgerEntry>): Promise<void> {
-    const file: LedgerFile = { version: 1, packages: [...next.values()] };
-    await writeFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
-    this.entries.clear();
-    for (const [key, entry] of next) this.entries.set(key, entry);
+  private async write(next: Map<string, LedgerEntry>, pendingInstall?: PendingInstall): Promise<void> {
+    const file: LedgerFile = { version: 1, packages: [...next.values()], pendingInstall };
+    await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
+    if (next !== this.entries) {
+      this.entries.clear();
+      for (const [key, entry] of next) this.entries.set(key, entry);
+    }
+    this.pendingInstall = pendingInstall;
   }
 }
 
 export function contentLedgerOrigins(ledgerPath: string): OriginReader {
-  return async () => (await openVouchingLedger(ledgerPath)).list()
-    .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
-    .map((entry) => ({ kind: entry.kind, name: entry.name, sourceId: entry.origin.sourceId!, commit: entry.origin.commit! }));
+  return async () => {
+    const ledger = await openVouchingLedger(ledgerPath);
+    return ledger.list()
+      .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
+      .map((entry) => ({ kind: entry.kind, name: entry.name, sourceId: entry.origin.sourceId!, commit: entry.origin.commit! }));
+  };
 }
 
 async function openVouchingLedger(ledgerPath: string): Promise<ContentLedger> {

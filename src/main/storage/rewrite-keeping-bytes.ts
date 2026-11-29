@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { lstat, open } from "node:fs/promises";
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { createLogger } from "../../lib/logger.js";
-import { isMissingPathError } from "../../lib/atomic-file.js";
+import { isMissingPathError, withBoundAtomicWrite } from "../../lib/atomic-file.js";
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { writeFileAtomicAtPath, writeFileAtomicAtPathIf } from "./feature-namespace.js";
 import { parseStrictJsonText } from "../../shared/strict-json.js";
 import type { WorkBoardRefusalCode } from "../../shared/work-board-types.js";
@@ -54,8 +56,18 @@ async function copyHolds(copy: string, filePath: string, hash: string, size: num
 export async function rewriteKeepingBytes(
   filePath: string,
   body: string,
-  keep: { tag: string; unchanged?: string; check?: (prior: Buffer | undefined) => void; canCommit?: () => boolean; didCommit?: () => void },
+  keep: {
+    tag: string;
+    role?: "authority";
+    unchanged?: string;
+    check?: (prior: Buffer | undefined) => void;
+    canCommit?: () => boolean;
+    didCommit?: () => void;
+  },
 ): Promise<boolean> {
+  const admit = keep.role === "authority" ? bindAveHomeAuthority(filePath) : undefined;
+  const write = <T>(destination: string, effect: () => T): T =>
+    admit ? withBoundAtomicWrite(destination, admit, effect) : effect();
   const input = await readAveHomeInput(filePath);
   const prior = input.status === "absent" || input.bytes.length === 0 ? undefined : input.bytes;
   keep.check?.(prior);
@@ -64,7 +76,9 @@ export async function rewriteKeepingBytes(
     const copy = `${filePath}.${keep.tag}-${hash}.bak`;
     const held = await copyHolds(copy, filePath, hash, prior.length);
     if (held === "absent") {
-      const made = await writeFileAtomicAtPath(copy, prior).then(() => copyHolds(copy, filePath, hash, prior.length), (error: Error) => error);
+      const made = await write(copy, () => writeFileAtomicAtPath(copy, prior))
+        .then(() => copyHolds(copy, filePath, hash, prior.length), (error: Error) => error);
+      if (admit && made instanceof WindowsAveHomeDaclRefusedError) throw made;
       if (made !== true) {
         log.warn("%s was not written: its bytes could not be copied to %s: %s", filePath, copy, made instanceof Error ? made.message : "the copy made does not hold them");
         throw new WorkBoardWriteRefusal("work-board-backup-failed", copy);
@@ -75,7 +89,10 @@ export async function rewriteKeepingBytes(
       throw new WorkBoardWriteRefusal("work-board-backup-conflict", copy);
     }
   }
-  if (keep.canCommit) return writeFileAtomicAtPathIf(filePath, body, keep.canCommit, keep.didCommit);
-  await writeFileAtomicAtPath(filePath, body);
+  if (keep.canCommit) {
+    const canCommit = keep.canCommit;
+    return write(filePath, () => writeFileAtomicAtPathIf(filePath, body, canCommit, keep.didCommit));
+  }
+  await write(filePath, () => writeFileAtomicAtPath(filePath, body));
   return true;
 }

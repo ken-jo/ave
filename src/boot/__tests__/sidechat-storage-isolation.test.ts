@@ -24,12 +24,12 @@ afterEach(async () => {
 
 describe("side-chat storage isolation", () => {
   it("openFeatureNamespace('side-chat') resolves under ~/.ave/side-chat", () => {
-    expect(openFeatureNamespace("side-chat").dir).toBe(join(home, "side-chat"));
+    expect(openFeatureNamespace("side-chat", undefined, { role: "ordinary" }).dir).toBe(join(home, "side-chat"));
   });
 
   it("side-chat sessions land in side-chat/sessions/, isolated from main sessions/", async () => {
     const mainMm = new MemoryManager({ aveDir: home });
-    const sideMm = new MemoryManager({ aveDir: openFeatureNamespace("side-chat").dir });
+    const sideMm = new MemoryManager({ aveDir: openFeatureNamespace("side-chat", undefined, { role: "ordinary" }).dir });
 
     await mainMm.sessions.saveSession("2d2b9e84-a250-4c44-8890-4d620405ff50", [
       { role: "user", content: "main hi" },
@@ -53,7 +53,7 @@ describe("side-chat storage isolation", () => {
 
   it("clearing the side-chat namespace leaves the main sessions intact", async () => {
     const mainMm = new MemoryManager({ aveDir: home });
-    const sideMm = new MemoryManager({ aveDir: openFeatureNamespace("side-chat").dir });
+    const sideMm = new MemoryManager({ aveDir: openFeatureNamespace("side-chat", undefined, { role: "ordinary" }).dir });
     await mainMm.sessions.saveSession("c1a66b9d-085b-4360-8135-241826537b5d", [{ role: "user", content: "x" }]);
     await sideMm.sessions.saveSession("612eb9ad-ca7e-4f2a-881d-96ed4b390792", [{ role: "user", content: "y" }]);
 

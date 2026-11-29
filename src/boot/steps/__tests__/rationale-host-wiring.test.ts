@@ -1,8 +1,10 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTempDirs } from "../../../__tests__/test-helpers.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
+import { bootWindowsHomeDriftFixture } from "../../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import type { BootContext } from "../../context.js";
 import { wireRationaleHost } from "../rationale-host-wiring.js";
 
@@ -31,7 +33,24 @@ function makeContext(home: string) {
 }
 
 describe("wireRationaleHost", () => {
+  registerConfigurationOwner();
   const temp = useTempDirs("ave-rationale-boot-");
+  it.runIf(process.platform === "win32")("keeps rationale unavailable after home drifts during checkpoint key wrapping", async () => {
+    const boundary = bootWindowsHomeDriftFixture(temp());
+    const { ctx } = makeContext(boundary.home);
+    try {
+      const wrapKey = vi.spyOn(ctx.host.encryption, "encryptStringAsync").mockImplementation(async value => {
+        boundary.restamp();
+        return Buffer.from(value);
+      });
+      await wireRationaleHost(ctx);
+      expect(wrapKey).toHaveBeenCalled();
+      expect(ctx.rationaleHostService).toBeUndefined();
+      expect(readdirSync(join(boundary.home, "rationale-execution", "keys"))).toEqual([]);
+    } finally {
+      boundary.close();
+    }
+  });
   it("opens new execution state while leaving a corrupt previous journal in place", async () => {
     const { ctx, home } = makeContext(temp());
     const oldDir = join(home, "rationale");

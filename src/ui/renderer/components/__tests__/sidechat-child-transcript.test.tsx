@@ -134,7 +134,7 @@ async function setup() {
   const ownerWindow = { webContents: { send: publish, isDestroyed: () => false, on: vi.fn() } };
   await installNativeChatWindow(ownerWindow);
   senderFrame = nativeChatFrameEvent().senderFrame;
-  const childStore = new MemoryManager({ aveDir: openFeatureNamespace("subagent").dir });
+  const childStore = new MemoryManager({ aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir });
   const mainStore = new MemoryManager({ aveDir: scratchHome });
   childStore.load();
   mainStore.load();

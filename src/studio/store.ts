@@ -18,7 +18,7 @@ import { studioFileText } from "./package.js";
 import { portableStudioConnector, verifyStudioConnectorPreview } from "./connector.js";
 import { clearedImportedHooks } from "../hooks/hook-import-export.js";
 
-const namespace = openFeatureNamespace("studio");
+const namespace = openFeatureNamespace("studio", undefined, { role: "ordinary" });
 const MAX_FILES = 256;
 const MAX_BYTES = 8 * 1024 * 1024;
 

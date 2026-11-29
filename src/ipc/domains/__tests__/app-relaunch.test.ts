@@ -150,18 +150,22 @@ async function installedPackage(kind: "skill" | "language" = "skill") {
   const { harness, planId } = await skillInstall();
   await harness.service.executeInstall(planId);
   const deactivate = vi.fn(async () => undefined);
-  let store = await ContentStore.open({ root: join(harness.root, "packages"), activation: {
-    activate: async () => ({ retired: Promise.resolve() }), deactivate, approveComponents: async () => undefined,
-  } });
+  const options: Parameters<typeof ContentStore.open>[0] = { root: join(harness.root, "packages"), activation: {
+    activate: async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
+      await beforePublish?.();
+      return { retired: Promise.resolve() };
+    },
+    deactivate,
+    approveComponents: async () => undefined,
+  } };
+  let store = await ContentStore.open(options);
   await store.install(harness.content[0]!);
   if (kind === "language") {
     const ledger = await ContentLedger.open(join(harness.root, "packages", "ledger.json"));
     const entry = store.list()[0]!;
     await ledger.remove("skill", "review");
     await ledger.put({ ...entry, kind, origin: { ...entry.origin, installId: undefined, payloadDir: undefined, consent: undefined } });
-    store = await ContentStore.open({ root: join(harness.root, "packages"), activation: {
-      activate: async () => ({ retired: Promise.resolve() }), deactivate, approveComponents: async () => undefined,
-    } });
+    store = await ContentStore.open(options);
   }
   harness.installers.content.list = async () => store.list().map((entry) => ({ kind: entry.kind, name: entry.name,
     version: entry.version, sourceId: entry.origin.sourceId, originCommit: entry.origin.commit }));

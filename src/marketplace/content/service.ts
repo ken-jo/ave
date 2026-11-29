@@ -1,5 +1,7 @@
 /** Duplicate font families fail installation; corrupt ledgers apply the first claimant deterministically. */
 import { join } from "node:path";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { MarketplaceError } from "../errors.js";
 import {
   contentAssetUrl,
   installedFontStack,
@@ -9,11 +11,22 @@ import {
 } from "../../shared/installed-content.js";
 import type { ContentKind } from "./rules.js";
 import type { ParsedContent } from "./kinds.js";
+import type { LedgerEntry } from "./ledger.js";
 import type { ContentStore, LoadedContent } from "./store.js";
+import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
+
+function revocationReason(kind: ContentKind, name: string, version: string): string | null {
+  const decision = revocationRegistry.evaluate(kind, name, version);
+  return decision.kind === "block" ? `revoked by ${decision.sourceId}: ${decision.reason}` : null;
+}
+
+export function installedContentRevocation(entry: LedgerEntry, revoked = revocationReason): string | null {
+  return entry.origin.sourceId === null ? null : revoked(entry.kind, entry.name, entry.version);
+}
 
 export interface ServedContentFile {
   path: string;
@@ -48,10 +61,20 @@ export class InstalledContentService {
   constructor(
     private readonly store: ContentStore,
     private readonly assetToken: string,
-    private readonly revoked: (kind: ContentKind, name: string, version: string) => string | null,
+    private readonly revoked = revocationReason,
   ) {}
 
   async reload(): Promise<InstalledContentView> {
+    const prepared = await this.prepareReload();
+    publishAveHomeAuthority(bindAveHomeAuthority(), () => {
+      if (process.platform === "win32") prepared.validate();
+      prepared.publish();
+    });
+    return this.installed();
+  }
+
+  async prepareReload() {
+    const predecessor = this.view;
     const { loaded, broken } = await this.store.load();
     const fonts: InstalledFontView[] = [];
     const routineTemplates: AgentPluginRoutineTemplate[] = [];
@@ -60,6 +83,7 @@ export class InstalledContentService {
     const instructions: InstalledInstruction[] = [];
     const agentPlugins: InstalledAgentPlugin[] = [];
     const agentPluginRuntime: InstalledAgentPluginRuntime[] = [];
+    const allowed: LedgerEntry[] = [];
     const from = (item: LoadedContent) => {
       if (item.entry.origin.sourceId === null) throw new Error(`${item.entry.kind} ${item.entry.name} has no catalog source`);
       return { sourceId: item.entry.origin.sourceId, version: item.entry.version };
@@ -68,11 +92,12 @@ export class InstalledContentService {
 
     for (const item of loaded) {
       const { content, entry, dir } = item;
-      const revocation = entry.origin.sourceId === null ? null : this.revoked(entry.kind, entry.name, entry.version);
+      const revocation = installedContentRevocation(entry, this.revoked);
       if (revocation !== null) {
         refuse(item, revocation);
         continue;
       }
+      allowed.push(entry);
       if (content.kind === "font") {
         const holder = fonts.find((font) => font.family === content.family);
         if (holder) {
@@ -107,12 +132,24 @@ export class InstalledContentService {
         }
       }
     }
-    this.view = { fonts, routineTemplates, broken: brokenViews };
-    this.served = served;
-    this.instructions = instructions;
-    this.agentPlugins = agentPlugins;
-    this.agentPluginRuntime = agentPluginRuntime;
-    return this.installed();
+    const view = { fonts, routineTemplates, broken: brokenViews };
+    return {
+      view, instructions, agentPlugins, agentPluginRuntime,
+      validate: () => {
+        if (this.view !== predecessor) throw new Error("Installed content changed during reload");
+        for (const entry of allowed) {
+          const revocation = installedContentRevocation(entry, this.revoked);
+          if (revocation !== null) throw new MarketplaceError("PACKAGE_REVOKED", revocation);
+        }
+      },
+      publish: () => {
+        this.view = view;
+        this.served = served;
+        this.instructions = instructions;
+        this.agentPlugins = agentPlugins;
+        this.agentPluginRuntime = agentPluginRuntime;
+      },
+    };
   }
 
   installed(): InstalledContentView {

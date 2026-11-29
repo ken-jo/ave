@@ -1,3 +1,5 @@
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, statSync } from "node:fs";
@@ -5,13 +7,19 @@ import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { PluginMarketplaceService, type PreparedMarketplacePluginActivation } from "../marketplace.js";
-import { ArtifactRollbackError } from "../plugin-artifact-store.js";
+import { ArtifactRollbackError, PluginArtifactStore } from "../plugin-artifact-store.js";
+import { installReceiptPath } from "../plugin-install-receipt.js";
+import { readPluginRegistry } from "../registry.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 
 /** Inject one root-swap failure; all other renames use the real filesystem. */
+registerConfigurationOwner();
+
 const swapFault = vi.hoisted(() => ({
+  afterStat: undefined as { path: string; run: () => void } | undefined,
   failRenameInto: undefined as string | undefined,
   /** Runs once, right after the swap rename into this root succeeds. */
   afterRenameInto: undefined as { root: string; run: () => Promise<void> } | undefined,
@@ -22,6 +30,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    stat: async (path: string) => {
+      const result = await actual.stat(path);
+      if (path === swapFault.afterStat?.path) {
+        const { run } = swapFault.afterStat;
+        swapFault.afterStat = undefined;
+        run();
+      }
+      return result;
+    },
     rename: async (from: Parameters<typeof actual.rename>[0], to: Parameters<typeof actual.rename>[1]) => {
       const isSwap = String(from).includes(".tmp-");
       if (swapFault.failRename?.(String(to))) {
@@ -124,6 +141,30 @@ describe("PluginMarketplaceService.installLocal", () => {
     return new TestPluginMarketplaceService(paths);
   }
 
+  it.runIf(process.platform === "win32")("refuses the local rollback backup after reading predecessor metadata", async () => {
+    const fixture = bootWindowsHomeDriftFixture(testDir);
+    pluginsDir = join(fixture.home, "plugins");
+    cacheRoot = join(pluginsDir, ".cache");
+    registryPath = join(pluginsDir, "registry.json");
+    const service = makeService();
+    const activation = preparedActivationOptionsForTest;
+    const predecessor = join(pluginsDir, "test-plugin");
+    try {
+      await service.installLocal(sourceDir, activation);
+      const before = await readFile(join(predecessor, "plugin.json"), "utf8");
+      const registryBefore = await readFile(registryPath, "utf8");
+      swapFault.afterStat = { path: predecessor, run: fixture.restamp };
+      await expect(service.installLocal(sourceDir, activation)).rejects.toMatchObject({ reason: "permissions" });
+      expect(swapFault.afterStat).toBeUndefined();
+      expect(existsSync(join(cacheRoot, "local-install-rollback"))).toBe(false);
+      expect(await readFile(registryPath, "utf8")).toBe(registryBefore);
+      expect(await readFile(join(predecessor, "plugin.json"), "utf8")).toBe(before);
+    } finally {
+      swapFault.afterStat = undefined;
+      fixture.close();
+    }
+  });
+
   it("resolves a local plugin id without mutating install storage", async () => {
     const service = makeService();
 
@@ -134,6 +175,32 @@ describe("PluginMarketplaceService.installLocal", () => {
       plugins?: unknown[];
     };
     expect(registry.plugins).toEqual([]);
+  });
+
+  it("rolls back a local update when its promoted receipt awaits review", async () => {
+    const service = makeService();
+    await service.installLocal(sourceDir, preparedActivationOptionsForTest);
+    const pluginId = "test-plugin";
+    const installed = join(pluginsDir, pluginId);
+    const payload = join("dist", "hostPlugin.js");
+    const predecessor = await readFile(join(installed, payload), "utf8");
+    const receiptPath = installReceiptPath(cacheRoot, pluginId);
+    const rawReceipt = await readFile(receiptPath, "utf8");
+    const priorRegistry = await readPluginRegistry(registryPath);
+    const refusal = new AveHomeConfigurationRefusedWriteError(receiptPath, "save the install receipt", "pending");
+    const candidate = "export default { candidate: true };\n";
+    await writeFile(join(sourceDir, payload), candidate);
+    vi.spyOn(PluginArtifactStore.prototype, "persistPreparedInstallReceipt").mockImplementationOnce(async () => {
+      expect(await readFile(join(installed, payload), "utf8")).toBe(candidate);
+      throw refusal;
+    });
+
+    await expect(service.installLocal(sourceDir, preparedActivationOptionsForTest)).rejects.toBe(refusal);
+    expect(await readFile(join(installed, payload), "utf8")).toBe(predecessor);
+    expect(await readFile(receiptPath, "utf8")).toBe(rawReceipt);
+    expect(await readPluginRegistry(registryPath)).toEqual(priorRegistry);
+    expect((await readdir(pluginsDir)).filter((name) => name.startsWith(`${pluginId}.tmp-`))).toEqual([]);
+    expect(await readdir(join(cacheRoot, "local-install-rollback"))).toEqual([]);
   });
 
   // Local installs have no pinned artifact and must refuse process entries before copying.

@@ -1,7 +1,6 @@
 
 
 import { join, resolve } from "node:path";
-import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
 import { isPlainRecord } from "../shared/is-record.js";
 import { aveHome, aveHomeConfigurationDirectory, AveHomeConfigurationUntrustedError } from "../shared/ave-home.js";
@@ -11,7 +10,7 @@ import type { AdminPolicyDiagnostic, PolicySource } from "../shared/policy-edita
 import { DEFAULT_REQUIRE_EXPLICIT_APPROVAL } from "../shared/policy-editability.js";
 import { auditAdminPolicyFailure, isAdminPolicyFileAbsent, readAdminPolicyFile } from "../lib/admin-policy-file.js";
 import { WindowsPolicyReadError } from "../shared/windows-admin-policy.js";
-import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite } from "../shared/ave-home-configuration-access.js";
+import { readAveHomeConfigurationFile, readAveHomeRestrictionSource, resolveConfigurationFile, withAveHomeConfigurationWrite, writeOwnerConfigurationFile } from "../shared/ave-home-configuration-access.js";
 const log = createLogger("policy-store");
 
 export const USER_POLICY_FILENAME = "policy.json";
@@ -266,7 +265,7 @@ export async function savePolicy(
       updatedAt: new Date().toISOString(),
     };
 
-    writeUtf8FileAtomicSync(userPath, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
+    writeOwnerConfigurationFile(userPath, `${JSON.stringify(updated, null, 2)}\n`, 0o600);
 
     return updated;
   });

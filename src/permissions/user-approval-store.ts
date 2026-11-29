@@ -1,8 +1,9 @@
 // Keep durable glob rules separate from exact decision memory. Identity binds tool/source/trust/cwd and canonical args or an opted-in target; changed target-wide args require re-review except explicit per-tool authority, and exact denies block both reviewer and foreground skip paths (docs/research/sandbox-isolation.md).
 // The live gate controls persistence: completed HIGH and mandatory one-shot allows cannot persist, exact denies may. Session decisions stay in memory, persistent decisions use private namespace files and atomic exclusive staging/fsync/rename writes; legacy session rows retain process lifetime.
-import { mkdir, stat, chmod } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import { resolve, dirname, isAbsolute } from "node:path";
-import { preparePrivateFileDirectory, writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
+import { prepareAuthorityFileDirectory, writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { aveHome } from "../shared/ave-home.js";
 import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { matchesMcpToolApprovalMemory, mcpToolApprovalCacheKey, isMcpToolApprovalScope } from "../shared/mcp-tool-approval.js";
@@ -272,20 +273,21 @@ async function atomicWrite(data: ApprovalsFile, authority?: ApprovalPersistenceG
   // A run decision ends with its run and is never saved.
   if (Object.values(data.approvals).some((entry) => entry.scope === "run")) throw new Error("A run approval is never written to disk");
   const dir = dirname(path);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const files = bindAveHomeFiles(path);
+  await files.mkdir(dir, { recursive: true, mode: 0o700 });
 
   // Verify directory permissions haven't drifted. Kept here rather than pushed into the shared writer: this store holds granted approvals, so a widened directory is a finding in its own right, and the shared writer's `chmod` back to 0o700 is best-effort and silent by design.
   const dirStat = await stat(dir);
   if ((dirStat.mode & 0o777) !== 0o700) {
-    await chmod(dir, 0o700);
+    await files.chmod(dir, 0o700);
   }
 
 // The shared namespace writer owns exclusive random staging, file/directory fsync and rename to prevent symlink redirection.
   if (authority) {
-    await preparePrivateFileDirectory(path);
+    await prepareAuthorityFileDirectory(path);
     await commitApprovalFile(path, `${JSON.stringify(data, null, 2)}\n`, authority);
   } else {
-    await writeFileAtomicAtPath(path, `${JSON.stringify(data, null, 2)}\n`);
+    await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify(data, null, 2)}\n`);
   }
 }
 

@@ -117,6 +117,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   Object.defineProperty(window, "ave", {
     value: undefined,
     writable: true,
@@ -135,6 +136,48 @@ afterEach(() => {
 });
 
 describe("PluginConfigTab", () => {
+  it.each(["MacIntel", "Linux x86_64"])("skips the Doctor capability query on %s", (platform) => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+    const sandboxCapability = vi.fn(async () => ({}));
+    Object.assign(window.ave, { permission: { sandboxCapability } });
+
+    render(<PluginConfigTab />);
+
+    expect(sandboxCapability).not.toHaveBeenCalled();
+  });
+
+  it("shows the Windows home permissions Doctor entry even when no plugins are installed", async () => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    stubPluginCards(vi.fn(async () => []));
+    const path = "C:\\Users\\example\\.ave";
+    const explicitSid = "S-1-5-21-1000";
+    const inheritedSid = "S-1-5-21-1001";
+    const permission = {
+      sandboxCapability: vi.fn(async () => ({
+        platform: "win32",
+        homePrivacyError: {
+          path,
+          category: "extra-principals",
+          extraPrincipals: [{ sid: explicitSid, account: "EXAMPLE\\Readers", explicit: true }, { sid: inheritedSid }],
+        },
+      })),
+    };
+    Object.assign(window.ave, { permission });
+
+    render(<PluginConfigTab />);
+
+    const entry = await screen.findByTestId("ave-home-permissions-unverified");
+    expect(entry).toHaveTextContent(path);
+    expect(entry).toHaveTextContent("EXAMPLE\\Readers");
+    expect(entry).toHaveTextContent(inheritedSid);
+    expect(entry).toHaveTextContent(/다시 시작/);
+    const command = entry.querySelector("pre")?.textContent;
+    expect(command).toBe([
+      `icacls "${path}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
+      `icacls "${path}" /remove *${explicitSid}`,
+    ].join("\r\n"));
+  });
+
   it("shows uninstall failure instead of success when IPC returns ok=false", async () => {
     render(<PluginConfigTab />);
 

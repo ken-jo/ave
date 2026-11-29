@@ -1,4 +1,5 @@
-import { existsSync, renameSync, unlinkSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { join } from "node:path";
 import {
   buildAcceptedAtMap,
@@ -251,7 +252,7 @@ export async function acceptHookTrust(
     if (existsSync(destination)) {
       return { ok: false, error: `active hook already exists: ${fileName}` };
     }
-    renameSync(quarantined.path, destination);
+    bindAveHomeFilesSync(destination).rename(quarantined.path, destination);
     clearHookDisableCause(quarantined.path);
     state = snapshot(opts);
     target = state.active.find((hook) => hook.fileName === originalName);
@@ -342,7 +343,7 @@ export async function rejectHookTrust(
   const quarantined = state.disabled.find((hook) => hook.fileName === fileName);
   if (!quarantined) return { ok: false, error: `hook not found: ${fileName}` };
 
-  unlinkSync(quarantined.path);
+  bindAveHomeFilesSync(quarantined.path).unlink(quarantined.path);
   clearHookDisableCause(quarantined.path);
 
   const acceptedAt = buildAcceptedAtMap(state.lockfile);

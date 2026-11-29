@@ -8,6 +8,7 @@ beforeEach(() => { permissionEvents = collectPermissionEvents(); });
 afterEach(() => permissionEvents.restore());
 
 import { useVerifiedAveHomePrivacy } from "../../../__tests__/support/ave-home-privacy.js";
+import { _resetAveHomePrivacyForTest, createAveHomeIfAbsent, ensureAveHomePrivate, setAveHomePrivacyAtBoot, type AveHomePrivacy } from "../../../shared/ave-home.js";
 
 const sessionWarnings = vi.hoisted(() => [] as unknown[][]);
 vi.mock("../../../lib/logger.js", async (importOriginal) => {
@@ -70,7 +71,7 @@ import { sandboxCasesRequired, sandboxCasesRun } from "./sandbox-cases.js";
 import { approvedExtensionStart } from "../../../__tests__/support/approved-extension-start.js";
 import { pluginChildStartKey } from "../../../permissions/extension-start-consent.js";
 
-useVerifiedAveHomePrivacy();
+if (process.platform !== "win32") useVerifiedAveHomePrivacy();
 
 // macOS with its holder route on runs plugin children as holders, which never run an executable from a project folder.
 vi.mock("../../../main/default-workspace-root.js", async (actual) =>
@@ -192,6 +193,12 @@ const controls: Record<"secrets" | "network" | "electron" | "patch", "held" | un
   patch: undefined,
 };
 
+if (process.platform === "win32") {
+  beforeEach(() => { setAveHomePrivacyAtBoot(windowsHomePrivacy); });
+  afterEach(() => { _resetAveHomePrivacyForTest(); });
+}
+let windowsHomePrivacy: AveHomePrivacy;
+
 beforeAll(async () => {
   previousAveHome = process.env.AVE_HOME;
   // Children and workers are confined only when worker confinement is enabled.
@@ -203,6 +210,11 @@ beforeAll(async () => {
   stagedRoot = root;
   if (process.platform === "win32") protectWindowsTestRoot(root);
   const aveHome = join(root, ".ave");
+  if (process.platform === "win32") {
+    createAveHomeIfAbsent(aveHome);
+    windowsHomePrivacy = ensureAveHomePrivate(aveHome);
+    expect(windowsHomePrivacy, JSON.stringify(windowsHomePrivacy)).toMatchObject({ enforcement: "win32-dacl", rootIdentity: expect.any(String) });
+  }
   const secretsDir = join(aveHome, "secrets");
   const neighbourDataDir = join(aveHome, "plugins", NEIGHBOUR_ID, "data");
   const pluginRoot = join(aveHome, "plugins", PLUGIN_ID);

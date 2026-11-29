@@ -23,6 +23,8 @@ import { mintTelegramPairingCode, telegramPairingCodeDigest } from "../telegram-
 import { t } from "../../i18n/index.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { forbidAmbientFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
 const BOT_TOKEN = "8112233445:activation-suite-bot-token";
@@ -129,6 +131,23 @@ function activationInput(
 }
 
 describe("telegram connection activation", () => {
+  registerConfigurationOwner();
+
+  it.runIf(process.platform === "win32")("refuses a new Telegram bridge after saved token lookup restamps home", async () => {
+    const store = await connectedStore();
+    const boundary = bootWindowsHomeDriftFixture(tempDirectory());
+    const provider = emptyProvider();
+    const input = activationInput(store, () => stopTelegramBridgeServer("user"), provider);
+    try {
+      const getEncryptedSecret = async () => { boundary.restamp(); return BOT_TOKEN; };
+      await expect(startTelegramConnectionActivation({ ...input, settingsService: { getEncryptedSecret } }))
+        .rejects.toMatchObject({ reason: "permissions" });
+      expect(provider).not.toHaveBeenCalled();
+    } finally {
+      await stopTelegramBridgeServer("user");
+      boundary.close();
+    }
+  });
   it("does not read credentials or start transport without a registered owner", async () => {
     const store = createTelegramConnectionStore({ namespace: namespaceAt(tempDirectory()), conversationDigestFor: telegramConversationDigest });
     await store.open();

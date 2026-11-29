@@ -30,7 +30,7 @@ export interface BrowserUploadResult {
 }
 
 export const BROWSER_UPLOAD_LIMITS = Object.freeze({ files: 8, fileBytes: 20 * 1024 * 1024, selectionBytes: 40 * 1024 * 1024, processBytes: 100 * 1024 * 1024 });
-const namespace = openFeatureNamespace("browser-uploads");
+const namespace = openFeatureNamespace("browser-uploads", undefined, { role: "ordinary" });
 const liveSelections = new Set<BrowserUploadSelection>();
 let reservedBytes = 0;
 let disposed = false;

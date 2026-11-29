@@ -2,7 +2,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import * as pathKind from "../../main/windows-path-kind-launcher.js";
 import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
-import { existsSync, lstatSync, mkdirSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
@@ -11,10 +11,10 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 import { readAveHomeConfigurationFile, withAveHomeConfigurationWrite } from "../ave-home-configuration-access.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { migrateAveHomeConfiguration } from "../ave-home-configuration.js";
-import { AveHomeConfigurationUntrustedError, ensureAveHomePrivate, isAveHomeConfigurationRefused, win32SystemBinary, _resetAveHomePrivacyForTest } from "../ave-home.js";
+import { AveHomeConfigurationUntrustedError, ensureAveHomePrivate, getAveHomePrivacyDiagnostic, isAveHomeConfigurationRefused, setAveHomePrivacyAtBoot, win32SystemBinary, _resetAveHomePrivacyForTest } from "../ave-home.js";
 import { pinWindowsPaths, readWindowsDacls, windowsObjectKey } from "../windows-path-facts.js";
 import * as windowsNative from "../windows-native-host.js";
-import { readJudgeStoredModels, writePermissionSettings } from "../../permissions/permission-settings-store.js";
+import { addAllowedDirectoryPersist, readJudgeStoredModels, writePermissionSettings } from "../../permissions/permission-settings-store.js";
 
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 
@@ -60,8 +60,8 @@ function expectNoChildProcesses(): void {
   }
 }
 
-function weaken(path: string): void {
-  childProcess.execFileSync(win32SystemBinary("icacls"), [path, "/grant", "*S-1-1-0:(OI)(CI)W", "/q"], { windowsHide: true, stdio: "pipe" });
+function weaken(path: string, rights = "(OI)(CI)W"): void {
+  childProcess.execFileSync(win32SystemBinary("icacls"), [path, "/grant", `*S-1-1-0:${rights}`, "/q"], { windowsHide: true, stdio: "pipe" });
 }
 
 function rewritePathFactsReply(output: Buffer | string, rewrite: (json: string) => string): Buffer<ArrayBuffer> {
@@ -101,6 +101,21 @@ it.each(["--pin", "--dacl"])("revalidates through an edited configuration helper
 });
 
 describe.runIf(process.platform === "win32")("configuration handle reads", () => {
+  it("classifies home drift at the configuration write boundary before adding a project", async () => {
+    const { home, path } = fixture();
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(home));
+    const committedPath = join(home, "config", "settings.json");
+    const before = readFileSync(committedPath);
+    const project = join(dirname(home), "settings-project");
+    mkdirSync(project);
+
+    const add = addAllowedDirectoryPersist(project, path);
+    weaken(home, "W");
+    await expect(add).rejects.toMatchObject({ reason: "permissions" });
+    expect(readFileSync(committedPath)).toEqual(before);
+    expect(getAveHomePrivacyDiagnostic()).toMatchObject({ category: "extra-principals", failedPath: home });
+  });
+
   it.each(["ReFS", null, undefined])("revalidates with P0 on every read for filesystem %s", (fileSystemName) => {
     const { path } = fixture();
     const execute = vi.mocked(childProcess.execFileSync).getMockImplementation()!;

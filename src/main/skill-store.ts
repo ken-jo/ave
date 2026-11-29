@@ -375,6 +375,10 @@ export class SkillStore {
 
   // Publish skills from already-verified package bytes; this replaces the prior package snapshot.
   setInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): void {
+    this.prepareInstalledAgentPlugins(packages)();
+  }
+
+  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
     const next = new Map<string, LoadedSkill>();
     const nextResources = new Map<string, ReadonlyMap<string, Buffer>>();
     for (const { name: packageName, version, content } of packages) {
@@ -413,8 +417,10 @@ export class SkillStore {
         nextResources.set(selector, resources);
       }
     }
-    this.agentPluginSkills = next;
-    this.agentPluginResources = nextResources;
+    return () => {
+      this.agentPluginSkills = next;
+      this.agentPluginResources = nextResources;
+    };
   }
 
   readAgentPluginResource(selector: string, owner: NonNullable<LoadedSkill["agentPluginOwner"]>, path: string): SkillResourceContent | null {

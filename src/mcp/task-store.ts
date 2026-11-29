@@ -44,7 +44,7 @@ export class McpTaskStore {
   private writeFailed = false;
   private reservedSlots = 0;
 
-  constructor(pluginId: string, private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("mcp-tasks")) {
+  constructor(pluginId: string, private readonly namespace: FeatureNamespaceHandle = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" })) {
     this.directoryName = createHash("sha256").update(pluginId).digest("hex");
     this.ready = this.load();
   }
@@ -236,7 +236,7 @@ export class McpTaskStore {
 // Concurrent generations share one writer and live state; a new process performs restart recovery once.
 const stores = new Map<string, McpTaskStore>();
 export function pluginTaskStore(pluginId: string): McpTaskStore {
-  const namespace = openFeatureNamespace("mcp-tasks");
+  const namespace = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" });
   const key = `${namespace.dir}\0${pluginId}`;
   let store = stores.get(key);
   if (!store) {

@@ -41,7 +41,7 @@ import { spawnWithSandbox } from "../../tools/shell-tools.js";
 import { prepareSandboxFixture } from "../../tools/__tests__/support/prepared-shell.js";
 import { quoteSandboxWrappedWord } from "../../permissions/sandbox-wrapped-command.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { aveHome } from "../../shared/ave-home.js";
+import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { RoutinesStore } from "../../main/routines-store.js";
 import { createTailnetObserverConfigService } from "../../main/tailnet-observer-config-service.js";
 import { createTailnetOwnerIdentityPolicy } from "../../main/tailnet-owner-policy.js";
@@ -75,6 +75,7 @@ afterEach(async () => {
   await Promise.all(active.map((server) => server.close()));
   for (const store of stores) store.stop();
   stores = [];
+  _resetAveHomePrivacyForTest();
   for (const directory of receiptDirs.splice(0)) await cleanupTmpDir(directory);
 });
 

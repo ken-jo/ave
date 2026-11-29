@@ -2,7 +2,7 @@
 import AdmZip from "adm-zip";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,8 @@ import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../plu
 import { readPluginRegistry, updatePluginRegistry } from "../registry.js";
 import { MissingDependenciesError, MissingPluginDependenciesError, type PluginManifest } from "../types.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { PluginArtifactStore } from "../plugin-artifact-store.js";
 import { IncompatibleHostProtocolError } from "../isolation/host-api-wire.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../public-contract.js";
 import { pluginConsent, requireConsentEqual, UpdateNeedsReviewError } from "../../marketplace/updates/consent.js";
@@ -165,6 +167,34 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     await expect(install(plan("2.0.0"))).rejects.toBe(primary);
     expect(commit).toHaveBeenCalledOnce();
     expect(errorLog.mock.calls.map((args) => args.join(" ")).some((message) => message.includes(secondary.message))).toBe(true);
+  });
+
+  it("rolls back a marketplace update when its promoted receipt awaits review", async () => {
+    await install(plan());
+    const manifestPath = join(pluginsDir, "alpha", "plugin.json");
+    const receiptPath = installReceiptPath(cacheRoot, "alpha");
+    const refusal = new AveHomeConfigurationRefusedWriteError(receiptPath, "save the install receipt", "pending");
+    const predecessor = await readFile(manifestPath, "utf8");
+    const rawReceipt = await readFile(receiptPath, "utf8");
+    const priorRegistry = await readPluginRegistry(registryPath);
+    vi.spyOn(PluginArtifactStore.prototype, "persistPreparedInstallReceipt").mockImplementationOnce(async () => {
+      expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({ version: "2.0.0" });
+      throw refusal;
+    });
+
+    await expect(install(plan("2.0.0"))).rejects.toBe(refusal);
+    expect(await readFile(manifestPath, "utf8")).toBe(predecessor);
+    expect(await readFile(receiptPath, "utf8")).toBe(rawReceipt);
+    expect(await readPluginRegistry(registryPath)).toEqual(priorRegistry);
+    expect((await readdir(pluginsDir)).filter((name) => name.startsWith(".alpha."))).toEqual([]);
+  });
+
+  it("cleans the staged marketplace payload after a pending-review refusal before promotion", async () => {
+    const refusal = new AveHomeConfigurationRefusedWriteError(installReceiptPath(cacheRoot, "alpha"), "save the install receipt", "pending");
+    const candidate = plan();
+    await expect(install(candidate, staged(candidate), async () => { throw refusal; })).rejects.toBe(refusal);
+    expect((await readdir(pluginsDir)).filter((name) => name.startsWith(".alpha."))).toEqual([]);
+    expect(await entry()).toBeUndefined();
   });
 
   it("installs the staged zip with a v4 receipt and the registry origin", async () => {

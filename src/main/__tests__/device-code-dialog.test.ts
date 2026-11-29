@@ -1,13 +1,23 @@
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseWindow } from "electron";
+import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { authorizeDeviceCode } from "../../auth/oauth-device-code.js";
 import { setLocale } from "../../i18n/index.js";
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
+import { runMcpAdmittedTurn } from "../../mcp/mcp-start-admission.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
+import { configureHostResources } from "../host-resources.js";
 
 const state = vi.hoisted(() => ({
   windows: [] as unknown[], clipboard: vi.fn(async () => undefined), external: vi.fn(async () => undefined),
-  background: false, loadError: false,
+  background: false, constructorError: false, loadError: false,
   permissions: { request: vi.fn(), check: vi.fn(), device: vi.fn(), requestFilter: vi.fn() },
 }));
 
@@ -37,6 +47,7 @@ class DialogWindow extends EventEmitter {
   });
   constructor(options: Record<string, unknown>) {
     super();
+    if (state.constructorError) throw new Error("window construction failed");
     this.options = options;
     state.windows.push(this);
   }
@@ -88,6 +99,7 @@ function navigate(url: string, changes: Record<string, unknown> = {}, target = w
 beforeEach(() => {
   state.windows.length = 0;
   state.background = false;
+  state.constructorError = false;
   state.loadError = false;
   vi.clearAllMocks();
   setLocale("en");
@@ -97,6 +109,8 @@ afterEach(() => {
 });
 
 describe("device sign-in dialog", () => {
+  useConfigurationOwner();
+
   it("requires a live parent and rejects an already canceled request before creating a window", async () => {
     const absent = createDeviceCodePresentation(() => null);
     expect(absent.available()).toBe(false);
@@ -181,6 +195,35 @@ describe("device sign-in dialog", () => {
     await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
   });
 
+  it.runIf(process.platform === "win32").each(["copy-code", "copy-uri", "open-uri", "open-complete"])(
+    "refuses %s after the visible dialog's home permissions change",
+    async (name) => {
+      configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+      const root = mkdtempSync(join(tmpdir(), "device-dialog-drift-"));
+      let fixture: ReturnType<typeof bootWindowsHomeDriftFixture> | undefined;
+      try {
+        fixture = bootWindowsHomeDriftFixture(root);
+        const controller = new AbortController();
+        const admitHome = bindAveHomeAuthority(fixture.home, fixture.home);
+        const admit = vi.fn(() => runMcpAdmittedTurn(() => undefined, admitHome));
+        await createDeviceCodePresentation(parent).show(prompt(), controller, admit);
+        expect(window().show).toHaveBeenCalledOnce();
+        fixture.restamp();
+
+        navigate(action(name));
+
+        expect(state.clipboard).not.toHaveBeenCalled();
+        expect(state.external).not.toHaveBeenCalled();
+        expect(window().destroy).toHaveBeenCalledOnce();
+        expect(controller.signal.reason).toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
+        expect(controller.signal.reason).toBe(admit.mock.results.at(-1)?.value);
+      } finally {
+        fixture?.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("rejects child frames, mismatched initiators, foreign action tokens and replaced documents", async () => {
     const close = await createDeviceCodePresentation(parent).show(prompt(), new AbortController());
     navigate(action("copy-code"), { isMainFrame: false });
@@ -228,6 +271,52 @@ describe("device sign-in dialog", () => {
     await expect(createDeviceCodePresentation(parent).show(prompt(), controller)).rejects.toThrow("load failed");
     expect(controller.signal.aborted).toBe(true);
     expect(window().destroyed).toBe(true);
+  });
+
+  it.each([
+    ["darwin", "constructor", "oauth-device-failed"],
+    ["linux", "constructor", "oauth-device-failed"],
+    ["darwin", "load", "oauth-device-canceled"],
+    ["linux", "load", "oauth-device-canceled"],
+  ] as const)("returns the ordinary OAuth error on %s when the dialog fails during %s", async (platform, phase, code) => {
+    const platformProperty = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!platformProperty) throw new Error("Missing process.platform descriptor");
+    state.constructorError = phase === "constructor";
+    state.loadError = phase === "load";
+    const origin = "https://auth.example.test";
+    const fetchFn = vi.fn(async () => Response.json({
+      device_code: "device-code", user_code: "ABCD-EFGH", verification_uri: `${origin}/verify`, expires_in: 60,
+    }));
+    Object.defineProperty(process, "platform", { ...platformProperty, value: platform });
+    try {
+      const outcome = authorizeDeviceCode({
+        metadata: { device_authorization_endpoint: `${origin}/device`, token_endpoint: `${origin}/token` },
+        clientId: "public-client",
+        fetchFn,
+        presentation: createDeviceCodePresentation(parent),
+        signal: new AbortController().signal,
+      });
+      await expect(outcome).rejects.toMatchObject({ code });
+      await expect(outcome).rejects.not.toHaveProperty("cause");
+      if (phase === "load") expect(window().destroy).toHaveBeenCalledOnce();
+      else expect(state.windows).toEqual([]);
+      expect(fetchFn).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(process, "platform", platformProperty);
+    }
+  });
+
+  it.runIf(process.platform === "win32")("rechecks admission after loading the hidden dialog", async () => {
+    const controller = new AbortController();
+    const refusal = new WindowsAveHomeDaclRefusedError(join(tmpdir(), "device-sign-in-authority"));
+    const admit = vi.fn(() => {
+      if (state.windows.length > 0) throw refusal;
+    });
+
+    await expect(createDeviceCodePresentation(parent).show(prompt(), controller, admit)).rejects.toBe(refusal);
+    expect(window().show).not.toHaveBeenCalled();
+    expect(window().destroy).toHaveBeenCalledOnce();
+    expect(controller.signal.reason).toBe(refusal);
   });
 
   it("uses inactive non-modal presentation during background checks", async () => {

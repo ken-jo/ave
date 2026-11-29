@@ -78,6 +78,10 @@ export class AgentProfileStore {
 
   // Replace profiles supplied by verified agent plugin package bytes.
   setInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): void {
+    this.prepareInstalledAgentPlugins(packages)();
+  }
+
+  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
     const next = new Map<string, LoadedAgentProfile>();
     for (const { name: packageName, content } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
@@ -103,7 +107,9 @@ export class AgentProfileStore {
         });
       }
     }
-    this.agentPluginProfiles = next;
+    return () => {
+      this.agentPluginProfiles = next;
+    };
   }
 
   private async readProfile(realFile: string, baseName: string, verifiedText?: string): Promise<LoadedAgentProfile | null> {

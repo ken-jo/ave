@@ -1,3 +1,4 @@
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -12,11 +13,13 @@ import type { McpComponentConsent } from "../../shared/git-marketplace.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
+import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
 
 const log = createLogger("agent-plugin-mcp-runtime");
 
 type BundledManager = Pick<McpManager,
   | "prepareBundledGeneration"
+  | "assertBundledGenerationAdmitted"
   | "publishBundledGeneration"
   | "discardBundledGeneration"
   | "disconnectBundledGeneration"
@@ -108,7 +111,7 @@ export class AgentPluginMcpRuntime {
 
   private async trustStore(): Promise<PluginMcpTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust").childDir("mcp");
+    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("mcp");
     this.trust = new PluginMcpTrustStore(join(dir, "approvals.json"));
     return this.trust;
   }
@@ -159,7 +162,7 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publication resolves first; retired resolves after the predecessor drains and disconnects. */
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false): Promise<{ retired: Promise<void> }> {
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined): Promise<{ retired: Promise<void> }> {
     const pluginId = `${OWNER_PREFIX}${item.name}`;
     const previous = this.active.get(item.name);
     const nextCredentials = credentialDeclarations(item);
@@ -173,11 +176,22 @@ export class AgentPluginMcpRuntime {
       selected.add(consent.name);
     }
     if (Object.keys(item.content.components.mcpServers).length === 0) {
+      if (commit && !stageCredentials) return this.prepareRemoval(item.name, commit);
       const restoreCredentials = await this.stageChangedCredentials(item.name, previous, nextCredentials, []);
+      const publish = () => {
+        if (!previous) return;
+        this.active.delete(item.name);
+        const record = this.activations.get(previous.activationId);
+        if (record) record.retired = true;
+      };
+      try {
+        if (commit) await commit({ validate() {}, publish });
+        else publish();
+      } catch (error) {
+        await restoreCredentials();
+        throw error;
+      }
       if (!previous) return { retired: Promise.resolve() };
-      this.active.delete(item.name);
-      const record = this.activations.get(previous.activationId);
-      if (record) record.retired = true;
       const retired = this.retire(item.name, previous.activationId).catch(async (error: unknown) => {
         await restoreCredentials();
         throw error;
@@ -185,7 +199,10 @@ export class AgentPluginMcpRuntime {
       return { retired };
     }
     const sameGeneration = previous?.version === item.version && previous.generationId === item.generationId && previous.dir === item.dir;
-    if (!force && consents.length === 0 && sameGeneration) return { retired: Promise.resolve() };
+    if (!force && consents.length === 0 && sameGeneration) {
+      await commit?.();
+      return { retired: Promise.resolve() };
+    }
     const activationId = force && sameGeneration ? previous.activationId : randomUUID();
     const projections = resolveRuntimeMcp(item.content.components.mcpServers, {
       packageName: item.name,
@@ -200,7 +217,10 @@ export class AgentPluginMcpRuntime {
     // Bind legacy approvals to the exact running generation bytes.
     for (const projection of projections) trust.recordDigest(projection);
     const newApprovals = projections.filter((projection) => selected.has(projection.owner.localId) && !trust.isApproved(projection));
-    const restoreCredentials = await this.stageChangedCredentials(item.name, previous, nextCredentials, Object.keys(item.content.components.mcpServers));
+    // Reload prepares declaration-bound connections while leaving stored credentials intact.
+    const restoreCredentials = stageCredentials
+      ? await this.stageChangedCredentials(item.name, previous, nextCredentials, Object.keys(item.content.components.mcpServers))
+      : undefined;
     const replacing = previous !== undefined && previous.activationId !== activationId;
     if (!this.activations.has(activationId)) this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [] });
     try {
@@ -213,10 +233,25 @@ export class AgentPluginMcpRuntime {
       );
       try {
         // Revalidate carried approval before changing the active generation.
-        assertCarriedApprovalsHold(trust, carried);
-        if (this.active.get(item.name) !== previous) throw new Error(`agent plugin ${item.name} changed generation while it was prepared`);
-        if (replacing) this.activations.get(previous.activationId)!.retired = true;
-        this.manager.publishBundledGeneration(prepared);
+        const validate = () => {
+          assertCarriedApprovalsHold(trust, carried);
+          if (this.active.get(item.name) !== previous) throw new Error(`agent plugin ${item.name} changed generation while it was prepared`);
+        };
+        if (commit) {
+          await commit({
+            validate: () => { validate(); this.manager.assertBundledGenerationAdmitted(prepared); },
+            publish: () => {
+              this.manager.publishBundledGeneration(prepared);
+              const retiring = replacing ? this.activations.get(previous.activationId) : undefined;
+              if (retiring) retiring.retired = true;
+              this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });
+            },
+          });
+        } else {
+          validate();
+          if (replacing) this.activations.get(previous.activationId)!.retired = true;
+          this.manager.publishBundledGeneration(prepared);
+        }
       } catch (error) {
         if (replacing) {
           const record = this.activations.get(previous.activationId);
@@ -231,17 +266,50 @@ export class AgentPluginMcpRuntime {
       for (const projection of newApprovals) {
         try { trust.revoke(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
-      try { await restoreCredentials(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
-      if (rollbackErrors.length > 0) throw new AggregateError([error, ...rollbackErrors], "agent plugin MCP activation rollback failed");
+      try { await restoreCredentials?.(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
+      if (rollbackErrors.length > 0) {
+        if (!(error instanceof WindowsAveHomeDaclRefusedError)) {
+          throw new AggregateError([error, ...rollbackErrors], "agent plugin MCP activation rollback failed");
+        }
+        log.warn({ errors: rollbackErrors.length }, "MCP activation could not finish rollback after home permissions refusal");
+      }
       throw error;
     }
-    this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });
+    if (!commit) {
+      this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });
+    }
     return { retired: replacing ? this.retire(item.name, previous.activationId) : Promise.resolve() };
   }
 
   /** Publish inside the store transaction so refusal rolls back the ledger; retirement waits for draining. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = []): Promise<{ retired: Promise<void> }> {
-    return this.serialize(() => this.publishOne(item, consents));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
+    return this.serialize(() => this.publishOne(item, consents, false, commit, true));
+  }
+
+  private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
+    const previous = this.active.get(name);
+    if (!previous) {
+      await commit();
+      return { retired: Promise.resolve() };
+    }
+    const prepared = await this.manager.prepareBundledGeneration(
+      { pluginId: OWNER_PREFIX + name, generationId: randomUUID() }, [], await this.trustStore(),
+    );
+    try {
+      await commit({
+        validate: () => this.manager.assertBundledGenerationAdmitted(prepared),
+        publish: () => {
+          this.manager.publishBundledGeneration(prepared);
+          const leases = this.activations.get(previous.activationId);
+          if (leases) leases.retired = true;
+          this.active.delete(name);
+        },
+      });
+    } catch (error) {
+      await this.manager.discardBundledGeneration(prepared);
+      throw error;
+    }
+    return { retired: this.retire(name, previous.activationId) };
   }
 
   async deactivate(name: string): Promise<void> {
@@ -258,8 +326,22 @@ export class AgentPluginMcpRuntime {
     retired.catch((error: unknown) => log.warn({ name, err: errorMessage(error) }, "agent plugin MCP predecessor retirement failed"));
   }
 
-  async sync(packages: readonly InstalledAgentPluginRuntime[]): Promise<void> {
+  async sync(packages: readonly InstalledAgentPluginRuntime[], commit?: ContentProjectionCommit): Promise<void> {
     await this.serialize(async () => {
+      if (commit) {
+        const names = new Set(packages.map((item) => item.name));
+        const preparations = packages.map((item) => async (publish: ContentProjectionCommit) => {
+          this.reportRetirement(item.name, (await this.publishOne(item, [], false, publish)).retired);
+        });
+        for (const name of this.active.keys()) {
+          if (names.has(name)) continue;
+          preparations.push(async (publish) => {
+            this.reportRetirement(name, (await this.prepareRemoval(name, publish)).retired);
+          });
+        }
+        await commitContentProjections(preparations, commit);
+        return;
+      }
       const desired = new Set<string>();
       for (const item of packages) {
         if (Object.keys(item.content.components.mcpServers).length > 0) desired.add(item.name);

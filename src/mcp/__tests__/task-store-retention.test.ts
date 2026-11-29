@@ -44,7 +44,7 @@ describe("bounded durable task retention", () => {
   });
 
   it("writes only the changed task record rather than the accumulated history", async () => {
-    const namespace = openFeatureNamespace("mcp-tasks");
+    const namespace = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" });
     const writes = vi.spyOn(namespace, "writeJson");
     const store = new McpTaskStore(PLUGIN_ID, namespace);
     const first = await store.create();
@@ -102,14 +102,14 @@ describe("bounded durable task retention", () => {
   });
 
   it("refuses oversized records at startup", async () => {
-    const namespace = openFeatureNamespace("mcp-tasks");
+    const namespace = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" });
     const taskId = randomUUID();
     await namespace.writeJson(`${PLUGIN_HASH}/${taskId}.json`, { padding: "x".repeat(256 * 1024) });
     await expect(new McpTaskStore(PLUGIN_ID).get(taskId)).rejects.toThrow("read limit");
   });
 
   it("does not accumulate uncounted records after a write reports failure following publication", async () => {
-    const namespace = openFeatureNamespace("mcp-tasks");
+    const namespace = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" });
     const write = namespace.writeJson.bind(namespace);
     vi.spyOn(namespace, "writeJson").mockImplementationOnce(async (name, value) => {
       await write(name, value);
@@ -125,7 +125,7 @@ describe("bounded durable task retention", () => {
   });
 
   it("loads only its record directory without interpreting sibling files", async () => {
-    const namespace = openFeatureNamespace("mcp-tasks");
+    const namespace = openFeatureNamespace("mcp-tasks", undefined, { role: "ordinary" });
     const store = new McpTaskStore(PLUGIN_ID, namespace);
     const task = await store.create();
     const completed = await store.complete(task.taskId, { content: [] });

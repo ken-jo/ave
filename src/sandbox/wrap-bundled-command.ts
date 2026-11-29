@@ -239,7 +239,7 @@ export async function spawnWindowsBundledProcess(input: {
   readonly allowRead: readonly string[];
   readonly allowWrite: readonly string[];
   readonly egressOwner: WorkerEgressOwner;
-  /** Recheck caller-owned admission after preparation, at the actual spawn boundary. */
+  /** Recheck caller-owned admission at the queued grant and the actual spawn boundaries. */
   readonly assertStillValid?: () => void;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
@@ -273,6 +273,7 @@ export async function spawnWindowsBundledProcess(input: {
       label: `${input.label}:asrt-win-acl`,
       allowRead: [...new Set([sandboxHome.path, ...input.allowWrite, ...input.allowRead, ...hostRuntimeReads(input.command)])],
       allowWrite: [...new Set([sandboxHome.path, ...input.allowWrite])],
+      ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       sandboxHome: sandboxHome.path,
     });
     const held = grant;

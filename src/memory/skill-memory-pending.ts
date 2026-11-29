@@ -4,8 +4,8 @@ import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { SHA256_HEX } from "../lib/hex-digest-equal.js";
-import { withFileLock } from "../lib/with-file-lock.js";
-import { openFeatureNamespace, preparePrivateFileDirectory } from "../main/storage/feature-namespace.js";
+import { withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { openFeatureNamespace, prepareAuthorityFileDirectory } from "../main/storage/feature-namespace.js";
 import { assertAveHomeInputWritable, readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { approveSkillMemoryEvidence } from "./skill-memory-policy.js";
 
@@ -52,7 +52,7 @@ function verifiedText(anchor: PendingSkillEvidence["anchor"]): boolean {
 }
 
 export class SkillMemoryPending {
-  private readonly namespace = openFeatureNamespace("skill-memory");
+  private readonly namespace = openFeatureNamespace("skill-memory", undefined, { role: "authority" });
 
   read(): Journal {
     const directory = lstatSync(this.namespace.dir, { throwIfNoEntry: false });
@@ -126,7 +126,7 @@ export class SkillMemoryPending {
   private async locked<T>(work: () => Promise<T>): Promise<T> {
     const file = join(this.namespace.dir, FILENAME);
     assertAveHomeInputWritable(file, "update pending skill evidence");
-    await preparePrivateFileDirectory(file);
-    return withFileLock(file, work, { createTarget: false });
+    await prepareAuthorityFileDirectory(file);
+    return withAveHomeAuthorityLock(file, work, { createTarget: false });
   }
 }

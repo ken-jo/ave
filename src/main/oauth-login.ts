@@ -3,8 +3,8 @@
 export type OAuthLoginEndReason = "window-closed" | "timeout" | "crashed" | "browser-unavailable" | "load-failed" | "failed";
 
 export class AuthWindowEndedError extends Error {
-  constructor(readonly reason: OAuthLoginEndReason, message: string) {
-    super(message);
+  constructor(readonly reason: OAuthLoginEndReason, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "AuthWindowEndedError";
   }
 }
@@ -13,6 +13,7 @@ export interface OAuthLoginOptions {
   completion: Promise<unknown>;
   onCancel(reason?: OAuthLoginEndReason): void;
   timeoutMs: number;
+  admitPresentation?: () => void;
 }
 
 export type OpenOAuthLogin = (url: string, options: OAuthLoginOptions) => Promise<void> | void;

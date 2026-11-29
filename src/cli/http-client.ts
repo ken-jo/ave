@@ -89,7 +89,7 @@ export interface CliConnection {
  * back), or a tombstone (`port <= 0` or empty `secret`) written on shutdown.
  */
 export async function readLocalApiConnection(): Promise<CliConnection | null> {
-  const ns = openFeatureNamespace(LOCAL_API_FEATURE);
+  const ns = openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" });
   // Fallback sentinel doubles as a tombstone: a missing/corrupt file reads back
   // as port 0 / empty secret and is treated exactly like an explicit tombstone.
   const info = await ns.readJson<LocalApiServerInfoFile>(LOCAL_API_INFO_FILE, {

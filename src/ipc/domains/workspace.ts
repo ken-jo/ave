@@ -55,6 +55,8 @@ import { buildEditorArgv, launchEditor } from "../../main/editor-command.js";
 import { readUserEditableFile, saveUserFileEdit, type UserFileEditError } from "../../memory/code-checkpoints.js";
 import { decodeEditableText, encodeEditableText, type EditableTextRefusal } from "../../shared/editable-text.js";
 import { isWindowsNetworkOrDevicePath } from "../../shared/shell-native-path.js";
+import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import {
   searchWorkspaceFiles,
   WORKSPACE_FILE_QUERY_MAX_CHARS,
@@ -82,6 +84,18 @@ function validateWorkspaceDirectoryAddition(rawPath: string): ReturnType<typeof 
 // Record picker, drop or undo provenance in widening audits; dropped paths have no native-picker authority, and an undo
 // re-adds only the main-owned path a removal just took out.
 type PickGesture = "dialog" | "drop" | "undo";
+
+function isWindowsHomePermissionsRefusal(error: unknown): boolean {
+  if (process.platform !== "win32") return false;
+  if (error instanceof AveHomeConfigurationUntrustedError) {
+    try {
+      assertAveHomeRootWritable(aveHome(), error.path);
+    } catch (rootError) {
+      return rootError instanceof WindowsAveHomeDaclRefusedError;
+    }
+  }
+  return error instanceof WindowsAveHomeDaclRefusedError;
+}
 
 function prunePendingPicks(now: number): void {
   for (const [token, pending] of pendingPicks) {
@@ -122,7 +136,8 @@ export interface WorkspacePickRootResult {
   pendingPath?: string;
   // Bind acknowledgment to the exact main-owned path; tokens expire and are single-use.
   ackToken?: string;
-  error?: string;
+  error?: "unauthorized" | "ack-unknown" | "ack-expired" | "invalid-path" | "path-not-allowed" | "sensitive-path"
+    | "not-a-dir" | "not-found" | "settings-unreadable" | "ave-home-permissions-unverified" | "persist-failed";
 }
 
 // Dropped paths require validation and acknowledgment even without warnings; preparation grants no scope.
@@ -656,6 +671,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
       };
     } catch (error: unknown) {
       auditLifecycleWarning(source, root, "prune-path-grants", error);
+      if (isWindowsHomePermissionsRefusal(error)) throw error;
       const lifecycleError = new Error("workspace-root-grant-prune-failed");
       (lifecycleError as Error & { code: string }).code = stableErrorCode(error);
       throw lifecycleError;
@@ -749,6 +765,8 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
         (candidate) => caseFoldForMatch(canonicalizePathForMatch(candidate)) === runtimeKey,
       ));
       if (alreadyRegistered) return current;
+      const admitWorkspaceAuthority = bindAveHomeAuthority();
+      admitWorkspaceAuthority();
       const preserveRoots = retainedDescendantWorkspaceRoots(runtimeRoot, current);
       await pruneWorkspaceRootGrants(runtimeRoot, source, preserveRoots);
       assertApprovalPersistenceCurrent(authority);
@@ -767,6 +785,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
       const persisted = authority
         ? await addAllowedDirectoryPersist(runtimeRoot, undefined, authority)
         : await addAllowedDirectoryPersist(runtimeRoot);
+      admitWorkspaceAuthority();
       allowWorkspaceRoot(runtimeRoot, source);
       return persisted;
     });
@@ -861,6 +880,10 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
     try {
       await allowPersistedWorkspaceRoot(canonicalPicked, CHANNELS.workspace.pickRoot);
     } catch (error: unknown) {
+      if (isWindowsHomePermissionsRefusal(error)) {
+        log.warn({ gesture }, "workspace root persist refused: ave-home-permissions-unverified");
+        return { ok: false, error: "ave-home-permissions-unverified", warnings: verdict.adjacencyWarnings };
+      }
       // Log the cause behind persist-failed so settings, lifecycle, and pending-removal faults remain diagnosable.
       log.error(
         { err: error, path: opaqueWorkspaceRootAuditRef(picked), gesture },

@@ -3,6 +3,7 @@
  * Use OS proxy policy; clear credential helpers for stored tokens and cleartext routes without token consent; pin checked DNS answers or run SSH preflight.
  * Enforce timeout, cancellation, and output caps; classify remote failures separately from local command failures. */
 import type { ChildProcessByStdio } from "node:child_process";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { promises as dns } from "node:dns";
 import { isIP } from "node:net";
 import { delimiter, dirname } from "node:path";
@@ -352,6 +353,7 @@ export class GitRunner {
       const binding = remote ? await this.bindingArgs(remote, proxy, env) : [];
       const argv = [...config, ...binding, ...args];
       const withheld = this.withholdsCredentials(remote);
+      bindAveHomeAuthority(this.options.globalConfigPath)();
       return await this.spawnGit(args[0] ?? "git", argv, env, options, () => ticket?.credentialOffered() ?? false, withheld);
     } finally {
       ticket?.revoke();

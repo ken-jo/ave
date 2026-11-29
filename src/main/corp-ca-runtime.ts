@@ -1,12 +1,13 @@
 // Cache acquisition and process-wide TLS injection share one pipeline; certificate selection belongs to corp-ca-extract.ts.
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { open, rm } from "node:fs/promises";
+import { closeSync, fstatSync, readFileSync } from "node:fs";
 import * as https from "node:https";
 import { join } from "node:path";
 import * as tls from "node:tls";
 import { Agent, setGlobalDispatcher } from "undici";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
+import { bindAveHomeFiles, bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
+import { writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { countCertificates, extractCorporateCa } from "./corp-ca-extract.js";
 import { resolveCorpCaConfig, type CorpCaConfig } from "../shared/corp-ca-config.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -36,7 +37,7 @@ function cachePathFor(commonName: string): string {
 function readCacheIfFresh(cachePath: string): string | null {
   let fd: number | null = null;
   try {
-    fd = openSync(cachePath, "r");
+    fd = openReadOnlyFileSync(cachePath);
     const st = fstatSync(fd);
     const ageMs = Date.now() - st.mtimeMs;
     if (ageMs < CACHE_TTL_MS) {
@@ -56,13 +57,12 @@ function readCacheIfFresh(cachePath: string): string | null {
 }
 
 async function writeCacheSecure(pem: string, cachePath: string): Promise<void> {
-  mkdirSync(cacheDir(), { recursive: true });
-  const fd = await open(cachePath, "w", 0o600);
-  try {
-    await fd.writeFile(pem, "utf-8");
-  } finally {
-    await fd.close();
+  if (process.platform === "win32") {
+    await writeAuthorityFileAtomicAtPath(cachePath, pem);
+    return;
   }
+  bindAveHomeFilesSync(cachePath).mkdir(cacheDir(), { recursive: true });
+  await bindAveHomeFiles(cachePath).writeUtf8(cachePath, pem, 0o600);
 }
 
 // Child trust-file variables replace their default roots, so write the union of platform and corporate roots, not a corporate-only bundle.
@@ -72,7 +72,7 @@ export async function writeSubprocessTrustBundle(
   bundlePath: string = join(cacheDir(), "corp-ca.pem"),
 ): Promise<void> {
   if (!corporatePem) {
-    await rm(bundlePath, { force: true });
+    await bindAveHomeFiles(bundlePath).remove(bundlePath, { force: true });
     return;
   }
   await writeCacheSecure([...tls.rootCertificates, corporatePem].join("\n"), bundlePath);

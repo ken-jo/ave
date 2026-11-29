@@ -161,7 +161,7 @@ export async function configureTracing(
   if (spec.kind === "file" && spec.legacyLocal) {
     // An unusable legacy sink leaves tracing off; a debugging switch must not stop boot.
     try {
-      await openFeatureNamespace("traces").childDir("spans");
+      await openFeatureNamespace("traces", undefined, { role: "ordinary" }).childDir("spans");
     } catch (err) {
       log.warn("tracing: AVE_TRACE sink unavailable, tracing off: %s", (err as Error).message);
       return offHandle();

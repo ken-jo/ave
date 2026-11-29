@@ -13,6 +13,11 @@ const seedSource = readFileSync(
   "utf8",
 );
 
+const authoritySource = readFileSync(
+  resolve(repoRoot, "src/shared/ave-home-authority.ts"),
+  "utf8",
+);
+
 describe("packaged runtime AGENTS.md contract", () => {
   it("stays within the lean prompt budget", () => {
     expect(Buffer.byteLength(runtimeContract, "utf8")).toBeLessThanOrEqual(8_000);
@@ -46,8 +51,10 @@ describe("packaged runtime AGENTS.md contract", () => {
 
   it("fails closed when descriptor-level no-follow validation is unavailable", () => {
     expect(seedSource).toMatch(
-      /if\s*\(\s*typeof\s+noFollow\s*!==\s*["']number["']\s*\)\s*return\s+null\s*;/,
+      /fd\s*=\s*openNoFollowReadOnlyFileSync\(target\)\s*\?\?\s*null;\s*if\s*\(fd\s*===\s*null\)\s*return\s+null;/,
     );
-    expect(seedSource).not.toContain("O_NOFOLLOW ?? 0");
+    expect(authoritySource).toMatch(
+      /function openNoFollowReadOnlyFileSync\([^)]*\): number \| undefined \{\s*const noFollow = constants\.O_NOFOLLOW;\s*if \(typeof noFollow === "number"\) return openSync\(path, constants\.O_RDONLY \| noFollow\);\s*\}/,
+    );
   });
 });

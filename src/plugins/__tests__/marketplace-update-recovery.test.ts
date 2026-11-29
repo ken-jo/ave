@@ -1,3 +1,9 @@
+import AdmZip from "adm-zip";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { ensureAveHomePrivate, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { PluginArtifactStore } from "../plugin-artifact-store.js";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -20,15 +26,34 @@ import type { PluginPaths } from "../plugin-paths.js";
 import { PLUGIN_DATA_FIXTURE, readPluginDataFixture, seedPluginDataFixture } from "./test-helpers.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 
-const carryFault = vi.hoisted(() => ({ destination: undefined as string | undefined }));
+registerConfigurationOwner();
+
+const carryFault = vi.hoisted(() => ({
+  destination: undefined as string | undefined,
+  afterRename: undefined as { to: string; run: () => void } | undefined,
+  afterRead: undefined as { path: string; run: () => void } | undefined,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
+  return { ...actual, readFile: async (path: string, encoding: BufferEncoding) => {
+    const result = await actual.readFile(path, encoding);
+    if (path === carryFault.afterRead?.path) {
+      const { run } = carryFault.afterRead;
+      carryFault.afterRead = undefined;
+      run();
+    }
+    return result;
+  }, rename: async (...args: Parameters<typeof actual.rename>) => {
     if (args[1] === carryFault.destination) {
       carryFault.destination = undefined;
       throw Object.assign(new Error("entry move refused"), { code: "EIO" });
     }
     await actual.rename(...args);
+    if (args[1] === carryFault.afterRename?.to) {
+      const { run } = carryFault.afterRename;
+      carryFault.afterRename = undefined;
+      run();
+    }
   } };
 });
 
@@ -87,7 +112,7 @@ describe("marketplace pending-update recovery", () => {
   });
 
   afterEach(async () => {
-    carryFault.destination = undefined;
+    carryFault.destination = carryFault.afterRename = carryFault.afterRead = undefined;
     await rm(root, { recursive: true, force: true });
     warnSpy.mockRestore();
   });
@@ -99,6 +124,62 @@ describe("marketplace pending-update recovery", () => {
     expect(parked).toHaveLength(1);
     return join(parkRoot, parked[0]!, name);
   }
+
+  it.runIf(process.platform === "win32").each(["cache", "carry"] as const)(
+    "protects an update's predecessor after %s preparation", async (phase) => {
+      const fixture = bootWindowsHomeDriftFixture(root);
+      const guardedPaths = {
+        pluginsRoot: join(fixture.home, "plugins"),
+        registryPath: join(fixture.home, "plugins", "registry.json"),
+        cacheRoot: join(fixture.home, "plugins", ".cache"),
+      };
+      const live = join(guardedPaths.pluginsRoot, pluginId);
+      const store = new PluginArtifactStore({ ...guardedPaths, installRoot: guardedPaths.pluginsRoot });
+      try {
+        await mkdir(join(live, "dist"), { recursive: true });
+        await writeFile(join(live, "plugin.json"), oldManifest);
+        await writeFile(join(live, "dist", "index.js"), oldDist);
+        await seedPluginDataFixture(live);
+        const receipt = installReceiptPath(guardedPaths.cacheRoot, pluginId);
+        await writeFileAtomicAtPath(receipt, oldReceipt);
+        await writeFileAtomicAtPath(guardedPaths.registryPath, await readFile(paths.registryPath, "utf8"));
+        const [entry] = (await readPluginRegistry(guardedPaths.registryPath)).plugins;
+        if (!entry) throw new Error("Plugin predecessor fixture is missing");
+        if (phase === "cache") {
+          carryFault.afterRead = { path: join(live, "plugin.json"), run: fixture.restamp };
+          await expect(store.cacheVersionFromManifest(pluginId, carryFault.afterRead.path, entry))
+            .rejects.toMatchObject({ reason: "permissions" });
+          expect(existsSync(join(guardedPaths.cacheRoot, pluginId, "1.0.0"))).toBe(false);
+          expect(await readFile(join(live, "plugin.json"), "utf8")).toBe(oldManifest);
+          return;
+        }
+        const zip = new AdmZip();
+        zip.addFile("plugin.json", Buffer.from(JSON.stringify({ id: pluginId, version: "2.0.0" })));
+        const commit = vi.fn(async () => undefined);
+        let backup: string | undefined;
+        carryFault.afterRename = { to: live, run: fixture.restamp };
+        await expect(store.extractZipWithCommit(pluginId, zip.toBuffer(), commit, {
+          beforePromote: async (path) => {
+            backup = path;
+            await preparePendingPluginUpdate(guardedPaths, entry, {
+              kind: "marketplace", recoveryBackupDir: path, recoveryBackupMode: "rename",
+            });
+          },
+        })).rejects.toMatchObject({ reason: "permissions" });
+        expect(commit).not.toHaveBeenCalled();
+        if (!backup) throw new Error("Plugin update did not record a backup");
+        expect(await readPluginDataFixture(backup)).toEqual(PLUGIN_DATA_FIXTURE);
+        expect((await readPluginRegistry(guardedPaths.registryPath)).plugins[0]?.pendingUpdate).toBeDefined();
+        setAveHomePrivacyAtBoot(ensureAveHomePrivate(fixture.home));
+        await expect(recoverPendingPluginUpdates(guardedPaths)).resolves.toEqual({ recovered: [pluginId], unresolved: [] });
+        expect(await readFile(join(live, "plugin.json"), "utf8")).toBe(oldManifest);
+        expect(await readPluginDataFixture(live)).toEqual(PLUGIN_DATA_FIXTURE);
+        expect(await readFile(receipt, "utf8")).toBe(oldReceipt);
+      } finally {
+        fixture.close();
+      }
+    },
+  );
 
   it("clears a pre-promotion crash marker when old bytes and receipt remain exact", async () => {
     const entry = (await readPluginRegistry(paths.registryPath)).plugins[0]!;

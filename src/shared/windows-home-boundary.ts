@@ -33,32 +33,6 @@ export function isWindowsHomeRootSafe(facts: WindowsDaclFacts): boolean {
     && rules.every(rule => rule.sid === facts.currentUserSid || isWindowsHomeRootForeignTraversal(rule));
 }
 
-/**
- * Mirrors HomeDirectoryDacl.RepairInheritedRoot: the only root shape Ave repairs, the one its own plain mkdir produced before the
- * protection helper created homes. The native helper re-checks it on the pinned handle it repairs through; this decides whether to ask.
- */
-const ROOT_REPAIR_REMOVABLE = new Set(["S-1-5-18", "S-1-5-32-544"]);
-
-export function isWindowsHomeRootRepairable(facts: WindowsDaclFacts): boolean {
-  const dacl = facts.dacl;
-  if (facts.exists !== true || !facts.directory || facts.reparseTag !== 0 || (facts.attributes & 0x400) !== 0) return false;
-  if (!dacl || dacl.nullDacl) return false;
-  // Owned by the token user (an Administrators-owned root never qualifies, elevated or not), and never a protected DACL:
-  // a protected root, safe or not, is left exactly as it is.
-  if (dacl.owner !== facts.currentUserSid || dacl.protected) return false;
-  let userEntry = false;
-  for (const ace of dacl.aces) {
-    const own = ace.sid === facts.currentUserSid;
-    const inherited = (ace.flags & 0x10) !== 0;
-    if (!inherited && (!own || ace.type !== 0)) return false;
-    // The repair may drop only inherited SYSTEM and Administrators entries (owner decision 2026-11-02); any other inherited
-    // principal (Users, Authenticated Users, Everyone, CREATOR OWNER, a domain group, another user) is refused with the command.
-    if (!own && (ace.sid === null || !ROOT_REPAIR_REMOVABLE.has(ace.sid))) return false;
-    if (own) userEntry = true;
-  }
-  return userEntry;
-}
-
 /** Host-managed executables (uv, Python installs, venvs, the uv cache). A protected boundary that Repair never copies into: a
  * nonconforming one is set aside and created empty, and its contents are rebuilt on demand. Defined here, beside the Repair source
  * that reads it, and re-exported by ave-home.ts. */
@@ -100,6 +74,120 @@ public static class HomeDirectoryDacl {
     FileInformation information;
     if (!GetFileInformationByHandle(handle, out information)) throw new Win32Exception(Marshal.GetLastWin32Error(), "File identity is unavailable");
     return information;
+  }
+  public static string Identity(SafeFileHandle handle) {
+    FileIdInformation id;
+    if (!GetFileInformationByHandleEx(handle, 18, out id, 24) || id.File == Guid.Empty)
+      throw new InvalidOperationException("Home identity is unverified");
+    var bytes = id.File.ToByteArray();
+    Array.Reverse(bytes); // Match the path facts helper's numeric file ID spelling.
+    return "0x" + id.Volume.ToString("x16") + ":0x" + BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct FileIdInformation { public ulong Volume; public Guid File; }
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, out FileIdInformation information, uint size);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern uint QueryDosDevice(string name, [Out] char[] target, int length);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, [Out] char[] name, uint length, uint flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool GetVolumeInformationByHandleW(SafeFileHandle handle, IntPtr volumeName, uint nameLength, IntPtr serial, IntPtr maxComponent, out uint flags, IntPtr filesystem, uint filesystemLength);
+  [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool GetUserProfileDirectory(IntPtr token, [Out] char[] path, ref uint length);
+  private static string DriveDevice(string drive) {
+    var chars = new char[32768];
+    if (QueryDosDevice(drive, chars, chars.Length) == 0) throw new InvalidOperationException("Home volume mapping is unverified");
+    return new string(chars, 0, Array.IndexOf(chars, (char)0));
+  }
+  private static void VerifyVolume(SafeFileHandle volume, string drive, string device) {
+    var name = new char[512];
+    uint length = GetFinalPathNameByHandle(volume, name, (uint)name.Length, 10u);
+    uint flags;
+    if (length == 0 || length >= name.Length || new string(name, 0, (int)length).TrimEnd((char)92) != device ||
+        DriveDevice(drive) != device || !GetVolumeInformationByHandleW(volume, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, out flags, IntPtr.Zero, 0) ||
+        (flags & 8u) == 0) throw new InvalidOperationException("Home volume is unverified");
+  }
+  private static void RefuseAccountProfile(SafeFileHandle home, IntPtr token) {
+    uint length = 32768;
+    var path = new char[length];
+    if (!GetUserProfileDirectory(token, path, ref length)) throw new InvalidOperationException("Account profile is unverified");
+    string profile = new string(path, 0, Array.IndexOf(path, (char)0));
+    if (profile.Length < 3 || profile[1] != ':') throw new InvalidOperationException("Account profile is unverified");
+    // This handle requests attributes only. It is used to reject aliases of the profile itself.
+    using (var profileHandle = CreateFile(profile, 0x80u, 7u, IntPtr.Zero, 3u, 0x02000000u, IntPtr.Zero)) {
+      if (profileHandle.IsInvalid) throw new InvalidOperationException("Account profile is unverified");
+      if (Identity(profileHandle) == Identity(home)) throw new InvalidOperationException("Home cannot be the account profile directory");
+    }
+  }
+  public static SafeFileHandle OpenBootHome(string path, WindowsIdentity identity, out int removed) {
+    const uint readAccess = 0x001200a0u; // SYNCHRONIZE, READ_CONTROL, FILE_READ_ATTRIBUTES, FILE_TRAVERSE
+    if (path.Length < 4 || !((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) ||
+        path[1] != ':' || path[2] != (char)92 || path.IndexOf(':', 2) >= 0)
+      throw new InvalidOperationException("Home must be a local directory below a drive root");
+    string drive = path.Substring(0, 2);
+    string device = DriveDevice(drive);
+    if (!System.Text.RegularExpressions.Regex.IsMatch(device, @"^\\\\Device\\\\HarddiskVolume[0-9]+$"))
+      throw new InvalidOperationException("Home volume mapping is unverified");
+    string[] names = path.Substring(3).Split((char)92);
+    var handles = new System.Collections.Generic.List<SafeFileHandle>();
+    var ids = new System.Collections.Generic.List<string>();
+    try {
+      // Open the proved NT volume directly, then keep all ancestor handles without delete sharing.
+      string volumePath = new string((char)92, 2) + "?" + (char)92 + "GLOBALROOT" + device + (char)92;
+      var volume = CreateFile(volumePath, 0x001000a0u, 3u, IntPtr.Zero, 3u, 0x02200000u, IntPtr.Zero);
+      handles.Add(volume);
+      if (volume.IsInvalid) throw new InvalidOperationException("Home volume could not be opened");
+      VerifyVolume(volume, drive, device);
+      ids.Add(Identity(volume));
+      SafeFileHandle home = null;
+      for (int i = 0; i < names.Length; i++) {
+        bool last = i == names.Length - 1;
+        if (last) VerifyBootPath(handles, ids, drive, device);
+        var parent = handles[handles.Count - 1];
+        home = OpenRelative(parent, names[i], identity.User, 1u, true, true, last, true, 3u, last ? readAccess : 0x001000a0u);
+        if (last && home == null) {
+          home = OpenRelative(parent, names[i], identity.User, 2u, true, true, true, true, 3u, readAccess);
+        }
+        if (home == null) throw new InvalidOperationException("Home ancestor could not be opened");
+        handles.Add(home);
+        ids.Add(Identity(home));
+      }
+      RefuseAccountProfile(home, identity.Token);
+      var descriptor = ReadHomeDescriptor(home);
+      var before = ForeignAllows(descriptor, identity.User);
+      removed = -2;
+      if (before == null || before.Count > 0) {
+        // Acquire WRITE_DAC only for a supported dirty root, through the retained parent.
+        if (before == null && !LegacyRootRepairable(descriptor, identity.User)) {
+          VerifyBootPath(handles, ids, drive, device);
+          removed = -1;
+          return DetachHome(handles);
+        }
+        using (var writable = OpenRelative(handles[handles.Count - 2], names[names.Length - 1], identity.User, 1u, true, true, true, false, 3u, readAccess | 0x40000u)) {
+          if (writable == null || Identity(writable) != ids[ids.Count - 1]) throw new InvalidOperationException("Home repair identity changed");
+          VerifyBootPath(handles, ids, drive, device);
+          removed = RepairRoot(writable, identity.User);
+        }
+      }
+      VerifyBootPath(handles, ids, drive, device);
+      if (removed == -1) throw new InvalidOperationException("Home root repair protection is unverified");
+      return DetachHome(handles);
+    } finally {
+      foreach (var handle in handles) handle.Dispose();
+    }
+  }
+  private static SafeFileHandle DetachHome(System.Collections.Generic.List<SafeFileHandle> handles) {
+    var home = handles[handles.Count - 1];
+    handles.RemoveAt(handles.Count - 1);
+    return home;
+  }
+  private static void VerifyBootPath(System.Collections.Generic.List<SafeFileHandle> handles, System.Collections.Generic.List<string> ids, string drive, string device) {
+    VerifyVolume(handles[0], drive, device);
+    for (int i = 0; i < handles.Count; i++) {
+      if ((Attributes(handles[i]) & 0x410) != 0x10 || Identity(handles[i]) != ids[i])
+        throw new InvalidOperationException("Home boundary identity changed");
+    }
   }
   [DllImport("advapi32.dll")]
   private static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
@@ -506,36 +594,71 @@ public static class HomeDirectoryDacl {
       if (!OwnerOnly(Read(handle), user, false)) throw new InvalidOperationException("Runtime ownership claim protection is unverified");
     }
   }
-  // The one root shape Ave repairs: what a plain mkdir under a user profile produced before the protection helper created the home.
-  // Owned by the current user (an Administrators-owned root never qualifies, even elevated), not a link, an unprotected DACL whose
-  // every non-owner entry is inherited, and an entry for the user. Checked and repaired on the pinned home handle, then read back
-  // through RootSafe and OwnerOnly unchanged. Any other shape is left exactly as it is and refused by the caller.
-  public static bool RootRepairable(DirectorySecurity security, SecurityIdentifier user) {
-    if (security.GetOwner(typeof(SecurityIdentifier)).Value != user.Value) return false;
-    if (security.AreAccessRulesProtected) return false;
+  private static System.Collections.Generic.List<int> ForeignAllows(RawSecurityDescriptor descriptor, SecurityIdentifier user) {
+    if (descriptor.Owner != user || descriptor.DiscretionaryAcl == null ||
+        (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) return null;
+    var foreign = new System.Collections.Generic.List<int>();
+    bool ownerGrant = false;
+    for (int i = 0; i < descriptor.DiscretionaryAcl.Count; i++) {
+      var ace = descriptor.DiscretionaryAcl[i] as CommonAce;
+      if (ace == null || ace.IsCallback || ((int)ace.AceFlags & ~0x1f) != 0) return null;
+      if (ace.AceType == AceType.AccessDenied) continue;
+      if (ace.AceType != AceType.AccessAllowed || ace.IsInherited) return null;
+      if (ace.SecurityIdentifier != user) { foreign.Add(i); continue; }
+      if (ownerGrant || ace.AccessMask != 0x1f01ff || ace.AceFlags != (AceFlags.ObjectInherit | AceFlags.ContainerInherit)) return null;
+      ownerGrant = true;
+    }
+    return ownerGrant ? foreign : null;
+  }
+  private static RawSecurityDescriptor ReadHomeDescriptor(SafeFileHandle home) {
+    if ((Attributes(home) & 0x410) != 0x10) throw new InvalidOperationException("Home is a link or junction or is not a directory");
+    return new RawSecurityDescriptor(ReadDescriptor(home), 0);
+  }
+  private static bool LegacyRootRepairable(RawSecurityDescriptor descriptor, SecurityIdentifier user) {
+    if (descriptor.Owner != user || descriptor.DiscretionaryAcl == null ||
+        (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0) return false;
     bool userEntry = false;
-    foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
-      bool own = rule.IdentityReference.Value == user.Value;
-      if (!rule.IsInherited && (!own || rule.AccessControlType != AccessControlType.Allow)) return false;
-      if (!own && rule.IdentityReference.Value != "S-1-5-18" && rule.IdentityReference.Value != "S-1-5-32-544") return false;
-      if (own) userEntry = true;
+    foreach (GenericAce entry in descriptor.DiscretionaryAcl) {
+      var ace = entry as CommonAce;
+      if (ace == null || ace.IsCallback || ((int)ace.AceFlags & ~0x1f) != 0 ||
+          (ace.AceType != AceType.AccessAllowed && ace.AceType != AceType.AccessDenied)) return false;
+      if (!ace.IsInherited && (ace.SecurityIdentifier != user || ace.AceType != AceType.AccessAllowed)) return false;
+      if (ace.SecurityIdentifier == user) userEntry = true;
+      else if (!ace.IsInherited || (ace.SecurityIdentifier.Value != "S-1-5-18" && ace.SecurityIdentifier.Value != "S-1-5-32-544")) return false;
     }
     return userEntry;
   }
-  public static bool RepairInheritedRoot(SafeFileHandle home, SecurityIdentifier user, bool elevated, int readMask) {
-    // Read() refuses a link or a non-directory on this same handle.
-    if (!RootRepairable(Read(home), user)) return false;
-    // Only the root's own DACL is written. SetSecurityInfo also propagated into existing children, and native run 4 showed that
-    // propagation turning the workspace's stale inherited SYSTEM and Administrators entries into explicit ones (before any other
-    // writer ran). NtSetSecurityObject computes no inheritance and reaches no child; the per-boot workspace check rewrites it.
-    var descriptor = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |
-      ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.SelfRelative, null, null, null,
-      new RawSecurityDescriptor("D:P(A;OICI;FA;;;" + user.Value + ")").DiscretionaryAcl);
-    byte[] bytes = new byte[descriptor.BinaryLength];
-    descriptor.GetBinaryForm(bytes, 0);
+  private static int RepairRoot(SafeFileHandle home, SecurityIdentifier user) {
+    var previous = ReadHomeDescriptor(home);
+    var foreign = ForeignAllows(previous, user);
+    if (foreign != null && foreign.Count == 0) return -2;
+    var dacl = previous.DiscretionaryAcl;
+    int removed;
+    if (foreign == null) {
+      if (!LegacyRootRepairable(previous, user)) return -1;
+      removed = 0;
+      foreach (CommonAce ace in dacl) if (ace.SecurityIdentifier != user) removed++;
+      dacl = new RawSecurityDescriptor(Descriptor(user), 0).DiscretionaryAcl;
+    } else {
+      removed = foreign.Count;
+      for (int i = foreign.Count - 1; i >= 0; i--) dacl.RemoveAce(foreign[i]);
+    }
+    var flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected | ControlFlags.SelfRelative;
+    if (foreign == null || (previous.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) != 0) flags |= ControlFlags.DiscretionaryAclAutoInherited;
+    var replacement = new RawSecurityDescriptor(flags, null, null, null, dacl);
+    byte[] bytes = new byte[replacement.BinaryLength];
+    replacement.GetBinaryForm(bytes, 0);
+    // Changing only the DACL with this API leaves existing descendants untouched.
     Check(NtSetSecurityObject(home, 4u, bytes), "Home root repair failed");
-    var repaired = Read(home);
-    if (!RootSafe(repaired, user, elevated, readMask) || !OwnerOnly(repaired, user, elevated)) throw new InvalidOperationException("Home root repair protection is unverified");
+    var current = ReadHomeDescriptor(home);
+    var remaining = ForeignAllows(current, user);
+    if (remaining == null || remaining.Count != 0 || previous.Group != current.Group || !SameAces(dacl, current.DiscretionaryAcl))
+      throw new InvalidOperationException("Home root repair protection is unverified");
+    return removed;
+  }
+  private static bool SameAces(RawAcl expected, RawAcl actual) {
+    if (expected.Count != actual.Count) return false;
+    for (int i = 0; i < expected.Count; i++) if (!expected[i].Equals(actual[i])) return false;
     return true;
   }
   [DllImport("ntdll.dll")]

@@ -2,7 +2,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
-import { aveHome } from "../shared/ave-home.js";
+import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
+import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
+import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
 import type {
   McpHttpServerConfig,
   McpServerConfig,
@@ -428,8 +430,8 @@ export class McpClient {
 
   constructor(
     private readonly config: McpServerConfig,
-    private readonly governance: McpGovernance,
-    private readonly toolRegistry: ToolRegistry,
+    private governance: McpGovernance,
+    private toolRegistry: ToolRegistry,
     /** The host's outbound transport, handed to the HTTP transport it builds. */
     private readonly networkFetch: typeof fetch,
     /** Optional pre-built transport. When provided, `connect()` uses it instead of constructing a stdio/HTTP transport from `config`. This is the seam an in-process first-party plugin
@@ -441,6 +443,7 @@ export class McpClient {
     /** Optional per-request client-capability provider (milestone `governance-per-request`). Called on EVERY outbound
      * request so the advertised capabilities track the active turn. Omitted ⇒ a fixed sound default (elicitation form+url). */
     private readonly capabilityProvider?: McpClientCapabilityProvider,
+    private readonly admitStart?: AveHomeAuthorityEffect,
   ) {
     this.state = {
       id: config.id,
@@ -467,10 +470,13 @@ export class McpClient {
     this.state.status = "connecting";
 
     try {
+      const admit = this.admitStart;
+      const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
-          ? new StdioTransport(this.config as McpStdioServerConfig)
-          : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch));
+          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn)
+          : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
+            () => this.state.status === "connecting" ? admit : undefined));
 
       this.transport.onMessage((msg) => this.handleResponse(msg));
       this.transport.onClose((reason) => this.handleTransportClose(reason));
@@ -987,6 +993,12 @@ export class McpClient {
       blocks,
       droppedBlocks,
     };
+  }
+
+  /** Change the destinations of future tool updates after a registry replacement publishes. */
+  setPublicationTargets(toolRegistry: ToolRegistry, governance = this.governance): void {
+    this.toolRegistry = toolRegistry;
+    this.governance = governance;
   }
 
   /** 서버 연결 해제 + 도구 제거 */
@@ -1758,7 +1770,7 @@ class StdioTransport implements McpTransport {
   private processStdin: Writable | null = null;
   private processStdout: Readable | null = null;
 
-  constructor(private readonly config: McpStdioServerConfig) {}
+  constructor(private readonly config: McpStdioServerConfig, private readonly admitStart?: AveHomeAuthorityEffect) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1837,7 +1849,9 @@ class StdioTransport implements McpTransport {
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
-    this.process = spawn(resolveHostProgram(spawnCommand.command, baseEnv), spawnCommand.args, {
+    const executable = resolveHostProgram(spawnCommand.command, baseEnv);
+    this.admitStart?.();
+    this.process = spawn(executable, spawnCommand.args, {
       stdio: ["pipe", "pipe", "pipe"],
       // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
       windowsHide: true,
@@ -1949,6 +1963,7 @@ class StdioTransport implements McpTransport {
       allowRead: this.config.bundledPayloadRoot ? [this.config.bundledPayloadRoot] : marketplaceDataReads(this.config),
       allowWrite,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
+      ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
     });
     this.wrappedThroughAsrt = true;
     this.sandboxHomeCleanup = spawned.releaseHold;
@@ -1990,6 +2005,7 @@ class StdioTransport implements McpTransport {
       allowWrite,
       ownedReadRoots: payload,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
+      ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
     });
     this.native = holder;
     this.nativeEnded = false;
@@ -2227,6 +2243,7 @@ class HttpTransport implements McpTransport {
     /** The transport this host makes its requests on; Chromium's stack, which reads the machine's proxy configuration and its trust store. Passed in rather than imported because
      * `electron` cannot be imported by a module a test loads, and rather than read off `config` because the config describes the SERVER while this describes how this host reaches it. */
     private readonly networkFetch: typeof fetch,
+    private readonly startAdmission: () => AveHomeAuthorityEffect | undefined,
   ) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
@@ -2250,7 +2267,7 @@ class HttpTransport implements McpTransport {
 
     if (!this.config.allowPrivateNetworks) {
       try {
-        await ensurePublicHttpUrl(this.config.url);
+        await runMcpAdmittedTurn(() => ensurePublicHttpUrl(this.config.url), this.startAdmission());
       } catch (err) {
         if (err instanceof NetworkGuardError) {
           throw new NetworkGuardError(`network guard: ${err.message}`);
@@ -2326,13 +2343,15 @@ class HttpTransport implements McpTransport {
       if (this.config.allowPrivateNetworks) {
         // Governance has already gated `allowPrivateNetworks` behind an admin-policy flag (see
         // McpGovernance.validateServer). Bypass NetworkGuard here for on-prem / loopback deployments.
-        response = await this.networkFetch(this.config.url, init);
+        response = await this.dispatch(this.config.url, init);
       } else {
         // Every request re-validates DNS via fetchPublicHttpResponse, which re-runs ensurePublicHttpUrl on the
         // initial URL and on each redirect hop. This closes the DNS-rebinding window between open() and send().
+        const admit = this.startAdmission();
         response = await fetchPublicHttpResponse(this.config.url, {
           ...init,
-          fetchImpl: this.networkFetch,
+          fetchImpl: this.dispatch,
+          ...(admit ? { authorizeTarget: () => runMcpAdmittedTurn(() => Promise.resolve(), admit) } : {}),
           // `fetchPublicHttpResponse` owns its own AbortController but honours an external `signal`. Keep the caller's signal so close() still cancels in-flight requests.
           signal: controller.signal,
           // Its internal timeout covers each hop; we still want the overall request guarded by the McpClient-level timer above, so match it.
@@ -2342,6 +2361,7 @@ class HttpTransport implements McpTransport {
     } catch (err) {
       clearTimeout(timeoutId);
       this.inflight.delete(controller);
+      if (err instanceof WindowsAveHomeDaclRefusedError) throw err;
       if (err instanceof NetworkGuardError) {
         throw new NetworkGuardError(`network guard: ${err.message}`);
       }
@@ -2433,6 +2453,11 @@ class HttpTransport implements McpTransport {
       throw new Error(`${t("be_mcpClient.httpJsonParseFailed", { message: (err as Error).message })}`);
     }
   }
+
+  private readonly dispatch: typeof fetch = (input, init) => {
+    const admit = this.startAdmission();
+    return withMcpStartAdmission(admit, () => dispatchMcpRequest(this.networkFetch, input, init, admit));
+  };
 
   async close(): Promise<void> {
     this.alive = false;
