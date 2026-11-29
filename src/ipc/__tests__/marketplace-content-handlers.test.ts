@@ -2,7 +2,7 @@
  * commits); nothing is loaded until the renderer or an asset request first asks, the load runs once, and a failed load answers "unavailable" (IPC) or 404 (assets) instead of throwing. */
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { access, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -385,7 +385,7 @@ describe("loadInstalledContent", () => {
     };
     const bytes = Object.entries(files).map(([path, value]) => ({ path, data: Buffer.from(value) }));
     const components = deriveAgentPluginComponents(bytes);
-    await install("agent-plugin", "writer-plugin", files, { kind: "agent-plugin", components, files: bytes }, loaded.store);
+    const { entry } = await install("agent-plugin", "writer-plugin", files, { kind: "agent-plugin", components, files: bytes }, loaded.store);
     await loaded.reload();
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([
       expect.objectContaining({ name: "writer-plugin", version: "1.0.0", content: expect.objectContaining({ components }) }),
@@ -401,5 +401,6 @@ describe("loadInstalledContent", () => {
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(agentProfileStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
+    await vi.waitFor(() => expect(access(loaded.store.packageDir(entry))).rejects.toHaveProperty("code", "ENOENT"));
   });
 });

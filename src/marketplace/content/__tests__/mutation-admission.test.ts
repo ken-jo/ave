@@ -362,8 +362,9 @@ describe("installed content mutation admission", () => {
     });
     await expect(store.install(candidate, { adopt: true })).rejects.toMatchObject({ reason: "permissions" });
     expect(failedEntry).toBeDefined();
-    if (!failedEntry) throw new Error("Interrupted install should be recorded");
-    expect(existsSync(store.packageDir(failedEntry))).toBe(true);
+    if (!failedEntry) throw new Error("Expected a staged install");
+    const stagedPath = join(store.packageDir(failedEntry), "plugin.json");
+    const stagedBytes = readFileSync(stagedPath);
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
     const path = join(root, "packages", "ledger.json");
     expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(prior);
@@ -374,8 +375,8 @@ describe("installed content mutation admission", () => {
     const reopened = await ContentStore.open({ root: join(root, "packages"), activation });
     expect(reopened.list()).toEqual(prior ? [prior] : []);
     expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(prior);
-    await reopened.sweep();
-    expect(existsSync(store.packageDir(failedEntry))).toBe(false);
+    expect(await reopened.sweep()).toEqual([]);
+    expect(readFileSync(stagedPath)).toEqual(stagedBytes);
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
   });
 
@@ -390,14 +391,18 @@ describe("installed content mutation admission", () => {
     };
     const installId = "10000000-1000-4000-8000-100000000000";
     const candidate = { ...prior, origin: { ...prior.origin, installId, payloadDir: ledgerModule.installPayloadDir(prior.kind, prior.name, installId) } };
+    const candidateDir = store.packageDir(candidate);
+    await fs.cp(store.packageDir(installed), candidateDir, { recursive: true });
     const path = join(root, "packages", "ledger.json");
     await writeFileAtomicAtPath(path, JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId, previous: prior } }));
     restamp();
     const open = () => ContentStore.open({ root: join(root, "packages"), activation });
     expect((await open()).list()).toEqual([prior]);
+    expect(existsSync(candidateDir)).toBe(true);
     aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
     expect((await open()).list()).toEqual([prior]);
     expect(readFileSync(path, "utf8")).not.toContain("pendingInstall");
+    expect(existsSync(candidateDir)).toBe(false);
   });
 
   it.runIf(process.platform === "win32").each(["permissions", "recovery"] as const)("preserves the selected messaging revision through %s refusal", async (reason) => {

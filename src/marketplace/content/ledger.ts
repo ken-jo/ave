@@ -553,7 +553,7 @@ export class ContentLedger {
     return removed;
   }
 
-  /** Recover before the boot sweep can remove the predecessor's payload. */
+  /** Restore a proven predecessor and retire the recorded, uncommitted candidate. */
   async recoverPendingInstall(): Promise<void> {
     const pending = this.pendingInstall;
     if (!pending) return;

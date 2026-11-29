@@ -189,7 +189,7 @@ export class ContentStore {
     this.#files = bindAveHomeFiles(options.root);
   }
 
-  /** Reads the ledger only; nothing is created until the first install. */
+  /** Open the ledger and recover any interrupted install that can be resolved. */
   static async open(options: ContentStoreOptions): Promise<ContentStore> {
     const ledger = await ContentLedger.open(join(options.root, "ledger.json"), options.settingsSelections);
     if (process.platform === "win32") {
@@ -365,7 +365,7 @@ export class ContentStore {
     return this.options.prepareProjection({ loaded, broken });
   }
 
-  /** Remove replaced files only after retirement, outside serialization; boot sweeps abandoned directories. */
+  /** Remove replaced files only after retirement, outside serialization. */
   private removeWhenRetired(previous: LedgerEntry, retired: Promise<void>): void {
     const dir = this.packageDir(previous);
     void retired
@@ -378,10 +378,10 @@ export class ContentStore {
         if (current && this.packageDir(current) === dir) return;
         await this.#files.remove(dir, { recursive: true, force: true });
       }))
-      .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files stay until the next start"));
+      .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files could not be retired"));
   }
 
-  /** Before activation, remove install directories not named by the ledger. */
+  /** Collect retired payloads before activation. */
   async sweep(): Promise<string[]> {
     return this.mutate(async () => {
       // A ledger pending review names nothing it can vouch for; sweeping by it would delete every installed package before the
