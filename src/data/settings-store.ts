@@ -152,6 +152,7 @@ import {
   isBooleanValue,
 } from "./settings-field-accept.js";
 const log = createLogger("settings");
+const isWindows = () => process.platform === "win32";
 
 const SYSTEM_APP_MODE_REMOVED_MIGRATION = "system-app-mode-removed";
 const BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION = "built-in-default-models-cleared";
@@ -940,8 +941,8 @@ export class SettingsService {
   }
   private readonly pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly marketplaceSelectionAtBoot: MarketplaceContentSelection["status"];
-  private marketplaceContentRepair = new Map<string, string | null>();
-  private settingsRecovery?: { bytes: Buffer; needsBackup: boolean; directory: BigIntStats | undefined };
+  private contentRepair = new Map<string, string | null>();
+  private settingsRecovery?: { bytes: Buffer; needsBackup: boolean; directory: BigIntStats | undefined; holdMarker?: Record<string, string | null> };
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -971,7 +972,7 @@ export class SettingsService {
   private readonly writtenReentries = new Set<string>();
 
   constructor(options: SettingsServiceOptions) {
-    if (process.platform === "win32") {
+    if (isWindows()) {
       this.pendingMarketplaceContent = readPendingSettingsContent(marketplaceLedgerPath());
     }
     const dir = resolve(options.userDataPath);
@@ -1084,7 +1085,7 @@ export class SettingsService {
   }
 
   private isMarketplaceSelectionUnavailable(): boolean {
-    return process.platform === "win32" && this.marketplaceSelectionAtBoot === "unavailable";
+    return isWindows() && this.marketplaceSelectionAtBoot === "unavailable";
   }
 
   private assertSavedSettingsReadable(): void {
@@ -1098,15 +1099,15 @@ export class SettingsService {
     const pending = this.pendingMarketplaceContent;
     if ((pending && (pending.kind === "unavailable" || selections === undefined
       || Object.hasOwn(selections, `${pending.kind}:${pending.name}`)))
-      || (this.marketplaceContentRepair.size > 0 && !validate && (!selections
-        || Object.keys(selections).some((key) => this.marketplaceContentRepair.has(key))))) {
+      || (this.contentRepair.size > 0 && !validate && (!selections
+        || Object.keys(selections).some((key) => this.contentRepair.has(key))))) {
       throw new Error("Marketplace content recovery required for selection");
     }
   }
 
   assertMarketplaceContentSelectionChange(kind: "provider" | "messaging-connection", name: string): void {
     const key = `${kind}:${name}`;
-    if (!this.marketplaceContentRepair.has(key)) this.assertMarketplaceContentRecovered({ [key]: null });
+    if (!this.contentRepair.has(key)) this.assertMarketplaceContentRecovered({ [key]: null });
   }
 
   getSavedMarketplaceContentSelection(): MarketplaceContentSelection {
@@ -1119,7 +1120,7 @@ export class SettingsService {
       status: "verified",
       selections: structuredClone(selections ?? {}),
       withheld: pending ? `${pending.kind}:${pending.name}` : undefined,
-      ...(this.marketplaceContentRepair.size > 0 ? { repair: this.marketplaceContentRepair } : {}),
+      ...(this.contentRepair.size > 0 ? { repair: this.contentRepair } : {}),
     };
   }
 
@@ -1222,7 +1223,7 @@ export class SettingsService {
       ? undefined
       : applyShortcutBindingsPatch(this.settings.shortcuts, partial.shortcuts.bindings, shortcutPlatformOf(process.platform));
     const previousSettings = structuredClone(this.settings);
-    const contentPatch = process.platform === "win32" && partial.marketplace?.contentSelections !== undefined
+    const contentPatch = isWindows() && partial.marketplace?.contentSelections !== undefined
       ? partial.marketplace : undefined;
     if (partial.marketplace?.contentProviderKeyRevisions !== undefined) this.assertMarketplaceContentRecovered();
     if (contentPatch) this.assertMarketplaceContentRecovered(contentPatch.contentSelections, validateMarketplaceContent);
@@ -1235,7 +1236,7 @@ export class SettingsService {
       : this.settings.marketplace;
     if (marketplacePatch) {
       if (hasMarketplaceSelectionData(nextMarketplace)) this.assertSavedSettingsReadable();
-      if (this.marketplaceContentRepair.size > 0) omitMarketplaceContent(nextMarketplace, this.marketplaceContentRepair);
+      if (this.contentRepair.size > 0) omitMarketplaceContent(nextMarketplace, this.contentRepair);
       this.preservePendingMarketplaceContent(nextMarketplace);
       nextMarketplace.installedProviderPresets = preserveInstalledProviderPresetMetadata(
         this.settings.marketplace.installedProviderPresets,
@@ -1287,7 +1288,7 @@ export class SettingsService {
     if (partial.llm || marketplacePatch) {
       this.settings.llm = reconcileLlmModelRetirement(this.settings.llm, nextMarketplace.installedProviderPresets);
       const previousPreset = previousSettings.llm.marketplaceProviderPresetId;
-      if (previousPreset && this.marketplaceContentRepair.has(`provider:${previousPreset}`)
+      if (previousPreset && this.contentRepair.has(`provider:${previousPreset}`)
         && this.settings.llm.provider === "openai-compatible" && partial.llm?.marketplaceProviderPresetId === undefined) {
         this.settings.llm.marketplaceProviderPresetId = previousPreset;
       }
@@ -1616,8 +1617,8 @@ export class SettingsService {
     credentialRevision?: string | null,
   ): Promise<AppSettings> {
     return withInstalledStateMutation(async () => {
-      if (process.platform === "win32" && contentSelections) this.assertMarketplaceContentRecovered(contentSelections, validateMarketplaceContent);
-      else if (this.marketplaceContentRepair.size > 0) this.assertMarketplaceContentRecovered();
+      if (isWindows() && contentSelections) this.assertMarketplaceContentRecovered(contentSelections, validateMarketplaceContent);
+      else if (this.contentRepair.size > 0) this.assertMarketplaceContentRecovered();
       else this.assertSavedSettingsReadable();
       const prepare = (previous: MarketplaceSettings) => {
         const marketplace = normalizeMarketplace({
@@ -1631,7 +1632,7 @@ export class SettingsService {
         );
         return { marketplace, invalidated };
       };
-      if (process.platform === "win32" && contentSelections) {
+      if (isWindows() && contentSelections) {
         let retiredKeys: string[] = [];
         await this.commit(undefined, (snapshot) => {
           validateMarketplaceContent?.();
@@ -1664,7 +1665,7 @@ export class SettingsService {
   }
 
   marketplaceProviderCredentialRevision(preset: MarketplaceInstalledProviderPreset, installId: string): string | null {
-    if (this.marketplaceContentRepair.has(`provider:${preset.providerId}`)) return installId;
+    if (this.contentRepair.has(`provider:${preset.providerId}`)) return installId;
     const previous = this.saved.marketplace.installedProviderPresets.find(({ providerId }) => providerId === preset.providerId);
     if (!previous || marketplaceProviderPresetSecretInvalidationIds([previous], [preset]).length > 0) return installId;
     return this.saved.marketplace.contentProviderKeyRevisions?.[preset.providerId] ?? null;
@@ -1897,7 +1898,7 @@ export class SettingsService {
   }
 
   private providerContentCredentialKey(key: string, marketplace = this.saved.marketplace): string {
-    if (process.platform !== "win32") return key;
+    if (!isWindows()) return key;
     const id = marketplaceProviderPresetIdFromSecretKey(key);
     const revision = id ? marketplace.contentProviderKeyRevisions?.[id] : undefined;
     return typeof revision === "string" ? `${key}.${revision}` : key;
@@ -1908,10 +1909,10 @@ export class SettingsService {
   private secretReadable(key: string): boolean {
     const pending = this.pendingMarketplaceContent;
     const providerId = marketplaceProviderPresetIdFromSecretKey(key);
-    if (process.platform === "win32" && key.startsWith("llm.marketplaceProvider.") && !providerId) return false;
-    if (providerId && (this.isMarketplaceSelectionUnavailable() || this.marketplaceContentRepair.has(`provider:${providerId}`) || pending?.kind === "unavailable"
+    if (isWindows() && key.startsWith("llm.marketplaceProvider.") && !providerId) return false;
+    if (providerId && (this.isMarketplaceSelectionUnavailable() || this.contentRepair.has(`provider:${providerId}`) || pending?.kind === "unavailable"
       || (pending?.kind === "provider" && pending.name === providerId))) return false;
-    if (process.platform === "win32" && providerId) {
+    if (isWindows() && providerId) {
       const marketplace = this.saved.marketplace;
       if (!marketplace.installedProviderPresets.some((preset) => preset.providerId === providerId)) return false;
     }
@@ -1965,7 +1966,7 @@ export class SettingsService {
     systemLocale: string | undefined,
     sealLegacyMarketplace: boolean,
   ): { settings: AppSettings; writeBack: boolean; mainLayout: LoadedMainLayout; marketplaceSelection: MarketplaceContentSelection["status"] } {
-    const windows = process.platform === "win32";
+    const windows = isWindows();
     const missing = () => {
       const defaults = structuredClone(DEFAULT_SETTINGS);
       const locale = normalizeLocale(systemLocale);
@@ -2091,23 +2092,40 @@ export class SettingsService {
       }
       if (Buffer.isBuffer(raw) && (retained || hasRecoveryMarker && (!repair || !invalid))) {
         // A recovery replacement cannot establish which marketplace generation was selected.
-        const replacement = marker === true && !hasMarketplaceSelectionData(marketplace);
+        const replacement = (marker === true || retained && repair && isDeepStrictEqual(marketplaceParsed, marketplace))
+          && !hasMarketplaceSelectionData(marketplace);
         if (retained || replacement && marketplaceSelection === "verified") {
-          this.settingsRecovery = { bytes: raw, needsBackup: !replacement, directory: recoveryDirectory };
+          let holdMarker = repair;
+          if (retained && (!hasRecoveryMarker || repair)) {
+            const selections = marketplace.contentSelections ?? {};
+            const keys = [
+              ...Object.keys(selections).filter((key) => selections[key] === null),
+              ...marketplace.installedProviderIds.map((id) => `provider:${id}`),
+              ...marketplace.installedProviderPresets.map(({ providerId }) => `provider:${providerId}`),
+              ...marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`),
+            ];
+            // Discarded declarations supply package identities for recovery only.
+            for (const key of keys) {
+              if (!isSettingsContentKey(key)) continue;
+              holdMarker ??= {};
+              holdMarker[key] ??= null;
+            }
+          }
+          this.settingsRecovery = { bytes: raw, needsBackup: !replacement, directory: recoveryDirectory, holdMarker };
         }
         marketplaceSelection = "unavailable";
       }
       if (Buffer.isBuffer(raw) && marketplaceSelection === "verified" && invalid?.size) {
-        this.marketplaceContentRepair = new Map([...invalid].map((key) => {
+        this.contentRepair = new Map([...invalid].map((key) => {
           const selected = marketplace.contentSelections?.[key];
           return [key, selected === undefined ? repair?.[key] ?? null : selected];
         }));
         const original = structuredClone(marketplace);
-        omitMarketplaceContent(marketplace, this.marketplaceContentRepair);
+        omitMarketplaceContent(marketplace, this.contentRepair);
         const needsBackup = !repair || [...invalid].some((key) => !Object.hasOwn(repair, key)) || !isDeepStrictEqual(marketplace, original);
         this.settingsRecovery = { bytes: raw, needsBackup, directory: recoveryDirectory };
       }
-      if (retained || this.marketplaceContentRepair.size) log.warn({ packages: [...this.marketplaceContentRepair.keys()] }, "Marketplace content withheld");
+      if (retained || this.contentRepair.size) log.warn({ packages: [...this.contentRepair.keys()] }, "Marketplace content withheld");
       const visibleMarketplace = this.visibleMarketplace(marketplace, marketplaceSelection === "unavailable");
       const providerPresets = visibleMarketplace.installedProviderPresets;
       const withheldRoute = windows && llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
@@ -2158,7 +2176,7 @@ export class SettingsService {
         migrationWriteBack = true;
       }
       const result: AppSettings = {
-        memoryEmbedding: process.platform === "win32"
+        memoryEmbedding: windows
           ? normalizeWindowsMemoryEmbeddingConfig(parsed.memoryEmbedding)
           : normalizeMemoryEmbeddingConfig(parsed.memoryEmbedding),
         llm,
@@ -2259,7 +2277,7 @@ export class SettingsService {
           const previousPreset = this.saved.llm.marketplaceProviderPresetId;
           if (contentWrites.length > 0 && previousPreset && snapshot.llm.provider === "openai-compatible") {
             const key = `provider:${previousPreset}`;
-            if (this.marketplaceContentRepair.has(key) && snapshot.marketplace.contentSelections?.[key] === undefined) {
+            if (this.contentRepair.has(key) && snapshot.marketplace.contentSelections?.[key] === undefined) {
               snapshot.llm.marketplaceProviderPresetId = previousPreset;
             }
           }
@@ -2338,7 +2356,7 @@ export class SettingsService {
 
   private async saveSettings(settings: AppSettings, publish?: () => void): Promise<void> {
     const recovery = this.settingsRecovery;
-    const repair = new Map(this.marketplaceContentRepair);
+    const repair = new Map(this.contentRepair);
     if (!recovery || (repair.size === 0 && hasMarketplaceSelectionData(settings.marketplace))) this.assertSavedSettingsReadable();
     const wasOff = this.saved.features?.automaticSkillMemory === false;
     const isOff = settings.features?.automaticSkillMemory === false;
@@ -2347,12 +2365,13 @@ export class SettingsService {
       ? randomUUID()
       : this.savedSkillMemoryGeneration ?? (wasOff || isOff ? randomUUID() : undefined);
     const previous = this.saved.marketplace.contentSelections;
-    const selectionChanges = process.platform === "win32" && publish
+    const selectionChanges = isWindows() && publish
       ? Object.entries(settings.marketplace.contentSelections ?? {}).filter(([key, id]) => id !== previous?.[key])
       : [];
     for (const [key, id] of selectionChanges) if (id !== null) repair.delete(key);
     if (repair.size > 0) omitMarketplaceContent(settings.marketplace, repair);
-    const marker = repair.size > 0 ? Object.fromEntries(repair) : recovery && this.isMarketplaceSelectionUnavailable() ? true : undefined;
+    const marker = repair.size > 0 ? Object.fromEntries(repair)
+      : recovery?.holdMarker ?? (recovery && this.isMarketplaceSelectionUnavailable() ? true : undefined);
     const body = JSON.stringify({ ...settings, skillMemoryGeneration, marketplaceContentRecoveryRequired: marker }, null, 2);
     if (recovery || selectionChanges.length > 0) {
       const replaced = replaceAveHomeAuthorityFileIf(this.settingsPath, body,
@@ -2369,7 +2388,7 @@ export class SettingsService {
     } else {
       writeAveHomeAuthorityFile(this.settingsPath, body);
     }
-    this.marketplaceContentRepair = repair;
+    this.contentRepair = repair;
     this.savedSkillMemoryGeneration = skillMemoryGeneration;
     publish?.();
   }

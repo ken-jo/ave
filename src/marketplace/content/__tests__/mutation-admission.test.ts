@@ -76,7 +76,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "no
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelectionAtBoot", "marketplaceContentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelectionAtBoot", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 const PROVIDER_PRESET = {
   providerId: "fixture-router", label: "Fixture Router", baseUrl: "https://router.example.test/v1",
@@ -1348,7 +1348,9 @@ describe("installed content mutation admission", () => {
     },
   );
 
-  it.runIf(process.platform === "win32").each(["null selector", "saved package marker", "legacy declaration"] as const)(
+  it.runIf(process.platform === "win32").each([
+    "null selector", "saved package marker", "legacy declaration", "merged keys", "unidentified payload",
+  ] as const)(
     "recovers ordinary settings with an absent ledger and retained provider payload across two boots (%s)",
     async (scenario) => {
       await bootFixture();
@@ -1372,12 +1374,17 @@ describe("installed content mutation admission", () => {
       const payloadDir = join(packageRoot, "provider", name, plan.version);
       const payload = join(payloadDir, file.path);
       const rawSelector = { [`provider:${name}`]: null };
+      const otherSelector = { "provider:other-fixture": null };
+      const savedMarker = { "messaging-connection:fixture-chat": randomUUID() };
       const document = { ...saved, marketplace: scenario === "legacy declaration" ? saved.marketplace : {
         ...saved.marketplace,
-        installedProviderPresets: [],
-        contentSelections: scenario === "null selector" ? rawSelector : {},
+        installedProviderPresets: scenario === "merged keys" ? saved.marketplace.installedProviderPresets : [],
+        contentSelections: scenario === "null selector" ? rawSelector : scenario === "merged keys" ? otherSelector : {},
       } };
       if (scenario === "saved package marker") document.marketplaceContentRecoveryRequired = rawSelector;
+      if (scenario === "merged keys") document.marketplaceContentRecoveryRequired = savedMarker;
+      const expectedMarker = scenario === "unidentified payload" ? true
+        : scenario === "merged keys" ? { ...rawSelector, ...otherSelector, ...savedMarker } : rawSelector;
       const original = Buffer.from(JSON.stringify(document));
       await fs.writeFile(path, original);
       await fs.mkdir(payloadDir, { recursive: true });
@@ -1413,7 +1420,7 @@ describe("installed content mutation admission", () => {
           });
           expect.soft(persisted.marketplace).not.toHaveProperty("contentSelections");
           expect.soft(persisted.marketplace).not.toHaveProperty("contentProviderKeyRevisions");
-          expect.soft(persisted.marketplaceContentRecoveryRequired).toBe(true);
+          expect.soft(persisted.marketplaceContentRecoveryRequired).toEqual(expectedMarker);
           await expect(content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)).rejects.toThrow("recovery");
           await expect(content.install(stagedProvider(), { switchSource: true })).rejects.toThrow("recovery");
           expect(existsSync(ledger)).toBe(false);
@@ -1425,6 +1432,97 @@ describe("installed content mutation admission", () => {
       }
       const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(root, file)).equals(original))).toEqual([true]);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
+    "resumes keyed recovery after a settings save during the retained payload hold, then verifies %s on the next boot",
+    async (action) => {
+      await bootFixture();
+      const packageRoot = join(root, "packages");
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const path = settingsFilePath(root);
+      const name = PROVIDER_PRESET.providerId;
+      const marker = { [`provider:${name}`]: null };
+      const secret = marketplaceProviderPresetSecretKey(name);
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
+      const initial = new SettingsService(options);
+      await initial.setSecret(secret, "unverified-fixture-key");
+      const secrets = join(root, "config", "ave-secrets.json");
+      const secretBytes = readFileSync(secrets);
+      const saved = initial.getAll();
+      const original = Buffer.from(JSON.stringify({
+        ...saved, marketplace: { ...saved.marketplace, contentSelections: {} }, marketplaceContentRecoveryRequired: marker,
+      }));
+      await fs.writeFile(path, original);
+      const packageDir = join(packageRoot, "provider", name);
+      const payloadDir = join(packageDir, "1.0.0");
+      const payload = join(payloadDir, "provider.json");
+      const evidence = Buffer.from(JSON.stringify(PROVIDER_PRESET));
+      await fs.mkdir(payloadDir, { recursive: true });
+      await fs.writeFile(payload, evidence);
+
+      const reopen = async () => {
+        const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
+        const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+          getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
+        const token = `t${"a".repeat(32)}`;
+        const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
+        try {
+          const view = await buildInstalledContentApiSurface().installed();
+          const runtime = await load();
+          if (!runtime) throw new Error("Installed content failed to load");
+          return { settings, content: runtime.store, view };
+        } finally {
+          ipc.delete(CHANNELS.marketplaceContent.installed);
+        }
+      };
+      const repair = (content: typeof store) => action === "remove"
+        ? content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
+        : content.install(stagedProvider(), { switchSource: true });
+
+      const held = await reopen();
+      expect(held.view).toMatchObject({ ok: true, content: { marketplaceRecoveryPackages: [] } });
+      await held.settings.patch({ features: { onboardingCompleted: true } });
+      expect.soft(JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired).toEqual(marker);
+      await expect(repair(held.content)).rejects.toThrow("recovery");
+      expect(await held.content.sweep()).toEqual([]);
+      expect(existsSync(ledgerPath)).toBe(false);
+      expect(readFileSync(payload)).toEqual(evidence);
+      expect(readFileSync(secrets)).toEqual(secretBytes);
+      const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
+      expect(backups.map((file) => readFileSync(join(root, file)))).toEqual([original]);
+      await fs.rename(packageDir, join(root, "retained-provider"));
+
+      const ready = await reopen();
+      expect.soft(ready.view).toMatchObject({ ok: true, content: { marketplaceRecoveryPackages: Object.keys(marker) } });
+      expect(ready.settings.get("features")?.onboardingCompleted).toBe(true);
+      expect(ready.settings.get("marketplace").installedProviderPresets).toEqual([]);
+      expect(await ready.settings.getSecret(secret)).toBeNull();
+      expect(existsSync(ledgerPath)).toBe(false);
+      const otherPackage = join(packageRoot, "provider", "other-fixture");
+      const otherPayload = join(otherPackage, "1.0.0");
+      await fs.mkdir(otherPayload, { recursive: true });
+      await fs.writeFile(join(otherPayload, "provider.json"), evidence);
+      await expect(repair(ready.content)).rejects.toThrow("recovery");
+      expect(existsSync(ledgerPath)).toBe(false);
+      expect(readFileSync(join(otherPayload, "provider.json"))).toEqual(evidence);
+      await fs.rename(otherPackage, join(root, "other-retained-provider"));
+      await repair(ready.content);
+
+      const repaired = await reopen();
+      expect(repaired.view).toMatchObject({ ok: true });
+      expect(repaired.view).not.toHaveProperty("content.marketplaceRecoveryPackages");
+      expect(repaired.content.hasVerifiedInventory()).toBe(true);
+      expect(repaired.settings.get("marketplace").installedProviderPresets).toEqual(action === "remove" ? [] : [PROVIDER_PRESET]);
+      expect((await repaired.content.load()).loaded.map(({ entry }) => entry.name)).toEqual(action === "remove" ? [] : [name]);
+      expect(await repaired.settings.getSecret(secret)).toBeNull();
+      const { settingsRevisions: revisions } = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      expect(revisions).toHaveLength(1);
+      expect(revisions[0].settingsBinding).not.toHaveProperty("predecessor");
+      expect(revisions[0].settingsBinding?.removed).toBe(action === "remove" ? true : undefined);
+      expect(readFileSync(join(root, "retained-provider", "1.0.0", "provider.json"))).toEqual(evidence);
+      expect(readFileSync(join(root, "other-retained-provider", "1.0.0", "provider.json"))).toEqual(evidence);
     },
   );
 
