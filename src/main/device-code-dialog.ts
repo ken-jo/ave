@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { BrowserWindow, clipboard, session, shell, type BaseWindow } from "electron";
 import type { DeviceCodePresentation, DeviceCodePrompt } from "../auth/oauth-device-code.js";
 import { t } from "../i18n/index.js";
+import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { markAsAuthOwned } from "./auth-window-registry.js";
 import { isBackgroundE2eRuntime, showWindowForRuntime } from "./e2e-window-presentation.js";
@@ -126,13 +127,16 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         parent.off("closed", cancel);
         if (!window.isDestroyed()) window.destroy();
       };
-      const cancel = (): void => { controller.abort(); close(); };
+      const cancel = (error?: unknown): void => {
+        if (error instanceof WindowsAveHomeDaclRefusedError) controller.abort(error);
+        else controller.abort();
+        close();
+      };
       const startPresentationAction = (effect: () => Promise<void>): void => {
         try {
-          void runPresentationTurn(effect).catch(cancel);
+          void runPresentationTurn(effect).catch(() => cancel());
         } catch (error) {
-          controller.abort(error);
-          close();
+          cancel(error);
         }
       };
       controller.signal.addEventListener("abort", close, { once: true });
@@ -164,8 +168,7 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         runPresentationTurn(() => showWindowForRuntime(window));
         return close;
       } catch (error) {
-        controller.abort(error);
-        close();
+        cancel(error);
         throw error;
       }
     },

@@ -6,12 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseWindow } from "electron";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { authorizeDeviceCode } from "../../auth/oauth-device-code.js";
 import { setLocale } from "../../i18n/index.js";
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import { runMcpAdmittedTurn } from "../../mcp/mcp-start-admission.js";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { configureHostResources } from "../host-resources.js";
 
 const state = vi.hoisted(() => ({
@@ -270,9 +271,35 @@ describe("device sign-in dialog", () => {
     expect(window().destroyed).toBe(true);
   });
 
+  it.each(["darwin", "linux"] as const)("returns ordinary OAuth cancellation when the dialog fails to load on %s", async (platform) => {
+    const platformProperty = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!platformProperty) throw new Error("Missing process.platform descriptor");
+    state.loadError = true;
+    const origin = "https://auth.example.test";
+    const fetchFn = vi.fn(async () => Response.json({
+      device_code: "device-code", user_code: "ABCD-EFGH", verification_uri: `${origin}/verify`, expires_in: 60,
+    }));
+    Object.defineProperty(process, "platform", { ...platformProperty, value: platform });
+    try {
+      const outcome = authorizeDeviceCode({
+        metadata: { device_authorization_endpoint: `${origin}/device`, token_endpoint: `${origin}/token` },
+        clientId: "public-client",
+        fetchFn,
+        presentation: createDeviceCodePresentation(parent),
+        signal: new AbortController().signal,
+      });
+      await expect(outcome).rejects.toMatchObject({ code: "oauth-device-canceled" });
+      await expect(outcome).rejects.not.toHaveProperty("cause");
+      expect(window().destroy).toHaveBeenCalledOnce();
+      expect(fetchFn).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(process, "platform", platformProperty);
+    }
+  });
+
   it("rechecks admission after loading the hidden dialog", async () => {
     const controller = new AbortController();
-    const refusal = new Error("Device sign-in authority changed");
+    const refusal = new WindowsAveHomeDaclRefusedError(join(tmpdir(), "device-sign-in-authority"));
     const admit = vi.fn(() => {
       if (state.windows.length > 0) throw refusal;
     });

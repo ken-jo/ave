@@ -1,5 +1,6 @@
 import { buildDiscoveryUrls } from "@modelcontextprotocol/sdk/client/auth.js";
 import { OAuthTokensSchema, type OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { MAX_TIMER_DELAY_MS, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 
@@ -90,7 +91,9 @@ function positiveSeconds(raw: unknown): raw is number {
 
 function abortError(controller: AbortController): DeviceAuthorizationError {
   const reason: unknown = controller.signal.reason;
-  return reason instanceof DeviceAuthorizationError ? reason : new DeviceAuthorizationError("oauth-device-canceled", { cause: reason });
+  if (reason instanceof DeviceAuthorizationError) return reason;
+  return new DeviceAuthorizationError("oauth-device-canceled",
+    reason instanceof WindowsAveHomeDaclRefusedError ? { cause: reason } : undefined);
 }
 
 function assertActive(controller: AbortController): void {

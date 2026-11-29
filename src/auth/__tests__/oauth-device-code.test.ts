@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { authorizeDeviceCode, DEVICE_CODE_GRANT_TYPE, isOAuthConnectionTimeout, type DeviceCodePresentation, type DeviceCodePrompt } from "../oauth-device-code.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
@@ -55,6 +56,20 @@ async function start(f: ReturnType<typeof fixture>) {
 }
 
 describe("device authorization", () => {
+  it("preserves a Windows home permissions refusal as the cancellation cause", async () => {
+    const f = fixture();
+    const refusal = new WindowsAveHomeDaclRefusedError("device-sign-in-authority");
+    vi.mocked(f.presentation.show).mockImplementationOnce(async (_prompt, controller) => {
+      controller.abort(refusal);
+      throw refusal;
+    });
+
+    const { pending } = await start(f);
+    await expect(pending).rejects.toMatchObject({ code: "oauth-device-canceled" });
+    await expect(pending).rejects.toHaveProperty("cause", refusal);
+    expect(f.requests).toHaveLength(1);
+  });
+
   it("shows host-owned code and complete link, then sends only the device grant to the token endpoint", async () => {
     const f = fixture();
     f.polls.push(async () => json(TOKENS));

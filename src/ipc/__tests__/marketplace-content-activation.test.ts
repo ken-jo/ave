@@ -33,7 +33,7 @@ import { McpClient } from "../../mcp/mcp-client.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpOAuthSession } from "../../mcp/mcp-oauth.js";
-import { PluginMcpTrustStore } from "../../mcp/plugin-mcp-projection.js";
+import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plugin-mcp-projection.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
@@ -238,9 +238,15 @@ describe("createContentActivation", () => {
     const dataDirForPackage = async () => userDataPath;
     const hookManager = new ScriptHookManager();
     const hooks = new AgentPluginHookRuntime(hookManager, { trust: new PluginHookTrustStore(), dataDirForPackage });
+    const secrets = {
+      getSecret: settingsService.getSecret.bind(settingsService),
+      setSecret: settingsService.setSecret.bind(settingsService),
+      deleteSecret: settingsService.deleteSecret.bind(settingsService),
+      canStoreEncrypted: async () => true,
+    };
     const manager = new McpManager(new McpGovernance(), new ToolRegistry(),
       async () => { throw new Error("Unexpected MCP request"); }, join(userDataPath, "mcp.json"), undefined, undefined, settingsService,
-      { secrets: settingsService, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl: async () => {} });
+      { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl: async () => {} });
     const mcp = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage });
     const root = join(userDataPath, "packages");
     const store = await ContentStore.open({ root, activation: createContentActivation(deps, mcp, hooks) });
@@ -252,7 +258,7 @@ describe("createContentActivation", () => {
         content: { kind: "agent-plugin", files, components: {
           skills: [], agents: [], prompts: [], routineTemplates: [],
           hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test", method: "POST" }, timeoutMs: 1500, digest }],
-          mcpServers: { notes: { transport: "http", url: "https://mcp.example.test", auth: "oauth", oauth: {}, digest } },
+          mcpServers: { notes: { transport: "http", url: "https://mcp.example.test", digest } },
         } },
       };
     };
@@ -260,7 +266,20 @@ describe("createContentActivation", () => {
     vi.spyOn(McpClient.prototype, "connect").mockResolvedValue(undefined);
     vi.spyOn(McpOAuthSession.prototype, "getStatus").mockReturnValue("authenticated");
     const prepare = manager.prepareBundledGeneration.bind(manager);
-    const preparations = vi.spyOn(manager, "prepareBundledGeneration");
+    const stale = new Error("Staged OAuth credentials are stale");
+    const preparations = vi.spyOn(manager, "prepareBundledGeneration").mockImplementation(async (owner, projections, trust) => {
+      // Supply OAuth at the manager boundary without extending the marketplace manifest schema.
+      const oauthProjections = projections.map(({ owner: serverOwner, approvalDigest }) => prepareBundledMcpProjection(
+        serverOwner, { transport: "http", url: "https://mcp.example.test", auth: "oauth", oauth: {} }, approvalDigest,
+      ));
+      const candidate = await prepare(owner, oauthProjections, trust);
+      if (projections[0]?.owner.pluginVersion === "2.0.0") {
+        const staged = candidate.records[0]?.stagedOAuth;
+        if (!staged) throw new Error("Expected a staged OAuth session");
+        vi.spyOn(staged.entry.session, "assertCandidateCurrent").mockImplementation(() => { throw stale; });
+      }
+      return candidate;
+    });
     try {
       const { entry: predecessor } = await store.install(stage("1.0.0"), options);
       const previous = await preparations.mock.results[0]?.value;
@@ -269,15 +288,6 @@ describe("createContentActivation", () => {
       const previousServers = manager.listServers();
       expect(previousHooks).toHaveLength(1);
       expect(previousServers).toHaveLength(1);
-      const stale = new Error("Staged OAuth credentials are stale");
-      preparations.mockImplementationOnce(async (...args) => {
-        const candidate = await prepare(...args);
-        const staged = candidate.records[0]?.stagedOAuth;
-        if (!staged) throw new Error("Expected a staged OAuth session");
-        vi.spyOn(staged.entry.session, "assertCandidateCurrent").mockImplementation(() => { throw stale; });
-        return candidate;
-      });
-
       await expect(store.install(stage("2.0.0"), options)).rejects.toBe(stale);
 
       expect(hookManager.hooksOfType("pre")).toEqual(previousHooks);
