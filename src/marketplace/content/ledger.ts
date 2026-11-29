@@ -14,7 +14,7 @@ import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js"
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeFiles, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
-import { isMarketplaceProviderPresetId } from "../../shared/marketplace-package-assets.js";
+import { CONTENT_INSTALL_ID as INSTALL_ID, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
@@ -77,7 +77,7 @@ interface SettingsSelectionStage {
 }
 
 export type MarketplaceContentSelection =
-  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: readonly string[] }
+  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null> }
   | { status: "missing" | "unavailable" };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
@@ -91,7 +91,6 @@ const log = createMarketplaceLogger("content-ledger");
 const SOURCE_ORIGINS = new Set<SourceOrigin>(["official", "managed", "custom", "direct"]);
 const ENTRY_KEYS = new Set(["kind", "name", "version", "origin"]);
 const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "installedAt", "installId", "payloadDir", "consent"]);
-const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SAFE_LEGACY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
 
 export function installPayloadDir(kind: ContentKind, name: string, installId: string): string {
@@ -115,12 +114,7 @@ interface RetiredPayload {
   digest: string;
 }
 
-export function isSettingsContentKey(key: string): boolean {
-  return key.startsWith("provider:") ? isMarketplaceProviderPresetId(key.slice("provider:".length))
-    : key.startsWith("messaging-connection:") && isPackageName(key.slice("messaging-connection:".length));
-}
-
-function parse(text: string, path: string): Omit<LedgerFile, "version" | "packages"> & { entries: LedgerEntry[]; retiredPayloads: RetiredPayload[] } {
+function parse(text: string, path: string, settingsRevision = false): Omit<LedgerFile, "version" | "packages"> & { entries: LedgerEntry[]; retiredPayloads: RetiredPayload[] } {
   const fail = (why: string): never => {
     throw new Error(`${path}: ${why}`);
   };
@@ -141,7 +135,6 @@ function parse(text: string, path: string): Omit<LedgerFile, "version" | "packag
       return fail(`${at} has an unknown field`);
     }
     if (entry.kind !== "theme" && !CONTENT_KINDS.includes(entry.kind as ContentKind)) fail(`${at}.kind is not a content kind`);
-    if (!isPackageName(entry.name)) fail(`${at}.name is not a package name`);
     const binding = entry.settingsBinding;
     if (binding !== undefined && (!isRecord(binding) || !isSettingsOwnedContent(entry.kind as string)
       || Object.keys(binding).some((key) => key !== "credentialRevision" && key !== "predecessor" && key !== "removed")
@@ -149,6 +142,10 @@ function parse(text: string, path: string): Omit<LedgerFile, "version" | "packag
         && (typeof binding.credentialRevision !== "string" || !INSTALL_ID.test(binding.credentialRevision)))))
       || (binding.predecessor !== undefined && (typeof binding.predecessor !== "string" || !INSTALL_ID.test(binding.predecessor)))
       || (binding.removed !== undefined && binding.removed !== true))) return fail(`${at} has an invalid settings binding`);
+    const sourceFreeRemoval = settingsRevision && isRecord(binding) && binding.removed === true
+      && binding.predecessor === undefined && binding.credentialRevision === undefined
+      && typeof entry.name === "string" && isSettingsContentKey(ledgerKey(entry.kind as ContentKind, entry.name));
+    if (!isPackageName(entry.name) && !sourceFreeRemoval) fail(`${at}.name is not a package name`);
     if (typeof entry.version !== "string" || entry.version.length === 0) fail(`${at}.version is missing`);
     const origin = entry.origin;
     if (!isRecord(origin)) return fail(`${at}.origin is not an object`);
@@ -163,7 +160,7 @@ function parse(text: string, path: string): Omit<LedgerFile, "version" | "packag
       || typeof origin.installedAt !== "string") {
       fail(`${at}.origin is malformed`);
     }
-    if (origin.sourceId === null && entry.kind !== "agent-plugin") fail(`${at}.origin is only local for agent plugins`);
+    if (origin.sourceId === null && entry.kind !== "agent-plugin" && !sourceFreeRemoval) fail(`${at}.origin is only local for agent plugins`);
     if ((origin.installId === undefined) !== (origin.payloadDir === undefined)) fail(`${at}.origin names an install directory only in part`);
     if (origin.installId !== undefined
       && (typeof origin.installId !== "string" || !INSTALL_ID.test(origin.installId)
@@ -193,7 +190,7 @@ function parse(text: string, path: string): Omit<LedgerFile, "version" | "packag
     if (!Array.isArray(value.settingsRevisions)) return fail("settings revisions must be a list");
     const ids = new Set<string>();
     settingsRevisions = value.settingsRevisions.map((revision) => {
-      const [entry] = parse(JSON.stringify({ version: 1, packages: [revision] }), path).entries;
+      const [entry] = parse(JSON.stringify({ version: 1, packages: [revision] }), path, true).entries;
       if (!entry?.origin.installId || ids.has(entry.origin.installId) || (entry.kind !== "provider" && entry.kind !== "messaging-connection")) {
         return fail("invalid settings revision");
       }
@@ -361,9 +358,21 @@ export function settingsSelectionsResolve(
     }
     const pending = pendingInstall && entries.find((entry) => entry.origin.installId === pendingInstall.installId);
     const pendingKey = pending && ledgerKey(pending.kind, pending.name);
-    const strict = (key: "installedProviderPresets" | "installedMessagingConnections") =>
-      raw[key] === undefined || isDeepStrictEqual(raw[key], JSON.parse(JSON.stringify(marketplace[key])));
-    if (Object.keys(selectors).length > 0 && (!strict("installedProviderPresets") || !strict("installedMessagingConnections"))) return null;
+    if (Object.keys(selectors).length > 0) {
+      for (const field of ["installedProviderPresets", "installedMessagingConnections"] as const) {
+        const declarations = raw[field];
+        if (declarations === undefined) continue;
+        // Normalization drops malformed and duplicate rows. Only identifiable, parseable rows can be repaired.
+        if (!Array.isArray(declarations) || declarations.length !== marketplace[field].length) return null;
+        for (const [index, declaration] of marketplace[field].entries()) {
+          if (isDeepStrictEqual(declarations[index], JSON.parse(JSON.stringify(declaration)))) continue;
+          const key = "providerId" in declaration
+            ? ledgerKey("provider", declaration.providerId) : ledgerKey("messaging-connection", declaration.connectionId);
+          if (!isSettingsContentKey(key)) return null;
+          invalid.add(key);
+        }
+      }
+    }
     const verifiedReferences = new Set<string>();
     const matches = (entry: LedgerEntry, selected: boolean) => {
       if (entry.settingsBinding?.removed) {
@@ -570,12 +579,16 @@ export class ContentLedger {
       }
       if (settings?.status === "verified") {
         if (settings.withheld) selected.delete(settings.withheld);
-        for (const key of settings.repair ?? []) {
+        for (const [key, installId] of settings.repair ?? []) {
           selected.delete(key);
           if (purpose !== "management" || key === settings.withheld) continue;
-          // A repair entry supplies provenance for the package controls only.
-          const evidence = this.settingsRevisions.findLast((entry) => ledgerKey(entry.kind, entry.name) === key) ?? this.entries.get(key);
-          if (evidence) selected.set(key, evidence);
+          // Repair rows supply package controls only. Only the original selector can attribute a source.
+          const evidence = findSettingsRevision(this.settingsRevisions, key, installId);
+          const kind = key.startsWith("provider:") ? "provider" : "messaging-connection";
+          selected.set(key, evidence ?? {
+            kind, name: key.slice(kind.length + 1), version: "unknown",
+            origin: { sourceId: null, sourceOrigin: null, commit: null, packagePath: "", version: "unknown", contentSha256: "0".repeat(64), installedAt: "" },
+          });
         }
       }
     }
@@ -621,7 +634,7 @@ export class ContentLedger {
     const fromDisk = typeof revision === "string" ? (selected?.settingsBinding?.removed ? undefined : selected)
       : settings.status === "verified" && revision !== null ? legacy : undefined;
     const fromMemory = this.list(kind, settings).find(matches);
-    if (settings.status === "verified" && settings.repair?.includes(key)) {
+    if (settings.status === "verified" && settings.repair?.has(key)) {
       if (this.missing) throw unavailable();
     } else if (revision === null || (typeof revision === "string" && !selected) || !isDeepStrictEqual(fromDisk, fromMemory)) throw unavailable();
     if (prepared && !isDeepStrictEqual(
@@ -644,7 +657,7 @@ export class ContentLedger {
     const collected = new Set<LedgerEntry>();
     const removed: string[] = [];
     for (const [key, selection] of Object.entries(settings.selections)) {
-      if (key === settings.withheld || settings.repair?.includes(key) || selection === null) continue;
+      if (key === settings.withheld || settings.repair?.has(key) || selection === null) continue;
       const selected = findSettingsRevision(this.settingsRevisions, key, selection);
       if (!selected || (!selected.settingsBinding?.removed && !verifiedPayloads.has(key))) continue;
       const seen = new Set([selection]);

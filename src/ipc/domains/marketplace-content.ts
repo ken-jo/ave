@@ -14,6 +14,7 @@ import { MarketplaceError } from "../../marketplace/errors.js";
 import { type LegacyActivations } from "../../marketplace/migration/legacy-content.js";
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
+import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -424,9 +425,11 @@ export function registerMarketplaceContentHandlers(
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
     const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
+    const repair = selection?.status === "verified" && selection.repair
+      ? [...selection.repair.keys()].filter(isSettingsContentKey) : undefined;
     return { ok: true, content: {
       ...content,
-      ...(selection?.status === "verified" && selection.repair?.length ? { marketplaceRecoveryPackages: [...selection.repair] } : {}),
+      ...(repair?.length ? { marketplaceRecoveryPackages: repair } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });

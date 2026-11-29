@@ -2830,6 +2830,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.state.installedWithoutSource": "소스 없이 설치됨",
   "gitMarketplace.state.sourceRemoved": "소스 제거됨",
   "gitMarketplace.state.unbound": "설치됨 · 소스 없음",
+  "gitMarketplace.state.sourceUnverified": "출처를 확인할 수 없음",
   "gitMarketplace.state.required": "조직에서 필수로 지정",
   "gitMarketplace.state.requiredHint": "조직의 정책 파일이 이 패키지를 필수로 지정해 여기서는 제거하거나 끌 수 없습니다.",
   "gitMarketplace.detail.provenance": "출처",

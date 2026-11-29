@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import {
   fontAlias,
   isContentAssetUrl,
+  parseInstalledContentResult,
   type InstalledContentApi,
   type InstalledContentView,
   type InstalledFontView,
@@ -62,8 +63,9 @@ export function ensureInstalledContent(
   const bridge = api?.installedContent;
   if (!bridge) return Promise.resolve();
   const read = () =>
-    bridge.installed().then((result) => {
-      if (result.ok) applyInstalledContent(result.content);
+    bridge.installed().then((value) => {
+      const result = parseInstalledContentResult(value);
+      if (result?.ok) applyInstalledContent(result.content);
     });
   pending = read();
   // A package installed or removed in the marketplace changes what this window lists.

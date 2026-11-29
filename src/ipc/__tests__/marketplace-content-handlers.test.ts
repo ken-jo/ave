@@ -14,6 +14,7 @@ const electron = vi.hoisted(() => ({
 
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => electron.handlers.set(channel, handler) },
+  ipcRenderer: { invoke: async (channel: string) => electron.handlers.get(channel)?.({}) },
   protocol: { handle: electron.protocolHandle },
 }));
 
@@ -41,6 +42,7 @@ import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
+import { buildInstalledContentApiSurface } from "../../preload/installed-content-api-surface.js";
 import { revocationRegistry, type RevocationRule } from "../../plugins/revocation/revocation-registry.js";
 import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -70,7 +72,7 @@ const runtime = (service: typeof port) => ({
   componentApprovals: async () => ({ mcpServers: [], hooks: [] }),
   callsInFlight: () => false,
 });
-const installedDeps = (templates: unknown[] = [], repair?: string[]) => ({
+const installedDeps = (templates: unknown[] = [], repair?: ReadonlyMap<string, string | null>) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },
   settingsService: { getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {}, repair }) },
 } as unknown as IpcDeps);
@@ -110,12 +112,20 @@ describe("registerMarketplaceContentHandlers", () => {
   });
 
   it.runIf(process.platform === "win32")("projects the marketplace recovery notice through the installed content handler", async () => {
-    const repair = ["provider:fixture-router"];
-    registerMarketplaceContentHandlers(installedDeps([], repair), TOKEN, async () => runtime(port));
+    const repair = ["provider:fixture-router", "provider:Legacy.Router_2", "messaging-connection:fixture-chat"];
+    const marked = new Map(repair.map((key) => [key, null]));
+    registerMarketplaceContentHandlers(installedDeps([], marked), TOKEN, async () => runtime(port));
     const installed = electron.handlers.get(CHANNELS.marketplaceContent.installed);
     if (!installed) throw new Error("Installed content handler was not registered");
     await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: repair } });
-    repair.pop();
+    await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+      ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
+    });
+    marked.set("provider:invalid/path", null);
+    await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+      ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
+    });
+    marked.clear();
     await expect(installed({})).resolves.toEqual({ ok: true, content });
   });
 

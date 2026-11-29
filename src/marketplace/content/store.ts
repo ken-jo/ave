@@ -9,7 +9,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { assertNotRequiredByPolicy } from "../boot-installs/run.js";
+import { assertNotRequiredByPolicy, requiredByPolicy } from "../boot-installs/run.js";
 import { MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../catalog/types.js";
 import type { ComponentConsent, ReviewedComponentConsent } from "../../shared/git-marketplace.js";
 import { MarketplaceError } from "../errors.js";
@@ -224,7 +224,7 @@ export class ContentStore {
       const current = settingsSelections();
       if (current.status !== snapshot.status || (current.status === "verified" && snapshot.status === "verified"
         && (current.selections[key] !== snapshot.selections[key]
-          || current.repair?.includes(key) !== snapshot.repair?.includes(key)))) throw unavailable();
+          || current.repair?.get(key) !== snapshot.repair?.get(key)))) throw unavailable();
       this.ledger.assertSettingsSelectionCurrent(kind, name, current, prepared);
     };
     validate();
@@ -248,7 +248,7 @@ export class ContentStore {
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
     const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
-    return entry ? { kind, name, version: entry.version, sourceId: entry.origin.sourceId } : null;
+    return entry ? { kind, name, version: entry.origin.sourceId === null && isSettingsOwnedContent(kind) ? null : entry.version, sourceId: entry.origin.sourceId } : null;
   }
 
   /** Legacy installs use version directories; current installs have unique install directories. */
@@ -374,7 +374,7 @@ export class ContentStore {
         const settings = this.options.settingsSelections?.();
         const key = `${previous.kind}:${previous.name}`;
         if (settings && isSettingsOwnedContent(previous.kind)
-          && (settings.status !== "verified" || settings.withheld === key || settings.repair?.includes(key))) return;
+          && (settings.status !== "verified" || settings.withheld === key || settings.repair?.has(key))) return;
         // A same-version legacy reinstall leaves nothing to remove twice; a directory a live entry names is never removed.
         const current = this.ledger.get(previous.kind, previous.name);
         if (current && this.packageDir(current) === dir) return;
@@ -457,9 +457,10 @@ export class ContentStore {
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name);
       const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
       if (!entry) return null;
-      assertNotRequiredByPolicy(policy, kind, name, entry.origin.sourceId, "uninstall");
       this.ledger.assertNoPendingInstall(kind, name);
       const repairing = this.ledger.get(kind, name) === undefined;
+      const sourceId = entry.origin.sourceId ?? (repairing ? requiredByPolicy(policy, kind, name)?.source ?? null : null);
+      assertNotRequiredByPolicy(policy, kind, name, sourceId, "uninstall");
       if (repairing) {
         for (const evidence of this.ledger.list(kind, undefined, "retained")) {
           if (evidence.name === name) assertNotRequiredByPolicy(policy, kind, name, evidence.origin.sourceId, "uninstall");

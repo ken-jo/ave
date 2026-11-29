@@ -1360,6 +1360,13 @@ describe("git marketplace IPC boundary", () => {
     await expect(invokeFileIpcHandler(handlers, channels.uninstall, { sourceId: null, kind: "mcp", name: "weather", removeData: true })).resolves.toMatchObject({ ok: true });
     expect(service.uninstall).toHaveBeenCalledWith({ sourceId: null, kind: "mcp", name: "weather", removeData: true });
   });
+
+  it.runIf(process.platform === "win32")("routes source-free removal for a legacy provider id", async () => {
+    const { service } = await setup();
+    const key = { sourceId: null, kind: "provider", name: `Legacy.Router_${"a".repeat(65)}` };
+    await expect(invokeFileIpcHandler(handlers, channels.uninstall, key)).resolves.toMatchObject({ ok: true });
+    expect(service.uninstall).toHaveBeenCalledWith(key);
+  });
 });
 
 describe("revocationSink", () => {

@@ -6,6 +6,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 import { chmodSync, existsSync, promises as fs, readFileSync, renameSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
@@ -608,9 +609,10 @@ describe("installed content mutation admission", () => {
           mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
           getMainWindow: () => null,
         } as unknown as IpcDeps, "token", packageRoot);
-        expect(restarted.getSavedMarketplaceContentSelection()).toMatchObject({
-          status: "verified", repair: [legacy ? `messaging-connection:${legacy.name}` : `provider:${PROVIDER_PRESET.providerId}`],
-        });
+        const selection = restarted.getSavedMarketplaceContentSelection();
+        expect(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual([
+          legacy ? `messaging-connection:${legacy.name}` : `provider:${PROVIDER_PRESET.providerId}`,
+        ]);
         expect(restarted.get("marketplace").installedMessagingConnections).toEqual([]);
         expect(restarted.get("marketplace").installedProviderPresets).toEqual([]);
         expect((await reopened.load()).loaded).toEqual([]);
@@ -1116,7 +1118,7 @@ describe("installed content mutation admission", () => {
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
       "ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
-      "isSettingsContentKey", "recordLegacySettingsSupersession", "settingsSelectionsResolve",
+      "recordLegacySettingsSupersession", "settingsSelectionsResolve",
     ].sort());
   });
 
@@ -1262,6 +1264,8 @@ describe("installed content mutation admission", () => {
   it.runIf(process.platform === "win32").each([
     ["null selector", "remove"], ["changed declaration", "remove"], ["orphan receipt", "remove"],
     ["null selector", "reinstall"], ["changed declaration", "reinstall"], ["orphan receipt", "reinstall"],
+    ["noncanonical declaration", "remove"], ["receipt without revision", "remove"], ["unselected source switch", "remove"],
+    ["legacy recovery key", "remove"],
   ] as const)(
     "saves settings across two boots and repairs a package with %s via %s",
     async (scenario, action) => {
@@ -1269,14 +1273,25 @@ describe("installed content mutation admission", () => {
       const packageRoot = join(root, "packages");
       const path = settingsFilePath(root);
       const ledgerPath = join(packageRoot, "ledger.json");
-      const makeSettings = () => new SettingsService({
-        userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace: true,
+      const makeSettings = (sealLegacyMarketplace = true) => new SettingsService({
+        userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace,
       });
       const open = (settingsService: SettingsService) => ContentStore.open({
         root: packageRoot, activation: createContentActivation({ settingsService, getMainWindow: () => null } as IpcDeps),
         settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
       });
+      const legacy = { ...PROVIDER_PRESET, providerId: "Legacy.Router_2" };
+      const legacyKey = marketplaceProviderPresetSecretKey(legacy.providerId);
+      const legacySelection = `provider:${legacy.providerId}`;
+      if (scenario === "legacy recovery key") {
+        const initial = makeSettings(false);
+        await initial.installMarketplaceProviderPreset(legacy);
+        await initial.setSecret(legacyKey, "legacy-fixture-key");
+      }
       const settings = makeSettings();
+      if (scenario === "legacy recovery key") {
+        expect(await settings.getSecret(legacyKey)).toBe("legacy-fixture-key");
+      }
       const active = await open(settings);
       const { entry } = await active.install(stagedProvider());
       const other = { ...PROVIDER_PRESET, providerId: "other-router" };
@@ -1289,10 +1304,25 @@ describe("installed content mutation admission", () => {
       const selectors = changed.marketplace.contentSelections;
       if (!selectors) throw new Error("Expected installed settings selections");
       const selectionKey = `provider:${entry.name}`;
-      if (scenario === "null selector") {
+      if (scenario === "null selector" || scenario === "legacy recovery key") {
         selectors[selectionKey] = null;
-      } else if (scenario === "changed declaration") {
+        if (scenario === "legacy recovery key") {
+          const declaration = changed.marketplace.installedProviderPresets.find(({ providerId }) => providerId === legacy.providerId);
+          if (!declaration) throw new Error("Expected the sealed legacy fixture");
+          declaration.baseUrl = "https://changed.example.test/v1";
+        }
+      } else if (scenario === "changed declaration" || scenario === "noncanonical declaration" || scenario === "unselected source switch") {
         changed.marketplace.installedProviderPresets[0].baseUrl = "https://changed.example.test/v1";
+        if (scenario === "noncanonical declaration") {
+          Reflect.deleteProperty(changed.marketplace.installedProviderPresets[0], "requiresApiKey");
+        }
+        if (scenario === "unselected source switch") {
+          const installId = randomUUID();
+          await (await ContentLedger.open(ledgerPath)).stageSettingsRevision({
+            ...entry,
+            origin: { ...entry.origin, sourceId: "staged-source", installId, payloadDir: ledgerModule.installPayloadDir("provider", entry.name, installId) },
+          }, () => {});
+        }
       } else {
         delete selectors[selectionKey];
         delete changed.marketplace.contentProviderKeyRevisions?.[entry.name];
@@ -1300,6 +1330,9 @@ describe("installed content mutation admission", () => {
         ledger.legacySettingsSupersessions = { [selectionKey]: {
           installId: entry.origin.installId, file: `.${basename(path)}.orphan.tmp`, identity: "1:2:3",
         } };
+        if (scenario === "receipt without revision") {
+          ledger.settingsRevisions = ledger.settingsRevisions.filter((revision: ledgerModule.LedgerEntry) => revision.name !== entry.name);
+        }
         await writeAuthorityFileAtomicAtPath(ledgerPath, JSON.stringify(ledger));
       }
       const original = Buffer.from(JSON.stringify(changed, null, 1));
@@ -1308,14 +1341,20 @@ describe("installed content mutation admission", () => {
       const payloadBytes = readFileSync(payload);
       for (let boot = 0; boot < 2; boot++) {
         const restarted = makeSettings();
+        if (scenario === "unselected source switch") {
+          expect((await open(restarted)).installed("provider", entry.name)).toMatchObject({ sourceId: entry.origin.sourceId });
+        }
         if (boot > 0) {
           expect(restarted.get("marketplace").updateCheckIntervalMs).toBe(0);
           expect(restarted.get("features")?.onboardingCompleted).toBe(true);
         }
         await restarted.patch({ marketplace: { updateCheckIntervalMs: 0 }, features: { onboardingCompleted: true } });
-        expect(restarted.getSavedMarketplaceContentSelection()).toMatchObject({ repair: [selectionKey] });
+        const selection = restarted.getSavedMarketplaceContentSelection();
+        const repairKeys = scenario === "legacy recovery key" ? [selectionKey, legacySelection] : [selectionKey];
+        expect(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual(repairKeys);
         expect(restarted.get("marketplace").installedProviderPresets).toEqual([other]);
         expect(await restarted.getSecret(key)).toBeNull();
+        expect(await restarted.getSecret(legacyKey)).toBeNull();
         expect(await restarted.getSecret(otherKey)).toBe("unaffected-fixture-key");
         const saved = JSON.parse(readFileSync(path, "utf8")) as AppSettings;
         expect(saved.marketplace.contentSelections).not.toHaveProperty([selectionKey]);
@@ -1324,15 +1363,32 @@ describe("installed content mutation admission", () => {
         expect(await reopened.sweep()).toEqual([]);
         expect((await reopened.load()).loaded.map(({ entry }) => entry.name)).toEqual([other.providerId]);
         expect(readFileSync(payload)).toEqual(payloadBytes);
+        if (scenario === "null selector" || scenario === "orphan receipt" || scenario === "receipt without revision") {
+          expect(reopened.installed("provider", entry.name)).toMatchObject({ sourceId: null });
+        }
         if (boot === 1) {
           expect(reopened.installed("provider", entry.name)).toMatchObject({ name: entry.name });
           if (action === "remove") {
+            if (scenario === "legacy recovery key") {
+              expect(reopened.installed("provider", legacy.providerId)).toMatchObject({ sourceId: null });
+              await reopened.uninstall("provider", legacy.providerId, EMPTY_MARKETPLACE_POLICY);
+              expect(await restarted.getSecret(legacyKey)).toBeNull();
+            }
+            if (scenario === "receipt without revision") {
+              await expect(reopened.uninstall("provider", entry.name, {
+                ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [{ kind: "provider", name: entry.name, source: "required-source" }],
+              })).rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
+            }
             await reopened.uninstall("provider", entry.name, EMPTY_MARKETPLACE_POLICY);
             expect(reopened.installed("provider", entry.name)).toBeNull();
             expect(restarted.getSavedMarketplaceContentSelection()).not.toHaveProperty("repair");
             expect((await reopened.load()).loaded.map(({ entry }) => entry.name)).toEqual([other.providerId]);
+            const removed = makeSettings();
+            expect(removed.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified" });
+            expect(removed.getSavedMarketplaceContentSelection()).not.toHaveProperty("repair");
+            expect((await open(removed)).installed("provider", entry.name)).toBeNull();
           }
-          await reopened.install(stagedProvider());
+          await reopened.install(stagedProvider(), { switchSource: action === "reinstall" && scenario !== "changed declaration" });
           expect(restarted.get("marketplace").installedProviderPresets).toEqual([other, PROVIDER_PRESET]);
           expect(await restarted.getSecret(key)).toBeNull();
         }

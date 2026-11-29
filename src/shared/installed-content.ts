@@ -2,6 +2,7 @@
 import { HOST_FONT_STACK } from "./host-font-stack.js";
 import type { AgentPluginRoutineTemplate } from "./agent-plugin-routine-template.js";
 import { isRecord } from "./is-record.js";
+import { isSettingsContentKey } from "./marketplace-content-key.js";
 
 export const CONTENT_ASSET_SCHEME = "ave-content";
 
@@ -86,7 +87,6 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   const lists = ["fonts", "routineTemplates", "broken"] as const;
   if (!lists.every((key) => Array.isArray(content[key]))) return null;
   const recovery = content.marketplaceRecoveryPackages;
-  if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every((key) =>
-    typeof key === "string" && /^(?:provider|messaging-connection):[a-z0-9][a-z0-9-]*$/u.test(key)))) return null;
+  if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every(isSettingsContentKey))) return null;
   return { ok: true, content: content as unknown as InstalledContentView };
 }

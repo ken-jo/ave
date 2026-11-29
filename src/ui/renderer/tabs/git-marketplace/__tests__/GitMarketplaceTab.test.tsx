@@ -156,6 +156,17 @@ describe("GitMarketplaceTab browse", () => {
     await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith({ sourceId: null, kind: "mcp", name: "weather", removeData: false }));
   });
 
+  it("shows unverified provider provenance and offers removal from Installed", async () => {
+    const item = entry(null, "provider", "fixture-router", { state: { state: "unbound", version: null }, sourceOrigin: null, sourceLabel: null });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:provider:fixture-router");
+    expect(within(card).getByText("출처를 확인할 수 없음")).toBeVisible();
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
+  });
+
   it("offers both installed plugin export projections", async () => {
     const item = entry(null, "agent-plugin", "hook-kit", { state: { state: "unbound", version: "1.0.0" },
       sourceOrigin: null, sourceLabel: null });

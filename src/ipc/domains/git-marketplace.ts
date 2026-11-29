@@ -22,7 +22,8 @@ import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
-import { contentLedgerOrigins } from "../../marketplace/content/ledger.js";
+import { contentLedgerOrigins, isSettingsOwnedContent } from "../../marketplace/content/ledger.js";
+import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { MarketplaceError, scrubMarketplaceErrorDetail, scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
 import { migrateLegacyContent } from "../../marketplace/migration/legacy-content.js";
@@ -190,7 +191,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       (await runtime()).store.list("management").map((entry) => ({
         kind: entry.kind,
         name: entry.name,
-        version: entry.version,
+        version: entry.origin.sourceId === null && isSettingsOwnedContent(entry.kind) ? null : entry.version,
         sourceId: entry.origin.sourceId,
         originCommit: entry.origin.commit,
         digest: entry.origin.contentSha256,
@@ -492,7 +493,10 @@ function packageKey(value: unknown): PackageKeyView {
 function installedKey(value: unknown): InstalledKeyView {
   const key = record(value, "the package key");
   if (!isPackageKind(key.kind)) throw new InvalidRequest("kind is not a package kind");
-  return { sourceId: key.sourceId === null ? null : text(key.sourceId, "sourceId", 64), kind: key.kind, name: text(key.name, "name", 64) };
+  const sourceId = key.sourceId === null ? null : text(key.sourceId, "sourceId", 64);
+  const name = process.platform === "win32" && sourceId === null && typeof key.name === "string"
+    && isSettingsContentKey(`${key.kind}:${key.name}`) ? key.name : text(key.name, "name", 64);
+  return { sourceId, kind: key.kind, name };
 }
 
 function warnings(value: unknown, what: string): SourceWarning[] {

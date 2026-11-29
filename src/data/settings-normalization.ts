@@ -124,6 +124,7 @@ import type {
   WebSearchSettings,
 } from "./settings-store.js";
 import { isRecord } from "../shared/is-record.js";
+import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isAddressSearchEngine } from "../shared/browser-address.js";
 import { compactionModelSelection, isCompactionModelSelection } from "../shared/compaction-model.js";
 
@@ -681,15 +682,13 @@ export function normalizeMarketplace(input: unknown): MarketplaceSettings {
     raw.installedMessagingConnections,
   );
   if (process.platform === "win32") {
-    const installId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
     if (isRecord(raw.contentSelections)) {
       merged.contentSelections = Object.fromEntries(Object.entries(raw.contentSelections).filter(([key, value]) =>
-        /^(?:provider|messaging-connection):[a-z0-9][a-z0-9-]*$/u.test(key)
-        && (value === null || typeof value === "string" && installId.test(value))));
+        isSettingsContentKey(key) && (value === null || typeof value === "string" && CONTENT_INSTALL_ID.test(value))));
     } else delete merged.contentSelections;
     if (isRecord(raw.contentProviderKeyRevisions)) {
       merged.contentProviderKeyRevisions = Object.fromEntries(Object.entries(raw.contentProviderKeyRevisions).filter(([key, value]) =>
-        isMarketplaceProviderPresetId(key) && typeof value === "string" && installId.test(value)));
+        isMarketplaceProviderPresetId(key) && typeof value === "string" && CONTENT_INSTALL_ID.test(value)));
     } else delete merged.contentProviderKeyRevisions;
   }
   merged.installedLanguagePacks = uniqueValidList(
