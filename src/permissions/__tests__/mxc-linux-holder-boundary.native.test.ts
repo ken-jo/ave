@@ -1,10 +1,11 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createUnixServer } from "node:net";
 import { join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { collectStream as collect } from "../../__tests__/support/collect-stream.js";
+import { tsxChildEnv } from "../../__tests__/support/tsx-child-env.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import seccompPins from "../mxc-linux-seccomp-pins.json" with { type: "json" };
 import { buildBubblewrapHolderRequest, linuxHolderBwrap, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
@@ -35,17 +36,32 @@ const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
 const BWRAP = "/usr/bin/bwrap";
 
 
-function expectPinnedHolderCall(call: LinuxHolderCall): void {
+function expectPinnedHolderCall(call: LinuxHolderCall, hostState?: object): void {
   const names = call.options.filter(word => word.startsWith("--"));
   // A host resolver snapshot adds its file and read-only remount. The rest of the sequence is fixed for this request.
   const resolverOptions = call.resolver === undefined ? [] : ["--file", "--remount-ro"];
-  expect([...new Set(names)]).toEqual([
+  expect([...new Set(names)], JSON.stringify({ options: call.options, resolverCaptured: call.resolver !== undefined, hostState }, null, 2)).toEqual([
     "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
     "--symlink", "--ro-bind-try", "--dev", "--proc", "--tmpfs", "--dir", ...resolverOptions, "--ro-bind", "--bind",
     "--chdir", "--clearenv", "--seccomp",
   ]);
   expect(call.command).toEqual(["sh", "-c", "/bin/echo holder"]);
   expect(call.seccomp.length).toBeGreaterThan(0);
+}
+
+function holderPathState(path: string): object {
+  try {
+    const entry = lstatSync(path);
+    const type = entry.isSymbolicLink() ? "symlink" : entry.isDirectory() ? "directory" : entry.isFile() ? "file" : "other";
+    const link = entry.isSymbolicLink() ? readlinkSync(path) : undefined;
+    try {
+      return { type, link, resolved: realpathSync.native(path) };
+    } catch (error) {
+      return { type, link, resolutionError: (error as NodeJS.ErrnoException).code };
+    }
+  } catch (error) {
+    return { statError: (error as NodeJS.ErrnoException).code };
+  }
 }
 
 it.each([false, true])("accepts the pinned holder option sequence with resolver snapshot %s", (hasResolver) => {
@@ -105,8 +121,11 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
   }
 
   it("records the pinned launcher's call through the helper on an inherited socket, with the measured option sequence", async () => {
+    const paths = ["/etc/resolv.conf", "/run/systemd/resolve", "/run", "/var/run", "/tmp", work, join(work, ".ave")];
+    const hostState = () => Object.fromEntries(paths.map(path => [path, holderPathState(path)]));
+    const before = hostState();
     const call = await translate("/bin/echo holder");
-    expectPinnedHolderCall(call);
+    expectPinnedHolderCall(call, { before, after: hostState() });
   });
 
   it("translates the holder request Ave builds, with its proxy socket as a read-only row", async () => {
@@ -747,7 +766,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       const host = spawnSacrificialHost(source, [resolve("src/sandbox/wrap-bundled-command.ts"), resolve("src/permissions/linux-holder-route.ts"),
         resolve("src/permissions/mxc-linux.ts"), resolve("src/permissions/mxc-linux-holder-launch.ts"), resolve("src/permissions/sandbox-capability.ts"),
         resolve("src/permissions/mxc-runtime-root.ts"), resolve("src/permissions/egress-relay/relay.ts"), resolve("resources"), report, write],
-        { HOME: hostBase, AVE_HOME: hostHome, AVE_TEST_MXC_RUNTIME_ROOT: "null" });
+        tsxChildEnv({ HOME: hostBase, AVE_HOME: hostHome, AVE_TEST_MXC_RUNTIME_ROOT: "null" }));
       let pids: number[] = [];
       const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
       try {
