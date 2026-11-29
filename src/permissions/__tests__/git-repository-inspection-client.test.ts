@@ -1,9 +1,12 @@
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Worker } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
+import { setEnvironmentData, Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { FIXTURE_ANCESTOR_STATS_KEY } from "../../__tests__/support/fixture-ancestor-stat-snapshot.js";
+import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { buildMainBoundaryBundle, repositoryRoot } from "../../plugins/isolation/__tests__/child-entry-bundle.js";
 import { configureHostResources, type HostResources } from "../../main/host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -11,9 +14,11 @@ import { inspectGitRepository } from "../rules/git-repository-inputs.js";
 
 const paths = vi.hoisted(() => ({ mainDir: "" }));
 vi.mock("../../main/main-paths.js", () => ({ get mainDir() { return paths.mainDir; } }));
+vi.mock("node:fs", { spy: true });
 
 type Client = typeof import("../rules/git-repository-inspection-client.js");
 const WORKER_SOURCE = "src/permissions/rules/git-repository-inspection-worker-main.ts";
+const FIXTURE_WORKER_SOURCE = fileURLToPath(new URL("../../__tests__/support/git-inspection-fixture-worker.ts", import.meta.url));
 const ORDINARY_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
 /** On win32 both sides pin paths through the native helper found in these resources. */
 const HOST_RESOURCES: HostResources = { resourcePath: resolve("resources"), isPackaged: false };
@@ -28,11 +33,14 @@ beforeAll(async () => {
   mkdirSync(join(repositoryRoot(), ".cache"), { recursive: true });
   builtWorkerDir = mkdtempSync(join(repositoryRoot(), ".cache", "git-inspection-worker-"));
   await buildMainBoundaryBundle({
-    entryPoints: { "git-repository-inspection-worker": join(repositoryRoot(), WORKER_SOURCE) },
+    entryPoints: {
+      "git-repository-inspection-worker": join(repositoryRoot(), WORKER_SOURCE),
+      "git-inspection-fixture-worker": FIXTURE_WORKER_SOURCE,
+    },
     outdir: builtWorkerDir,
     splitting: false,
   });
-  copyFileSync(join(builtWorkerDir, "git-repository-inspection-worker.mjs"), join(builtWorkerDir, "git-repository-inspection-worker.js"));
+  copyFileSync(join(builtWorkerDir, "git-inspection-fixture-worker.mjs"), join(builtWorkerDir, "git-repository-inspection-worker.js"));
 });
 afterAll(() => rmSync(builtWorkerDir, { recursive: true, force: true }));
 
@@ -53,26 +61,10 @@ function standInWorker(behaviour: string): string {
   return directory;
 }
 
-/**
- * Ancestor directories are shared with other test workers, and the fingerprint covers their
- * identity. Compare the worker with in-process inspections taken on both sides of it, and
- * retry only when that window was itself disturbed.
- */
-async function inspectInStableWindow(path: string, requireEvidence = false) {
-  let last: { actual: unknown; expected: unknown } | undefined;
-  for (let attempt = 0; attempt < 25; attempt += 1) {
-    if (attempt > 0) await new Promise((settle) => setTimeout(settle, 20));
-    const before = inspectGitRepository(path);
-    const actual = await client.inspectGitRepositoryAsync(path);
-    const after = inspectGitRepository(path);
-    last = { actual, expected: before };
-    // A deterministic mismatch fails every attempt; only a disturbed window is retried.
-    // A refusal of an admitted repository means the window was disturbed, never parity.
-    const disturbed = requireEvidence && (before === null || actual === null);
-    if (!disturbed && JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(actual) === JSON.stringify(before)) return last;
-  }
-  if (last === undefined) throw new Error("No comparison ran");
-  return last;
+async function inspectInBothThreads(path: string) {
+  const expected = inspectGitRepository(path);
+  const actual = await client.inspectGitRepositoryAsync(path);
+  return { actual, expected };
 }
 
 async function inspectConcurrentWorkspaces(workspaces: readonly string[]) {
@@ -93,6 +85,7 @@ async function inspectConcurrentWorkspaces(workspaces: readonly string[]) {
 beforeEach(async () => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "git-inspection-client-")));
   cwd = repository(join(root, "workspace"));
+  setEnvironmentData(FIXTURE_ANCESTOR_STATS_KEY, stabilizeFixtureAncestorStats(root));
   paths.mainDir = builtWorkerDir;
   vi.resetModules();
   (await import("../../main/host-resources.js")).configureHostResources(HOST_RESOURCES);
@@ -101,6 +94,8 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   client.disposeGitRepositoryInspectionWorker();
+  setEnvironmentData(FIXTURE_ANCESTOR_STATS_KEY, undefined);
+  vi.mocked(lstatSync).mockRestore();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -125,7 +120,7 @@ describe("repository inspection worker", () => {
   it.each(PARITY_CASES)("returns the in-process inspection result: %s", async (name, arrange) => {
     arrange();
     const admitted = EVIDENCE_CASES.has(name);
-    const { actual, expected } = await inspectInStableWindow(cwd, admitted);
+    const { actual, expected } = await inspectInBothThreads(cwd);
     // Admitted repositories must yield evidence on both sides, so two refusals cannot pass as parity.
     if (admitted) {
       expect(expected).not.toBeNull();
@@ -216,7 +211,7 @@ describe("repository inspection worker", () => {
     expect(await Promise.all(owned)).toEqual([null, null]);
     expect(client.lastGitRepositoryInspectionRefusal()).toBe("worker-failed");
     paths.mainDir = builtWorkerDir;
-    const { actual, expected } = await inspectInStableWindow(cwd);
+    const { actual, expected } = await inspectInBothThreads(cwd);
     expect(actual).toEqual(expected);
   });
 
@@ -230,12 +225,12 @@ describe("repository inspection worker", () => {
     expect(await client.inspectGitRepositoryAsync(cwd)).toBeNull();
     expect(["malformed-reply", "worker-failed"]).toContain(client.lastGitRepositoryInspectionRefusal());
     paths.mainDir = builtWorkerDir;
-    const { actual, expected } = await inspectInStableWindow(cwd);
+    const { actual, expected } = await inspectInBothThreads(cwd);
     expect(actual).toEqual(expected);
   });
 
   it("refuses to load a worker started without the host resources", async () => {
-    const worker = new Worker(join(builtWorkerDir, "git-repository-inspection-worker.js"));
+    const worker = new Worker(join(builtWorkerDir, "git-repository-inspection-worker.mjs"));
     try {
       const failure = await new Promise<unknown>((settle) => {
         worker.once("error", settle);
@@ -258,7 +253,7 @@ describe("repository inspection worker", () => {
     expect(started).not.toHaveBeenCalled();
     started.mockRestore();
     paths.mainDir = builtWorkerDir;
-    const { actual, expected } = await inspectInStableWindow(cwd);
+    const { actual, expected } = await inspectInBothThreads(cwd);
     expect(actual).toEqual(expected);
   });
 
@@ -286,7 +281,7 @@ describe("packaged repository inspection worker", () => {
   });
 
   it("bundles without desktop-only dependencies", () => {
-    const bundle = readFileSync(join(builtWorkerDir, "git-repository-inspection-worker.js"), "utf8");
+    const bundle = readFileSync(join(builtWorkerDir, "git-repository-inspection-worker.mjs"), "utf8");
     expect(bundle).not.toMatch(/from\s*["']electron["']|require\(["']electron["']\)/);
   });
 });
