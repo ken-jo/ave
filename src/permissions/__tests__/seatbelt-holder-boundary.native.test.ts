@@ -650,7 +650,11 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
         expect(await echoed).toBe("alive");
       }));
       // A verified stop removes the staging tree; a quarantined one would refuse the next start.
-      await Promise.all(pair.map(started => started.release()));
+      // Let both releases settle before the watcher runs its quit sweep.
+      const releases = await Promise.allSettled(pair.map(async started => started.release()));
+      const failures = releases.filter(result => result.status === "rejected").map(result => result.reason);
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Both holder releases failed");
       const next = await holder("echo next; exec /bin/cat", write("c"));
       expect(await line(next.process.stdout)).toBe("next");
       await next.release();
