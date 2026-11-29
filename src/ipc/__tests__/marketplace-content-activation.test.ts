@@ -181,7 +181,49 @@ describe("createContentActivation", () => {
     }
   });
 
-  it("never publishes hooks or MCP when a feed revokes a package during component approval", async () => {
+  it.each(["darwin", "linux"] as const)("publishes live hooks while MCP prepares on %s and rolls them back on failure", async (platform) => {
+    const platformProperty = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!platformProperty) throw new Error("Missing process.platform descriptor");
+    const selected = entry("agent-plugin", "team-kit");
+    const digest = "a".repeat(64);
+    const dataDirForPackage = async () => userDataPath;
+    const hookManager = new ScriptHookManager();
+    const hooks = new AgentPluginHookRuntime(hookManager, { trust: new PluginHookTrustStore(), dataDirForPackage });
+    const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(),
+      async () => { throw new Error("Unexpected MCP request"); }, undefined, undefined, undefined, settingsService);
+    const mcp = new AgentPluginMcpRuntime(mcpManager, { dataDirForPackage });
+    const preparing = deferred<void>();
+    const release = deferred<void>();
+    const failure = new Error("MCP preparation failed");
+    vi.spyOn(mcpManager, "prepareBundledGeneration").mockImplementationOnce(async () => {
+      preparing.resolve();
+      await release.promise;
+      throw failure;
+    });
+    Object.defineProperty(process, "platform", { ...platformProperty, value: platform });
+    const approval = createContentActivation(deps, mcp, hooks).approveComponents(selected, {
+      kind: "agent-plugin", files: [],
+      components: {
+        skills: [], agents: [], prompts: [], routineTemplates: [],
+        hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test", method: "POST" }, timeoutMs: 1500, digest }],
+        mcpServers: { notes: { transport: "http", url: "https://mcp.example.test", digest } },
+      },
+    }, userDataPath, [{ kind: "hook", index: 0, digest }]);
+    try {
+      await Promise.race([preparing.promise, approval]);
+      expect(hookManager.hooksOfType("pre")).toHaveLength(1);
+      const rejected = expect(approval).rejects.toBe(failure);
+      release.resolve();
+      await rejected;
+      expect(hookManager.hooksOfType("pre")).toEqual([]);
+    } finally {
+      release.resolve();
+      await approval.catch(() => undefined);
+      Object.defineProperty(process, "platform", platformProperty);
+    }
+  });
+
+  it.runIf(process.platform === "win32")("never publishes hooks or MCP when a feed revokes a package during component approval", async () => {
     const selected = entry("agent-plugin", "team-kit");
     const digest = "a".repeat(64);
     const hookManager = new ScriptHookManager();

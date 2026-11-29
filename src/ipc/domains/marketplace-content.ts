@@ -75,7 +75,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       : content.kind === "messaging-connection" && marketplace.installedMessagingConnections.some((entry) => entry.connectionId === content.connection.connectionId);
   };
 
-  const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[], beforePublish?: () => Promise<void>) => {
+  const prepareAgentPluginActivation = (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[]) => {
     if (!mcpRuntime || !dir) throw new Error("agent plugin MCP activation requires its installed directory and runtime");
     if (content.components.hooks.length > 0 && !hookRuntime) throw new Error("agent plugin hook activation requires its hook runner");
     const item = { name: entry.name, version: entry.version, generationId: entry.origin.contentSha256, dir, content };
@@ -85,6 +85,22 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     const hookConsents = componentConsents.filter((consent): consent is HookComponentConsent => "kind" in consent && consent.kind === "hook");
     const mcpConsents = componentConsents.filter((consent): consent is McpComponentConsent => !("kind" in consent));
     if (hookConsents.length > 0 && !hookRuntime) throw new Error("hook consent requires the hook runner");
+    return { item, mcpRuntime, hookConsents, mcpConsents };
+  };
+
+  const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[], beforePublish?: () => Promise<void>) => {
+    if (process.platform !== "win32") {
+      const { item, mcpRuntime, hookConsents, mcpConsents } = prepareAgentPluginActivation(content, entry, dir, componentConsents);
+      assertPackageNotRevoked(entry);
+      const hooks = hookRuntime ? await hookRuntime.activate(item, hookConsents) : { rollback: async () => undefined, retired: Promise.resolve() };
+      let servers: { retired: Promise<void> };
+      try { servers = await mcpRuntime.activate(item, mcpConsents); }
+      catch (error) { await hooks.rollback(); throw error; }
+      return { retired: Promise.all([hooks.retired, servers.retired]).then(() => undefined) };
+    }
+
+    assertPackageNotRevoked(entry);
+    const { item, mcpRuntime, hookConsents, mcpConsents } = prepareAgentPluginActivation(content, entry, dir, componentConsents);
     if (beforePublish) await beforePublish();
     const retired: Promise<void>[] = [];
     const preparations = [async (commit: ContentProjectionCommit) => {
@@ -93,7 +109,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     if (hookRuntime) preparations.unshift(async (commit) => {
       retired.push((await hookRuntime.activate(item, hookConsents, commit)).retired);
     });
-    const admitPublication = bindAveHomeAuthority(dir);
+    const admitPublication = bindAveHomeAuthority(item.dir);
     await commitContentProjections(preparations, async (projections) => {
       publishAveHomeAuthority(admitPublication, () => {
         assertPackageNotRevoked(entry);
@@ -109,8 +125,8 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       await activation.activate(content, entry, null, false, dir, consents);
     },
     async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], beforePublish?: () => Promise<void>) {
-      assertPackageNotRevoked(entry);
       if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, beforePublish);
+      assertPackageNotRevoked(entry);
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
         if (!adopt) throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
