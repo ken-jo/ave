@@ -218,10 +218,12 @@ it.runIf(process.platform === "win32").each([false, true])("keeps inline key byt
     expect(outcome).toMatchObject({ reason: "permissions" });
     expect(stagedKey).toMatch(/^mcp\.selected\./u);
     const stagedValue = storedSecrets.get(stagedKey ?? "");
-    if (copyKey) expect(JSON.parse(stagedValue!)).toMatchObject({
-      apiKey: "fixture-key", launchFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u),
-    });
-    else expect(stagedValue).toBeUndefined();
+    if (copyKey) {
+      if (stagedValue === undefined) throw new Error("Expected a staged key revision");
+      expect(JSON.parse(stagedValue)).toMatchObject({
+        apiKey: "fixture-key", launchFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      });
+    } else expect(stagedValue).toBeUndefined();
     expect(storedSecrets.has("mcp.server.apiKey.legacy-fixture")).toBe(false);
     expect(mockConnect).not.toHaveBeenCalled();
   } finally {
@@ -1153,6 +1155,60 @@ it.runIf(process.platform === "win32").each(["notes", ".notes.old-10000000-1000-
       await writeFileAtomicAtPath(path, JSON.stringify({ version: 2, servers: [config], credentials: {}, packages: {} }));
       await expect(assertInstalledMcpFilesIntact(fixture.home, config.id, config)).rejects.toThrow("install record");
       expect(await readFile(script, "utf8")).toBe("unrecorded package");
+    } finally {
+      fixture.close();
+    }
+  },
+);
+
+it.runIf(process.platform === "win32").each(["changed command", "changed HTTP endpoint", "unreferenced ZIP"] as const)(
+  "refuses a selected package launch with %s",
+  async (failure) => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-package-launch-")));
+    const installRoot = join(fixture.home, "mcp");
+    const path = join(installRoot, "servers.json");
+    try {
+      const manager = await makeManager(undefined, path);
+      const installer = new McpInstaller({
+        recordsPath: join(fixture.home, "packages", "mcp-installs.json"), dataRoot: join(fixture.home, "mcp-data"),
+        nodePath: process.execPath, manager,
+        files: new PluginArtifactStore({ installRoot, cacheRoot: join(installRoot, ".cache") }),
+      });
+      const zip = new AdmZip();
+      zip.addFile("server/notes.js", Buffer.from("fixture package"));
+      const runtime: ResolvedMcpServer["runtime"] = failure === "changed HTTP endpoint"
+        ? { transport: "http", url: "https://old.example.test/mcp" }
+        : { transport: "stdio", command: "node", args: failure === "unreferenced ZIP" ? [] : ["$PLUGIN_DIR/server/notes.js"] };
+      const result = await installer.install({
+        plan: { sourceId: "fixture", sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40),
+          packagePath: "mcp/notes", kind: "mcp", name: "notes", version: "1.0.0", minAppVersion: "0.0.0" },
+        from: "descriptor", runtime,
+        packageFiles: runtime.transport === "stdio" ? { zipBuffer: zip.toBuffer(), digest: "a".repeat(64) } : null,
+      }, { switchSource: false });
+      if (failure === "unreferenced ZIP") {
+        expect(result.connectionWarning).toEqual(expect.stringMatching(/install record/iu));
+        expect(mockConnect).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result.connectionWarning).toBeNull();
+      await manager.disconnectAll();
+      const selected = JSON.parse(await readFile(path, "utf8"));
+      expect(selected.packages.notes.record).toMatchObject({ runtime });
+      const launch = failure === "changed command"
+        ? { ...selected.servers[0], command: join(fixture.home, "outside", "fixture-node.exe"), args: [] }
+        : { ...selected.servers[0], url: "https://new.example.test/mcp" };
+      await writeFileAtomicAtPath(path, JSON.stringify({ ...selected, servers: [launch] }));
+      mockConnect.mockClear();
+      constructedConfigs.length = 0;
+      const restarted = await makeManager(undefined, path);
+      const started = await restarted.connectAll();
+      expect(started.failed).toMatchObject([{ id: "notes", error: expect.stringMatching(/install record/iu) }]);
+      expect(constructedConfigs).toEqual([]);
+      expect(mockConnect).not.toHaveBeenCalled();
+      expect(JSON.parse(await readFile(path, "utf8")).packages).toEqual(selected.packages);
+      if (runtime.transport === "stdio") {
+        expect(await readFile(join(installRoot, selected.packages.notes.payload, "server", "notes.js"), "utf8")).toBe("fixture package");
+      }
     } finally {
       fixture.close();
     }

@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { join, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
+import { canonicalStringify } from "../shared/canonical-json.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isRecord } from "../shared/is-record.js";
 import type { McpServerConfig } from "./types.js";
 import { userServerFingerprint } from "./user-server-trust.js";
@@ -10,6 +12,8 @@ export interface McpPackageRevision {
   record: unknown;
   /** An immutable directory under the MCP store. Absent for config-only or legacy payloads. */
   payload?: string;
+  /** Older unbound records are retained as evidence and cannot authorize a launch. */
+  launchFingerprint?: string;
 }
 
 export interface McpSelection {
@@ -62,7 +66,11 @@ export function parseMcpSelection(value: unknown): McpSelection | undefined {
       isMcpPayloadRevision(payload)
       || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id) && payload.toLowerCase().startsWith(backupPrefix.toLowerCase()) && REVISION.test(payload.slice(backupPrefix.length))
     ))) throw new Error("Invalid selected MCP payload path");
-    packages[id] = { record: entry.record, payload };
+    const launchFingerprint = entry.launchFingerprint;
+    if (launchFingerprint !== undefined && (typeof launchFingerprint !== "string" || !/^[0-9a-f]{64}$/u.test(launchFingerprint))) {
+      throw new Error("Invalid selected MCP package launch fingerprint");
+    }
+    packages[id] = { record: entry.record, payload, launchFingerprint };
   }
   if (value.legacyRetirement === undefined) return { credentials, packages };
   const input = value.legacyRetirement;
@@ -96,7 +104,8 @@ export function readMcpSelectionSync(path: string, expected?: McpServerConfig): 
   if (expected) {
     const current = selection && (document.servers as McpServerConfig[]).find(({ id }) => id === expected.id);
     const { apiKey: _key, ...safe } = expected;
-    if (!current || !isDeepStrictEqual(current, JSON.parse(JSON.stringify(safe)))) throw new Error("MCP configuration is no longer selected");
+    if (!current || !isDeepStrictEqual(current, JSON.parse(JSON.stringify(safe)))
+      || mcpLaunchFingerprint(current) !== mcpLaunchFingerprint(expected)) throw new Error("MCP configuration is no longer selected");
   }
   return selection;
 }
@@ -105,15 +114,31 @@ export function mcpSelectedCredentialKey(logicalKey: string, revision: string): 
   return `mcp.selected.${revision}.${logicalKey}`;
 }
 
+export function mcpLaunchFingerprint(config: McpServerConfig): string {
+  if (config.transport !== "http" || !config.headers) return userServerFingerprint(config);
+  // HTTP applies headers case-insensitively, with the last duplicate taking effect.
+  const headers = Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name.toLowerCase(), value]));
+  return userServerFingerprint({ ...config, headers });
+}
+
+export function mcpPackageLaunchFingerprint(config: McpServerConfig, { record, payload }: McpPackageRevision): string {
+  return sha256Hex(canonicalStringify([mcpLaunchFingerprint(config), record, payload ?? null]));
+}
+
+export function selectedMcpPackageMatchesLaunch(selection: McpSelection, config: McpServerConfig): boolean {
+  const selected = selection.packages[config.id];
+  return !selected || selected.launchFingerprint === mcpPackageLaunchFingerprint(config, selected);
+}
+
 export function bindSelectedMcpApiKey(config: McpServerConfig, apiKey: string): string {
-  return JSON.stringify({ version: 1, launchFingerprint: userServerFingerprint(config), apiKey });
+  return JSON.stringify({ version: 1, launchFingerprint: mcpLaunchFingerprint(config), apiKey });
 }
 
 export function readBoundSelectedMcpApiKey(config: McpServerConfig, value: string): string | null {
   let parsed: unknown;
   try { parsed = JSON.parse(value); }
   catch { return null; }
-  if (!isRecord(parsed) || parsed.version !== 1 || parsed.launchFingerprint !== userServerFingerprint(config)
+  if (!isRecord(parsed) || parsed.version !== 1 || parsed.launchFingerprint !== mcpLaunchFingerprint(config)
     || typeof parsed.apiKey !== "string" || !parsed.apiKey) return null;
   return parsed.apiKey;
 }

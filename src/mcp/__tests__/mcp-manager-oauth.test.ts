@@ -7,6 +7,7 @@ import type { McpAuthStatus, McpHttpServerConfig, McpServerConfig } from "../typ
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { mcpPackageLaunchFingerprint } from "../windows-mcp-selection.js";
 
 registerConfigurationOwner();
 
@@ -425,13 +426,15 @@ describe("remote authorization lifecycle", () => {
       const disconnected = vi.fn();
       const owner = manager(disconnected);
       const { id, ...runtime } = config;
+      const revision = { record: { name: id, runtime, hasFiles: false, version: null, origin: null } };
       await owner.addConfig(config, {
         replaceExisting: false,
-        packageRevision: { record: { name: id, runtime, hasFiles: false, version: null, origin: null } },
+        packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
       });
       expect(await owner.authenticate(id)).toMatchObject({ connected: true });
-      const client = harness.clients.at(-1)!;
-      const session = harness.sessions.at(-1)!;
+      const client = harness.clients.at(-1);
+      const session = harness.sessions.at(-1);
+      if (!client || !session) throw new Error("Expected an active OAuth client and session");
       expect(owner.listServers()).toMatchObject([{ id, registeredTools: ["mcp_team_read"] }]);
       secretStore.set(session.credentialKey, "fixture grant");
 

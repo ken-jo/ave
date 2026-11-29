@@ -83,8 +83,9 @@ export interface BundledSecretStore {
 }
 
 import {
-  bindSelectedMcpApiKey, mcpSelectedCredentialKey, parseMcpSelection, readBoundSelectedMcpApiKey,
-  readMcpSelection, readMcpSelectionSync, usesWindowsMcpSelection, type McpPackageRevision, type McpSelection,
+  bindSelectedMcpApiKey, mcpLaunchFingerprint, mcpPackageLaunchFingerprint, mcpSelectedCredentialKey, parseMcpSelection,
+  readBoundSelectedMcpApiKey, readMcpSelection, readMcpSelectionSync, selectedMcpPackageMatchesLaunch, usesWindowsMcpSelection,
+  type McpPackageRevision, type McpSelection,
 } from "./windows-mcp-selection.js";
 
 interface McpConfigFile {
@@ -419,7 +420,9 @@ export class McpManager {
       if (boot || !result.selection) await this.retireLegacyMcpSelection(selection, result.servers);
       const servers = await Promise.all(result.servers.map(async (config) => {
         const { apiKey: legacyKey, ...safe } = config;
-        if (config.auth !== "api-key" && legacyKey === undefined) return safe as McpServerConfig;
+        if ((config.auth !== "api-key" && legacyKey === undefined) || !selectedMcpPackageMatchesLaunch(selection, config)) {
+          return safe as McpServerConfig;
+        }
         const key = await this.readSelectedSecret(selection, serverApiKeySecretId(config.id), config);
         return { ...safe, ...(key ? { apiKey: key } : {}) } as McpServerConfig;
       }));
@@ -558,7 +561,13 @@ export class McpManager {
     const ids = new Set(servers.map(({ id }) => id));
     const credentials = { ...previous.credentials };
     const packages = Object.fromEntries(Object.entries(previous.packages).filter(([id]) => ids.has(id)));
-    if (packageUpdate) packages[packageUpdate.id] = packageUpdate.revision;
+    if (packageUpdate) {
+      const config = servers.find(({ id }) => id === packageUpdate.id);
+      if (!config || packageUpdate.revision.launchFingerprint !== mcpPackageLaunchFingerprint(config, packageUpdate.revision)) {
+        throw new Error("MCP package does not match its launch");
+      }
+      packages[packageUpdate.id] = packageUpdate.revision;
+    }
     for (const [key, value] of changes) {
       if (value === null) { delete credentials[key]; continue; }
       if (!this.bundledSecrets) throw new Error("MCP credentials require encrypted secret storage");
@@ -700,6 +709,17 @@ export class McpManager {
     return this.connectUserServer(config, opts.force ?? false);
   }
 
+  private assertSelectedLaunchCurrent(config: McpServerConfig, selected: McpSelection): void {
+    const current = readMcpSelectionSync(this.configPath, config);
+    if (!isDeepStrictEqual(current?.packages[config.id], selected.packages[config.id])) {
+      throw new Error("MCP install record is no longer selected");
+    }
+    if (config.auth === "api-key") {
+      const key = serverApiKeySecretId(config.id);
+      if (current?.credentials[key] !== selected.credentials[key]) throw new Error("MCP credential is no longer selected");
+    }
+  }
+
   private async connectUserServer(config: McpServerConfig, force: boolean, authenticated?: McpOAuthSession): Promise<void> {
     this.assertConfigRecoverable();
     // An edited command, args, env or cwd is another start: no earlier answer covers it. Decided before the first await,
@@ -707,7 +727,9 @@ export class McpManager {
     const waited = this.unconfinedStarts.get(config.id);
     if (waited !== undefined && !sameStartIdentity(waited, config)) this.forgetUnconfinedStart(config.id);
     const waitedAtEntry = this.unconfinedStarts.get(config.id);
-    if (config.auth === "api-key" && !config.apiKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
+    const windowsSelection = usesWindowsMcpSelection(this.configPath);
+    const needsKey = config.auth === "api-key" && !config.apiKey;
+    if (!windowsSelection && needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
     const stageWindows = process.platform === "win32";
     const approval = await this.installUserServerApproval(config, stageWindows);
     const epoch = this.oauthEpoch(config.id);
@@ -723,22 +745,18 @@ export class McpManager {
     }
 
     // A marketplace-installed server's package files must still be the ones its install record vouches for.
-    const windowsSelection = usesWindowsMcpSelection(this.configPath);
-    const marketplacePayloadRoot = config.transport === "stdio"
-      ? await assertInstalledMcpFilesIntact(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath)
+    const launchFingerprint = windowsSelection ? mcpLaunchFingerprint(config) : undefined;
+    const selected = windowsSelection ? await readMcpSelection(this.configPath, config) : undefined;
+    const marketplacePayloadRoot = config.transport === "stdio" || windowsSelection
+      ? await assertInstalledMcpFilesIntact(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected)
       : undefined;
-    if (windowsSelection && config.auth === "oauth") await readMcpSelection(this.configPath, config);
-    let checkedCredential: { key: string; revision: string; launchFingerprint: string } | undefined;
-    if (windowsSelection && config.auth === "api-key") {
+    if (needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
+    if (selected && config.auth === "api-key") {
       const key = serverApiKeySecretId(config.id);
-      const selection = await readMcpSelection(this.configPath, config);
-      const revision = selection?.credentials[key];
-      const launchFingerprint = userServerFingerprint(config);
-      if (!selection || !revision || (await this.readSelectedSecret(selection, key, config)) !== config.apiKey) {
+      if (!selected.credentials[key] || (await this.readSelectedSecret(selected, key, config)) !== config.apiKey) {
         throw new Error("MCP credential is no longer selected");
       }
-      checkedCredential = { key, revision, launchFingerprint };
-    } else if (windowsSelection && config.transport === "http") await readMcpSelection(this.configPath, config);
+    }
 
     // Always overwrite external sandboxRoot with the host-derived root before constructing a client.
     const { pluginDataDir: _untrustedDataDir, bundledPayloadRoot: _untrustedPayloadRoot,
@@ -753,9 +771,9 @@ export class McpManager {
 
     const admitStart = stageWindows ? () => {
       this.admitConfigEffect();
-      if (checkedCredential && (userServerFingerprint(connectConfig) !== checkedCredential.launchFingerprint
-        || readMcpSelectionSync(this.configPath, config)?.credentials[checkedCredential.key] !== checkedCredential.revision)) {
-        throw new Error("MCP credential is no longer selected");
+      if (selected) {
+        if (mcpLaunchFingerprint(connectConfig) !== launchFingerprint) throw new Error("MCP launch is no longer selected");
+        this.assertSelectedLaunchCurrent(config, selected);
       }
     } : undefined;
     runMcpAdmittedTurn(() => undefined, admitStart);
@@ -1157,13 +1175,19 @@ export class McpManager {
       const config = (await this.loadFromConfig()).find((item) => item.id === serverId);
       if (!config || config.transport !== "http" || config.auth !== "oauth") return { connected: false, errorCode: "mcp-auth-failed" };
       if (!this.governance.validateServer(config).valid) return { connected: false, errorCode: "mcp-auth-failed" };
+      const selected = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath, config) : undefined;
+      if (selected) await assertInstalledMcpFilesIntact(aveHome(), config.id, config, this.configPath, selected);
       if (epoch !== this.oauthEpoch(serverId)) return { connected: false, errorCode: "mcp-auth-failed" };
-      runMcpAdmittedTurn(() => undefined, this.admitConfigEffect);
+      const admitAuthentication = () => {
+        this.admitConfigEffect();
+        if (selected) this.assertSelectedLaunchCurrent(config, selected);
+      };
+      runMcpAdmittedTurn(() => undefined, admitAuthentication);
       const previous = this.oauthSessions.get(serverId);
       const stageOAuth = process.platform === "win32" && this.clients.has(serverId);
       const session = stageOAuth ? this.prepareUserOAuthSession(config, previous)! : this.oauthSessionFor(config)!;
       if (stageOAuth && session !== previous?.session) unpublishedSession = session;
-      await withMcpStartAdmission(this.admitConfigEffect, () => session.authenticate());
+      await withMcpStartAdmission(admitAuthentication, () => session.authenticate());
       return await this.withConfigLock(() => this.withServerLifecycleLock(serverId, async (): Promise<McpAuthenticationResult> => {
         const current = (await this.loadFromConfig()).find((item) => item.id === serverId);
         const currentSession = this.oauthSessions.get(serverId)?.session;

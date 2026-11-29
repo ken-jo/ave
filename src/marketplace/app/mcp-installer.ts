@@ -27,7 +27,10 @@ import { mcpConsent } from "../updates/consent.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
-import { MCP_PAYLOAD_PREFIX, isMcpPayloadRevision, mcpSelectionPath, readMcpSelection, usesWindowsMcpSelection, type McpPackageRevision, type McpSelection } from "../../mcp/windows-mcp-selection.js";
+import {
+  MCP_PAYLOAD_PREFIX, isMcpPayloadRevision, mcpPackageLaunchFingerprint, mcpSelectionPath, readMcpSelection,
+  selectedMcpPackageMatchesLaunch, usesWindowsMcpSelection, type McpPackageRevision, type McpSelection,
+} from "../../mcp/windows-mcp-selection.js";
 
 interface McpOrigin {
   sourceId: string;
@@ -208,7 +211,8 @@ async function managedLaunchPayloads(root: string, config?: McpServerConfig): Pr
 async function assertManagedLaunchMatches(root: string, config: McpServerConfig | undefined, selectedTree: string | undefined): Promise<void> {
   if (!config) return;
   const owned = selectedTree?.toLowerCase();
-  if ([...await managedLaunchPayloads(root, config)].some((payload) => payload !== owned)) {
+  const payloads = await managedLaunchPayloads(root, config);
+  if ((owned !== undefined && !payloads.has(owned)) || [...payloads].some((payload) => payload !== owned)) {
     throw new McpInstalledFilesError(config.id, "a managed launch path has no matching install record");
   }
 }
@@ -253,7 +257,7 @@ export async function prepareLegacyMcpPackages(home: string, servers: McpServerC
       || (apiKey !== undefined && expectedLaunch.auth !== "api-key")) {
       throw new McpInstalledFilesError(record.name, "the legacy configuration disagrees with its install record");
     }
-    const packageRevision: McpPackageRevision = { record };
+    const packageRevision: McpPackageRevision = { record, launchFingerprint: mcpPackageLaunchFingerprint(config, { record }) };
     packages[record.name] = packageRevision;
     const expected = record.origin?.filesTree;
     if (!record.hasFiles) {
@@ -280,6 +284,7 @@ export async function prepareLegacyMcpPackages(home: string, servers: McpServerC
     packageRevision.payload = backup;
     const selected = { ...configAt(join(root, backup)), ...(apiKey === undefined ? {} : { apiKey }) };
     await assertManagedLaunchMatches(root, selected, backup);
+    packageRevision.launchFingerprint = mcpPackageLaunchFingerprint(selected, packageRevision);
     servers[servers.indexOf(config)] = selected;
   }
   return { packages, recordsDigest: bytes && recordsDigest(bytes) };
@@ -317,10 +322,15 @@ class McpInstalledFilesError extends Error {
  * Anything else in `mcp/<id>/` besides `server` and the host's own `sandbox` refuses too, since a launch could load it. A server
  * with no install record, or one installed without files, is vouched for by its configuration alone.
  */
-export async function assertInstalledMcpFilesIntact(home: string, serverId: string, config?: McpServerConfig, configPath = mcpSelectionPath(home)): Promise<string | undefined> {
+export async function assertInstalledMcpFilesIntact(
+  home: string, serverId: string, config?: McpServerConfig, configPath = mcpSelectionPath(home), selected?: McpSelection,
+): Promise<string | undefined> {
   const root = join(home, "mcp");
-  const selection = usesWindowsMcpSelection(configPath) ? await readMcpSelection(configPath, config) : undefined;
+  const selection = usesWindowsMcpSelection(configPath) ? selected ?? await readMcpSelection(configPath, config) : undefined;
   if (selection) {
+    if (config && !selectedMcpPackageMatchesLaunch(selection, config)) {
+      throw new McpInstalledFilesError(serverId, "the selected launch disagrees with its install record");
+    }
     const record = selectedRecords(selection, configPath).find((candidate) => candidate.name === serverId);
     const payload = record?.hasFiles ? selection.packages[serverId]?.payload ?? record.name : undefined;
     await assertManagedLaunchMatches(root, config, payload);
@@ -538,8 +548,11 @@ export class McpInstaller implements McpInstallerPort {
   private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null): Promise<string | null> {
     if (usesWindowsMcpSelection(this.configPath)) {
       const publish = async (payload?: string) => {
-        const result = await this.deps.manager.addConfig(this.configFor(record, payload), {
-          replaceExisting: previous !== null, packageRevision: { record, payload },
+        const config = this.configFor(record, payload);
+        const revision = { record, payload };
+        const result = await this.deps.manager.addConfig(config, {
+          replaceExisting: previous !== null,
+          packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
         });
         return result.connected ? null : result.warning ?? "the server did not connect";
       };
