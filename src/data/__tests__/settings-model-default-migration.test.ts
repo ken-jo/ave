@@ -259,7 +259,13 @@ describe("stored built-in default model migration", () => {
       if (contents) writeFileSync(path, contents);
       const service = load();
       expect(service.get("appliedMigrations")).toContain(MIGRATION);
-      await service.patch({ llm: { vendors: { openai: { model: "gpt-5.4-mini" } } } });
+      const choice = { llm: { vendors: { openai: { model: "gpt-5.4-mini" } } } };
+      if (process.platform === "win32" && contents) {
+        await expect(service.patch(choice)).rejects.toThrow("Marketplace content recovery must finish before saving settings");
+        expect(readFileSync(path, "utf8")).toBe(contents);
+        continue;
+      }
+      await service.patch(choice);
       expect(load().get("llm").vendors.openai?.model).toBe("gpt-5.4-mini");
     }
   });

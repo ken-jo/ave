@@ -2,6 +2,7 @@
  * Current installs have unique payload directories; legacy installs use version directories. */
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
@@ -372,11 +373,40 @@ export class ContentLedger {
     });
   }
 
-  async stageSettingsRevision(entry: LedgerEntry): Promise<void> {
+  /** Resolve the item from the current ledger without performing boot recovery or publishing a new view. */
+  assertSettingsSelectionCurrent(kind: ContentKind, name: string, settings: MarketplaceContentSelection, prepared?: LedgerEntry): void {
+    const key = ledgerKey(kind, name);
+    const unavailable = () => new Error("Marketplace content recovery must finish before changing its selection");
+    if (settings.status === "unavailable" || (settings.status === "verified" && settings.withheld === key)) throw unavailable();
+    this.assertNoPendingInstall(kind, name);
+    const input = readAveHomeInputSync(this.path);
+    if (this.pendingReview || input.status === "untrusted") {
+      throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
+    }
+    if (this.missing !== (input.status === "absent")) throw unavailable();
+    const disk: ReturnType<typeof parse> = input.status === "trusted"
+      ? parse(input.bytes.toString("utf8"), this.path) : { entries: [], retiredPayloads: [] };
+    const { entries, pendingInstall, settingsRevisions = [] } = disk;
+    const matches = (entry: LedgerEntry) => entry.kind === kind && entry.name === name;
+    const legacy = entries.find(matches);
+    if (pendingInstall && legacy?.origin.installId === pendingInstall.installId) throw unavailable();
+    if (settings.status === "missing" && (legacy || settingsRevisions.some((entry) =>
+      matches(entry) && entry.origin.installId !== prepared?.origin.installId))) throw unavailable();
+    const revision = settings.status === "verified" ? settings.selections[key] : undefined;
+    const fromDisk = typeof revision === "string" ? findSettingsRevision(settingsRevisions, key, revision)
+      : settings.status === "verified" && revision !== null ? legacy : undefined;
+    const fromMemory = this.list(kind, settings).find(matches);
+    if ((typeof revision === "string" && !fromDisk) || !isDeepStrictEqual(fromDisk, fromMemory)) throw unavailable();
+    if (prepared && !isDeepStrictEqual(
+      findSettingsRevision(settingsRevisions, key, prepared.origin.installId ?? null), prepared,
+    )) throw unavailable();
+  }
+
+  async stageSettingsRevision(entry: LedgerEntry, validate: () => void): Promise<void> {
     await withInstalledStateMutation(async () => {
       await this.reloadIfPending();
       this.assertNoPendingInstall(entry.kind, entry.name);
-      await this.write(this.entries, undefined, [...this.settingsRevisions, entry]);
+      await this.write(this.entries, { validate, publish() {} }, [...this.settingsRevisions, entry]);
     });
   }
 

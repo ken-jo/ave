@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
+import * as homeTrust from "../../../shared/ave-home-trust.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +51,7 @@ function members(type: { prototype: object }, instance: object): string[] {
 }
 
 const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "assertSettingsSelectionAvailable"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "selections", "settingsRevisions", "missing"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "missing"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange"];
@@ -555,6 +556,93 @@ describe("installed content mutation admission", () => {
       expect(JSON.parse(readFileSync(ledgerPath, "utf8")).settingsRevisions).toEqual([selected]);
     },
   );
+
+  it.runIf(process.platform === "win32").each(["pending review", "unmatched selector", "authority lost during install preparation"] as const)(
+    "refuses %s before writing any marketplace payload or ledger bytes",
+    async (failure) => {
+      await bootFixture();
+      const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+      const packageRoot = join(root, "packages");
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const activation = createContentActivation({ settingsService: settings } as IpcDeps);
+      const first = await ContentStore.open({
+        root: packageRoot, activation, settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+      });
+      const { entry } = await first.install(stagedProvider());
+      const ledgerBytes = readFileSync(ledgerPath, "utf8");
+      const settingsBytes = readFileSync(settingsFilePath(root), "utf8");
+      const getSelection = (): ledgerModule.MarketplaceContentSelection => failure === "unmatched selector"
+        ? { status: "verified", selections: { [`provider:${entry.name}`]: "10000000-1000-4000-8000-100000000099" } }
+        : settings.getSavedMarketplaceContentSelection();
+      const read = homeTrust.readAveHomeInput;
+      const readSync = homeTrust.readAveHomeInputSync;
+      let ledgerPending = failure === "pending review";
+      const untrust = (path: string, input: homeTrust.AveHomeInput): homeTrust.AveHomeInput =>
+        ledgerPending && path === ledgerPath && input.status === "trusted"
+          ? { ...input, status: "untrusted", reason: "changed" } : input;
+      const pending = vi.spyOn(homeTrust, "readAveHomeInput").mockImplementation(async (path) => untrust(path, await read(path)));
+      const pendingSync = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementation((path, options) => untrust(path, readSync(path, options)));
+      try {
+        const reopened = await ContentStore.open({ root: packageRoot, activation, settingsSelections: getSelection });
+        const payloadWrite = vi.mocked(fsPromises.writeFile).mockClear();
+        const payloadMkdir = vi.mocked(fsPromises.mkdir).mockClear();
+        const ledgerWrite = vi.spyOn(ledgerModule.ContentLedger.prototype, "stageSettingsRevision").mockClear();
+        try {
+          const outcome = await Promise.allSettled([
+            reopened.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"), {
+              assertConsent: () => { if (failure === "authority lost during install preparation") ledgerPending = true; },
+            }),
+            reopened.uninstall(entry.kind, entry.name, EMPTY_MARKETPLACE_POLICY),
+          ]);
+          if (failure === "authority lost during install preparation") expect(ledgerPending).toBe(true);
+          expect(payloadMkdir).not.toHaveBeenCalled();
+          expect(payloadWrite).not.toHaveBeenCalled();
+          expect(ledgerWrite).not.toHaveBeenCalled();
+          expect(outcome.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+          expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
+          expect(readFileSync(settingsFilePath(root), "utf8")).toBe(settingsBytes);
+          expect(existsSync(first.packageDir(entry))).toBe(true);
+        } finally {
+          ledgerWrite.mockRestore();
+        }
+      } finally {
+        pending.mockRestore();
+        pendingSync.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform === "win32")("rechecks ledger authority before committing the marketplace settings selector", async () => {
+    await bootFixture();
+    const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    const packageRoot = join(root, "packages");
+    const ledgerPath = join(packageRoot, "ledger.json");
+    const activation = createContentActivation({ settingsService: settings } as IpcDeps);
+    const active = await ContentStore.open({
+      root: packageRoot, activation, settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    });
+    const { entry } = await active.install(stagedProvider());
+    const settingsBytes = readFileSync(settingsFilePath(root), "utf8");
+    const read = homeTrust.readAveHomeInputSync;
+    const install = settings.installMarketplaceProviderPreset.bind(settings);
+    const pending = vi.spyOn(homeTrust, "readAveHomeInputSync");
+    const commit = vi.spyOn(settings, "installMarketplaceProviderPreset").mockImplementationOnce((...args) => {
+      pending.mockImplementation((path, options) => {
+        const input = read(path, options);
+        return path === ledgerPath && input.status === "trusted" ? { ...input, status: "untrusted", reason: "changed" } : input;
+      });
+      return install(...args);
+    });
+    try {
+      await expect(active.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"))).rejects.toThrow();
+      expect(readFileSync(settingsFilePath(root), "utf8")).toBe(settingsBytes);
+      expect(active.list()).toEqual([entry]);
+      expect(existsSync(active.packageDir(entry))).toBe(true);
+    } finally {
+      pending.mockRestore();
+      commit.mockRestore();
+    }
+  });
 
   it.runIf(process.platform === "win32")("preserves unavailable settings evidence through an unrelated save", async () => {
     await bootFixture();

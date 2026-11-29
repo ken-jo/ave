@@ -138,10 +138,13 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     async approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]) {
       await activation.activate(content, entry, null, false, dir, consents);
     },
-    async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], select?: ContentSelection | null) {
+    async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], select?: ContentSelection | null, validateSettingsSelection?: () => void) {
       if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, select ?? undefined);
       assertPackageNotRevoked(entry);
-      const validateMarketplaceContent = () => assertPackageNotRevoked(entry);
+      const validateMarketplaceContent = () => {
+        validateSettingsSelection?.();
+        assertPackageNotRevoked(entry);
+      };
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
         if (adopt) {
@@ -174,7 +177,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       // Reload passive content before retiring the replaced install's files.
       return { retired: Promise.resolve() };
     },
-    async deactivate(entry: LedgerEntry, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null) {
+    async deactivate(entry: LedgerEntry, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void) {
       if (entry.kind === "agent-plugin") {
         if (!mcpRuntime) throw new Error("agent plugin MCP deactivation requires its runtime");
         if (select) {
@@ -196,24 +199,30 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       }
       const appearance = settings.get("appearance");
       const what = `deactivating ${entry.name}`;
+      const validation = { validateMarketplaceContent: validateSettingsSelection };
       if (entry.kind === "provider") {
         const contentSelections = select === null ? selectedSettings(entry, true) : undefined;
+        const uninstallVendor = () => {
+          const installedProviderIds = settings.get("marketplace").installedProviderIds.filter((id) => id !== entry.name);
+          return contentSelections
+            ? settings.patch({ marketplace: { installedProviderIds, contentSelections } }, validation)
+            : settings.patch({ marketplace: { installedProviderIds } });
+        };
         const { finishError } = await mutateMarketplaceProviderPresets(deps, () =>
           isMarketplaceEligibleLLMVendor(entry.name)
-            ? settings.patch({ marketplace: {
-              installedProviderIds: settings.get("marketplace").installedProviderIds.filter((id) => id !== entry.name),
-              ...(contentSelections ? { contentSelections } : {}),
-            } })
-            : contentSelections ? settings.uninstallMarketplaceProviderPreset(entry.name, contentSelections) : settings.uninstallMarketplaceProviderPreset(entry.name),
+            ? uninstallVendor()
+            : contentSelections
+              ? settings.uninstallMarketplaceProviderPreset(entry.name, contentSelections, validateSettingsSelection)
+              : settings.uninstallMarketplaceProviderPreset(entry.name),
         );
         await afterPersist(what, finishError);
         return;
       }
       if (entry.kind === "messaging-connection") {
-        await settings.patch({ marketplace: {
-          installedMessagingConnections: connectionsWithout(entry.name),
-          ...(select === null ? { contentSelections: selectedSettings(entry, true) } : {}),
-        } });
+        const installedMessagingConnections = connectionsWithout(entry.name);
+        if (select === null) {
+          await settings.patch({ marketplace: { installedMessagingConnections, contentSelections: selectedSettings(entry, true) } }, validation);
+        } else await settings.patch({ marketplace: { installedMessagingConnections } });
       } else if (entry.kind === "font" && appearance.font?.family === installedFontStack(entry.name)) {
         await select?.();
         if (select) {

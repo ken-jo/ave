@@ -1561,12 +1561,16 @@ export class SettingsService {
     ], contentSelections, validateMarketplaceContent);
   }
 
-  async uninstallMarketplaceProviderPreset(providerId: string, contentSelections?: MarketplaceSettings["contentSelections"]): Promise<AppSettings> {
+  async uninstallMarketplaceProviderPreset(
+    providerId: string,
+    contentSelections?: MarketplaceSettings["contentSelections"],
+    validateMarketplaceContent?: () => void,
+  ): Promise<AppSettings> {
     if (!isMarketplaceProviderPresetId(providerId)) {
       throw new Error("Invalid marketplace provider preset id.");
     }
     return this.replaceMarketplaceProviderPresets(
-      (current) => current.filter((item) => item.providerId !== providerId), contentSelections,
+      (current) => current.filter((item) => item.providerId !== providerId), contentSelections, validateMarketplaceContent,
     );
   }
 

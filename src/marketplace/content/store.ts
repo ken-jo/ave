@@ -127,9 +127,9 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 export interface ContentActivation {
   assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
   /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
-  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null): Promise<{ retired: Promise<void> }>;
+  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<{ retired: Promise<void> }>;
   /** Before the ledger drops the package; a throw leaves it installed. `content` is null when its files no longer parse. */
-  deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string, select?: ContentSelection | null): Promise<void | { retired: Promise<void> }>;
+  deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<void | { retired: Promise<void> }>;
   /** Publish approvals only after the store validates their binding to the installed generation. */
   approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]): Promise<void>;
 }
@@ -211,17 +211,25 @@ export class ContentStore {
     return withInstalledStateMutation(() => this.serialize(work));
   }
 
-  private async assertSettingsSelectionAvailable(kind: ContentKind, name: string): Promise<void> {
-    if (process.platform !== "win32" || !this.options.settingsSelections || !isSettingsOwnedContent(kind)) return;
-    this.options.activation.assertSettingsSelectionChange?.(kind, name);
-    const snapshot = this.options.settingsSelections();
+  private async assertSettingsSelectionAvailable(kind: ContentKind, name: string): Promise<((prepared?: LedgerEntry) => void) | undefined> {
+    const { settingsSelections } = this.options;
+    if (process.platform !== "win32" || !settingsSelections || !isSettingsOwnedContent(kind)) return;
+    const snapshot = settingsSelections();
+    const key = `${kind}:${name}`;
     const unavailable = () => new Error("Marketplace content recovery must finish before changing its selection");
-    if (snapshot.status === "unavailable") throw unavailable();
-    if (snapshot.status === "verified" && !this.ledger.missing) return;
+    const validate = (prepared?: LedgerEntry) => {
+      this.options.activation.assertSettingsSelectionChange?.(kind, name);
+      const current = settingsSelections();
+      if (current.status !== snapshot.status || (current.status === "verified" && snapshot.status === "verified"
+        && current.selections[key] !== snapshot.selections[key])) throw unavailable();
+      this.ledger.assertSettingsSelectionCurrent(kind, name, current, prepared);
+    };
+    validate();
+    if (snapshot.status === "verified" && !this.ledger.missing) return validate;
     try {
       await lstat(join(this.options.root, kind, name));
     } catch (error) {
-      if (isMissingPathError(error)) return;
+      if (isMissingPathError(error)) return validate;
       throw error;
     }
     throw unavailable();
@@ -259,7 +267,7 @@ export class ContentStore {
     return this.mutate(async () => {
       const { plan } = staged;
       this.ledger.assertNoPendingInstall(plan.kind, plan.name);
-      await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
+      const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
       const consent = stagedConsent(staged);
@@ -285,6 +293,7 @@ export class ContentStore {
       };
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
+      validateSettingsSelection?.();
       try {
         for (const file of staged.files) {
           const target = join(dir, ...file.path.split("/"));
@@ -293,9 +302,8 @@ export class ContentStore {
         }
         let activated: { retired: Promise<void> };
         if (process.platform === "win32") {
-          const settingsOwned = this.options.settingsSelections && isSettingsOwnedContent(entry.kind);
-          if (settingsOwned) await this.ledger.stageSettingsRevision(entry);
-          const select: ContentSelection | null = settingsOwned ? null : async (publication) => {
+          if (validateSettingsSelection) await this.ledger.stageSettingsRevision(entry, validateSettingsSelection);
+          const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
             const passive = await this.prepareProjection(entry, { entry, content: staged.content, dir });
             await this.ledger.put(entry, {
               validate: () => { passive?.validate(); publication?.validate(); },
@@ -303,9 +311,10 @@ export class ContentStore {
             });
           };
           assertAveHomeAcceptsInstalls();
-          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents, select);
+          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents, select,
+            validateSettingsSelection && (() => validateSettingsSelection(entry)));
           if (this.ledger.get(entry.kind, entry.name)?.origin.installId !== installId) {
-            if (settingsOwned) throw new Error("Settings did not select the prepared content");
+            if (validateSettingsSelection) throw new Error("Settings did not select the prepared content");
             await select?.();
           }
           if (previous) this.removeWhenRetired(previous, activated.retired);
@@ -435,29 +444,29 @@ export class ContentStore {
   /** Policy-locked source bindings cannot be removed; absent packages return null. */
   async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy): Promise<LedgerEntry | null> {
     return this.mutate(async () => {
-      await this.assertSettingsSelectionAvailable(kind, name);
+      const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name);
       const entry = this.ledger.get(kind, name);
       if (!entry) return null;
       assertNotRequiredByPolicy(policy, kind, name, entry.origin.sourceId, "uninstall");
       this.ledger.assertNoPendingInstall(kind, name);
       const loaded = await this.loadOne(entry);
       if (process.platform === "win32") {
-        const settingsOwned = this.options.settingsSelections && isSettingsOwnedContent(kind);
-        const select: ContentSelection | null = settingsOwned ? null : async (publication) => {
+        const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
           const passive = await this.prepareProjection(entry);
           await this.ledger.remove(kind, name, {
             validate: () => { passive?.validate(); publication?.validate(); },
             publish: () => { publication?.publish(); passive?.publish(); },
           });
         };
-        const activation = await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry), select);
+        const activation = await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry), select,
+          validateSettingsSelection);
         if (this.ledger.get(kind, name)) {
-          if (settingsOwned) throw new Error("Settings did not remove the selected content");
+          if (validateSettingsSelection) throw new Error("Settings did not remove the selected content");
           await select?.();
         }
         if (activation) this.removeWhenRetired(entry, activation.retired);
         else {
-          const target = settingsOwned ? this.packageDir(entry) : join(this.options.root, kind, name);
+          const target = validateSettingsSelection ? this.packageDir(entry) : join(this.options.root, kind, name);
           try { await this.#files.remove(target, { recursive: true, force: true }); }
           catch (error) { log.warn({ err: errorMessage(error) }, "Removed content payload stays until the next sweep"); }
         }

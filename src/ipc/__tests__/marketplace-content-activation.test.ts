@@ -5,7 +5,7 @@ useConfigurationOwner();
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
@@ -173,12 +173,16 @@ describe("createContentActivation", () => {
       root: join(userDataPath, "packages"), activation: createContentActivation(deps),
       settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
     });
-    const method = process.platform === "win32" ? "stageSettingsRevision" : "put";
-    const stage = ContentLedger.prototype[method];
-    const staging = vi.spyOn(ContentLedger.prototype, method).mockImplementationOnce(async function (this: ContentLedger, candidate: Parameters<typeof stage>[0]) {
-      await stage.call(this, candidate);
-      revokeDuringPreparation(candidate);
-    });
+    const { stageSettingsRevision, put } = ContentLedger.prototype;
+    const staging = process.platform === "win32"
+      ? vi.spyOn(ContentLedger.prototype, "stageSettingsRevision").mockImplementationOnce(async function (this: ContentLedger, candidate, validate) {
+        await stageSettingsRevision.call(this, candidate, validate);
+        revokeDuringPreparation(candidate);
+      })
+      : vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ContentLedger, candidate, selector) {
+        await put.call(this, candidate, selector);
+        revokeDuringPreparation(candidate);
+      });
     try {
       await expect(store.install({ plan, files, contentSha256: treeDigest(files), content: { kind: "messaging-connection", connection }, minAppVersion: "0.1.0", hostProtocol: null }))
         .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
@@ -364,6 +368,12 @@ describe("createContentActivation", () => {
   });
 
   it.runIf(process.platform === "win32")("keeps the previous messaging connection when the settings selector write fails", async () => {
+    const savedHome = process.env.AVE_HOME;
+    process.env.AVE_HOME = userDataPath;
+    onTestFinished(() => {
+      if (savedHome === undefined) delete process.env.AVE_HOME;
+      else process.env.AVE_HOME = savedHome;
+    });
     const kind = "messaging-connection";
     const name = connection.connectionId;
     const pin = "c".repeat(40);
