@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { forgetAveHomeInputSync, readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeAuthority, bindAveHomeFiles } from "../../shared/ave-home-authority.js";
-import { MarketplaceError, isMarketplaceError, scrubMarketplaceErrorDetail, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
+import { ContentInventoryUnresolvedError, MarketplaceError, isMarketplaceError, scrubMarketplaceErrorDetail, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { BareRepo, type ExportLimits } from "../git/repo.js";
 import { LocalRepositoryDamagedError, type GitCommands, type GitRemote } from "../git/run-git.js";
 import type { NetworkGate } from "../net/network-gate.js";
@@ -226,7 +226,13 @@ export class SourceSyncer {
 
   /** Keep the pin, the previous pin and every commit an installed package still references. */
   private async prune(id: string, pin: string, previousPin: string | null): Promise<void> {
-    const keep = new Set([pin, ...(previousPin ? [previousPin] : []), ...(await this.options.retainedCommits(id))]);
+    let retained: ReadonlySet<string>;
+    try { retained = await this.options.retainedCommits(id); }
+    catch (error) {
+      if (error instanceof ContentInventoryUnresolvedError) return;
+      throw error;
+    }
+    const keep = new Set([pin, ...(previousPin ? [previousPin] : []), ...retained]);
     const dir = join(this.sourceDir(id), "snapshots");
     for (const name of await readdir(dir)) {
       if (!SNAPSHOT_FILE.test(name) || keep.has(name.slice(0, -".json".length))) continue;

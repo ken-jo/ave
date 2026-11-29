@@ -1087,7 +1087,7 @@ export class SettingsService {
 
   private assertSavedSettingsReadable(): void {
     if (this.isMarketplaceSelectionUnavailable()) {
-      throw new Error("Marketplace content recovery must finish before saving settings");
+      throw new Error("Marketplace content recovery required for settings save");
     }
   }
 
@@ -1098,7 +1098,7 @@ export class SettingsService {
       || Object.hasOwn(selections, `${pending.kind}:${pending.name}`)))
       || (this.marketplaceContentRepair.size > 0 && !validate && (!selections
         || Object.keys(selections).some((key) => this.marketplaceContentRepair.has(key))))) {
-      throw new Error("Marketplace content recovery must finish before changing its selection");
+      throw new Error("Marketplace content recovery required for selection");
     }
   }
 
@@ -1647,7 +1647,7 @@ export class SettingsService {
         });
         if (retiredKeys.length > 0) {
           await this.secretStore.deleteMany(retiredKeys).catch((error: unknown) =>
-            log.warn({ err: error }, "Selected provider content; retired credentials await cleanup"));
+            log.warn({ err: error }, "Retired provider credentials await cleanup"));
         }
       } else {
         const previousSettings = structuredClone(this.settings);
@@ -2101,7 +2101,7 @@ export class SettingsService {
         omitMarketplaceContent(marketplace, this.marketplaceContentRepair);
         const needsBackup = !repair || [...invalid].some((key) => !Object.hasOwn(repair, key)) || !isDeepStrictEqual(marketplace, original);
         this.settingsRecovery = { bytes: raw, needsBackup, directory: recoveryDirectory };
-        log.warn({ packages: [...invalid] }, "Withheld marketplace content; reinstall or remove the affected packages");
+        log.warn({ packages: [...invalid] }, "Marketplace content withheld. Reinstall or remove affected packages");
       }
       const pending = this.pendingMarketplaceContent;
       const providerPresets = marketplaceSelection === "unavailable" || pending?.kind === "unavailable" ? []
@@ -2234,7 +2234,7 @@ export class SettingsService {
             const directory = lstatSync(path, { bigint: true, throwIfNoEntry: false });
             if (!profile?.isHeld() || admitWindowsReparse(profile.facts) !== true || !directory?.isDirectory()
               || directory.dev !== recovery.directory?.dev || directory.ino !== recovery.directory?.ino) {
-              throw new Error("Settings recovery directory could not be verified");
+              throw new Error("Recovery directory could not be verified");
             }
           }
           if (recovery?.needsBackup) {
@@ -2242,12 +2242,12 @@ export class SettingsService {
             const backup = `${this.settingsPath}.corrupt-${randomUUID()}.bak`;
             await writeAuthorityFileAtomicAtPath(backup, recovery.bytes, {
               validate: () => {
-                if (!profile?.isHeld()) throw new Error("Settings recovery directory could not be verified");
+                if (!profile?.isHeld()) throw new Error("Recovery directory could not be verified");
               },
               publish() {},
             });
             recovery.needsBackup = false;
-            log.warn({ backup }, "Preserved original settings for recovery");
+            log.warn({ backup }, "Backed up settings for recovery");
           }
           // No yield from admission to the file write below.
           const admitted = this.applyAdmittedWrites(batch, snapshot);
@@ -2270,7 +2270,7 @@ export class SettingsService {
             this.saved = snapshot;
             if (content) this.providerConfigChanged();
           };
-          if (recovery && !profile?.isHeld()) throw new Error("Settings recovery directory could not be verified");
+          if (recovery && !profile?.isHeld()) throw new Error("Recovery directory could not be verified");
           if (content) await this.saveSettings(snapshot, publish);
           else {
             await this.saveSettings(snapshot);

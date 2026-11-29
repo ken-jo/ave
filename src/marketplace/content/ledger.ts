@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
+import { ContentInventoryUnresolvedError } from "../errors.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
@@ -65,6 +66,7 @@ interface PendingInstall {
 interface LedgerFile {
   version: 1;
   packages: LedgerEntry[];
+  inventoryUnresolved?: true;
   pendingInstall?: PendingInstall;
   settingsRevisions?: LedgerEntry[];
   legacySettings?: Record<string, string>;
@@ -123,9 +125,11 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
   if (!isRecord(value)) return fail("not an object");
   if (Object.keys(value).some((key) => key !== "version" && key !== "packages"
     && !(process.platform === "win32" && (key === "pendingInstall" || key === "settingsRevisions" || key === "legacySettings"
-      || key === "legacySettingsSupersessions")))) fail("unknown field");
+      || key === "legacySettingsSupersessions" || key === "inventoryUnresolved")))) fail("unknown field");
   if (value.version !== 1) fail("version must be 1");
   if (!Array.isArray(value.packages)) fail("packages must be a list");
+  const inventoryUnresolved = value.inventoryUnresolved;
+  if (inventoryUnresolved !== undefined && inventoryUnresolved !== true) return fail("invalid inventory");
   const seen = new Set<string>();
   const entries: LedgerEntry[] = [];
   const retiredPayloads: RetiredPayload[] = [];
@@ -214,7 +218,7 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
       || typeof stage.identity !== "string" || !/^\d+:\d+:\d+$/u.test(stage.identity))) return fail("invalid legacy settings supersession");
     legacySettingsSupersessions = value.legacySettingsSupersessions as LedgerFile["legacySettingsSupersessions"];
   }
-  const parsed = { entries, retiredPayloads, settingsRevisions, legacySettings, legacySettingsSupersessions };
+  const parsed: ReturnType<typeof parse> = { entries, retiredPayloads, settingsRevisions, legacySettings, legacySettingsSupersessions, inventoryUnresolved };
   if (value.pendingInstall === undefined) return parsed;
   const pending = value.pendingInstall;
   if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
@@ -253,30 +257,30 @@ export function readPendingSettingsContent(path: string): MarketplaceContentReco
       return { kind: candidate.kind, name: candidate.name };
     }
   } catch (error) {
-    log.warn({ err: error }, "Could not read installed-content recovery state");
+    log.warn({ err: error }, "Content recovery unreadable");
     return { kind: "unavailable" };
   }
 }
 
 function selectedDeclaration(path: string, entry: LedgerEntry) {
-  if (!isSettingsOwnedContent(entry.kind)) throw new Error("Invalid settings content kind");
-  if (!entry.origin.payloadDir && !SAFE_LEGACY_VERSION.test(entry.version)) throw new Error("Invalid legacy content directory");
+  if (!isSettingsOwnedContent(entry.kind)) throw new Error("Invalid settings package kind");
+  if (!entry.origin.payloadDir && !SAFE_LEGACY_VERSION.test(entry.version)) throw new Error("Invalid legacy directory");
   let dir = dirname(path);
   const parts = entry.origin.payloadDir?.split("/") ?? [entry.kind, entry.name, entry.version];
-  if (!lstatSync(dir).isDirectory()) throw new Error("Invalid selected content root");
+  if (!lstatSync(dir).isDirectory()) throw new Error("Invalid package root");
   for (const part of parts) {
     dir = join(dir, part);
-    if (!lstatSync(dir).isDirectory()) throw new Error("Invalid selected content directory");
+    if (!lstatSync(dir).isDirectory()) throw new Error("Invalid payload directory");
   }
   const name = CONTENT_RULES[entry.kind].describe;
   const children = readdirSync(dir, { withFileTypes: true });
-  if (children.length !== 1 || children[0]?.name !== name || !children[0].isFile()) throw new Error("Invalid selected content files");
+  if (children.length !== 1 || children[0]?.name !== name || !children[0].isFile()) throw new Error("Invalid payload files");
   const file = join(dir, name);
   const input = readAveHomeInputSync(file, { requireRegularFile: true });
-  if (input.status !== "trusted") throw new Error("Selected content file is unavailable");
+  if (input.status !== "trusted") throw new Error("Payload unavailable");
   const files = [{ path: name, data: input.bytes, executable: (lstatSync(file).mode & 0o111) !== 0 }];
   checkContentFiles(entry.kind, files);
-  if (treeDigest(files) !== entry.origin.contentSha256) throw new Error("Selected content digest does not match");
+  if (treeDigest(files) !== entry.origin.contentSha256) throw new Error("Payload digest mismatch");
   return parseContent(entry.kind, files, {
     name: entry.name, version: entry.version, payload: null, sourceOrigin: entry.origin.sourceOrigin ?? "direct",
   });
@@ -304,7 +308,7 @@ export function recordLegacySettingsSupersession(
 ): void {
   const input = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
   if (input.status === "absent") return;
-  if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(ledgerPath, "change the installed content ledger", "pending");
+  if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "pending");
   const original = input.bytes.toString("utf8");
   const { entries, settingsRevisions = [], legacySettings, legacySettingsSupersessions } = parse(original, ledgerPath);
   const next = { ...legacySettingsSupersessions };
@@ -331,7 +335,7 @@ export function recordLegacySettingsSupersession(
         return;
       }
     }
-    throw new Error("Marketplace content receipt changed before settings discard");
+    throw new Error("Settings receipt changed before discard");
   });
   writeAveHomeAuthorityFile(ledgerPath, body);
 }
@@ -403,7 +407,7 @@ export function settingsSelectionsResolve(
       try {
         if (entry && matches(entry, selected)) return;
       } catch (error) {
-        log.warn({ key, err: error }, "Could not verify settings-owned content");
+        log.warn({ key, err: error }, "Unverified settings content");
       }
       invalid.add(key);
     };
@@ -447,7 +451,7 @@ export function settingsSelectionsResolve(
     }
     return invalid;
   } catch (error) {
-    log.warn({ err: error }, "Could not resolve settings-owned content generations");
+    log.warn({ err: error }, "Settings content generations unresolved");
     return null;
   }
 }
@@ -536,6 +540,7 @@ export class ContentLedger {
     private settingsRevisions: LedgerEntry[] = [],
     public missing = false,
     private legacySettings?: Record<string, string>,
+    public inventoryUnresolved?: true,
   ) {}
 
   static async open(path: string, selections?: SettingsSelections): Promise<ContentLedger> {
@@ -543,18 +548,17 @@ export class ContentLedger {
     // pending review installs nothing.
     const input = await readAveHomeInput(path);
     if (input.status === "untrusted") return new ContentLedger(path, new Map(), true, undefined, selections);
-    const parsed: ReturnType<typeof parse> = input.status === "absent" ? { entries: [], retiredPayloads: [] } : parse(input.bytes.toString("utf8"), path);
-    if (parsed.retiredPayloads.length > 0) {
+    const { entries, retiredPayloads, ...metadata }: ReturnType<typeof parse> = input.status === "absent"
+      ? { entries: [], retiredPayloads: [] } : parse(input.bytes.toString("utf8"), path);
+    if (retiredPayloads.length > 0) {
       await withInstalledStateMutation(async () => {
-        const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), parsed.retiredPayloads);
-        await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries, pendingInstall: parsed.pendingInstall,
-          settingsRevisions: parsed.settingsRevisions, legacySettings: parsed.legacySettings,
-          legacySettingsSupersessions: parsed.legacySettingsSupersessions }, null, 2)}\n`);
-        log.info({ entriesRemoved: parsed.retiredPayloads.length, payloadsRemoved: payloadsRemoved.length }, "Retired content migrated");
+        const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), retiredPayloads);
+        await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: entries, ...metadata }, null, 2)}\n`);
+        log.info({ entriesRemoved: retiredPayloads.length, payloadsRemoved: payloadsRemoved.length }, "Retired content migrated");
       });
     }
-    return new ContentLedger(path, new Map(parsed.entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
-      false, parsed.pendingInstall, selections, parsed.settingsRevisions, input.status === "absent", parsed.legacySettings);
+    return new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
+      false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings, metadata.inventoryUnresolved);
   }
 
   get(kind: ContentKind, name: string): LedgerEntry | undefined {
@@ -620,12 +624,12 @@ export class ContentLedger {
   /** Resolve the item from the current ledger without performing boot recovery or publishing a new view. */
   assertSettingsSelectionCurrent(kind: ContentKind, name: string, settings: MarketplaceContentSelection, prepared?: LedgerEntry): void {
     const key = ledgerKey(kind, name);
-    const unavailable = () => new Error("Marketplace content recovery must finish before changing its selection");
+    const unavailable = () => new Error("Marketplace content recovery required");
     if (settings.status === "unavailable" || (settings.status === "verified" && settings.withheld === key)) throw unavailable();
     this.assertNoPendingInstall(kind, name);
     const input = readAveHomeInputSync(this.path);
     if (this.pendingReview || input.status === "untrusted") {
-      throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
+      throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
     }
     if (this.missing !== (input.status === "absent")) throw unavailable();
     const disk: ReturnType<typeof parse> = input.status === "trusted"
@@ -685,7 +689,7 @@ export class ContentLedger {
       } catch (error) {
         if (!(error instanceof RetiredPayloadDigestMismatchError)) throw error;
         // Keep the predecessor chain intact so a later sweep can verify it again.
-        log.warn({ key, err: error }, "Retaining retired package payloads and revisions");
+        log.warn({ key, err: error }, "Retaining retired payload and revision");
         continue;
       }
       for (const entry of predecessors) collected.add(entry);
@@ -703,7 +707,7 @@ export class ContentLedger {
     await withInstalledStateMutation(async () => {
       const next = new Map(this.entries);
       const candidate = this.pendingCandidate();
-      if (!candidate) throw new Error("Pending install is missing its replacement");
+      if (!candidate) throw new Error("Pending replacement missing");
       // The former protocol could update settings before recording selection. Without proof of that
       // replacement, withhold the item and retain both payloads for installed-content repair.
       if (pendingMayHaveActivated(candidate[1].kind)) return;
@@ -712,7 +716,7 @@ export class ContentLedger {
         try {
           await removeRetiredPayloads(dirname(this.path), [{ relative: payloadDir, digest: contentSha256 }]);
         } catch (error) {
-          log.warn({ err: error }, "Pending package payload could not be retired");
+          log.warn({ err: error }, "Pending payload retained");
           return;
         }
       }
@@ -729,7 +733,7 @@ export class ContentLedger {
 
   assertNoPendingInstall(kind: ContentKind, name: string): void {
     if (this.pendingCandidate()?.[0] === ledgerKey(kind, name)) {
-      throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "permissions");
+      throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "permissions");
     }
   }
 
@@ -750,7 +754,7 @@ export class ContentLedger {
   private async reloadIfPending(): Promise<void> {
     if (!this.pendingReview) return;
     const reopened = await ContentLedger.open(this.path, this.selections);
-    if (reopened.pendingReview) throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
+    if (reopened.pendingReview) throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
     this.entries.clear();
     for (const [key, entry] of reopened.entries) this.entries.set(key, entry);
     this.pendingReview = false;
@@ -758,6 +762,7 @@ export class ContentLedger {
     this.pendingInstall = reopened.pendingInstall;
     this.settingsRevisions = reopened.settingsRevisions;
     this.legacySettings = reopened.legacySettings;
+    this.inventoryUnresolved = reopened.inventoryUnresolved;
   }
 
   /** The file is written first, so a failed write leaves memory and disk agreeing. */
@@ -767,9 +772,14 @@ export class ContentLedger {
     if (process.platform === "win32") {
       // Settings records commit receipts under the same installed-state mutation lock.
       const input = readAveHomeInputSync(this.path, { requireRegularFile: true });
-      if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
+      if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
       if (input.status === "trusted") {
-        file.legacySettingsSupersessions = parse(input.bytes.toString("utf8"), this.path).legacySettingsSupersessions;
+        const { legacySettingsSupersessions, inventoryUnresolved } = parse(input.bytes.toString("utf8"), this.path);
+        file.legacySettingsSupersessions = legacySettingsSupersessions;
+        file.inventoryUnresolved = inventoryUnresolved;
+      } else if (revisions.length) {
+        // A first settings revision proves only that selection. Later writes still have no complete inventory.
+        file.inventoryUnresolved = true;
       }
     }
 
@@ -782,6 +792,7 @@ export class ContentLedger {
       this.pendingInstall = pending ?? undefined;
       this.settingsRevisions = revisions;
       this.missing = false;
+      this.inventoryUnresolved = file.inventoryUnresolved;
     };
     if (process.platform !== "win32") {
       await writeAuthorityFileAtomicAtPath(this.path, body);
@@ -795,7 +806,7 @@ export class ContentLedger {
       });
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;
-      log.warn({ err: error }, "Content selection committed before the durability check failed");
+      log.warn({ err: error }, "Content committed. Durability check failed");
     }
   }
 }
@@ -803,8 +814,9 @@ export class ContentLedger {
 export function contentLedgerOrigins(ledgerPath: string, selections?: SettingsSelections, purpose: "active" | "retained" = "active"): OriginReader {
   return async () => {
     const ledger = await openVouchingLedger(ledgerPath, selections);
-    if (process.platform === "win32" && purpose === "retained" && ledger.missing && hasSettingsPayloadSync(dirname(ledgerPath))) {
-      throw new Error("Settings content provenance is unavailable");
+    if (process.platform === "win32" && purpose === "retained") {
+      if (ledger.inventoryUnresolved) throw new ContentInventoryUnresolvedError();
+      if (ledger.missing && hasSettingsPayloadSync(dirname(ledgerPath))) throw new Error("Settings provenance unavailable");
     }
     return ledger.list(undefined, undefined, purpose)
       .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)

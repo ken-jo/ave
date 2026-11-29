@@ -32,13 +32,14 @@ import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { writeAuthorityFileAtomicAtPath, writeFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
+import { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { AgentPluginHookRuntime } from "../agent-plugin-hook-runtime.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { InstalledContentService } from "../service.js";
-import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
+import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
 
 import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
 
@@ -54,7 +55,7 @@ function members(type: { prototype: object }, instance: object): string[] {
 }
 
 const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "assertSettingsSelectionAvailable"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "inventoryUnresolved"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
@@ -1330,6 +1331,82 @@ describe("installed content mutation admission", () => {
       expect((await content.load()).loaded.map(({ entry }) => entry.name)).toEqual(action === "remove" ? [] : [name]);
       expect(await settings.getSecret(key)).toBeNull();
       expect(await content.sweep()).toEqual([]);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
+    "preserves bundled OAuth across a first settings repair via %s and the next boot",
+    async (action) => {
+      await bootFixture();
+      const packageRoot = join(root, "packages");
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const url = "https://notes.example.test/mcp";
+      const plugin = stageLocalAgentPlugin([
+        { path: "plugin.json", data: Buffer.from(JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+          name: "team-kit", version: "1.0.0", description: "Team tools",
+        })) },
+        { path: "mcp.json", data: Buffer.from(JSON.stringify({
+          $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+          mcpServers: { notes: { type: "streamable-http", url } },
+        })) },
+      ]);
+      const { entry } = await store.install(plugin);
+      const payload = join(store.packageDir(entry), "mcp.json");
+      const payloadBytes = readFileSync(payload);
+      await fs.unlink(ledgerPath);
+      const name = PROVIDER_PRESET.providerId;
+      const selectionKey = `provider:${name}`;
+      await fs.writeFile(settingsFilePath(root), JSON.stringify({ marketplace: { contentSelections: { [selectionKey]: null } } }));
+
+      const id = bundledConfigId({ kind: "agent-plugin", name: entry.name }, "notes");
+      const grantKey = "mcp.oauth.fixture-grant";
+      const indexKey = "mcp.oauth.index";
+      const index = JSON.stringify({ [id]: grantKey });
+      const secrets = new Map([[grantKey, "fixture grant"], [indexKey, index]]);
+      const deleteSecret = vi.fn(async (key: string) => { secrets.delete(key); });
+      const offline = async () => { throw new Error("Unexpected OAuth request"); };
+      const boot = async () => {
+        const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
+        const manager = new McpManager(new McpGovernance(), new ToolRegistry(), offline, join(root, "mcp", "servers.json"),
+          undefined, undefined, settings, {
+            redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl: offline,
+            secrets: {
+              canStoreEncrypted: async () => true,
+              getSecret: async (key) => secrets.get(key) ?? null,
+              setSecret: async (key, value) => { secrets.set(key, value); },
+              deleteSecret,
+            },
+          });
+        const { store: content } = await loadInstalledContent({ settingsService: settings, mcpManager: manager,
+          getMainWindow: () => null } as IpcDeps, "token", packageRoot);
+        await manager.reconcileBundledCredentials("agent-plugin");
+        return { settings, content };
+      };
+
+      const first = await boot();
+      expect(secrets.get(indexKey)).toBe(index);
+      expect(secrets.get(grantKey)).toBe("fixture grant");
+      expect(existsSync(ledgerPath)).toBe(false);
+      if (action === "remove") await first.content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY);
+      else await first.content.install(stagedProvider(), { switchSource: true });
+
+      const second = await boot();
+      expect(second.settings.get("marketplace").installedProviderPresets).toEqual(action === "remove" ? [] : [PROVIDER_PRESET]);
+      const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      expect(ledger.settingsRevisions).toHaveLength(1);
+      expect(ledger.settingsRevisions[0].settingsBinding).not.toHaveProperty("predecessor");
+      expect(second.settings.getSavedMarketplaceContentSelection()).toMatchObject({
+        status: "verified", selections: { [selectionKey]: ledger.settingsRevisions[0].origin.installId },
+      });
+      expect(second.content.list().some((item) => item.kind === "agent-plugin")).toBe(false);
+      expect(readFileSync(payload)).toEqual(payloadBytes);
+      expect(secrets.get(grantKey)).toBe("fixture grant");
+      expect(secrets.get(indexKey)).toBe(index);
+      expect(deleteSecret).not.toHaveBeenCalled();
+      expect(first.content.hasVerifiedInventory()).toBe(false);
+      expect(second.content.hasVerifiedInventory()).toBe(false);
+      await expect(ledgerModule.contentLedgerOrigins(ledgerPath, undefined, "retained")()).rejects.toThrow("Content inventory unresolved");
     },
   );
 

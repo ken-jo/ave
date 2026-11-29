@@ -196,7 +196,7 @@ export class ContentStore {
       try { await ledger.recoverPendingInstall(); }
       catch (error) {
         if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
-        log.warn("Content ledger recovery is waiting for verified home permissions");
+        log.warn("Content recovery awaits home permissions");
       }
     }
     return new ContentStore(options, ledger);
@@ -218,7 +218,7 @@ export class ContentStore {
     if (process.platform !== "win32" || !settingsSelections || !isSettingsOwnedContent(kind)) return;
     const snapshot = settingsSelections();
     const key = `${kind}:${name}`;
-    const unavailable = () => new Error("Marketplace content recovery must finish before changing its selection");
+    const unavailable = () => new Error("Marketplace content recovery required");
     const validate = (prepared?: LedgerEntry) => {
       this.options.activation.assertSettingsSelectionChange?.(kind, name);
       const current = settingsSelections();
@@ -243,7 +243,8 @@ export class ContentStore {
   }
 
   hasVerifiedInventory(): boolean {
-    return process.platform !== "win32" || !(this.ledger.missing || this.ledger.pendingReview || this.ledger.hasPendingInstall);
+    const ledger = this.ledger;
+    return process.platform !== "win32" || !(ledger.missing || ledger.pendingReview || ledger.hasPendingInstall || ledger.inventoryUnresolved);
   }
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
@@ -326,7 +327,7 @@ export class ContentStore {
           activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents, select,
             validateSettingsSelection && (() => validateSettingsSelection(entry)));
           if (this.ledger.get(entry.kind, entry.name)?.origin.installId !== installId) {
-            if (validateSettingsSelection) throw new Error("Settings did not select the prepared content");
+            if (validateSettingsSelection) throw new Error("Prepared content selection missing");
             await select?.();
           }
           if (previous) this.removeWhenRetired(previous, activated.retired);
@@ -484,7 +485,7 @@ export class ContentStore {
           repairing ? undefined : this.packageDir(entry), select,
           removal ? () => validateSettingsSelection?.(removal) : validateSettingsSelection, removal);
         if (this.ledger.get(kind, name)) {
-          if (validateSettingsSelection) throw new Error("Settings did not remove the selected content");
+          if (validateSettingsSelection) throw new Error("Content removal selection missing");
           await select?.();
         }
         if (repairing) return entry;
@@ -492,7 +493,7 @@ export class ContentStore {
         else {
           const target = validateSettingsSelection ? this.packageDir(entry) : join(this.options.root, kind, name);
           try { await this.#files.remove(target, { recursive: true, force: true }); }
-          catch (error) { log.warn({ err: errorMessage(error) }, "Removed content payload stays until the next sweep"); }
+          catch (error) { log.warn({ err: errorMessage(error) }, "Removed payload retained for sweep"); }
         }
         return entry;
       }
