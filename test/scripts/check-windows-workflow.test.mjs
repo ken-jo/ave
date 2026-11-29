@@ -183,8 +183,15 @@ it("fails when a required PowerShell parser cannot launch", () => {
 
 for (const [name, result, expected] of [
   ["output overflow", { error: Object.assign(new Error("overflow"), { code: "ENOBUFS" }) }, /pwsh parser output exceeded the 1048576-byte buffer limit/],
-  ["timeout", { error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) }, error =>
-    error.message === "Cannot launch required pwsh parser" && error.cause?.code === "ETIMEDOUT"],
+  ["timeout", { error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT", spawnargs: ["large script"] }), stdout: "part" }, error => {
+    assert.equal(error.message, "Cannot launch required pwsh parser");
+    assert.equal(error.cause.code, "ETIMEDOUT");
+    assert.match(error.cause.message, /1 steps across 1 groups/);
+    assert.equal(error.cause.stdoutBytes, 4);
+    assert.equal(error.cause.stderrBytes, 0);
+    assert.equal(error.cause.spawnargs, undefined);
+    return true;
+  }],
   ["truncated JSON", { status: 0, stdout: '{"steps":[' }, SyntaxError],
   ["missing records", { status: 0, stdout: '{"steps":[],"resolutions":[]}' }, /Incomplete pwsh parser result/],
 ]) {

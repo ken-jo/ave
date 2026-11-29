@@ -3,7 +3,7 @@ import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
 import { WINDOWS_OWNER_CLAIM_SOURCE } from "../shared/windows-owner-claim.js";
 import { constants, promises as fs, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { posix, win32 } from "node:path";
+import { posix, sep, win32 } from "node:path";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { isRecord } from "../shared/is-record.js";
 import { createLogger } from "../lib/logger.js";
@@ -114,6 +114,8 @@ function mayIgnoreForeignSubdirectoryCreation(kind: CodexLocationRouteKind, role
 }
 
 export interface CodexLocationTrustInputs {
+  /** System-installed POSIX software requires root ownership throughout its path. */
+  readonly requireRootOwnership?: boolean;
   readonly capSidPath?: string;
   readonly readCapSidFile?: (path: string) => Promise<string | null>;
   // Exact package-layout directories only; the caller must authenticate the sealed native bytes before execution.
@@ -312,48 +314,41 @@ const WINDOWS_ACL_COMMAND = "& { $ErrorActionPreference = 'Stop'; $hostRunspace 
   + Buffer.from(WINDOWS_ACL_SCRIPT.replace(/^ +/gm, ""), "utf8").toString("base64")
   + "'))); try { $hostShell.Invoke() } catch { throw $hostShell.InvocationStateInfo.Reason.ErrorRecord } } finally { $hostShell.Dispose() } } finally { $hostRunspace.Dispose() } }";
 
-function assertAbsolutePath(candidate: string): void {
+function assertAbsolutePath(candidate: string, paths = process.platform === "win32" ? win32 : posix): void {
   if (/[\u0000-\u001f\u007f]/.test(candidate)) {
     throw new CodexExecutableLocationError("Executable path is invalid");
   }
-  const absolute = process.platform === "win32"
+  const absolute = paths === win32
     ? /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/i.test(candidate)
       && !/^[\\/]{2}[?.][\\/]/.test(candidate)
     : posix.isAbsolute(candidate);
   if (!absolute) throw new CodexExecutableLocationError("Executable path must be absolute");
 }
 
-function assertPosixOwnership(path: InspectedPath, groupWritableDirectories: ReadonlySet<string>): void {
-  const uid = process.getuid?.();
+function assertPosixOwnership(path: InspectedPath, groupWritableDirectories: ReadonlySet<string>, requireRootOwnership: boolean): void {
+  const uid = requireRootOwnership ? 0 : process.getuid?.();
   if (uid === undefined || (path.stat.uid !== 0 && path.stat.uid !== uid)) {
     throw new CodexExecutableLocationError("Executable path has an untrusted owner");
   }
   const stickyRootDirectory = path.stat.isDirectory() && path.stat.uid === 0 && (path.stat.mode & 0o1000) !== 0;
   const admittedGroupDirectory = path.stat.isDirectory() && groupWritableDirectories.has(path.path)
     && (path.stat.mode & 0o002) === 0;
-  if (!path.stat.isSymbolicLink() && (path.stat.mode & 0o022) !== 0 && !stickyRootDirectory && !admittedGroupDirectory) {
+  if (!path.stat.isSymbolicLink() && (path.stat.mode & 0o022) !== 0 && (requireRootOwnership || (!stickyRootDirectory && !admittedGroupDirectory))) {
     throw new CodexExecutableLocationError("Executable path is writable by another account");
   }
 }
 
-async function inspectPathRoute(
+async function inspectPathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink"> }>(
   candidate: string,
-  inspected: Map<string, InspectedPath>,
-  privateDirectory = false,
-  groupWritableDirectories: ReadonlySet<string> = new Set(),
-): Promise<InspectedPath> {
-  const paths = process.platform === "win32" ? win32 : posix;
-  const separator = process.platform === "win32" ? /[\\/]/ : /\//;
+  inspect: (path: string) => Entry | Promise<Entry>,
+  readLink: (entry: Entry) => string | Promise<string>,
+  privateDirectory: boolean,
+  paths = process.platform === "win32" ? win32 : posix,
+): Promise<Entry> {
+  const separator = paths === win32 ? /[\\/]/ : /\//;
   let current = paths.parse(candidate).root;
   let pending = candidate.slice(current.length).split(separator);
   let symlinks = 0;
-
-  const inspect = async (path: string): Promise<InspectedPath> => {
-    const entry = { path, stat: await fs.lstat(path) };
-    if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories);
-    inspected.set(process.platform === "win32" ? win32.normalize(path) : path, entry);
-    return entry;
-  };
 
   let entry = await inspect(current);
   if (!entry.stat.isDirectory()) throw new CodexExecutableLocationError("Executable ancestor is not a directory");
@@ -372,16 +367,17 @@ async function inspectPathRoute(
         throw new CodexExecutableLocationError("Runtime directory must not be a symbolic link");
       }
       if (++symlinks > MAX_SYMLINKS) throw new CodexExecutableLocationError("Executable path has too many symbolic links");
-      const target = await fs.readlink(entry.path);
+      const target = await readLink(entry);
       if (/[\u0000-\u001f\u007f]/.test(target)) throw new CodexExecutableLocationError("Executable path is invalid");
       if (paths.isAbsolute(target)) {
-        assertAbsolutePath(target);
+        assertAbsolutePath(target, paths);
         current = paths.parse(target).root;
         entry = await inspect(current);
         if (!entry.stat.isDirectory()) throw new CodexExecutableLocationError("Executable ancestor is not a directory");
         pending = [...target.slice(current.length).split(separator), ...pending];
       } else {
         pending = [...target.split(separator), ...pending];
+        if (pending.every(part => part === "" || part === ".")) entry = await inspect(current);
       }
       continue;
     }
@@ -391,6 +387,21 @@ async function inspectPathRoute(
     }
   }
   return entry;
+}
+
+/** Capture a route's link hops and final entry before admitting its ownership and location. */
+export async function captureNativePathRoute<Entry extends { path: string; stat: Pick<Stats, "isDirectory" | "isSymbolicLink">; target?: string }>(
+  path: string, capture: (path: string) => Entry, paths = sep === "\\" ? win32 : posix,
+): Promise<{ links: readonly Entry[]; leaf: Entry }> {
+  assertAbsolutePath(path, paths);
+  const links: Entry[] = [];
+  const leaf = await inspectPathRoute(path, capture, entry => {
+    const target = entry.target;
+    if (target === undefined) throw new CodexExecutableLocationError("Executable link target is unavailable");
+    links.push(entry);
+    return target;
+  }, false, paths);
+  return { links, leaf };
 }
 
 function aclOutputBytes(inspected: readonly { readonly path: string }[]): number {
@@ -741,10 +752,18 @@ async function inspectLocation(
   inspected: Map<string, InspectedPath>,
   privateDirectory = false,
   groupWritableDirectories: ReadonlySet<string> = new Set(),
+  requireRootOwnership = false,
 ): Promise<InspectedPath> {
   assertAbsolutePath(candidate);
-  await inspectPathRoute(candidate, inspected, privateDirectory, groupWritableDirectories);
-  return inspectPathRoute(await fs.realpath(candidate), inspected, false, groupWritableDirectories);
+  const inspect = async (path: string): Promise<InspectedPath> => {
+    const entry = { path, stat: await fs.lstat(path) };
+    if (process.platform !== "win32") assertPosixOwnership(entry, groupWritableDirectories, requireRootOwnership);
+    inspected.set(process.platform === "win32" ? win32.normalize(path) : path, entry);
+    return entry;
+  };
+  const readLink = (entry: InspectedPath) => fs.readlink(entry.path);
+  await inspectPathRoute(candidate, inspect, readLink, privateDirectory);
+  return inspectPathRoute(await fs.realpath(candidate), inspect, readLink, false);
 }
 
 // Batch deduplicated routes; native sources may name exact group-writable directories while private paths remain strict.
@@ -773,7 +792,7 @@ async function inspectCodexLocations(requests: readonly CodexLocationRequest[], 
     }
     const route = new Map<string, InspectedPath>();
     const leaf = await inspectLocation(candidate, route, kind === "private-directory",
-      kind === "executable" && routeKind === "native" ? trustInputs.groupWritableSourceDirectories : undefined);
+      kind === "executable" && routeKind === "native" ? trustInputs.groupWritableSourceDirectories : undefined, trustInputs.requireRootOwnership);
     for (const [key, entry] of route) {
       inspected.set(key, entry);
       const role: ComponentRole = !entry.stat.isDirectory() || key === win32.normalize(candidate)

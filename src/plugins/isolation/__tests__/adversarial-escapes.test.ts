@@ -38,7 +38,7 @@ import { createBootHostFixture, stationaryLeaseState } from "../../../__tests__/
 import { installIncompatibleSecurityModule } from "../../../__tests__/support/windows-powershell-fixtures.js";
 import { createHostApiFactory } from "../../../boot/steps/plugin-runtime/host-api-factory.js";
 import { configureHostResources } from "../../../main/host-resources.js";
-import { initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
+import { getWindowsProxyPortRange, initializeAsrtSandbox, isAsrtSandboxActive, resetAsrtSandbox } from "../../../permissions/asrt-sandbox.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/support/mac-holder-route.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MxcNativeEntryRequiredError } from "../../../permissions/mxc-extension-errors.js";
@@ -65,6 +65,7 @@ import { resolveProcessLaunch } from "../../process-entry.js";
 // Global setup owns the immutable shipped entry until all children finish.
 import { pluginChildEntryPath } from "../../../__tests__/support/plugin-child-entry.js";
 import { installPythonSmoke } from "./python-smoke-harness.js";
+import { bindContainmentListener } from "./containment-listener.js";
 import { sandboxCasesRequired, sandboxCasesRun } from "./sandbox-cases.js";
 import { approvedExtensionStart } from "../../../__tests__/support/approved-extension-start.js";
 import { pluginChildStartKey } from "../../../permissions/extension-start-consent.js";
@@ -247,8 +248,7 @@ beforeAll(async () => {
     listenerConnections.push(socket.remoteAddress ?? "unknown");
     socket.destroy();
   });
-  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-  listenerPort = (listener.address() as { port: number }).port;
+  listenerPort = await bindContainmentListener(listener, process.platform === "win32" ? getWindowsProxyPortRange() : undefined);
 });
 
 afterAll(async () => {
@@ -884,6 +884,9 @@ describe("the four escapes, against the production factory under the real wrap",
     async () => {
       if (!(await sandboxCasesRun())) return;
       expect(controls.network, "the network control did not hold").toBe("held");
+      const [firstProxyPort, lastProxyPort] = getWindowsProxyPortRange();
+      const destinationInProxyRange = process.platform === "win32" && listenerPort >= firstProxyPort && listenerPort <= lastProxyPort;
+      expect(destinationInProxyRange, "the listener must be outside the permitted proxy range").toBe(false);
       const before = listenerConnections.length;
       const spawned = await spawnInstalled(staged.fixture);
       try {
@@ -905,6 +908,9 @@ describe("the four escapes, against the production factory under the real wrap",
         // Assert the allowlist reason so a later DNS or SSRF refusal cannot satisfy the test.
         expect(denials[0]).toMatchObject({ reasonCode: "not-allowlisted" });
         expect(audit.some((row) => row.event === "plugin_host_fetch")).toBe(false);
+      } catch (error) {
+        console.warn(`[network-containment] platform=${process.platform} sandboxActive=${isAsrtSandboxActive()} childObserved=${spawned.child()?.pid !== undefined} loopbackConnections=${listenerConnections.length - before} destinationInProxyRange=${destinationInProxyRange}`);
+        throw error;
       } finally {
         await spawned.instance.stop?.();
       }

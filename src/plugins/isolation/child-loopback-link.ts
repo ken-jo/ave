@@ -255,6 +255,7 @@ export function connectToAnnouncedChild(opts: {
   readonly stdout: Readable;
   readonly exited: Promise<string>;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
   readonly assertStillValid?: () => void;
 }): Promise<Socket> {
   return new Promise<Socket>((resolve, reject) => {
@@ -269,6 +270,7 @@ export function connectToAnnouncedChild(opts: {
       settled = true;
       clearTimeout(timer);
       clearTimeout(retryTimer);
+      opts.signal?.removeEventListener("abort", onAbort);
       opts.stdout.off("data", onData);
       if (error !== undefined) {
         socket?.destroy();
@@ -278,6 +280,7 @@ export function connectToAnnouncedChild(opts: {
         resolve(socket!);
       }
     };
+    const onAbort = (): void => finish(new Error("The child connection was cancelled"));
     const timer = setTimeout(
       () => finish(new Error("[child-loopback-link] the child did not announce and authenticate its listener in time")),
       opts.timeoutMs,
@@ -387,6 +390,8 @@ export function connectToAnnouncedChild(opts: {
       }
     };
     opts.stdout.on("data", onData);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    if (opts.signal?.aborted) onAbort();
   });
 }
 

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import type { SandboxContainerShellSupport } from "../../shared/sandbox-capability-info.js";
@@ -137,21 +138,27 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it.each(["linux", "darwin"] as const)("decides the %s sandbox gate as soon as the dependency probe settles", async platform => {
+it.each(["linux", "darwin"] as const)("waits for the %s dependency probe before deciding the sandbox gate", async platform => {
   setProcessPlatform(platform);
-  const order: string[] = [];
+  const started = deferred<void>();
+  const dependencies = deferred<{ errors: string[]; warnings: string[] }>();
   h.checkDeps.mockImplementationOnce(() => {
-    // The nested microtask runs before a continuation that awaits a derived promise.
-    queueMicrotask(() => queueMicrotask(() => { order.push("queued update"); }));
-    return Promise.resolve({ errors: ["missing sandbox dependency"], warnings: [] });
-  });
-  h.logger.warn.mockImplementation((record) => {
-    if (record?.event === "sandbox_gate") order.push("gate decision");
+    started.resolve();
+    return dependencies.promise;
   });
 
-  await initSandboxGate(harness.context(true));
-
-  expect(order).toEqual(["gate decision", "queued update"]);
+  const boot = initSandboxGate(harness.context(true));
+  await Promise.race([started.promise, boot]);
+  try {
+    expect(h.checkDeps).toHaveBeenCalledOnce();
+    expect(sandboxGateEvents()).toEqual([]);
+  } finally {
+    dependencies.resolve({ errors: ["missing sandbox dependency"], warnings: [] });
+    // Snapshot the gate when work queued immediately after dependency settlement runs.
+    const atNextWork = Promise.resolve().then(sandboxGateEvents);
+    await boot;
+    expect(await atNextWork).toEqual([expect.objectContaining({ platform, outcome: "degrade" })]);
+  }
 });
 
 describe("initSandboxGate — Linux ASRT runtime probe failures", () => {

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { registerLinuxWrapperProgramFixtures } from "../../__tests__/support/linux-wrapper-programs.js";
+import { registerLinuxWrapperProgramFixtures, withSandboxManagerConfig } from "../../__tests__/support/linux-wrapper-programs.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setLocale } from "../../i18n/index.js";
 import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -15,12 +15,8 @@ import { rankMxcFilesystem } from "../mxc-windows.js";
 import { admitMxcExtensionFilesystem, initializeAsrtSandbox, resetAsrtSandbox, userDenyInsidePierceNotices } from "../asrt-sandbox.js";
 
 // Seed session policy through a stub manager before ranking the container launch.
-vi.mock("@anthropic-ai/sandbox-runtime", () => ({ SandboxManager: {
+vi.mock("@anthropic-ai/sandbox-runtime", () => ({ SandboxManager: withSandboxManagerConfig({
   setParentProxyRouter: () => undefined,
-  initialize: async () => undefined,
-  updateConfig: () => undefined,
-  getConfig: () => undefined,
-  reset: async () => undefined,
   wrapWithSandboxArgv: async () => ({
     argv: ["/bin/bash", "-c", "/configured/bwrap --new-session --die-with-parent --unshare-pid --ro-bind / / -- /bin/bash -c true"],
     env: process.env,
@@ -28,7 +24,7 @@ vi.mock("@anthropic-ai/sandbox-runtime", () => ({ SandboxManager: {
   cleanupAfterCommand: () => undefined,
   openInvocationListener: async () => ({ socketPath: "/configured/proxy.sock" }),
   closeInvocationListener: () => undefined,
-} }));
+}) }));
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   spawn: () => {

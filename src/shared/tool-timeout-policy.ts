@@ -90,6 +90,8 @@ export const TOOL_TIMEOUT_POLICY = {
   // Optional document engine download, provenance checks and bounded native conversion.
   documentEngineInstallMs: 900_000,
   documentEngineVerificationMs: 120_000,
+  // Bound the combined integrity checks for each managed engine process launch.
+  documentEngineLaunchVerificationMs: 30_000,
   documentEngineDownloadStallMs: 30_000,
   documentEngineStartupMs: 30_000,
   documentEngineConversionMs: 60_000,
@@ -109,6 +111,11 @@ export const TOOL_TIMEOUT_POLICY = {
   windowsContainerConfirmationMinIntervalMs: 60_000,
   windowsContainerConfirmationMaxIntervalMs: 900_000,
   windowsInferenceChildConnectMs: 30_000,
+  // Let a completed child leave its launcher naturally before escalating to a managed tree kill.
+  windowsInferenceLauncherExitGraceMs: 1_000,
+  windowsInferenceLauncherPipeDrainMs: 1_000,
+  // Includes the graceful exit, managed tree kill, pipe drain and HOME removal budget.
+  windowsInferenceLauncherStopMs: 15_000,
   // The child listener outlasts the host's announce and connect deadline.
   windowsInferenceChildAcceptMs: 60_000,
   windowsInferenceChildHandshakeMs: 10_000,

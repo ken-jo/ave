@@ -9,12 +9,14 @@ import { cleanupAsrtSandboxAfterCommand, isOfflineHolderConfinementActive } from
 import { NODE_PRESERVE_SYMLINK_FLAGS, spawnConfinedChild, srtWinTargetEnv } from '../../permissions/confined-child.js';
 import { createSandboxProcessHome, isSandboxHomeUnavailable } from '../../permissions/sandbox-process-home.js';
 import { CHILD_LOOPBACK_TRANSPORT_ARG, connectToAnnouncedChild, encodeChildEnv } from '../../plugins/isolation/child-loopback-link.js';
+import { raceWithAbort, raceWithTimeout } from '../../shared/abortable-deadline.js';
 import type { MemoryMapProgress } from '../../shared/memory-map.js';
 import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
 import { win32SystemBinary } from '../../shared/windows-system-path.js';
 import { buildSafeChildEnv } from '../../tools/safe-env.js';
 import { spawnSeatbeltOfflineHolder } from '../../sandbox/wrap-bundled-command.js';
 import { createLogger } from '../../lib/logger.js';
+import { forceKillManagedChildProcess, retainUnterminatedChildProcess } from '../managed-child-processes.js';
 import { mainDir } from '../main-paths.js';
 import { MemoryMapHostError } from './errors.js';
 import { checkedInferenceFrameBytes, INFERENCE_FILES, INFERENCE_PREFIX_BYTES } from './inference-request.js';
@@ -87,9 +89,48 @@ function sandboxHomeOrRefusal(): ReturnType<typeof createSandboxProcessHome> {
 const log = createLogger('memory-map-inference');
 
 /** The running child as the request loop sees it: its two pipes and one way to end it, idempotent. */
-interface InferenceChild { readonly input: Readable; readonly output: Writable; stop(): void }
+interface InferenceChild { readonly input: Readable; readonly output: Writable; stop(): void | Promise<void> }
 
-async function spawnInferenceChild(): Promise<InferenceChild> {
+function reportCleanupFailure(error: unknown): void {
+  log.warn(`Inference launcher cleanup failed: ${String(error)}`);
+}
+
+function windowsLauncherLifetime(child: ChildProcess, release: () => Promise<void>) {
+  const closed = new Promise<void>(resolve => { child.once('close', () => resolve()); });
+  const exited = new Promise<string>(resolve => {
+    child.once('exit', (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
+    void closed.then(() => resolve('launcher closed'));
+  });
+  // Signal delivery errors do not establish that the launcher has exited.
+  child.on('error', () => {});
+  const shutdownError = () => new Error('Inference launcher cleanup did not complete');
+  let stopping: Promise<void> | undefined;
+  const dispose = async () => {
+    const exitedInGrace = await raceWithTimeout(exited, TOOL_TIMEOUT_POLICY.windowsInferenceLauncherExitGraceMs, shutdownError)
+      .then(() => true, () => false);
+    if (!exitedInGrace) {
+      retainUnterminatedChildProcess(child, 'memory-map-inference');
+      await forceKillManagedChildProcess(child, 'inference launcher did not exit');
+      await exited;
+    }
+    const drained = await raceWithTimeout(closed, TOOL_TIMEOUT_POLICY.windowsInferenceLauncherPipeDrainMs, shutdownError)
+      .then(() => true, () => false);
+    if (!drained) {
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }
+    await closed;
+    await release();
+  };
+  return {
+    exited,
+    // The deadline releases the caller. The process registry and late close still own cleanup.
+    stop: () => stopping ??= raceWithTimeout(dispose(), TOOL_TIMEOUT_POLICY.windowsInferenceLauncherStopMs, shutdownError),
+  };
+}
+
+async function spawnInferenceChild(signal: AbortSignal): Promise<InferenceChild> {
   if (isOfflineHolderConfinementActive()) {
     // macOS with its holder route on: an offline holder, its own HOME and temp, no network and no consent.
     const holder = await spawnSeatbeltOfflineHolder({
@@ -106,11 +147,17 @@ async function spawnInferenceChild(): Promise<InferenceChild> {
   const windows = process.platform === 'win32';
   const home = windows ? sandboxHomeOrRefusal() : undefined;
   let wrapped = false;
-  const release = () => {
-    home?.cleanup();
-    if (wrapped) { wrapped = false; void cleanupAsrtSandboxAfterCommand(); }
+  const releaseWrap = () => {
+    if (!wrapped) return;
+    wrapped = false;
+    return cleanupAsrtSandboxAfterCommand();
+  };
+  const releaseWindows = async () => {
+    try { await releaseWrap(); }
+    finally { await home?.cleanup({ waitForRemoval: true }); }
   };
   let child: ChildProcess | undefined;
+  let stopWindows: (() => Promise<void>) | undefined;
   try {
     const entry = join(mainDir, 'memory-map-child.js');
     const baseEnv = buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: '1', ...TELEMETRY_OPT_OUT });
@@ -136,40 +183,56 @@ async function spawnInferenceChild(): Promise<InferenceChild> {
       onWrapped: () => { wrapped = true; },
     }));
     const running = child;
-    running.once('close', release);
-    running.once('error', () => { if (running.pid === undefined) release(); });
+    const lifetime = home && windowsLauncherLifetime(running, releaseWindows);
+    stopWindows = lifetime?.stop;
+    if (!lifetime) {
+      running.once('close', () => { void releaseWrap(); });
+      running.once('error', () => { if (running.pid === undefined) void releaseWrap(); });
+    }
     running.stderr?.resume();
     const { stdout, stdin } = running;
     if (!stdout || !stdin) throw new Error('[memory-map-inference] the child has no pipes');
-    const stop = () => { if (running.exitCode === null && running.signalCode === null) running.kill(); };
-    if (!home) return { input: stdout, output: stdin, stop };
-    const exited = new Promise<string>(resolve => {
-      running.once('exit', (code, signal) => resolve(`code=${String(code)} signal=${String(signal)}`));
-      running.once('error', error => resolve(error.message));
+    if (!lifetime) return {
+      input: stdout, output: stdin,
+      stop: () => { if (running.exitCode === null && running.signalCode === null) running.kill(); },
+    };
+    const socket = await connectToAnnouncedChild({
+      stdout, exited: lifetime.exited, timeoutMs: TOOL_TIMEOUT_POLICY.windowsInferenceChildConnectMs, signal,
     });
-    const socket = await connectToAnnouncedChild({ stdout, exited, timeoutMs: TOOL_TIMEOUT_POLICY.windowsInferenceChildConnectMs });
-    return { input: socket, output: socket, stop };
+    return {
+      input: socket, output: socket,
+      stop: () => { socket.destroy(); return lifetime.stop(); },
+    };
   } catch (error) {
-    child?.kill();
-    release();
+    if (windows) void (stopWindows?.() ?? releaseWindows()).catch(reportCleanupFailure);
+    else { child?.kill(); void releaseWrap(); }
     throw error;
   }
 }
 
 /** Build or embed in a child the OS sandbox keeps off the network; without that sandbox local inference is unavailable. */
-export async function runInferenceChild<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal, onProgress?: (progress: MemoryMapProgress) => void): Promise<T> {
-  signal.throwIfAborted();
+export function runInferenceChild<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal, onProgress?: (progress: MemoryMapProgress) => void): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const windows = process.platform === 'win32';
+  const request = runInferenceRequest<T>(folder, task, signal, windows, onProgress);
+  if (!windows) return request;
+  return raceWithAbort(request, signal).catch((error: unknown) => {
+    throw signal.aborted ? new Error('Memory worker cancelled') : error;
+  });
+}
+
+async function runInferenceRequest<T>(folder: string, task: MemoryInferenceTask, signal: AbortSignal, windows: boolean, onProgress?: (progress: MemoryMapProgress) => void): Promise<T> {
   assertLocalEmbeddingRuntime();
   const taskJson = JSON.stringify(task);
   const lengths = [Buffer.byteLength(taskJson, 'utf8'), ...INFERENCE_FILES.map(file => file.bytes)];
   checkedInferenceFrameBytes(lengths);
-  const { input, output, stop } = await spawnInferenceChild();
-  return new Promise<T>((resolve, reject) => {
+  const { input, output, stop } = await spawnInferenceChild(signal);
+  const result = new Promise<T>((resolve, reject) => {
     let settled = false;
     const finish = (error?: Error, value?: T) => {
       if (settled) return; settled = true;
       signal.removeEventListener('abort', abort);
-      stop();
+      if (!windows) stop();
       if (error) reject(error); else resolve(value as T);
     };
     const abort = () => finish(new Error('Memory worker cancelled'));
@@ -190,6 +253,11 @@ export async function runInferenceChild<T>(folder: string, task: MemoryInference
       else finish(new Error('Memory worker failed'));
     });
     lines.once('close', () => finish(new Error('Memory worker exited before completion')));
-    writeRequest(output, folder, taskJson, lengths).catch((error: unknown) => finish(error instanceof Error ? error : new Error('Memory worker failed')));
+    if (!windows || !signal.aborted) writeRequest(output, folder, taskJson, lengths).catch((error: unknown) => finish(error instanceof Error ? error : new Error('Memory worker failed')));
+  });
+  if (!windows) return result;
+  return result.then(async value => { await stop(); return value; }, error => {
+    void Promise.resolve(stop()).catch(reportCleanupFailure);
+    throw error;
   });
 }

@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { getBuiltinModule } from "node:process";
 import { afterAll, afterEach, aroundAll, beforeEach, expect, vi } from "vitest";
-import { cleanupAfterClosing } from "./support/fixture-cleanup.js";
+import { cleanupAfterClosing, srtWinCopyCleanupError } from "./support/fixture-cleanup.js";
 import { installWindowsNativeTripwire } from "./support/windows-native-tripwire.js";
 
 const srtWinCopyDisposers = vi.hoisted(() => new Map<string, () => void>());
@@ -18,8 +18,13 @@ async function disposeSrtWinCopies(): Promise<void> {
   const { lstatSync } = getBuiltinModule("node:fs");
   try {
     await cleanupAfterClosing([], [...srtWinCopyDisposers].map(([directory, dispose]) => () => {
-      dispose();
-      expect(lstatSync(directory, { throwIfNoEntry: false }), directory).toBeUndefined();
+      try {
+        dispose();
+        if (lstatSync(directory, { throwIfNoEntry: false }) === undefined) return;
+      } catch (error) {
+        throw srtWinCopyCleanupError(directory, error);
+      }
+      throw new Error("[sandbox-copy-cleanup] private helper directory survived disposal");
     }));
   } finally {
     srtWinCopyDisposers.clear();

@@ -5,6 +5,7 @@
     "CHANGELOG.md",
     "CLAUDE.md",
     "README.md",
+    "docs/architecture/document-observation-engine.md",
     "docs/architecture/openai-provider-integration.md",
     "docs/blueprints/a2a-subagent-messaging.md",
     "docs/design/permission-review-scenario-board-v2.html",
@@ -54,6 +55,9 @@
     "docs/research/sandbox-isolation.md"
   ],
   "readers": {
+    "docs/architecture/document-observation-engine.md": [
+      "src/main/__tests__/document-engine-publication-source.test.ts"
+    ],
     "docs/architecture/openai-provider-integration.md": [
       "test/scripts/build-macos-dir-ops.test.ts"
     ],

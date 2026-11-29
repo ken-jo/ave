@@ -173,15 +173,20 @@ describe("document observation desktop ownership", () => {
     } finally { vi.useRealTimers(); }
   });
   it("releases cancelled readiness waiters before admitting another open", async () => {
-    for (let index = 0; index < 20; index++) {
-      const controller = new AbortController();
-      const ready = runtime.waitForRendered(identity, path, Date.now() + 1_000, controller.signal);
-      controller.abort();
-      expect(await ready).toBe(false);
-    }
-    const ready = runtime.waitForRendered(identity, path, Date.now() + 1_000);
-    baseline();
-    expect(await ready).toBe(true);
+    // Windows path admission during baseline registration can outlast the readiness deadline.
+    vi.useFakeTimers();
+    try {
+      const deadline = Date.now() + 1_000;
+      for (let index = 0; index < 20; index++) {
+        const controller = new AbortController();
+        const ready = runtime.waitForRendered(identity, path, deadline, controller.signal);
+        controller.abort();
+        expect(await ready).toBe(false);
+      }
+      const ready = runtime.waitForRendered(identity, path, deadline);
+      baseline();
+      expect(await ready).toBe(true);
+    } finally { vi.useRealTimers(); }
   });
 
   it("does not turn a user-opened baseline or user save into agent content", async () => {

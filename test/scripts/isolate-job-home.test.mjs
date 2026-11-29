@@ -302,6 +302,7 @@ describe("Windows job root writer precondition", () => {
     now = 3_000;
     t.mock.timers.tick(3_000);
     stdout.write('{"kind":"processScanStarted"}\n');
+    stdout.write('{"kind":"processProgress","inspected":1}\n');
     stdout.write('{"kind":"processUnreadable","pid":42,"reason":"metadata unavailable"}\n');
     now = 8_100;
     t.mock.timers.tick(5_100);
@@ -311,11 +312,12 @@ describe("Windows job root writer precondition", () => {
     await result;
     assert.match(output({ diagnostic }), /scan started after 3000 ms/);
     assert.match(output({ diagnostic }), /inspected 1 process rows in 5100 ms/);
+    assert.doesNotMatch(output({ diagnostic }), /reached row/);
     assert.deepEqual(readdirSync(job.parent), ["shared"]);
   });
 
   for (const [outcome, expected] of [
-    ["missing completion", /did not report completion/],
+    ["missing completion", /did not report completion\nCleanup process scan reached row 32 after 4000 ms/],
     ["writer match", /live processes can still access the job root/],
     ["expired enumeration", /process enumeration reached its 15000 ms deadline/],
   ]) {
@@ -335,6 +337,7 @@ describe("Windows job root writer precondition", () => {
       now = 4_000;
       t.mock.timers.tick(now);
       stdout.write('{"kind":"processScanStarted"}\n');
+      stdout.write('{"kind":"processProgress","inspected":32}\n');
       now = outcome === "expired enumeration" ? 19_000 : 5_100;
       if (outcome === "writer match") stdout.write(`${JSON.stringify(PROCESS_DETAILS)}\n`);
       if (outcome !== "missing completion") stdout.write('{"kind":"processes","failed":false,"limited":false}\n');
@@ -365,9 +368,33 @@ describe("Windows job root writer precondition", () => {
     assert.equal(runFixturePowerShell(`@(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${child.pid}').Count`), "0");
   });
 
+  it("accepts a near-capacity writer scan with or without progress", { skip: process.platform !== "win32" }, async t => {
+    const unreadable = { kind: "processUnreadable", pid: 42, reason: "x".repeat(256) };
+    const rows = Math.floor((64 * 1024 - 1024 - 2048 - 64) / (Buffer.byteLength(JSON.stringify(unreadable)) + 2));
+    for (const reportProgress of [false, true]) {
+      const job = fixture(t);
+      const run = runInjectedQuery("", script => script.replace("  FindJobProcesses | ForEach-Object {", [
+        "  & {",
+        `    if ($${reportProgress}) {`,
+        "      foreach ($i in @(1) + @(32, 64, 96, 128, 160, 192, 224, 256)) {",
+        "        @{ kind = 'processProgress'; inspected = $i }",
+        "      }",
+        "    }",
+        `    for ($i = 0; $i -lt ${rows}; $i++) {`,
+        "      @{ kind = 'processUnreadable'; pid = 42; reason = 'x' * 256 }",
+        "    }",
+        "  } | ForEach-Object {",
+      ].join("\n")));
+      const diagnostic = mock.fn();
+      await cleanupJobRoot(root, { ...job.options, diagnostic, run });
+      assert.equal(output({ diagnostic }).split("\n").filter(line => line.startsWith("process unreadable")).length, rows);
+      assert.deepEqual(readdirSync(job.parent), ["shared"]);
+    }
+  });
+
   it("reports an incomplete writer record stream that exceeds the byte limit", async () => {
     const run = (_command, _args, { maxBuffer }, done) => done(null, " ".repeat(maxBuffer + 1));
-    await assert.rejects(assertNoJobRootWriters(root, run), /output exceeded 65536 bytes/);
+    await assert.rejects(assertNoJobRootWriters(root, run), /output exceeded 66048 bytes/);
   });
 
   it("refuses a writer query with a malformed process status", async () => {
@@ -1150,7 +1177,7 @@ describe("Windows job root cleanup diagnostics", () => {
     assert.ok(script.includes(root));
     assert.equal(options.timeout, 20_000);
     assert.deepEqual({ ...options, timeout: undefined, env }, {
-      encoding: "utf8", windowsHide: true, timeout: undefined, maxBuffer: 64 * 1024, env: windowsPowerShellEnv(),
+      encoding: "utf8", windowsHide: true, timeout: undefined, maxBuffer: 64 * 1024 + 512, env: windowsPowerShellEnv(),
     });
     assert.match(output(seams), /process pid=4000 unresolved-parent-pid=2000 image=.*holder\.exe.*match=argument.*created="2026-01-02T03:04:05.0000000Z"/);
     assert.doesNotMatch(output(seams), /diagnostic failed/);
@@ -1755,15 +1782,17 @@ describe("Windows job root hardening", () => {
   });
   it("removes the half-made root when hardening fails", async t => {
     const root = createJobRootFixture(t);
+    const run = queryResult();
     await assert.rejects(() => isolationAssignments({ platform: "win32", systemRoot: "C:\\Windows" }, () => root,
-      () => { throw new Error("DACL readback failed"); }, undefined, undefined,
-      process.platform !== "win32" ? queryResult() : undefined), /DACL readback failed/);
+      () => { throw new Error("DACL readback failed"); }, undefined, undefined, run), /DACL readback failed/);
+    assert.equal(run.mock.callCount(), 1);
     assert.equal(existsSync(root), false);
   });
   for (const stage of ["child directory creation", "environment publication"]) {
     it(`rolls back the new root on ${stage} failure`, async () => {
       const root = mkdtempSync(join(tmpdir(), "ave-job-publish-"));
       const error = new Error(`Could not finish ${stage}`);
+      const run = queryResult();
       const publish = mock.fn(assignments => {
         if (assignments.HOME === undefined) return;
         mkdirSync(join(root, "home"));
@@ -1771,8 +1800,8 @@ describe("Windows job root hardening", () => {
       });
       try {
         await assert.rejects(() => isolationAssignments({ platform: "win32", systemRoot: "C:\\Windows" },
-          () => root, mock.fn(), () => "1:2:3", publish,
-          process.platform !== "win32" ? queryResult() : undefined), caught => caught === error);
+          () => root, mock.fn(), () => "1:2:3", publish, run), caught => caught === error);
+        assert.equal(run.mock.callCount(), 1);
         assert.equal(publish.mock.callCount(), 2);
         assert.equal(existsSync(root), false);
       } finally { rmSync(root, { recursive: true, force: true }); }

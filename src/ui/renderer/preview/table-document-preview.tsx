@@ -69,6 +69,8 @@ function readErrorKey(code: Exclude<PreviewDocumentError, "superseded">): string
       return "documentEngine.previewUnavailable";
     case "engine-integrity-failed":
       return "documentEngine.previewIntegrity";
+    case "engine-verification-timeout":
+      return "documentEngine.previewVerificationTimeout";
     case "engine-termination-unverified":
       return "documentEngine.previewTerminationUnverified";
     case "engine-runtime-unavailable":

@@ -169,6 +169,7 @@ export type PreviewDocumentError =
   | "renderer-unavailable"
   | "engine-unavailable"
   | "engine-integrity-failed"
+  | "engine-verification-timeout"
   | "engine-termination-unverified"
   | "engine-runtime-unavailable"
   | "engine-format-unsupported-on-platform"

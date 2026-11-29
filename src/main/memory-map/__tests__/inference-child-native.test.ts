@@ -10,6 +10,7 @@ import { protectAveHomeFixture, useVerifiedAveHomePrivacy as installVerifiedAveH
 import { configureHostResources } from '../../host-resources.js';
 import { initializeAsrtSandbox, isAsrtSandboxActive, isOfflineHolderConfinementActive, isOfflineProcessConfinementActive, registerWorkerUnixSocketDir, resetAsrtSandbox } from '../../../permissions/asrt-sandbox.js';
 import { verifyHolderSweepHelper } from '../../../permissions/holder-label-sweep.js';
+import { sandboxProcessHomesInUse } from '../../../permissions/sandbox-process-home.js';
 import { currentMxcRuntimeHost, establishMxcRuntimeRoot, _forgetMxcRuntimeRootForTest } from '../../../permissions/mxc-runtime-root.js';
 import { __resetMacExtensionPlanForTest, setMacHolderCapability } from '../../../permissions/sandbox-capability.js';
 import { __setProvenSeatbeltHolderRouteForTest } from '../../../permissions/seatbelt-holder-boot.js';
@@ -172,11 +173,13 @@ describe.runIf(WRAP_PLATFORM)('memory map inference child (native)', () => {
     const modelFile = join(modelDir, model.name);
     expect(readFileSync(modelFile)).toEqual(Buffer.alloc(model.bytes));
     const before = listenerConnections.length;
+    const homesBefore = new Set(sandboxProcessHomesInUse());
     const report = await runMemoryWorker<{
       telemetryAtStart: string | null; hasNodeIpcChannel: boolean; hasNodeChannelFd: boolean;
       direct: string; proxy: string; unix?: string; modelRead: string; windowsSystemCwd?: boolean; runtime: string;
     }>(
       modelDir, { kind: 'embed', text: JSON.stringify({ port: listenerPort, unixPath, modelFile }) }, AbortSignal.timeout(120_000));
+    if (process.platform === 'win32') expect(sandboxProcessHomesInUse()).toEqual(homesBefore);
     console.info(`[memory-map-child] ${JSON.stringify(report)} decisions=${JSON.stringify(decisions)}`);
     expect(report.telemetryAtStart).toBe('1');
     expect(report.hasNodeIpcChannel).toBe(false);

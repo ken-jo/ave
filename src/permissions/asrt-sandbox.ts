@@ -51,6 +51,7 @@ import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
 import { canonicalizePathForMatch, caseFoldForMatch, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
+import { executableIdentity, readPinnedLinuxExecutableIdentity } from "./linux-executable-pin.js";
 import { hardenLinuxSandboxWrap } from "./linux-sandbox-wrap.js";
 import { assertMacSandboxWrapperSize, hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
 import { onTailnetListenerPortsChanged, tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
@@ -138,13 +139,16 @@ export function getVerifiedSrtWinExePath(): string {
 }
 
 // ASRT's vendored seccomp arch directories (`getVendorArchitecture`); ia32 and others have none.
-const SECCOMP_VENDOR_ARCH: Partial<Record<string, string>> = { x64: "x64", arm64: "arm64" };
+const SECCOMP_VENDOR_PINS: Readonly<Partial<Record<string, string>>> = {
+  arm64: "4fee55ac7f22dd023ba1674ff1c3fa1b502ef8121800a78ae1bc9c515091ab17",
+  x64: "7effeb0f2d94f7b8bbb8d25a9b21fe77416e5f5c7e408cefea5a07f7560ca24a",
+};
 
 // The seccomp helper must be executable and visible inside the namespace even under read denies. Canonicalize its unpacked disk path so execution and read grants agree; virtual archive existence is insufficient. Unsupported/missing helpers return undefined with a one-time warning, and capability requires a successful native probe.
 export function getVendoredApplySeccompPath(): string | undefined {
   if (process.platform !== "linux") return undefined;
-  const arch = SECCOMP_VENDOR_ARCH[process.arch];
-  if (arch === undefined) return undefined;
+  const arch = process.arch;
+  if (!Object.hasOwn(SECCOMP_VENDOR_PINS, arch)) return undefined;
   const packageJson = createRequire(import.meta.url).resolve(
     "@anthropic-ai/sandbox-runtime/package.json",
   );
@@ -1409,6 +1413,11 @@ async function loadWindowsSandboxRuntime() {
 
 // Whether initializeAsrtSandbox has run to completion in this process. This is the host-tool spawn path's gate: tool code (bash.ts/powershell.ts) asks THIS module — not the settings service — whether to route through ASRT, so the gate is decided once at boot and cannot be re-evaluated mid-run. That preserves the seal-after-boot security property the registry had: there is no runtime channel to flip the sandbox on/off after boot. Set to `true` only on a successful `initialize`; stays `false` after resetAsrtSandbox.
 let active = false;
+interface LinuxSocketFilterProof {
+  path: string;
+  identity: string;
+}
+let linuxSocketFilterProof: LinuxSocketFilterProof | undefined;
 let sandboxInitializationPending = false;
 let sandboxResetPending: Promise<void> | undefined;
 // Set with `active` when extensions run in containers and the wrap is only the egress proxy (and, on macOS, the
@@ -1419,6 +1428,24 @@ let holderConfinementIsExternal = false;
 // Whether the ASRT runtime is initialized in this process. ASRT activates when the shell sandbox OR plugin-worker confinement was requested, so this alone does not say a given substrate is confined: a spawn path asks isShellSandboxActive or isPluginWorkerConfinementActive. The raw state is for the runtime's own plumbing (wrap self-gates, the shared network config refresh) and for paths that serve both kinds.
 export function isAsrtSandboxActive(): boolean {
   return active;
+}
+
+/** The Linux wrapper's boot proof applies only to the helper it verified. */
+export function isLinuxSocketFilterActive(): boolean {
+  const proof = linuxSocketFilterProof;
+  if (process.platform !== "linux" || !active || proof === undefined) return false;
+  if (matchesLinuxSocketFilterProof(proof, loadedSandboxManagerForRelease?.getConfig()?.seccomp?.applyPath)) return true;
+  linuxSocketFilterProof = undefined;
+  return false;
+}
+
+function matchesLinuxSocketFilterProof(proof: LinuxSocketFilterProof, configuredHelper: string | undefined): boolean {
+  try {
+    return configuredHelper === proof.path && getVendoredApplySeccompPath() === proof.path
+      && executableIdentity(proof.path) === proof.identity;
+  } catch {
+    return false;
+  }
 }
 
 /** Offline host processes always require OS isolation, independently of shell and extension routing. */
@@ -3181,12 +3208,25 @@ function executeAsrtRuntimeProbe(
 // Verify the actual configured native wrapper on supported Unix hosts before publishing activity. Dependency presence alone cannot prove OS admission.
 async function verifyAsrtRuntime(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>>,
-): Promise<void> {
+  configuredHelper: string | undefined,
+): Promise<LinuxSocketFilterProof | undefined> {
   if (process.platform !== "linux" && process.platform !== "darwin") return;
   const RuntimeProbeError = process.platform === "darwin" ? AsrtMacRuntimeProbeError : AsrtLinuxRuntimeProbeError;
-  if (process.platform === "linux" && getVendoredApplySeccompPath() === undefined) {
-    throw new RuntimeProbeError("Unix socket filtering helper is unavailable");
+  let proof: LinuxSocketFilterProof | undefined;
+  if (process.platform === "linux") {
+    if (configuredHelper === undefined) throw new RuntimeProbeError("Unix socket filtering helper is unavailable");
+    const pin = SECCOMP_VENDOR_PINS[process.arch];
+    const identity = pin === undefined ? undefined : await readPinnedLinuxExecutableIdentity(configuredHelper, pin);
+    if (identity === undefined) {
+      throw new RuntimeProbeError("Unix socket filtering helper does not match its release pin");
+    }
+    proof = { path: configuredHelper, identity };
   }
+  const requireCurrentHelper = () => {
+    if (proof !== undefined && !matchesLinuxSocketFilterProof(proof, SandboxManager.getConfig()?.seccomp?.applyPath)) {
+      throw new RuntimeProbeError("Unix socket filtering helper changed during runtime verification");
+    }
+  };
 
   const abortController = new AbortController();
   const invocation = openEgressInvocation({
@@ -3198,6 +3238,7 @@ async function verifyAsrtRuntime(
   try {
     await openEgressListener(SandboxManager, "sandbox runtime probe", invocation.token);
     listenerOpened = true;
+    requireCurrentHelper();
     // The probe uses the regular wrapper's default shell and initialized configuration with the fixed `true` command.
     const probe = await SandboxManager.wrapWithSandboxArgv(
       ASRT_LINUX_RUNTIME_PROBE_COMMAND,
@@ -3209,7 +3250,9 @@ async function verifyAsrtRuntime(
     );
     wrapped = true;
     if (process.platform === "darwin") assertMacSandboxWrapperSize(probe.argv);
-    await executeAsrtRuntimeProbe(process.platform === "linux" ? hardenLinuxSandboxWrap(probe) : probe, abortController);
+    const prepared = process.platform === "linux" ? hardenLinuxSandboxWrap(probe) : probe;
+    requireCurrentHelper();
+    await executeAsrtRuntimeProbe(prepared, abortController);
   } catch (error) {
     if (isAsrtLinuxRuntimeProbeError(error) || isAsrtMacRuntimeProbeError(error)) throw error;
     throw new RuntimeProbeError("configured ASRT wrapper could not be prepared", { cause: error });
@@ -3227,6 +3270,8 @@ async function verifyAsrtRuntime(
       }
     }
   }
+  requireCurrentHelper();
+  return proof;
 }
 
 // srt-win's crash recovery at initialize (carried patch part 13): what a previous session that never released its ACEs (a crash, a kill, a failed
@@ -3307,6 +3352,7 @@ async function discardFailedAsrtInitialization(
   SandboxManager: Awaited<ReturnType<typeof loadSandboxManager>> | undefined,
 ): Promise<void> {
   active = false;
+  linuxSocketFilterProof = undefined;
   loadedSandboxManagerForRelease = undefined;
   containerOnlyConfig = undefined;
   holderConfinementIsExternal = false;
@@ -3456,6 +3502,7 @@ async function initializeSandboxRuntime(
     windowsLiveGrants: new Map(), windowsLiveGrantCount: 0, windowsLiveGrantRevision: 0, windowsWrapDenyRead: new Set(), windowsWrapDenyWrite: new Map(), windowsPendingWrapDenies: new Set(), windowsDenyRevision: 0 };
   const session = sandboxSession;
   let fullConfig: SandboxRuntimeConfig;
+  let socketFilterProof: LinuxSocketFilterProof | undefined;
   let protectedRows: ProtectedRowLedger | undefined;
   windowsProfileReadDenyWarnings.clear();
   windowsReadDenyWarnings.clear();
@@ -3515,7 +3562,7 @@ async function initializeSandboxRuntime(
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
     // A host may reject a configured profile even when every dependency exists. Publish activity only after a real confined workload starts.
-    await verifyAsrtRuntime(SandboxManager);
+    socketFilterProof = await verifyAsrtRuntime(SandboxManager, fullConfig.seccomp?.applyPath);
     startupSignal?.throwIfAborted();
     if (sandboxSession !== session) throw new Error("Sandbox initialization was cancelled");
     refreshTailnetPortDenies(SandboxManager);
@@ -3529,6 +3576,7 @@ async function initializeSandboxRuntime(
     ? initialSettings.windows?.externalConfinement === true
     : (process.platform === "darwin" || process.platform === "linux") && isContainerHolderRouteEnabled(process.platform);
   loadedSandboxManagerForRelease = SandboxManager;
+  linuxSocketFilterProof = socketFilterProof;
   active = true;
   const isCurrent = (): boolean => active && sandboxSession === session;
   if (!backgroundInitialization) return { isCurrent };
@@ -4512,6 +4560,7 @@ export function resetAsrtSandbox(): Promise<void> {
 async function resetSandboxRuntime(): Promise<void> {
   // The host owns the processes. Their invocation release, after termination, still owns bare-layout cleanup even if the runtime is reset first.
   active = false;
+  linuxSocketFilterProof = undefined;
   loadedSandboxManagerForRelease = undefined;
   holderConfinementIsExternal = false;
   const containerOnly = containerOnlyConfig !== undefined;
