@@ -26,6 +26,8 @@ pub const SEQUENTIAL: u32 = 4;
 pub const NOT_DIRECTORY: u32 = 0x40;
 pub const BACKUP: u32 = 0x4000;
 pub const OPEN_REPARSE: u32 = 0x200000;
+pub const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xc0000034_u32 as i32;
+const OBJ_DONT_REPARSE: u32 = 0x1000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
 pub const WAIT_TIMEOUT: u32 = 258;
 
@@ -41,6 +43,16 @@ pub struct FileId {
 pub struct Tag {
     pub attributes: u32,
     pub reparse: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Standard {
+    pub allocation_size: i64,
+    pub end_of_file: i64,
+    pub links: u32,
+    pub delete_pending: u8,
+    pub directory: u8,
 }
 
 #[repr(C)]
@@ -112,6 +124,7 @@ unsafe extern "system" {
     fn FindFirstVolumeW(name: *mut u16, len: u32) -> Raw;
     fn FindNextVolumeW(search: Raw, name: *mut u16, len: u32) -> i32;
     fn FindVolumeClose(search: Raw) -> i32;
+    pub fn GetDriveTypeW(root: *const u16) -> u32;
     pub fn GetSystemDirectoryW(text: *mut u16, len: u32) -> u32;
     pub fn GetFullPathNameW(path: *const u16, len: u32, out: *mut u16, part: *mut *mut u16) -> u32;
     pub fn GetFinalPathNameByHandleW(handle: Raw, out: *mut u16, len: u32, flags: u32) -> u32;
@@ -430,6 +443,9 @@ pub fn file_id(handle: Raw) -> Result<FileId, u32> {
 pub fn basic(handle: Raw) -> Result<Basic, u32> {
     file_info(handle, 0)
 }
+pub fn standard(handle: Raw) -> Result<Standard, u32> {
+    file_info(handle, 1)
+}
 pub fn legacy(handle: Raw) -> Result<Legacy, u32> {
     let mut value = Legacy::default();
     check(unsafe { GetFileInformationByHandle(handle, &mut value) })?;
@@ -529,6 +545,31 @@ pub fn open_relative(
     options: u32,
     security: Raw,
 ) -> Result<Handle, i32> {
+    create_relative(parent, name, access, share, disposition, options, security, 0)
+}
+
+/// One component under `parent`, never following a reparse point at that component.
+pub fn open_relative_no_follow(
+    parent: Raw,
+    name: &[u16],
+    access: u32,
+    share: u32,
+    kind: u32,
+) -> Result<Handle, i32> {
+    create_relative(parent, name, access, share, OPEN, OPEN_REPARSE | kind, null_mut(), OBJ_DONT_REPARSE)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_relative(
+    parent: Raw,
+    name: &[u16],
+    access: u32,
+    share: u32,
+    disposition: u32,
+    options: u32,
+    security: Raw,
+    flags: u32,
+) -> Result<Handle, i32> {
     let len = u16::try_from(name.len() * 2).map_err(|_| 0xc0000033_u32 as i32)?;
     if len == 0 || name.iter().any(|unit| matches!(unit, 47 | 58 | 92)) {
         return Err(0xc0000033_u32 as i32);
@@ -542,7 +583,7 @@ pub fn open_relative(
         len: size_of::<Attributes>() as u32,
         root: parent,
         name: &name,
-        flags: 0x40,
+        flags: 0x40 | flags,
         security,
         quality: null_mut(),
     };
