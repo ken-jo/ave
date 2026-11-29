@@ -17,7 +17,6 @@ import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
-import { McpInstaller, mcpInstallOrigins } from "../../marketplace/app/mcp-installer.js";
 import type { ContentInstallerPort, InstallerPorts, PluginInstallerPort, TokenStore } from "../../marketplace/app/ports.js";
 import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
@@ -323,6 +322,7 @@ async function createGitMarketplaceService(
   });
 
   const packagesRoot = join(home, "packages");
+  const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
   const mcpRecordsPath = join(packagesRoot, "mcp-installs.json");
   const artifacts = new PluginArtifactStore({
     installRoot: join(home, "mcp"),
