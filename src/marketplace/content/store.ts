@@ -459,13 +459,9 @@ export class ContentStore {
       if (!entry) return null;
       this.ledger.assertNoPendingInstall(kind, name);
       const repairing = this.ledger.get(kind, name) === undefined;
+      // A repair row's source comes from an exact selector. An unbound row preserves any requirement for the package.
       const sourceId = entry.origin.sourceId ?? (repairing ? requiredByPolicy(policy, kind, name)?.source ?? null : null);
       assertNotRequiredByPolicy(policy, kind, name, sourceId, "uninstall");
-      if (repairing) {
-        for (const evidence of this.ledger.list(kind, undefined, "retained")) {
-          if (evidence.name === name) assertNotRequiredByPolicy(policy, kind, name, evidence.origin.sourceId, "uninstall");
-        }
-      }
       const loaded = repairing ? null : await this.loadOne(entry);
       if (process.platform === "win32") {
         const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {

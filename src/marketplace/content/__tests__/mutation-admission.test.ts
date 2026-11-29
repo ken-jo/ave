@@ -1261,11 +1261,121 @@ describe("installed content mutation admission", () => {
     expect((await (await open(restored)).load()).loaded.map(({ entry }) => entry.name)).toEqual([entry.name]);
   });
 
+  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
+    "repairs a null selector with a cleanly absent ledger via %s after two boots",
+    async (action) => {
+      await bootFixture();
+      const packageRoot = join(root, "packages");
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const path = settingsFilePath(root);
+      const name = PROVIDER_PRESET.providerId;
+      const selectionKey = `provider:${name}`;
+      const key = marketplaceProviderPresetSecretKey(name);
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
+      const initial = new SettingsService(options);
+      await initial.installMarketplaceProviderPreset(PROVIDER_PRESET);
+      await initial.setSecret(key, "unverified-fixture-key");
+      const original = Buffer.from(JSON.stringify({ marketplace: { contentSelections: { [selectionKey]: null } } }));
+      await fs.writeFile(path, original);
+      const reopen = async () => {
+        const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
+        const content = await ContentStore.open({
+          root: packageRoot, activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as IpcDeps),
+          settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+        });
+        return { settings, content };
+      };
+
+      for (let boot = 0; boot < 2; boot++) {
+        const { settings, content } = await reopen();
+        if (boot > 0) expect(settings.get("features")?.onboardingCompleted).toBe(true);
+        const selection = settings.getSavedMarketplaceContentSelection();
+        expect(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
+        expect(content.installed("provider", name)).toMatchObject({ sourceId: null });
+        expect((await content.load()).loaded).toEqual([]);
+        expect(await content.sweep()).toEqual([]);
+        expect(await settings.getSecret(key)).toBeNull();
+        await settings.patch({ features: { onboardingCompleted: true } });
+        expect(existsSync(ledgerPath)).toBe(false);
+        if (boot === 0) continue;
+
+        const repair = () => action === "remove"
+          ? content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
+          : content.install(stagedProvider(), { switchSource: true });
+        const conflict = join(packageRoot, "provider", name);
+        const payloadDir = join(conflict, "1.0.0");
+        const evidence = join(payloadDir, "provider.json");
+        await fs.mkdir(payloadDir, { recursive: true });
+        await fs.writeFile(evidence, "unverified payload");
+        await expect(repair()).rejects.toThrow("recovery");
+        expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
+        expect(existsSync(ledgerPath)).toBe(false);
+        await rm(conflict, { recursive: true });
+        await repair();
+      }
+
+      const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
+      expect(backups.map((file) => readFileSync(join(root, file)))).toEqual([original]);
+      const { settings, content } = await reopen();
+      const selection = settings.getSavedMarketplaceContentSelection();
+      expect(selection).toMatchObject({ status: "verified" });
+      expect(selection).not.toHaveProperty("repair");
+      const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      expect(ledger.settingsRevisions).toHaveLength(1);
+      const [revision] = ledger.settingsRevisions as ledgerModule.LedgerEntry[];
+      expect(selection).toMatchObject({ selections: { [selectionKey]: revision.origin.installId } });
+      expect(revision.settingsBinding).not.toHaveProperty("predecessor");
+      expect(revision.settingsBinding?.removed).toBe(action === "remove" ? true : undefined);
+      expect(settings.get("marketplace").installedProviderPresets).toEqual(action === "remove" ? [] : [PROVIDER_PRESET]);
+      expect((await content.load()).loaded.map(({ entry }) => entry.name)).toEqual(action === "remove" ? [] : [name]);
+      expect(await settings.getSecret(key)).toBeNull();
+      expect(await content.sweep()).toEqual([]);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["darwin", "linux"] as const)(
+    "keeps a source-free Windows tombstone outside %s ledger acceptance across two boots",
+    async (platform) => {
+      await bootFixture();
+      const ledgerPath = join(root, "packages", "ledger.json");
+      const { entry } = await store.install(stagedProvider());
+      const ledger = await ContentLedger.open(ledgerPath);
+      const installId = randomUUID();
+      await ledger.stageSettingsRevision({
+        ...entry,
+        settingsBinding: { removed: true },
+        origin: { ...entry.origin, sourceId: null, sourceOrigin: null, commit: null, installId,
+          payloadDir: ledgerModule.installPayloadDir(entry.kind, entry.name, installId) },
+      }, () => {});
+
+      for (let boot = 0; boot < 2; boot++) {
+        expect((await ContentLedger.open(ledgerPath)).list()).toEqual([entry]);
+        const input = await homeTrust.readAveHomeInput(ledgerPath);
+        expect(input.status).toBe("trusted");
+        // Exercise only the platform-dependent parser on this Windows host.
+        const inputSpy = vi.spyOn(homeTrust, "readAveHomeInput").mockResolvedValue(input);
+        const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+        try {
+          await expect(ContentLedger.open(ledgerPath)).rejects.toThrow("unknown field");
+        } finally {
+          platformSpy.mockRestore();
+          inputSpy.mockRestore();
+        }
+      }
+    },
+  );
+
+  it("gates the source-free Windows tombstone parser exception on Windows", () => {
+    const ledger = readFileSync(new URL("../ledger.ts", import.meta.url), "utf8");
+    expect(ledger).toMatch(/const sourceFreeRemoval = process\.platform === "win32" && settingsRevision/);
+  });
+
   it.runIf(process.platform === "win32").each([
     ["null selector", "remove"], ["changed declaration", "remove"], ["orphan receipt", "remove"],
     ["null selector", "reinstall"], ["changed declaration", "reinstall"], ["orphan receipt", "reinstall"],
     ["noncanonical declaration", "remove"], ["receipt without revision", "remove"], ["unselected source switch", "remove"],
-    ["legacy recovery key", "remove"],
+    ["legacy recovery key", "remove"], ["duplicate declaration", "remove"], ["duplicate declaration", "reinstall"],
+    ["unparseable duplicate declaration", "fence"],
   ] as const)(
     "saves settings across two boots and repairs a package with %s via %s",
     async (scenario, action) => {
@@ -1311,8 +1421,13 @@ describe("installed content mutation admission", () => {
           if (!declaration) throw new Error("Expected the sealed legacy fixture");
           declaration.baseUrl = "https://changed.example.test/v1";
         }
-      } else if (scenario === "changed declaration" || scenario === "noncanonical declaration" || scenario === "unselected source switch") {
+      } else if (scenario === "changed declaration" || scenario === "noncanonical declaration" || scenario === "unselected source switch"
+        || scenario === "duplicate declaration" || scenario === "unparseable duplicate declaration") {
         changed.marketplace.installedProviderPresets[0].baseUrl = "https://changed.example.test/v1";
+        if (scenario === "duplicate declaration" || scenario === "unparseable duplicate declaration") {
+          changed.marketplace.installedProviderPresets.push({ ...PROVIDER_PRESET,
+            baseUrl: scenario === "duplicate declaration" ? "https://duplicate.example.test/v1" : "invalid-url" });
+        }
         if (scenario === "noncanonical declaration") {
           Reflect.deleteProperty(changed.marketplace.installedProviderPresets[0], "requiresApiKey");
         }
@@ -1343,6 +1458,15 @@ describe("installed content mutation admission", () => {
         const restarted = makeSettings();
         if (scenario === "unselected source switch") {
           expect((await open(restarted)).installed("provider", entry.name)).toMatchObject({ sourceId: entry.origin.sourceId });
+        }
+        if (action === "fence") {
+          expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
+          expect(restarted.get("marketplace").installedProviderPresets).toEqual([]);
+          expect(await restarted.getSecret(key)).toBeNull();
+          await expect(restarted.patch({ features: { onboardingCompleted: true } })).rejects.toThrow("recovery");
+          expect(readFileSync(path)).toEqual(original);
+          expect(readFileSync(payload)).toEqual(payloadBytes);
+          continue;
         }
         if (boot > 0) {
           expect(restarted.get("marketplace").updateCheckIntervalMs).toBe(0);
@@ -1379,20 +1503,32 @@ describe("installed content mutation admission", () => {
                 ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [{ kind: "provider", name: entry.name, source: "required-source" }],
               })).rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
             }
-            await reopened.uninstall("provider", entry.name, EMPTY_MARKETPLACE_POLICY);
+            const policyFor = (source: string) => ({ ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [{ kind: "provider" as const, name: entry.name, source }] });
+            if (scenario === "unselected source switch") {
+              await expect(reopened.uninstall("provider", entry.name, policyFor("fixture")))
+                .rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
+            }
+            await reopened.uninstall("provider", entry.name, scenario === "unselected source switch" ? policyFor("staged-source") : EMPTY_MARKETPLACE_POLICY);
             expect(reopened.installed("provider", entry.name)).toBeNull();
             expect(restarted.getSavedMarketplaceContentSelection()).not.toHaveProperty("repair");
             expect((await reopened.load()).loaded.map(({ entry }) => entry.name)).toEqual([other.providerId]);
             const removed = makeSettings();
             expect(removed.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified" });
             expect(removed.getSavedMarketplaceContentSelection()).not.toHaveProperty("repair");
-            expect((await open(removed)).installed("provider", entry.name)).toBeNull();
+            const afterRemoval = await open(removed);
+            expect(afterRemoval.installed("provider", entry.name)).toBeNull();
+            expect(await afterRemoval.sweep()).toEqual([]);
+            if (scenario === "unselected source switch") {
+              const retained = (await ContentLedger.open(ledgerPath)).list("provider", undefined, "retained");
+              expect(retained).toContainEqual(expect.objectContaining({ origin: expect.objectContaining({ sourceId: "staged-source" }) }));
+            }
           }
           await reopened.install(stagedProvider(), { switchSource: action === "reinstall" && scenario !== "changed declaration" });
           expect(restarted.get("marketplace").installedProviderPresets).toEqual([other, PROVIDER_PRESET]);
           expect(await restarted.getSecret(key)).toBeNull();
         }
       }
+      if (action === "fence") return;
       const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(root, file)))).toEqual([original]);
       expect(readFileSync(payload)).toEqual(payloadBytes);

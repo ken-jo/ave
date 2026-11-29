@@ -15,6 +15,7 @@ import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-names
 import { bindAveHomeFiles, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { CONTENT_INSTALL_ID as INSTALL_ID, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
+import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
@@ -142,7 +143,7 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
         && (typeof binding.credentialRevision !== "string" || !INSTALL_ID.test(binding.credentialRevision)))))
       || (binding.predecessor !== undefined && (typeof binding.predecessor !== "string" || !INSTALL_ID.test(binding.predecessor)))
       || (binding.removed !== undefined && binding.removed !== true))) return fail(`${at} has an invalid settings binding`);
-    const sourceFreeRemoval = settingsRevision && isRecord(binding) && binding.removed === true
+    const sourceFreeRemoval = process.platform === "win32" && settingsRevision && isRecord(binding) && binding.removed === true
       && binding.predecessor === undefined && binding.credentialRevision === undefined
       && typeof entry.name === "string" && isSettingsContentKey(ledgerKey(entry.kind as ContentKind, entry.name));
     if (!isPackageName(entry.name) && !sourceFreeRemoval) fail(`${at}.name is not a package name`);
@@ -362,12 +363,18 @@ export function settingsSelectionsResolve(
       for (const field of ["installedProviderPresets", "installedMessagingConnections"] as const) {
         const declarations = raw[field];
         if (declarations === undefined) continue;
-        // Normalization drops malformed and duplicate rows. Only identifiable, parseable rows can be repaired.
-        if (!Array.isArray(declarations) || declarations.length !== marketplace[field].length) return null;
-        for (const [index, declaration] of marketplace[field].entries()) {
-          if (isDeepStrictEqual(declarations[index], JSON.parse(JSON.stringify(declaration)))) continue;
+        // Parse provider rows independently so a parseable duplicate can withhold just its own package.
+        const providers = field === "installedProviderPresets";
+        if (!Array.isArray(declarations) || (!providers && declarations.length !== connections.size)) return null;
+        const seen = new Set<string>();
+        for (const [index, rawDeclaration] of declarations.entries()) {
+          const declaration = providers ? normalizeMarketplaceProviderPreset(rawDeclaration) : marketplace.installedMessagingConnections[index];
+          if (!declaration) return null;
           const key = "providerId" in declaration
             ? ledgerKey("provider", declaration.providerId) : ledgerKey("messaging-connection", declaration.connectionId);
+          const duplicate = seen.has(key);
+          seen.add(key);
+          if (!duplicate && isDeepStrictEqual(rawDeclaration, JSON.parse(JSON.stringify(declaration)))) continue;
           if (!isSettingsContentKey(key)) return null;
           invalid.add(key);
         }
@@ -633,10 +640,10 @@ export class ContentLedger {
     const selected = typeof revision === "string" ? findSettingsRevision(settingsRevisions, key, revision) : undefined;
     const fromDisk = typeof revision === "string" ? (selected?.settingsBinding?.removed ? undefined : selected)
       : settings.status === "verified" && revision !== null ? legacy : undefined;
-    const fromMemory = this.list(kind, settings).find(matches);
-    if (settings.status === "verified" && settings.repair?.has(key)) {
-      if (this.missing) throw unavailable();
-    } else if (revision === null || (typeof revision === "string" && !selected) || !isDeepStrictEqual(fromDisk, fromMemory)) throw unavailable();
+    // Repair starts from the protected ledger check above and the store's package path check for clean absence.
+    if (!(settings.status === "verified" && settings.repair?.has(key))
+      && (revision === null || (typeof revision === "string" && !selected)
+        || !isDeepStrictEqual(fromDisk, this.list(kind, settings).find(matches)))) throw unavailable();
     if (prepared && !isDeepStrictEqual(
       findSettingsRevision(settingsRevisions, key, prepared.origin.installId ?? null), prepared,
     )) throw unavailable();
