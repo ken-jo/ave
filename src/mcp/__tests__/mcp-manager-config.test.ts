@@ -217,7 +217,11 @@ it.runIf(process.platform === "win32").each([false, true])("keeps inline key byt
     expect.soft(await readFile(configPath, "utf8")).toBe(bytes);
     expect(outcome).toMatchObject({ reason: "permissions" });
     expect(stagedKey).toMatch(/^mcp\.selected\./u);
-    expect(storedSecrets.get(stagedKey ?? "")).toBe(copyKey ? "fixture-key" : undefined);
+    const stagedValue = storedSecrets.get(stagedKey ?? "");
+    if (copyKey) expect(JSON.parse(stagedValue!)).toMatchObject({
+      apiKey: "fixture-key", launchFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    });
+    else expect(stagedValue).toBeUndefined();
     expect(storedSecrets.has("mcp.server.apiKey.legacy-fixture")).toBe(false);
     expect(mockConnect).not.toHaveBeenCalled();
   } finally {
@@ -1181,6 +1185,42 @@ it.runIf(process.platform === "win32")("withholds an ID-only credential for a su
   }
 });
 
+it.runIf(process.platform === "win32").each([
+  ["http URL", { transport: "http", url: "https://old.example.test/mcp", apiKeyHeader: "X-Key" }, { url: "https://new.example.test/mcp" }],
+  ["stdio command", { transport: "stdio", command: "node", args: ["fixture.js"], apiKeyEnv: "FIXTURE_KEY" }, { command: "fixture-node" }],
+  ["http key header", { transport: "http", url: "https://old.example.test/mcp", apiKeyHeader: "X-Key" }, { apiKeyHeader: "X-Other-Key" }],
+  ["stdio key environment", { transport: "stdio", command: "node", args: ["fixture.js"], apiKeyEnv: "FIXTURE_KEY" }, { apiKeyEnv: "OTHER_KEY" }],
+] as const)("withholds a v2 key independently at load and start after changing the %s", async (_field, launch, edit) => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-key-launch-")));
+  const path = join(fixture.home, "mcp", "servers.json");
+  const original = { ...launch, id: "notes", auth: "api-key", apiKey: "fixture-bound-key" } as McpServerConfig;
+  try {
+    const manager = await makeManager(undefined, path);
+    await expect(manager.addConfig(original)).resolves.toEqual({ connected: true });
+    await manager.disconnectAll();
+    const selected = JSON.parse(await readFile(path, "utf8"));
+    expect(selected.credentials).toHaveProperty(["mcp.server.apiKey.notes"]);
+    const changed = { ...selected.servers[0], ...edit };
+    await writeFileAtomicAtPath(path, JSON.stringify({ ...selected, servers: [changed] }));
+    mockConnect.mockClear();
+    constructedConfigs.length = 0;
+
+    const restarted = await makeManager(undefined, path);
+    const hydrated = await restarted.loadFromConfig({ boot: true });
+    const direct = await Promise.allSettled([restarted.connectServer({ ...changed, apiKey: original.apiKey })]);
+    await restarted.disconnectAll();
+    const bootLaunch = await restarted.connectAll();
+    expect(hydrated).toEqual([changed]);
+    expect(direct).toEqual([{ status: "rejected", reason: expect.any(Error) }]);
+    expect(bootLaunch.failed).toMatchObject([{ id: original.id }]);
+    expect(constructedConfigs).toEqual([]);
+    expect(mockConnect).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(path, "utf8")).credentials).toEqual(selected.credentials);
+  } finally {
+    fixture.close();
+  }
+});
+
 it.runIf(process.platform === "win32")("resumes precise legacy MCP retirement on the next boot", async () => {
   const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-retirement-")));
   const path = join(fixture.home, "mcp", "servers.json");
@@ -1214,7 +1254,9 @@ it.runIf(process.platform === "win32")("resumes precise legacy MCP retirement on
       expect(storedSecrets.has(key)).toBe(false);
     }
     expect(secretStore.deleteSecret.mock.calls).toEqual([[key]]);
-    expect([...storedSecrets.values()]).toEqual([value]);
+    expect([...storedSecrets.values()].map((stored) => JSON.parse(stored))).toMatchObject([{
+      apiKey: value, launchFingerprint: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    }]);
     expect(interrupted).toMatchObject({ status: "fulfilled", value: [{ id: "notes", apiKey: value }] });
   } finally {
     fixture.close();

@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { join, resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
-import { readAveHomeInput } from "../shared/ave-home-trust.js";
+import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { isRecord } from "../shared/is-record.js";
 import type { McpServerConfig } from "./types.js";
+import { userServerFingerprint } from "./user-server-trust.js";
 
 export interface McpPackageRevision {
   record: unknown;
@@ -80,7 +81,11 @@ export function parseMcpSelection(value: unknown): McpSelection | undefined {
 }
 
 export async function readMcpSelection(path: string, expected?: McpServerConfig): Promise<McpSelection | undefined> {
-  const input = await readAveHomeInput(path);
+  return readMcpSelectionSync(path, expected);
+}
+
+export function readMcpSelectionSync(path: string, expected?: McpServerConfig): McpSelection | undefined {
+  const input = readAveHomeInputSync(path);
   if (input.status === "untrusted") throw new Error("MCP selection is waiting for review");
   if (input.status === "absent") {
     if (expected) throw new Error("MCP configuration is no longer selected");
@@ -98,4 +103,17 @@ export async function readMcpSelection(path: string, expected?: McpServerConfig)
 
 export function mcpSelectedCredentialKey(logicalKey: string, revision: string): string {
   return `mcp.selected.${revision}.${logicalKey}`;
+}
+
+export function bindSelectedMcpApiKey(config: McpServerConfig, apiKey: string): string {
+  return JSON.stringify({ version: 1, launchFingerprint: userServerFingerprint(config), apiKey });
+}
+
+export function readBoundSelectedMcpApiKey(config: McpServerConfig, value: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); }
+  catch { return null; }
+  if (!isRecord(parsed) || parsed.version !== 1 || parsed.launchFingerprint !== userServerFingerprint(config)
+    || typeof parsed.apiKey !== "string" || !parsed.apiKey) return null;
+  return parsed.apiKey;
 }
