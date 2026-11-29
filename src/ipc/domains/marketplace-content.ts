@@ -237,7 +237,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
         await select?.();
         if (select) {
           try { await settings.patch({ appearance: { ...appearance, font: { ...appearance.font, family: "system" } } }); }
-          catch (error) { log.warn({ err: errorMessage(error) }, "Content removal committed before the appearance update failed"); }
+          catch (error) { log.warn({ err: errorMessage(error) }, "Content removed, appearance update failed"); }
         } else {
           await settings.patch({ appearance: { ...appearance, font: { ...appearance.font, family: "system" } } });
         }

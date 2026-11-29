@@ -451,7 +451,7 @@ export function settingsSelectionsResolve(
     }
     return invalid;
   } catch (error) {
-    log.warn({ err: error }, "Settings content generations unresolved");
+    log.warn({ err: error }, "Settings generations unresolved");
     return null;
   }
 }
@@ -505,7 +505,7 @@ async function removeRetiredPayloads(root: string, payloads: readonly RetiredPay
       if (process.platform === "win32") {
         const installed = await readInstalledFiles(path);
         if (treeDigest(installed.map((file) => ({ ...file, executable: file.executable === true }))) !== digest) {
-          throw new RetiredPayloadDigestMismatchError(`Retired package payload does not match its ledger digest: ${relative}`);
+          throw new RetiredPayloadDigestMismatchError(`Retired payload does not match its ledger digest: ${relative}`);
         }
       }
       existing.push(path);

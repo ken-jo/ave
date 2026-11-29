@@ -180,7 +180,7 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
   };
 }
 
-function contentInstaller(content: () => Promise<InstalledContentRuntime | null>, policy: () => MarketplacePolicy): ContentInstallerPort {
+function contentInstaller(content: () => Promise<InstalledContentRuntime | null>, policy: () => MarketplacePolicy, mcpManager: IpcDeps["mcpManager"]): ContentInstallerPort {
   const runtime = async () => {
     const loaded = await content();
     if (!loaded) throw new Error("installed content could not be loaded; see the log");
@@ -240,7 +240,11 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const loaded = await runtime();
       const installed = options?.removeData && kind === "agent-plugin" ? (await loaded.store.load()).loaded : [];
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
-      await loaded.store.uninstall(kind, name, policy());
+      const removed = await loaded.store.uninstall(kind, name, policy());
+      // A committed removal is enough evidence even when the inventory is incomplete.
+      if (process.platform === "win32" && options?.removeData && removed?.kind === "agent-plugin") {
+        await mcpManager.reconcileBundledCredentials(removed.kind, { removed: name });
+      }
       await loaded.reload();
       if (options?.removeData && kind === "agent-plugin") {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);
@@ -332,7 +336,7 @@ async function createGitMarketplaceService(
   });
   const installers: InstallerPorts = {
     plugin: pluginInstaller(deps, whileRunning(shutdown)),
-    content: contentInstaller(content, () => (policy.load.ok ? policy.load.policy : EMPTY_MARKETPLACE_POLICY)),
+    content: contentInstaller(content, () => (policy.load.ok ? policy.load.policy : EMPTY_MARKETPLACE_POLICY), deps.mcpManager),
     mcp: new McpInstaller({
       recordsPath: mcpRecordsPath,
       dataRoot: join(home, "mcp-data"),

@@ -493,7 +493,7 @@ export class ContentStore {
         else {
           const target = validateSettingsSelection ? this.packageDir(entry) : join(this.options.root, kind, name);
           try { await this.#files.remove(target, { recursive: true, force: true }); }
-          catch (error) { log.warn({ err: errorMessage(error) }, "Removed payload retained for sweep"); }
+          catch (error) { log.warn({ err: errorMessage(error) }, "Removed payload awaits sweep"); }
         }
         return entry;
       }
