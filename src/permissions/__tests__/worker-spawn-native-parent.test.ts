@@ -1,12 +1,12 @@
 // A contained worker under a real row-2 plugin child parent: the plugin child adapter, the worker route, the holder
 // adapter and row 2 run for real; only admission ranking input, the egress lease and the native process are mocked.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
 
-const state = vi.hoisted(() => ({ plan: undefined as unknown, holdCompletion: false, denyWrite: [] as string[],
+const state = vi.hoisted(() => ({ plan: undefined as unknown, holdCompletion: false, denyRead: [] as string[],
   natives: [] as Array<{ label: string; dispose: ReturnType<typeof vi.fn> }> }));
 // A real staging parent of this suite's own: the runtime root's is shared by every suite of a run.
 vi.mock("../mxc-runtime-root.js", async (original) => ({
@@ -21,7 +21,7 @@ vi.mock("../asrt-sandbox.js", async (original) => {
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
   getDefaultSensitiveReadDenyPaths: () => [], getDefaultSensitiveWriteDenyEntries: () => [],
   admitMxcExtensionFilesystem: (request: { allowRead: string[]; allowWrite: string[] }) => ({
-    model: mxcPolicyModel({ allowRead: request.allowRead, allowWrite: request.allowWrite, denyRead: [], denyWrite: state.denyWrite, protectedFloor: [] }),
+    model: mxcPolicyModel({ allowRead: request.allowRead, allowWrite: request.allowWrite, denyRead: state.denyRead, denyWrite: [], protectedFloor: [] }),
     assertStillValid: () => {},
   }),
   };
@@ -92,7 +92,7 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" }, fallback: { version: "0.0.80", ready: false } });
     state.natives.length = 0;
     state.holdCompletion = false;
-    state.denyWrite = [];
+    state.denyRead = [];
     __resetActiveWrappedWorkersForTest();
     unregisterReleaseGate = registerMxcReleaseGateEvidence(MXC_RELEASE_GATE_EVIDENCE);
     for (const dir of [join(pluginRoot(), "gen"), join(dataDir(), "cache"), join(dataDir(), "models"), join(pluginRoot(), "socket"), work()]) {
@@ -152,9 +152,10 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
   });
 
 
-  it("refuses the plugin child before it can delegate a data root containing a floor deny", async () => {
-    const denied = join(dataDir(), ".git");
-    state.denyWrite = [denied];
+  it("refuses the plugin child before it can delegate a data root containing a read deny", async () => {
+    const denied = join(dataDir(), "cache", "private.txt");
+    writeFileSync(denied, "private");
+    state.denyRead = [denied];
     const start = startPluginChild();
     await expect(start).rejects.toBeInstanceOf(MxcWritableDenyAncestorError);
     await expect(start).rejects.toMatchObject({ code: "writable-deny-ancestor", denied, grant: dataDir() });
@@ -168,7 +169,7 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     expect(state.natives).toHaveLength(0);
 
     // Control: the same equal-root grant is admitted when no deny lies under the parent's root.
-    state.denyWrite = [];
+    state.denyRead = [];
     const replacement = await startPluginChild();
     const worker = await startWorker({ read: [dataDir()], write: [dataDir()], stateDirectory: true });
     const exited = new Promise<unknown>((resolve) => { worker.onExit(resolve); });

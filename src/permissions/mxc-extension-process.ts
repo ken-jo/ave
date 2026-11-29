@@ -11,7 +11,7 @@ import { mxcStagingParent, requireMxcContainerStartRoot } from "./mxc-runtime-ro
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confinement-evidence.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
-import { assertMxcRankedDeniesOutsideWrites } from "./mxc-ranked-holder-filesystem.js";
+import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
@@ -381,7 +381,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   assertMxcExtensionRequest(request);
   const filesystem = request.filesystem;
   // Check the exact emitted ranks at the shared launch boundary, before either entry can start a supervisor.
-  assertMxcRankedDeniesOutsideWrites({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
+  assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
   const root = requireMxcContainerStartRoot();
   const cwdSource = holder?.cwdHold?.source;
   const assertDirectoryHold = () => {
