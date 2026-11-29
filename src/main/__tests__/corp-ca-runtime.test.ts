@@ -5,13 +5,15 @@ import {
   CORP_CA_PEM,
 } from "../../__tests__/support/corp-ca-fixtures.js";
 
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
   execFile: vi.fn(),
 }));
 
 // The file system is faked, so the trust store tool is resolved by name rather than looked up on this host.
 vi.mock("../../shared/host-program-path.js", () => ({ resolveHostProgram: (name: string) => `/usr/bin/${name}` }));
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
   closeSync: vi.fn(),
   fstatSync: vi.fn(),
   fsyncSync: vi.fn(),
@@ -20,7 +22,8 @@ vi.mock("node:fs", () => ({
   readFileSync: vi.fn(),
 }));
 
-vi.mock("node:fs/promises", () => ({
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
   open: vi.fn(async () => ({
     writeFile: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
@@ -28,7 +31,8 @@ vi.mock("node:fs/promises", () => ({
   rm: vi.fn(async () => undefined),
 }));
 
-vi.mock("../storage/feature-namespace.js", () => ({
+vi.mock("../storage/feature-namespace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../storage/feature-namespace.js")>()),
   writeAuthorityFileAtomicAtPath: vi.fn(async () => undefined),
 }));
 

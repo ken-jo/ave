@@ -6,7 +6,7 @@ import * as tls from "node:tls";
 import { Agent, setGlobalDispatcher } from "undici";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
-import { bindAveHomeFiles, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
+import { bindAveHomeFiles, bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
 import { writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { countCertificates, extractCorporateCa } from "./corp-ca-extract.js";
 import { resolveCorpCaConfig, type CorpCaConfig } from "../shared/corp-ca-config.js";
@@ -61,9 +61,8 @@ async function writeCacheSecure(pem: string, cachePath: string): Promise<void> {
     await writeAuthorityFileAtomicAtPath(cachePath, pem);
     return;
   }
-  const files = bindAveHomeFiles(cachePath);
-  await files.mkdir(cacheDir(), { recursive: true });
-  await files.write(cachePath, Buffer.from(pem), { mode: 0o600 });
+  bindAveHomeFilesSync(cachePath).mkdir(cacheDir(), { recursive: true });
+  await bindAveHomeFiles(cachePath).writeUtf8(cachePath, pem, 0o600);
 }
 
 // Child trust-file variables replace their default roots, so write the union of platform and corporate roots, not a corporate-only bundle.

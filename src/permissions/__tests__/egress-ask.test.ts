@@ -1223,8 +1223,8 @@ describe("egress ask callback — shell calls", () => {
       await grants.grant("always", ["always"], subject, grant);
       const staging = deferred<void>();
       const finishWrite = deferred<void>();
-      const writeFile = featureNamespace.writeFileAtomicAtPath;
-      const holdWriter = vi.spyOn(featureNamespace, "writeFileAtomicAtPath").mockImplementationOnce(async (...args) => {
+      const writeFile = featureNamespace.writeAuthorityFileAtomicAtPath;
+      const holdWriter = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
         // Held after the rename, the file already holds the save while the store still caches the previous version.
         if (mutation === "unrelated save after its rename") await writeFile(...args);
         staging.resolve();

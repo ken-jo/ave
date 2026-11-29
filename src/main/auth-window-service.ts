@@ -385,10 +385,11 @@ async function openAuthWindowInternal(
     if (existing) inFlightVisibleAuthWindows.delete(dedupKey);
   }
 
+  let onPresentationRefused: ((error: unknown) => void) | undefined;
   const authWindow = presentRequiredApproval(() => {
     oauth?.admitPresentation?.();
     // Remote pages and their child windows share an isolated session without host privileges.
-    return new BrowserWindow({
+    const window = new BrowserWindow({
       parent,
       modal: false,
       width: 1024,
@@ -407,6 +408,17 @@ async function openAuthWindowInternal(
         sandbox: true,
       },
     });
+    window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+      try {
+        oauth?.admitPresentation?.();
+      } catch (error) {
+        event.preventDefault();
+        onPresentationRefused?.(error);
+        return;
+      }
+      configureAuthWebviewAttach({ event, webPreferences: webPreferences as Record<string, unknown>, params, url, partition: effectivePartition });
+    });
+    return window;
   });
   if (showRequested && isBackgroundE2eRuntime()) authWindow.showInactive();
   // Centering only matters for visible windows; skip the geometry math when the caller asked for a hidden warmup.
@@ -511,20 +523,13 @@ async function openAuthWindowInternal(
       });
     }, timeoutMs);
 
-    authWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-      try {
-        oauth?.admitPresentation?.();
-      } catch (error) {
-        event.preventDefault();
-        finish(() => {
-          clearTimeout(timer);
-          reject(error);
-          if (!authWindow.isDestroyed()) authWindow.close();
-        });
-        return;
-      }
-      configureAuthWebviewAttach({ event, webPreferences: webPreferences as Record<string, unknown>, params, url, partition: effectivePartition });
-    });
+    onPresentationRefused = (error) => {
+      finish(() => {
+        clearTimeout(timer);
+        reject(error);
+        if (!authWindow.isDestroyed()) authWindow.close();
+      });
+    };
 
     // Retain session cookies at harvest; failure affects next-launch durability without invalidating the current login. Log counts only.
     const retainAcrossRestart = async (ses: Pick<Session, "cookies">, allCookies: Cookie[]) => {

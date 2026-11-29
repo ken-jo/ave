@@ -112,6 +112,16 @@ export function bindAveHomeFiles(destination: string, home?: string) {
       admit();
       return writeFile(path, bytes, options);
     },
+    writeUtf8: async (path: string, content: string, mode: number): Promise<void> => {
+      admit();
+      const handle = await open(path, "w", mode);
+      try {
+        admit();
+        await handle.writeFile(content, "utf-8");
+      } finally {
+        await handle.close();
+      }
+    },
     rename: (from: string, to: string, move: typeof rename = rename, roots?: AveHomeMoveRoots) => {
       bindAveHomeMove(from, to, roots)();
       return move(from, to);

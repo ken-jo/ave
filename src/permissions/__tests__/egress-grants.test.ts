@@ -358,8 +358,8 @@ describe("EgressGrantStore", () => {
     const arrived = deferred<void>();
     const finishWrite = deferred<void>();
     const failure = new Error("could not write grants");
-    const writeFile = featureNamespace.writeFileAtomicAtPath;
-    const writer = vi.spyOn(featureNamespace, "writeFileAtomicAtPath").mockImplementationOnce(async (...args) => {
+    const writeFile = featureNamespace.writeAuthorityFileAtomicAtPath;
+    const writer = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
       arrived.resolve();
       await finishWrite.promise;
       if (committed) await writeFile(...args);
@@ -385,8 +385,8 @@ describe("EgressGrantStore", () => {
     await store.grant("always", ALL, subject, github);
     store.noteUse("always", subject, github);
     const failure = new Error("directory sync failed");
-    const writeFile = featureNamespace.writeFileAtomicAtPath;
-    const writer = vi.spyOn(featureNamespace, "writeFileAtomicAtPath").mockImplementationOnce(async (...args) => {
+    const writeFile = featureNamespace.writeAuthorityFileAtomicAtPath;
+    const writer = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
       await writeFile(...args);
       throw failure;
     });
@@ -418,7 +418,7 @@ describe("EgressGrantStore", () => {
     const store = new EgressGrantStore(file);
     await store.grant("always", ALL, subject, github);
     const failure = new Error("could not write grants");
-    const writer = vi.spyOn(featureNamespace, "writeFileAtomicAtPath").mockRejectedValueOnce(failure);
+    const writer = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockRejectedValueOnce(failure);
     try {
       expect(await store.revoke({ ...github, host: "example.com", scope: "always", origin: "shell" }).catch(error => error)).toBe(failure);
     } finally {

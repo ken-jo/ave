@@ -170,7 +170,7 @@ function describeWindowsHomeWriteFailure(home: string, root: WindowsDaclFacts): 
 }
 
 function isStrictWindowsHomeRoot(root: WindowsDaclFacts): boolean {
-  if (!root.exists || !root.directory || [root, ...root.ancestors].some(entry => entry.reparseTag !== 0 || (entry.attributes & 0x400) !== 0)) return false;
+  if (!root.exists || !root.directory || admitWindowsReparse(root, "evidence") !== true) return false;
   const dacl = root.dacl;
   if (!dacl?.protected || dacl.nullDacl || dacl.owner !== root.currentUserSid) return false;
   const allows = dacl.aces.filter(ace => ace.type === 0);
