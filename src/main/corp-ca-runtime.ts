@@ -3,7 +3,6 @@ import { closeSync, fstatSync, readFileSync } from "node:fs";
 import * as https from "node:https";
 import { join } from "node:path";
 import * as tls from "node:tls";
-import { Agent, setGlobalDispatcher } from "undici";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { bindAveHomeFiles, bindAveHomeFilesSync, openReadOnlyFileSync } from "../shared/ave-home-authority.js";
@@ -122,8 +121,9 @@ export async function ensureCorporateCa(
 const log = createLogger("ave");
 
 async function injectCorporateCa(config: CorpCaConfig) {
+  let result: CorporateCaResult;
   try {
-    const result = await ensureCorporateCa(config);
+    result = await ensureCorporateCa(config);
     // Child processes are pointed at the bundle whether or not there is a corporate certificate today: the no-certificate case is what clears a stale bundle
     // from a machine that used to have one.
     try {
@@ -141,9 +141,17 @@ async function injectCorporateCa(config: CorpCaConfig) {
       );
       return;
     }
+  } catch (error) {
+    log.error("corporate CA injection failed (non-fatal): %s", errorMessage(error));
+    return;
+  }
+
+  // A module load failure must reject startup, as it did with a static import.
+  const { default: dispatcher } = await import("undici");
+  try {
     const ca = [...tls.rootCertificates, result.pem];
     // 1) undici (Node fetch / global dispatcher)
-    setGlobalDispatcher(new Agent({ connect: { ca } }));
+    dispatcher.setGlobalDispatcher(new dispatcher.Agent({ connect: { ca } }));
     // 2) https.globalAgent (legacy https.get / https.request)
     (https.globalAgent.options as Record<string, unknown>).ca = ca;
 

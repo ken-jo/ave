@@ -237,4 +237,56 @@ describe("ensureCorporateCa", () => {
     expect(result.pem).toBeNull();
     expect(result.source).toBe("none");
   });
+
+  describe("ensureCorporateCaInjected", () => {
+    afterEach(() => {
+      vi.doUnmock("undici");
+      vi.doUnmock("node:https");
+    });
+
+    it("clears stale child trust without loading the dispatcher when no certificate is found", async () => {
+      const loadDispatcher = vi.fn(() => { throw new Error("dispatcher unavailable"); });
+      vi.doMock("undici", loadDispatcher);
+
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      await ensureCorporateCaInjected();
+
+      expect(vi.mocked(fspMock.rm)).toHaveBeenCalledWith(
+        expect.stringMatching(/corp-ca\.pem$/),
+        { force: true },
+      );
+      expect(loadDispatcher).not.toHaveBeenCalled();
+    });
+
+    it("propagates dispatcher load failure when a certificate is available", async () => {
+      const failure = new Error("dispatcher unavailable");
+      vi.doMock("undici", () => { throw failure; });
+      mockExecFileStdout(SAMPLE_PEM);
+      mockCacheWriter();
+
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      // The module mock loader retains the original error as its cause.
+      await expect(ensureCorporateCaInjected()).rejects.toHaveProperty("cause", failure);
+    });
+
+    it("installs the same trust roots on both HTTP clients using the emitted chunk's default export", async () => {
+      const httpsOptions = {};
+      vi.doMock("node:https", () => ({ globalAgent: { options: httpsOptions } }));
+      const setGlobalDispatcher = vi.fn();
+      class Agent {
+        constructor(readonly options: unknown) {}
+      }
+      vi.doMock("undici", () => ({ default: { Agent, setGlobalDispatcher } }));
+      mockExecFileStdout(SAMPLE_PEM);
+      mockCacheWriter();
+
+      const { rootCertificates } = await import("node:tls");
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      await ensureCorporateCaInjected();
+
+      const ca = [...rootCertificates, SAMPLE_PEM];
+      expect(setGlobalDispatcher).toHaveBeenCalledWith(new Agent({ connect: { ca } }));
+      expect(httpsOptions).toEqual({ ca });
+    });
+  });
 });
