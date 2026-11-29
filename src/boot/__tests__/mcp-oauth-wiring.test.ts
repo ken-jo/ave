@@ -6,6 +6,7 @@ vi.mock("../../mcp/mcp-manager.js", () => ({
   McpManager: class {
     constructor(...args: unknown[]) { capture.args = args; }
     async loadFromConfig() { return []; }
+    async connectAll() { return { connected: [], failed: [] }; }
     async handlePolicyWithdrawal() {}
   },
 }));

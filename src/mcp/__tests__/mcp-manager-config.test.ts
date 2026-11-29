@@ -7,10 +7,17 @@ import { MCP_GOVERNANCE_UNAPPROVED_SERVER } from "../../shared/mcp-error-code.js
 /** Config mutation tests use isolated temporary state and never launch real clients. */
 import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir } from "node:fs/promises";
-import { existsSync, promises as fileSystem } from "node:fs";
+import { dirname, join } from "node:path";
+import AdmZip from "adm-zip";
 import lockfile from "proper-lockfile";
+import { ensureAveHomePrivate, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
+import { McpInstaller, assertInstalledMcpFilesIntact, mcpInstallOrigins } from "../../marketplace/app/mcp-installer.js";
+import type { ResolvedMcpServer } from "../../marketplace/resolve/mcp.js";
+import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
+import * as namespace from "../../main/storage/feature-namespace.js";
+import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir, symlink } from "node:fs/promises";
+import { existsSync, promises as fileSystem } from "node:fs";
 
 const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false }));
 vi.mock("node:process", async original => {
@@ -43,6 +50,7 @@ const mockValidateServer = vi.fn<() => ValidationResult>(() => ({ valid: true })
 const mockValidateUserConfig = vi.fn<() => ValidationResult>(() => ({ valid: true }));
 
 vi.mock("../mcp-client.js", () => ({
+  scrubSecrets: (message: string) => message,
   McpClient: class {
     async connect() {
       await mockConnect.call(this);
@@ -62,7 +70,6 @@ vi.mock("../mcp-client.js", () => ({
       constructedConfigs.push(config);
     }
   },
-  scrubSecrets: (value: string) => value,
 }));
 
 vi.mock("../mcp-governance.js", () => ({
@@ -95,6 +102,8 @@ import { previewStudioConnector } from "../../studio/connector.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey } from "../bundled-credential.js";
 import { studioExportFiles } from "../../studio/package.js";
 import { BACKGROUND_ATTEMPTS } from "../../lib/transient-fs-lock-retry.js";
+import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { mcpRuntimeConfig } from "../../marketplace/resolve/mcp.js";
 
 registerConfigurationOwner();
 
@@ -145,7 +154,7 @@ it.runIf(process.platform === "win32")("keeps the active user MCP client when Wi
   const manager = await makeManager(undefined, join(fixture.home, "mcp", "servers.json"), registry);
   const config = { id: "fixture", transport: "http", url: "https://old.example.test/mcp" } as const;
   try {
-    await manager.connectServer(config);
+    await expect(manager.addConfig(config)).resolves.toEqual({ connected: true });
     const predecessor = manager.listServers();
     const originalTools = registry.listAll();
     expect(originalTools).toHaveLength(1);
@@ -153,9 +162,8 @@ it.runIf(process.platform === "win32")("keeps the active user MCP client when Wi
       await Promise.resolve();
       fixture.restamp();
     });
-    const outcome = await manager.connectServer({ ...config, url: "https://new.example.test/mcp" }, { force: true })
-      .then(() => "published", (error: unknown) => error);
-    expect(outcome).toMatchObject({ reason: "permissions" });
+    await expect(manager.addConfig({ ...config, url: "https://new.example.test/mcp" }, { replaceExisting: true })).resolves.toMatchObject({ connected: false });
+    expect(mockConnect).toHaveBeenCalledTimes(2);
     expect(manager.listServers()).toEqual(predecessor);
     expect(registry.listAll()[0]).toBe(originalTools[0]);
     expect(mockDisconnect.mock.contexts).toEqual([mockConnect.mock.contexts[1]]);
@@ -195,7 +203,9 @@ it.runIf(process.platform === "win32").each([false, true])("keeps inline key byt
   await writeAuthorityFileAtomicAtPath(configPath, bytes);
   const manager = await makeManager(undefined, configPath);
   let duringEncryption: string | undefined;
+  let stagedKey: string | undefined;
   secretStore.setSecret.mockImplementationOnce(async (key, value) => {
+    stagedKey = key;
     duringEncryption = await readFile(configPath, "utf8");
     if (copyKey) storedSecrets.set(key, value);
     fixture.restamp();
@@ -206,54 +216,41 @@ it.runIf(process.platform === "win32").each([false, true])("keeps inline key byt
     expect.soft(duringEncryption).toBe(bytes);
     expect.soft(await readFile(configPath, "utf8")).toBe(bytes);
     expect(outcome).toMatchObject({ reason: "permissions" });
-    expect(storedSecrets.get("mcp.server.apiKey.legacy-fixture")).toBe(copyKey ? "fixture-key" : undefined);
+    expect(stagedKey).toMatch(/^mcp\.selected\./u);
+    expect(storedSecrets.get(stagedKey ?? "")).toBe(copyKey ? "fixture-key" : undefined);
+    expect(storedSecrets.has("mcp.server.apiKey.legacy-fixture")).toBe(false);
     expect(mockConnect).not.toHaveBeenCalled();
   } finally {
     fixture.close();
   }
 });
 
-it.runIf(process.platform === "win32").each([false, true])("refuses writes after reading credential snapshots (replacement: %s)", async (replacing) => {
+it.runIf(process.platform === "win32").each([false, true])("refuses MCP selection before staging credentials after a restamp (replacement: %s)", async (replacing) => {
   const root = await mkdtemp(join(testDir, "home-drift-"));
   const fixture = bootWindowsHomeDriftFixture(root);
   const configPath = join(fixture.home, "mcp", "servers.json");
   const manager = await makeManager(undefined, configPath);
-  const setSecret = secretStore.setSecret;
-  const deleteSecret = secretStore.deleteSecret;
-  const getSecret = secretStore.getSecret;
   const previous = { id: replacing ? "candidate" : "existing", transport: "http", url: "https://existing.example.test/mcp" } as const;
   await manager.addConfig(previous);
   const before = await readFile(configPath);
-  setSecret.mockClear();
-  deleteSecret.mockClear();
   mockConnect.mockClear();
-  let snapshotRead = false;
-  getSecret.mockImplementation(async (key) => {
-    const stored = storedSecrets.get(key) ?? null;
-    if (key.includes("candidate") && key.includes("trust")) {
-      snapshotRead = true;
-      await Promise.resolve();
-      fixture.restamp();
-    }
-    return stored;
+  mockValidateServer.mockImplementationOnce(() => {
+    fixture.restamp();
+    return { valid: true };
   });
-  const afterSave = vi.fn(async () => undefined);
   try {
     await expect(manager.addConfig({ id: "candidate", transport: "http", url: "https://candidate.example.test/mcp",
       auth: "api-key", apiKey: "fixture-key", apiKeyHeader: "Authorization" },
-      replacing ? { replaceExisting: true, afterSave } : undefined))
-      .rejects.toMatchObject({ reason: "permissions" });
-    expect(snapshotRead).toBe(true);
-    expect(setSecret).not.toHaveBeenCalled();
-    expect(deleteSecret).not.toHaveBeenCalled();
+      replacing ? { replaceExisting: true } : undefined)).rejects.toMatchObject({ reason: "permissions" });
+    expect(secretStore.setSecret).not.toHaveBeenCalled();
+    expect(secretStore.deleteSecret).not.toHaveBeenCalled();
     expect(mockConnect).not.toHaveBeenCalled();
-    expect(afterSave).not.toHaveBeenCalled();
     expect(await readFile(configPath)).toEqual(before);
   } finally {
-    getSecret.mockImplementation(async (key) => storedSecrets.get(key) ?? null);
     fixture.close();
   }
 });
+
 
 it.runIf(process.platform === "win32")("refuses MCP coordination before creating anything under a drifted root", async () => {
   const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-coordination-")));
@@ -814,7 +811,7 @@ describe("McpManager — addConfig()", () => {
     try {
       const config: McpServerConfig = { id: "reconnect", transport: "http", url: "https://mcp.example.test/rpc" };
       const manager = await makeManager(undefined, join(fixture.home, "mcp", "servers.json"));
-      await manager.connectServer(config);
+      await manager.addConfig(config);
       mockDisconnect.mockClear();
       mockConnect.mockClear();
       fixture.restamp();
@@ -908,8 +905,397 @@ describe("McpManager — removeConfig()", () => {
   });
 });
 
+it.runIf(process.platform === "win32").each([false, true])("restarts with one selected marketplace record, config and payload (ZIP: %s)", async (withZip) => {
+  const root = await mkdtemp(join(testDir, "mcp-marketplace-selection-"));
+  const fixture = bootWindowsHomeDriftFixture(root);
+  const installRoot = join(fixture.home, "mcp");
+  const path = join(installRoot, "servers.json");
+  const recordsPath = join(fixture.home, "packages", "mcp-installs.json");
+  const files = new PluginArtifactStore({ installRoot, cacheRoot: join(installRoot, ".cache") });
+  const installerFor = (manager: McpManager) => new McpInstaller({
+    recordsPath, dataRoot: join(fixture.home, "mcp-data"), nodePath: process.execPath, manager, files,
+  });
+  const candidate = (version: string, commit: string): ResolvedMcpServer => {
+    const zip = new AdmZip();
+    zip.addFile("server/notes.js", Buffer.from(version));
+    return {
+      plan: { sourceId: "fixture", sourceOrigin: "custom", snapshotCommit: commit.repeat(40), versionCommit: commit.repeat(40),
+        packagePath: "mcp/notes", kind: "mcp", name: "notes", version, minAppVersion: "0.0.0" },
+      from: "descriptor",
+      runtime: { transport: "stdio", command: "node", args: [withZip ? "$PLUGIN_DIR/server/notes.js" : version] },
+      packageFiles: withZip ? { zipBuffer: zip.toBuffer(), digest: commit.repeat(64) } : null,
+    };
+  };
+
+  try {
+    const manager = await makeManager(undefined, path);
+    const installer = installerFor(manager);
+    await installer.install(candidate("1.0.0", "a"), { switchSource: false });
+    const prior = await readFile(path, "utf8");
+    const priorDir = await assertInstalledMcpFilesIntact(fixture.home, "notes");
+    if (withZip && !priorDir) throw new Error("Expected the selected ZIP path");
+    if (priorDir) expect(await readFile(join(priorDir, "server", "notes.js"), "utf8")).toBe("1.0.0");
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    mockConnect.mockClear();
+    const write = namespace.writeAuthorityFileAtomicAtPath;
+    const beforeSelection = vi.spyOn(namespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce((...args) => {
+      fixture.restamp();
+      return write(...args);
+    });
+    try {
+      await expect(installer.install(candidate("2.0.0", "b"), { switchSource: false })).rejects.toMatchObject({ reason: "permissions" });
+    } finally { beforeSelection.mockRestore(); }
+    expect(mockConnect).not.toHaveBeenCalled();
+    const restarted = await makeManager(undefined, path);
+    expect(await installerFor(restarted).list()).toMatchObject([{ name: "notes", version: "1.0.0" }]);
+    await expect(restarted.loadFromConfig()).rejects.toMatchObject({ reason: "permissions" });
+    expect(await readFile(path, "utf8")).toBe(prior);
+    if (priorDir) expect(await readFile(join(priorDir, "server", "notes.js"), "utf8")).toBe("1.0.0");
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(fixture.home));
+    expect(await restarted.loadFromConfig()).toEqual(JSON.parse(prior).servers);
+    const afterSelection = vi.spyOn(namespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      fixture.restamp();
+    });
+    try {
+      await expect(installerFor(restarted).install(candidate("2.0.0", "b"), { switchSource: false }))
+        .resolves.toMatchObject({ connectionWarning: expect.any(String) });
+    } finally { afterSelection.mockRestore(); }
+    expect(mockConnect).not.toHaveBeenCalled();
+    const fresh = await makeManager(undefined, path);
+    expect(await installerFor(fresh).list()).toMatchObject([{ version: "2.0.0" }]);
+    const current = await assertInstalledMcpFilesIntact(fixture.home, "notes");
+    if (withZip) {
+      if (!current || !priorDir) throw new Error("Expected both ZIP revisions");
+      expect(current).not.toBe(priorDir);
+      expect(await readFile(join(current, "server", "notes.js"), "utf8")).toBe("2.0.0");
+      expect(await readFile(join(priorDir, "server", "notes.js"), "utf8")).toBe("1.0.0");
+    }
+    expect(await mcpInstallOrigins(recordsPath)()).toMatchObject([{ commit: "b".repeat(40) }]);
+    await expect(installerFor(fresh).uninstall("notes", { removeData: false })).rejects.toMatchObject({ reason: "permissions" });
+    expect(await installerFor(fresh).list()).toMatchObject([{ version: "2.0.0" }]);
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(fixture.home));
+    await installerFor(fresh).uninstall("notes", { removeData: false });
+    expect(await (await makeManager(undefined, path)).loadFromConfig()).toEqual([]);
+    expect(await installerFor(fresh).list()).toEqual([]);
+    expect(existsSync(recordsPath)).toBe(false);
+    await fresh.undoRemove("notes");
+    expect(await installerFor(fresh).list()).toMatchObject([{ version: "2.0.0" }]);
+    expect(await assertInstalledMcpFilesIntact(fixture.home, "notes")).toBe(current);
+    await installerFor(fresh).uninstall("notes", { removeData: false });
+    await (await makeManager(undefined, path)).loadFromConfig({ boot: true });
+    if (current && priorDir) {
+      expect(existsSync(current)).toBe(false);
+      expect(existsSync(priorDir)).toBe(false);
+    }
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("retains the selected MCP ZIP and key after lock release fails", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-release-")));
+  const installRoot = join(fixture.home, "mcp");
+  const path = join(installRoot, "servers.json");
+  const recordsPath = join(fixture.home, "packages", "mcp-installs.json");
+  const files = new PluginArtifactStore({ installRoot, cacheRoot: join(installRoot, ".cache") });
+  const installerFor = (manager: McpManager) => new McpInstaller({
+    recordsPath, dataRoot: join(fixture.home, "mcp-data"), nodePath: process.execPath, manager, files,
+  });
+  const candidate = (version: string, commit: string): ResolvedMcpServer => {
+    const zip = new AdmZip();
+    zip.addFile("server/notes.js", Buffer.from(version));
+    return {
+      plan: { sourceId: "fixture", sourceOrigin: "custom", snapshotCommit: commit.repeat(40), versionCommit: commit.repeat(40),
+        packagePath: "mcp/notes", kind: "mcp", name: "notes", version, minAppVersion: "0.0.0" },
+      from: "descriptor",
+      runtime: { transport: "stdio", command: "node", args: ["$PLUGIN_DIR/server/notes.js"], auth: "api-key", apiKeyEnv: "NOTES_KEY" },
+      packageFiles: { zipBuffer: zip.toBuffer(), digest: commit.repeat(64) },
+    };
+  };
+  try {
+    const manager = await makeManager(undefined, path);
+    const installer = installerFor(manager);
+    await installer.install(candidate("1.0.0", "a"), { switchSource: false });
+    const oldRoot = await assertInstalledMcpFilesIntact(fixture.home, "notes");
+    const add = manager.addConfig.bind(manager);
+    vi.spyOn(manager, "addConfig").mockImplementationOnce((config, transaction) =>
+      add({ ...config, apiKey: "fixture-replacement-key" }, transaction));
+    const lock = lockfile.lock;
+    const release = vi.fn(() => { throw new Error("fixture release failure"); });
+    const coordination = vi.spyOn(lockfile, "lock").mockImplementation(async (target, options) => {
+      const unlock = await lock(target, options);
+      if (target !== `${path}.guard`) return unlock;
+      return async () => { await unlock(); release(); };
+    });
+    let outcome: PromiseSettledResult<unknown>;
+    try {
+      [outcome] = await Promise.allSettled([installer.install(candidate("2.0.0", "b"), { switchSource: false })]);
+    } finally {
+      coordination.mockRestore();
+    }
+    expect(release).toHaveBeenCalledOnce();
+    const reopened = await makeManager(undefined, path);
+    expect(await installerFor(reopened).list()).toMatchObject([{ version: "2.0.0" }]);
+    const selected = await assertInstalledMcpFilesIntact(fixture.home, "notes");
+    if (!selected || !oldRoot) throw new Error("Expected both ZIP revisions");
+    expect(selected).not.toBe(oldRoot);
+    expect(await readFile(join(selected, "server", "notes.js"), "utf8")).toBe("2.0.0");
+    expect(await reopened.loadFromConfig()).toMatchObject([{ id: "notes", apiKey: "fixture-replacement-key" }]);
+    expect(outcome).toMatchObject({ status: "fulfilled", value: { connectionWarning: expect.stringContaining("release") } });
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32").each(["canonical", "config-only", "unmatched"] as const)(
+  "refuses an ambiguous %s legacy MCP package before migration or retirement",
+  async (scenario) => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-ambiguous-")));
+    const root = join(fixture.home, "mcp");
+    const path = join(root, "servers.json");
+    const records = join(fixture.home, "packages", "mcp-installs.json");
+    const logicalKey = "mcp.server.apiKey.notes";
+    try {
+      const withZip = scenario === "canonical";
+      const runtime = withZip
+        ? { transport: "stdio" as const, command: "node", args: ["$PLUGIN_DIR/server/notes.js"] }
+        : { transport: "http" as const, url: "https://old.example.test/mcp", auth: "api-key" as const, apiKeyHeader: "X-Key" };
+      let filesTree: string | null = null;
+      if (withZip) {
+        const dir = join(root, "notes", "server");
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "notes.js"), "recorded payload");
+        filesTree = readAveHomeTreeDigestSync(dir);
+      }
+      const rawRecords = JSON.stringify({ version: 1, servers: [{
+        name: "notes", version: "1.0.0", hasFiles: withZip, runtime,
+        origin: { sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "mcp/notes",
+          from: "descriptor", filesDigest: withZip ? "a".repeat(64) : null, filesTree, installedAt: "2026-09-24T00:00:00.000Z" },
+      }] });
+      const other = withZip
+        ? { id: "notes", transport: "stdio", command: "different", args: [join(root, "notes", "server", "notes.js")] }
+        : { id: "notes", transport: "http", url: "https://different.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Key" };
+      const rawConfig = JSON.stringify({ servers: scenario === "unmatched" ? [] : [other] });
+      await writeFileAtomicAtPath(records, rawRecords);
+      await writeFileAtomicAtPath(path, rawConfig);
+      storedSecrets.set(logicalKey, "fixture-legacy-key");
+
+      await expect((await makeManager(undefined, path)).connectAll()).rejects.toThrow();
+      expect(await readFile(path, "utf8")).toBe(rawConfig);
+      expect(await readFile(records, "utf8")).toBe(rawRecords);
+      expect(storedSecrets.get(logicalKey)).toBe("fixture-legacy-key");
+      expect(secretStore.setSecret).not.toHaveBeenCalled();
+      expect(mockConnect).not.toHaveBeenCalled();
+    } finally {
+      fixture.close();
+    }
+  },
+);
+
+it.runIf(process.platform === "win32").each(["absent", "omitted", "parked", "renamed-canonical", "renamed-parked", "renamed-junction"] as const)(
+  "preserves a legacy MCP payload with %s install evidence",
+  async (scenario) => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-unrecorded-payload-")));
+    const root = join(fixture.home, "mcp");
+    const path = join(root, "servers.json");
+    const records = join(fixture.home, "packages", "mcp-installs.json");
+    const payload = scenario.endsWith("parked") ? ".notes.old-10000000-1000-4000-8000-100000000000" : "notes";
+    const script = join(root, payload, "server", "notes.js");
+    const alias = join(fixture.home, "payload-alias");
+    const rawRecords = JSON.stringify({ version: 1, servers: [] });
+    const id = scenario.startsWith("renamed") ? "renamed" : "notes";
+    const launchPath = scenario === "renamed-junction" ? join(alias, "notes.js")
+      : scenario === "parked" ? join(root, "notes", "server", "notes.js") : script;
+    const launch = { id, transport: "stdio", command: "node", args: [launchPath], auth: "api-key", apiKeyEnv: "NOTES_KEY" } as const;
+    const rawConfig = JSON.stringify({ servers: [launch] });
+    const key = `mcp.server.apiKey.${id}`;
+    try {
+      await mkdir(dirname(script), { recursive: true });
+      await writeFile(script, "unrecorded package");
+      if (scenario === "renamed-junction") await symlink(dirname(script), alias, "junction");
+      if (scenario !== "absent") await writeFileAtomicAtPath(records, rawRecords);
+      await writeFileAtomicAtPath(path, rawConfig);
+      storedSecrets.set(key, "fixture-predecessor-key");
+
+      await expect((await makeManager(undefined, path)).loadFromConfig({ boot: true })).rejects.toThrow("install record");
+      expect(await readFile(path, "utf8")).toBe(rawConfig);
+      expect(await readFile(script, "utf8")).toBe("unrecorded package");
+      if (scenario === "absent") expect(existsSync(records)).toBe(false);
+      else expect(await readFile(records, "utf8")).toBe(rawRecords);
+      expect(storedSecrets.get(key)).toBe("fixture-predecessor-key");
+      expect(secretStore.setSecret).not.toHaveBeenCalled();
+      expect(mockConnect).not.toHaveBeenCalled();
+    } finally {
+      fixture.close();
+    }
+  },
+);
+
+it.runIf(process.platform === "win32").each(["notes", ".notes.old-10000000-1000-4000-8000-100000000000", "junction"])(
+  "refuses a selected stdio launch that names the unrecorded tree %s",
+  async (payload) => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-unrecorded-launch-")));
+    const path = join(fixture.home, "mcp", "servers.json");
+    const script = join(fixture.home, "mcp", payload === "junction" ? "notes" : payload, "server", "notes.js");
+    const alias = join(fixture.home, "payload-alias");
+    const config: McpServerConfig = {
+      id: "renamed", transport: "stdio", command: "node", args: [payload === "junction" ? join(alias, "notes.js") : script], auth: "none",
+    };
+    try {
+      await mkdir(dirname(script), { recursive: true });
+      await writeFile(script, "unrecorded package");
+      if (payload === "junction") await symlink(dirname(script), alias, "junction");
+      await writeFileAtomicAtPath(path, JSON.stringify({ version: 2, servers: [config], credentials: {}, packages: {} }));
+      await expect(assertInstalledMcpFilesIntact(fixture.home, config.id, config)).rejects.toThrow("install record");
+      expect(await readFile(script, "utf8")).toBe("unrecorded package");
+    } finally {
+      fixture.close();
+    }
+  },
+);
+
+it.runIf(process.platform === "win32")("withholds an ID-only credential for a surviving legacy MCP launch", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-unbound-credential-")));
+  const path = join(fixture.home, "mcp", "servers.json");
+  const records = join(fixture.home, "packages", "mcp-installs.json");
+  const key = "mcp.server.apiKey.notes";
+  const runtime = { transport: "http" as const, url: "https://replacement.example.test/mcp", auth: "api-key" as const, apiKeyHeader: "X-Key" };
+  try {
+    await writeFileAtomicAtPath(path, JSON.stringify({ servers: [{ id: "notes", ...runtime }] }));
+    await writeFileAtomicAtPath(records, JSON.stringify({ version: 1, servers: [{ name: "notes", version: null, hasFiles: false, runtime, origin: null }] }));
+    storedSecrets.set(key, "fixture-predecessor-key");
+    for (let boot = 0; boot < 2; boot++) {
+      expect(await (await makeManager(undefined, path)).loadFromConfig({ boot: true })).toEqual([{ id: "notes", ...runtime }]);
+      expect(storedSecrets.get(key)).toBe("fixture-predecessor-key");
+      expect(mockConnect).not.toHaveBeenCalled();
+    }
+    expect(secretStore.setSecret).not.toHaveBeenCalled();
+    const restarted = await makeManager(undefined, path);
+    expect((await restarted.connectAll()).failed).toMatchObject([{ id: "notes", error: expect.stringContaining("mcp-api-key-required") }]);
+    await restarted.setApiKey("notes", "fixture-reentered-key");
+    expect(await (await makeManager(undefined, path)).loadFromConfig()).toMatchObject([{ id: "notes", apiKey: "fixture-reentered-key" }]);
+    expect(storedSecrets.get(key)).toBe("fixture-predecessor-key");
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("resumes precise legacy MCP retirement on the next boot", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-retirement-")));
+  const path = join(fixture.home, "mcp", "servers.json");
+  const records = join(fixture.home, "packages", "mcp-installs.json");
+  const runtime = { transport: "http" as const, url: "https://notes.example.test/mcp", auth: "api-key" as const, apiKeyHeader: "X-Key" };
+  const key = "mcp.server.apiKey.notes";
+  const value = "fixture-legacy-key";
+  const write = namespace.writeAuthorityFileAtomicAtPath;
+  try {
+    await writeFileAtomicAtPath(path, JSON.stringify({ servers: [{ id: "notes", ...runtime, apiKey: value }] }));
+    await writeFileAtomicAtPath(records, JSON.stringify({ version: 1, servers: [{ name: "notes", version: null, hasFiles: false, runtime, origin: null }] }));
+    storedSecrets.set(key, value);
+    const cut = vi.spyOn(namespace, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      fixture.restamp();
+    });
+    const first = await makeManager(undefined, path);
+    let interrupted: PromiseSettledResult<McpServerConfig[]>;
+    try {
+      [interrupted] = await Promise.allSettled([first.loadFromConfig({ boot: true })]);
+    } finally {
+      cut.mockRestore();
+    }
+    expect(existsSync(records)).toBe(true);
+    expect(storedSecrets.get(key)).toBe(value);
+
+    setAveHomePrivacyAtBoot(ensureAveHomePrivate(fixture.home));
+    for (let boot = 0; boot < 2; boot++) {
+      expect(await (await makeManager(undefined, path)).loadFromConfig({ boot: true })).toMatchObject([{ id: "notes", apiKey: value }]);
+      expect(existsSync(records)).toBe(false);
+      expect(storedSecrets.has(key)).toBe(false);
+    }
+    expect(secretStore.deleteSecret.mock.calls).toEqual([[key]]);
+    expect([...storedSecrets.values()]).toEqual([value]);
+    expect(interrupted).toMatchObject({ status: "fulfilled", value: [{ id: "notes", apiKey: value }] });
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("migrates the legacy install record and selects its parked verified payload once", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-legacy-payload-")));
+  const root = join(fixture.home, "mcp");
+  const path = join(root, "servers.json");
+  const records = join(fixture.home, "packages", "mcp-installs.json");
+  const parked = ".notes.old-10000000-1000-4000-8000-100000000000";
+  const oldDir = join(root, parked);
+  const oldFile = join(oldDir, "server", "notes.js");
+  try {
+    await mkdir(join(oldDir, "server"), { recursive: true });
+    await writeFile(oldFile, "previous payload");
+    await mkdir(join(root, "notes", "server"), { recursive: true });
+    await writeFile(join(root, "notes", "server", "notes.js"), "unselected payload");
+    const tree = readAveHomeTreeDigestSync(join(oldDir, "server"));
+    const command = "node";
+    await writeFileAtomicAtPath(records, JSON.stringify({ version: 1, servers: [{
+      name: "notes", version: "1.0.0", hasFiles: true,
+      runtime: { transport: "stdio", command, args: ["$PLUGIN_DIR/server/notes.js"] },
+      origin: { sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "mcp/notes",
+        from: "descriptor", filesDigest: "a".repeat(64), filesTree: tree, installedAt: "2026-09-24T00:00:00.000Z" },
+    }] }));
+    const config = mcpRuntimeConfig("notes", { transport: "stdio", command, args: ["$PLUGIN_DIR/server/notes.js"] }, {
+      installDir: join(root, "notes"), dataDir: join(fixture.home, "mcp-data", "notes"), nodePath: process.execPath,
+    });
+    await writeFileAtomicAtPath(path, JSON.stringify({ servers: [config] }));
+    const manager = await makeManager(undefined, path);
+    expect(await manager.loadFromConfig({ boot: true })).toMatchObject([{ id: "notes", command, args: [`${oldDir}/server/notes.js`] }]);
+    expect(await assertInstalledMcpFilesIntact(fixture.home, "notes")).toBe(oldDir);
+    expect(existsSync(records)).toBe(false);
+    const selected = await readFile(path, "utf8");
+    expect(JSON.parse(selected).packages.notes.payload).toBe(parked);
+    await writeFileAtomicAtPath(records, "invalid retired record");
+    expect(await (await makeManager(undefined, path)).loadFromConfig()).toMatchObject([{ id: "notes", command, args: [`${oldDir}/server/notes.js`] }]);
+    expect(await mcpInstallOrigins(records)()).toMatchObject([{ name: "notes", commit: "a".repeat(40) }]);
+    expect(await readFile(path, "utf8")).toBe(selected);
+  } finally {
+    fixture.close();
+  }
+});
+
 describe("McpManager encrypted user credentials", () => {
   const server = { id: "private-server", transport: "http" as const, url: "https://example.test/mcp", auth: "api-key" as const, apiKeyHeader: "X-Key" };
+
+  it.runIf(process.platform === "win32").each([false, true])("keeps the actionable configuration when drift interrupts encrypted staging (legacy: %s)", async (legacy) => {
+    const root = await mkdtemp(join(testDir, "mcp-selection-"));
+    const fixture = bootWindowsHomeDriftFixture(root);
+    const path = join(fixture.home, "mcp", "servers.json");
+    try {
+      const manager = await makeManager(undefined, path);
+      if (legacy) await writeFileAtomicAtPath(path, JSON.stringify({ servers: [{ ...server, apiKey: "previous-key" }] }));
+      else await manager.addConfig({ ...server, apiKey: "previous-key" });
+      const before = await readFile(path);
+      mockConnect.mockClear();
+      secretStore.setSecret.mockImplementationOnce(async (key, value) => {
+        storedSecrets.set(key, value);
+        fixture.restamp();
+      });
+      const mutation = legacy ? manager.loadFromConfig() : manager.setApiKey(server.id, "candidate-key");
+      await expect(mutation).rejects.toMatchObject({ reason: "permissions" });
+      expect(await readFile(path)).toEqual(before);
+      expect(mockConnect).not.toHaveBeenCalled();
+      setAveHomePrivacyAtBoot(ensureAveHomePrivate(fixture.home));
+      const restarted = await makeManager(undefined, path);
+      expect(await restarted.loadFromConfig()).toMatchObject([{ ...server, apiKey: "previous-key" }]);
+      const rewritten = await readFile(path, "utf8");
+      expect(JSON.parse(rewritten)).toMatchObject({ version: 2 });
+      expect(rewritten).not.toContain("previous-key");
+      secretStore.setSecret.mockClear();
+      expect(await (await makeManager(undefined, path)).loadFromConfig()).toMatchObject([{ ...server, apiKey: "previous-key" }]);
+      expect(await readFile(path, "utf8")).toBe(rewritten);
+      expect(secretStore.setSecret).not.toHaveBeenCalled();
+    } finally {
+      fixture.close();
+    }
+  });
 
   it("stores a newly added key only in encrypted secret storage and hydrates it after restart", async () => {
     const manager = await makeManager();

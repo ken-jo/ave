@@ -1960,7 +1960,10 @@ class StdioTransport implements McpTransport {
       args: spawnCommand.args,
       baseEnv,
       ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
-      allowRead: this.config.bundledPayloadRoot ? [this.config.bundledPayloadRoot] : marketplaceDataReads(this.config),
+      allowRead: this.config.bundledPayloadRoot ? [this.config.bundledPayloadRoot] : [
+        ...marketplaceDataReads(this.config),
+        ...(process.platform === "win32" && this.config.marketplacePayloadRoot ? [this.config.marketplacePayloadRoot] : []),
+      ],
       allowWrite,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
       ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
@@ -1993,7 +1996,8 @@ class StdioTransport implements McpTransport {
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
     const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
-    const payload = this.config.bundledPayloadRoot ? [this.config.bundledPayloadRoot] : [];
+    const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
+    const payload = payloadRoot ? [payloadRoot] : [];
     const holder = await spawnMxcBundledHolder({
       label,
       command: spawnCommand.command,

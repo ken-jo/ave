@@ -3,6 +3,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { McpAuthStatus, McpHttpServerConfig, McpServerConfig } from "../types.js";
+import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { writeFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+
+registerConfigurationOwner();
 
 const harness = vi.hoisted(() => ({
   clearStoredCredentials: vi.fn(async () => {}),
@@ -410,6 +415,54 @@ describe("remote authorization lifecycle", () => {
     expect(secretStore.has("mcp.oauth.removed-offline")).toBe(false);
     expect(secretStore.get(keyOf(config))).toBe("current grant");
     expect(JSON.parse(secretStore.get("mcp.oauth.index")!)).toEqual({ [config.id]: keyOf(config) });
+  });
+
+  it.runIf(process.platform === "win32")("preserves unmatched legacy OAuth grants over two boots of the new declaration", async () => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(directory, "legacy-oauth-")));
+    const old = { ...config, url: "https://prior.example.test/mcp" };
+    const absent = { ...old, id: "gone" };
+    const oldKey = keyOf(old);
+    const absentKey = keyOf(absent);
+    const indexKey = "mcp.oauth.index";
+    path = join(fixture.home, "mcp", "servers.json");
+    try {
+      await writeFileAtomicAtPath(path, JSON.stringify({ servers: [config] }));
+      secretStore.set(indexKey, JSON.stringify({ [old.id]: oldKey, [absent.id]: absentKey }));
+      secretStore.set(oldKey, "old endpoint grant");
+      secretStore.set(absentKey, "removed endpoint grant");
+      for (let boot = 0; boot < 2; boot++) {
+        const owner = manager();
+        await owner.loadFromConfig({ boot: true });
+        await owner.connectAll();
+        await owner.disconnectAll();
+        expect(secretStore.get(oldKey)).toBe("old endpoint grant");
+        expect(secretStore.get(absentKey)).toBe("removed endpoint grant");
+        const index = secretStore.get(indexKey);
+        if (!index) throw new Error("Expected a stored OAuth index");
+        expect(Object.values(JSON.parse(index))).toEqual(expect.arrayContaining([oldKey, absentKey, keyOf(config)]));
+        expect(harness.sessions.at(-1)?.credentialKey).toBe(keyOf(config));
+        expect(secrets.getSecret).not.toHaveBeenCalledWith(oldKey);
+        expect(secrets.deleteSecret).not.toHaveBeenCalledWith(oldKey);
+      }
+    } finally {
+      fixture.close();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("leaves an unreadable OAuth index intact for recovery", async () => {
+    const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(directory, "unreadable-oauth-")));
+    path = join(fixture.home, "mcp", "servers.json");
+    try {
+      await writeFileAtomicAtPath(path, JSON.stringify({ servers: [config] }));
+      const damaged = '{ "team": "mcp.oauth.old", ';
+      secretStore.set("mcp.oauth.index", damaged);
+      secretStore.set("mcp.oauth.old", "old endpoint grant");
+      await manager().connectAll();
+      expect(secretStore.get("mcp.oauth.index")).toBe(damaged);
+      expect(secretStore.get("mcp.oauth.old")).toBe("old endpoint grant");
+    } finally {
+      fixture.close();
+    }
   });
 
   it("shares one session between concurrent connections and authentication for the same server", async () => {

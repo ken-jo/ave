@@ -49,8 +49,8 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
     },
   );
   try {
-    const configs = await mcpManager.loadFromConfig();
-    if (configs.length > 0) {
+    const configs = await mcpManager.loadFromConfig(process.platform === "win32" ? { boot: true } : undefined);
+    if (configs.length > 0 || process.platform === "win32") {
       await mcpManager.connectAll();
       log.info("boot: MCP servers connected");
     }
