@@ -7,6 +7,7 @@ import { deferred } from "../../../../../../test/renderer/helpers.js";
 import type { AveApi } from "../../../types.js";
 import { GitMarketplaceTab } from "../GitMarketplaceTab.js";
 import { PackageSheet } from "../PackageSheet.js";
+import { applyInstalledContent, resetInstalledContentForTests } from "../../../installed-content.js";
 import type { GitMarketplaceApi } from "../../../../../shared/git-marketplace.js";
 import { requestUpdateReview } from "../update-review-request.js";
 import { COMMIT_A, COMMIT_B, detail, entry, fakeMarketplace, folderSource, installPlan, marketplacePreview, source, updateStatus } from "./fixtures.js";
@@ -30,6 +31,23 @@ async function renderPackageSheet(fake: ReturnType<typeof fakeMarketplace>, card
 }
 
 describe("GitMarketplaceTab browse", () => {
+  it("offers a reviewed reinstall and removal for a withheld provider", async () => {
+    const item = entry("team", "provider", "fixture-router", { state: { state: "installed", version: "1.0.0" } });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item) });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: ["provider:fixture-router"] });
+    try {
+      const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:provider:fixture-router");
+      expect(await within(sheet).findByTestId("git-marketplace:uninstall")).toBeEnabled();
+      fireEvent.click(within(sheet).getByTestId("git-marketplace:plan"));
+      await waitFor(() => expect(fake.market.planInstall).toHaveBeenCalledWith(item.key));
+      expect(fake.market.planUpdate).not.toHaveBeenCalled();
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
   it("labels a legacy language receipt and keeps removal available without activation controls", async () => {
     const legacy = entry("team", "language", "french", { state: { state: "installed", version: "1.0.0" } });
     const fake = fakeMarketplace({ sources: [team], entries: [legacy] });

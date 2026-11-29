@@ -2823,6 +2823,7 @@ export const en = {
   "gitMarketplace.state.yanked": "Yanked",
   "gitMarketplace.state.revoked": "Revoked",
   "gitMarketplace.state.unavailable": "Unavailable",
+  "gitMarketplace.contentRecovery": "Some marketplace content was withheld because its installed version could not be verified. Reinstall or remove the affected packages in Marketplace.",
   "gitMarketplace.state.installedFrom": "Installed from {source}",
   "gitMarketplace.state.installedWithoutSource": "Installed without a source",
   "gitMarketplace.state.sourceRemoved": "Source removed",

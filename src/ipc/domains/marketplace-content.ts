@@ -423,8 +423,10 @@ export function registerMarketplaceContentHandlers(
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
+    const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
     return { ok: true, content: {
       ...content,
+      ...(selection?.status === "verified" && selection.repair?.length ? { marketplaceRecoveryPackages: [...selection.repair] } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });

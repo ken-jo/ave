@@ -223,7 +223,8 @@ export class ContentStore {
       this.options.activation.assertSettingsSelectionChange?.(kind, name);
       const current = settingsSelections();
       if (current.status !== snapshot.status || (current.status === "verified" && snapshot.status === "verified"
-        && current.selections[key] !== snapshot.selections[key])) throw unavailable();
+        && (current.selections[key] !== snapshot.selections[key]
+          || current.repair?.includes(key) !== snapshot.repair?.includes(key)))) throw unavailable();
       this.ledger.assertSettingsSelectionCurrent(kind, name, current, prepared);
     };
     validate();
@@ -237,8 +238,8 @@ export class ContentStore {
     throw unavailable();
   }
 
-  list(): LedgerEntry[] {
-    return this.ledger.list();
+  list(purpose: "active" | "management" = "active"): LedgerEntry[] {
+    return this.ledger.list(undefined, undefined, purpose);
   }
 
   hasVerifiedInventory(): boolean {
@@ -246,7 +247,7 @@ export class ContentStore {
   }
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
-    const entry = this.ledger.get(kind, name);
+    const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
     return entry ? { kind, name, version: entry.version, sourceId: entry.origin.sourceId } : null;
   }
 
@@ -371,8 +372,9 @@ export class ContentStore {
     void retired
       .then(() => withInstalledStateMutation(async () => {
         const settings = this.options.settingsSelections?.();
+        const key = `${previous.kind}:${previous.name}`;
         if (settings && isSettingsOwnedContent(previous.kind)
-          && (settings.status !== "verified" || settings.withheld === `${previous.kind}:${previous.name}`)) return;
+          && (settings.status !== "verified" || settings.withheld === key || settings.repair?.includes(key))) return;
         // A same-version legacy reinstall leaves nothing to remove twice; a directory a live entry names is never removed.
         const current = this.ledger.get(previous.kind, previous.name);
         if (current && this.packageDir(current) === dir) return;
@@ -453,11 +455,17 @@ export class ContentStore {
   async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy): Promise<LedgerEntry | null> {
     return this.mutate(async () => {
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name);
-      const entry = this.ledger.get(kind, name);
+      const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
       if (!entry) return null;
       assertNotRequiredByPolicy(policy, kind, name, entry.origin.sourceId, "uninstall");
       this.ledger.assertNoPendingInstall(kind, name);
-      const loaded = await this.loadOne(entry);
+      const repairing = this.ledger.get(kind, name) === undefined;
+      if (repairing) {
+        for (const evidence of this.ledger.list(kind, undefined, "retained")) {
+          if (evidence.name === name) assertNotRequiredByPolicy(policy, kind, name, evidence.origin.sourceId, "uninstall");
+        }
+      }
+      const loaded = repairing ? null : await this.loadOne(entry);
       if (process.platform === "win32") {
         const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
           const passive = await this.prepareProjection(entry);
@@ -470,17 +478,19 @@ export class ContentStore {
         if (validateSettingsSelection) {
           const installId = randomUUID();
           removal = {
-            ...entry, settingsBinding: { removed: true, ...(entry.origin.installId ? { predecessor: entry.origin.installId } : {}) },
+            ...entry, settingsBinding: { removed: true, ...(!repairing && entry.origin.installId ? { predecessor: entry.origin.installId } : {}) },
             origin: { ...entry.origin, installId, payloadDir: installPayloadDir(kind, name, installId) },
           };
           await this.ledger.stageSettingsRevision(removal, validateSettingsSelection);
         }
-        const activation = await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry), select,
+        const activation = await this.options.activation.deactivate(entry, loaded && "content" in loaded ? loaded.content : null,
+          repairing ? undefined : this.packageDir(entry), select,
           removal ? () => validateSettingsSelection?.(removal) : validateSettingsSelection, removal);
         if (this.ledger.get(kind, name)) {
           if (validateSettingsSelection) throw new Error("Settings did not remove the selected content");
           await select?.();
         }
+        if (repairing) return entry;
         if (activation) this.removeWhenRetired(entry, activation.retired);
         else {
           const target = validateSettingsSelection ? this.packageDir(entry) : join(this.options.root, kind, name);
@@ -489,7 +499,7 @@ export class ContentStore {
         }
         return entry;
       }
-      await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
+      await this.options.activation.deactivate(entry, loaded && "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
       const target = join(this.options.root, kind, name);
       await this.#files.remove(target, { recursive: true, force: true });

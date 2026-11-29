@@ -77,7 +77,7 @@ interface SettingsSelectionStage {
 }
 
 export type MarketplaceContentSelection =
-  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string }
+  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: readonly string[] }
   | { status: "missing" | "unavailable" };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
@@ -115,7 +115,7 @@ interface RetiredPayload {
   digest: string;
 }
 
-function isSettingsContentKey(key: string): boolean {
+export function isSettingsContentKey(key: string): boolean {
   return key.startsWith("provider:") ? isMarketplaceProviderPresetId(key.slice("provider:".length))
     : key.startsWith("messaging-connection:") && isPackageName(key.slice("messaging-connection:".length));
 }
@@ -338,29 +338,32 @@ export function recordLegacySettingsSupersession(
   writeAveHomeAuthorityFile(ledgerPath, body);
 }
 
-/** Compare saved declarations and credential references to the selected ledger evidence. */
+/** Return the package keys without exact selection evidence, or null when the entire ledger view is unavailable. */
 export function settingsSelectionsResolve(
   path: string, settingsPath: string, marketplace: MarketplaceSettings, raw: Record<string, unknown>, sealLegacy: boolean,
-): boolean {
+  withheld: readonly string[] = [],
+): Set<string> | null {
   const selectors = marketplace.contentSelections ?? {};
   const references = marketplace.contentProviderKeyRevisions ?? {};
   const presets = new Map(marketplace.installedProviderPresets.map((preset) => [preset.providerId, preset]));
   const connections = new Map(marketplace.installedMessagingConnections.map((connection) => [connection.connectionId, connection]));
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
-    if (input.status === "untrusted") return false;
+    if (input.status === "untrusted") return null;
     const { entries, pendingInstall, settingsRevisions = [], legacySettings, legacySettingsSupersessions } = input.status === "trusted"
       ? parse(input.bytes.toString("utf8"), path) : { entries: [] };
+    const invalid = new Set(withheld);
     for (const [key, stage] of Object.entries(legacySettingsSupersessions ?? {})) {
+      if (invalid.has(key)) continue;
       const selection = selectors[key];
-      if (selection === undefined && !settingsStageStillPresent(settingsPath, stage)) return false;
-      if (selection === stage.installId && settingsStageStillPresent(settingsPath, stage)) return false;
+      if ((selection === undefined || selection === stage.installId)
+        && settingsStageStillPresent(settingsPath, stage) === (selection !== undefined)) invalid.add(key);
     }
     const pending = pendingInstall && entries.find((entry) => entry.origin.installId === pendingInstall.installId);
     const pendingKey = pending && ledgerKey(pending.kind, pending.name);
     const strict = (key: "installedProviderPresets" | "installedMessagingConnections") =>
       raw[key] === undefined || isDeepStrictEqual(raw[key], JSON.parse(JSON.stringify(marketplace[key])));
-    if (Object.keys(selectors).length > 0 && (!strict("installedProviderPresets") || !strict("installedMessagingConnections"))) return false;
+    if (Object.keys(selectors).length > 0 && (!strict("installedProviderPresets") || !strict("installedMessagingConnections"))) return null;
     const verifiedReferences = new Set<string>();
     const matches = (entry: LedgerEntry, selected: boolean) => {
       if (entry.settingsBinding?.removed) {
@@ -379,30 +382,46 @@ export function settingsSelectionsResolve(
       if (expected) verifiedReferences.add(entry.name);
       return isDeepStrictEqual(content.preset, presets.get(entry.name));
     };
+    const verify = (key: string, entry: LedgerEntry | undefined, selected: boolean) => {
+      if (invalid.has(key)) return;
+      try {
+        if (entry && matches(entry, selected)) return;
+      } catch (error) {
+        log.warn({ key, err: error }, "Could not verify settings-owned content");
+      }
+      invalid.add(key);
+    };
     for (const [key, installId] of Object.entries(selectors)) {
       const entry = findSettingsRevision(settingsRevisions, key, installId);
-      if (!entry || key === pendingKey || !matches(entry, true)) return false;
+      if (key !== pendingKey) verify(key, entry, true);
     }
     for (const entry of entries) {
       const key = ledgerKey(entry.kind, entry.name);
       if (!isSettingsOwnedContent(entry.kind) || key === pendingKey || Object.hasOwn(selectors, key)) continue;
-      if (!matches(entry, false)) return false;
+      verify(key, entry, false);
     }
-    if (!Object.keys(references).every((name) => verifiedReferences.has(name))) return false;
+    for (const name of Object.keys(references)) {
+      const key = ledgerKey("provider", name);
+      if (key !== pendingKey && !verifiedReferences.has(name)) invalid.add(key);
+    }
     // Staged revisions carry no selection authority. An unselected declaration still needs
     // the exact legacy package checked above or its sealed settings-only digest below.
     const known = new Set([...entries.map((entry) => ledgerKey(entry.kind, entry.name)), ...Object.keys(selectors)]);
     const unrecorded = Object.fromEntries([
       ...[...presets.values()].map((preset) => [ledgerKey("provider", preset.providerId), preset] as const),
       ...[...connections.values()].map((connection) => [ledgerKey("messaging-connection", connection.connectionId), connection] as const),
-    ].filter(([key]) => !known.has(key)).map(([key, declaration]) => [
+    ].filter(([key]) => !known.has(key) && !invalid.has(key)).map(([key, declaration]) => [
       key, createHash("sha256").update(canonicalStringify(JSON.parse(JSON.stringify(declaration)))).digest("hex"),
     ]));
-    if (legacySettings) return Object.entries(unrecorded).every(([key, digest]) => legacySettings[key] === digest);
-    if (input.status === "absent" && hasSettingsPayloadSync(dirname(path))) return false;
+    if (legacySettings) {
+      for (const [key, digest] of Object.entries(unrecorded)) if (legacySettings[key] !== digest) invalid.add(key);
+      return invalid;
+    }
+    if (input.status === "absent" && hasSettingsPayloadSync(dirname(path))) return null;
     const oldFormat = Object.keys(selectors).length === 0 && settingsRevisions.length === 0 && !pendingInstall;
-    if (!oldFormat && Object.keys(unrecorded).length > 0) return false;
-    if (sealLegacy && oldFormat) {
+    if (!oldFormat || invalid.size > 0) {
+      for (const key of Object.keys(unrecorded)) invalid.add(key);
+    } else if (sealLegacy) {
       // Older profiles may have settings-owned declarations without any package payload.
       // Record their original declaration and base credential slot before publishing them.
       const file: LedgerFile = { version: 1, packages: entries, legacySettings: unrecorded };
@@ -410,10 +429,10 @@ export function settingsSelectionsResolve(
       const original = input.status === "trusted" ? parseStrictJson(input.bytes.toString("utf8")) as object : file;
       writeAveHomeAuthorityFile(path, `${JSON.stringify({ ...original, legacySettings: unrecorded }, null, 2)}\n`);
     }
-    return true;
+    return invalid;
   } catch (error) {
     log.warn({ err: error }, "Could not resolve settings-owned content generations");
-    return false;
+    return null;
   }
 }
 
@@ -526,7 +545,7 @@ export class ContentLedger {
     return process.platform === "win32" ? this.list(kind).find((entry) => entry.name === name) : this.entries.get(ledgerKey(kind, name));
   }
 
-  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" = "active"): LedgerEntry[] {
+  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" = "active"): LedgerEntry[] {
     if (process.platform === "win32" && purpose === "retained") {
       const entries = [...this.entries.values(), ...this.settingsRevisions];
       if (this.pendingInstall?.previous) entries.push(this.pendingInstall.previous);
@@ -549,7 +568,16 @@ export class ContentLedger {
         if (pendingMayHaveActivated(entry.kind) || !this.pendingInstall.previous) selected.delete(key);
         else selected.set(key, this.pendingInstall.previous);
       }
-      if (settings?.status === "verified" && settings.withheld) selected.delete(settings.withheld);
+      if (settings?.status === "verified") {
+        if (settings.withheld) selected.delete(settings.withheld);
+        for (const key of settings.repair ?? []) {
+          selected.delete(key);
+          if (purpose !== "management" || key === settings.withheld) continue;
+          // A repair entry supplies provenance for the package controls only.
+          const evidence = this.settingsRevisions.findLast((entry) => ledgerKey(entry.kind, entry.name) === key) ?? this.entries.get(key);
+          if (evidence) selected.set(key, evidence);
+        }
+      }
     }
     const all = [...selected.values()];
     return kind ? all.filter((entry) => entry.kind === kind) : all;
@@ -593,7 +621,9 @@ export class ContentLedger {
     const fromDisk = typeof revision === "string" ? (selected?.settingsBinding?.removed ? undefined : selected)
       : settings.status === "verified" && revision !== null ? legacy : undefined;
     const fromMemory = this.list(kind, settings).find(matches);
-    if (revision === null || (typeof revision === "string" && !selected) || !isDeepStrictEqual(fromDisk, fromMemory)) throw unavailable();
+    if (settings.status === "verified" && settings.repair?.includes(key)) {
+      if (this.missing) throw unavailable();
+    } else if (revision === null || (typeof revision === "string" && !selected) || !isDeepStrictEqual(fromDisk, fromMemory)) throw unavailable();
     if (prepared && !isDeepStrictEqual(
       findSettingsRevision(settingsRevisions, key, prepared.origin.installId ?? null), prepared,
     )) throw unavailable();
@@ -614,7 +644,7 @@ export class ContentLedger {
     const collected = new Set<LedgerEntry>();
     const removed: string[] = [];
     for (const [key, selection] of Object.entries(settings.selections)) {
-      if (key === settings.withheld || selection === null) continue;
+      if (key === settings.withheld || settings.repair?.includes(key) || selection === null) continue;
       const selected = findSettingsRevision(this.settingsRevisions, key, selection);
       if (!selected || (!selected.settingsBinding?.removed && !verifiedPayloads.has(key))) continue;
       const seen = new Set([selection]);

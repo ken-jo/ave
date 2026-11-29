@@ -187,7 +187,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
   };
   return {
     list: async () =>
-      (await runtime()).store.list().map((entry) => ({
+      (await runtime()).store.list("management").map((entry) => ({
         kind: entry.kind,
         name: entry.name,
         version: entry.version,
@@ -208,7 +208,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     },
     installId: async (kind, name) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
-      return (await runtime()).store.list().find((entry) => entry.kind === kind && entry.name === name)?.origin.installId ?? null;
+      return (await runtime()).store.list("management").find((entry) => entry.kind === kind && entry.name === name)?.origin.installId ?? null;
     },
     componentApprovals: async (name) => {
       const approvals = await (await runtime()).componentApprovals(name);

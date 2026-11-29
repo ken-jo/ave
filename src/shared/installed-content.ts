@@ -55,6 +55,7 @@ export interface InstalledContentView {
   fonts: InstalledFontView[];
   routineTemplates: AgentPluginRoutineTemplate[];
   broken: BrokenContentView[];
+  marketplaceRecoveryPackages?: string[];
 }
 
 /** Derive CSS family aliases from package names so packages cannot shadow system or sibling fonts. */
@@ -84,5 +85,8 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   if (value.ok !== true || !isRecord(content)) return null;
   const lists = ["fonts", "routineTemplates", "broken"] as const;
   if (!lists.every((key) => Array.isArray(content[key]))) return null;
+  const recovery = content.marketplaceRecoveryPackages;
+  if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every((key) =>
+    typeof key === "string" && /^(?:provider|messaging-connection):[a-z0-9][a-z0-9-]*$/u.test(key)))) return null;
   return { ok: true, content: content as unknown as InstalledContentView };
 }

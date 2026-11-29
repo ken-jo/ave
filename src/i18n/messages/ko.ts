@@ -2825,6 +2825,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.state.yanked": "철회됨",
   "gitMarketplace.state.revoked": "폐기됨",
   "gitMarketplace.state.unavailable": "사용할 수 없음",
+  "gitMarketplace.contentRecovery": "설치된 버전을 확인할 수 없어 일부 마켓플레이스 콘텐츠를 비활성화했습니다. 마켓플레이스에서 해당 패키지를 다시 설치하거나 제거하세요.",
   "gitMarketplace.state.installedFrom": "{source}에서 설치됨",
   "gitMarketplace.state.installedWithoutSource": "소스 없이 설치됨",
   "gitMarketplace.state.sourceRemoved": "소스 제거됨",

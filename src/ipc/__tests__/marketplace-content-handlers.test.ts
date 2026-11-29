@@ -70,8 +70,9 @@ const runtime = (service: typeof port) => ({
   componentApprovals: async () => ({ mcpServers: [], hooks: [] }),
   callsInFlight: () => false,
 });
-const installedDeps = (templates: unknown[] = []) => ({
+const installedDeps = (templates: unknown[] = [], repair?: string[]) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },
+  settingsService: { getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {}, repair }) },
 } as unknown as IpcDeps);
 
 type SchemeHandler = (request: { url: string; headers: Headers; referrer: string }) => Promise<Response>;
@@ -106,6 +107,16 @@ describe("registerMarketplaceContentHandlers", () => {
       ok: true, content: { routineTemplates: [template] },
     });
     expect(content.routineTemplates).toEqual([]);
+  });
+
+  it.runIf(process.platform === "win32")("projects the marketplace recovery notice through the installed content handler", async () => {
+    const repair = ["provider:fixture-router"];
+    registerMarketplaceContentHandlers(installedDeps([], repair), TOKEN, async () => runtime(port));
+    const installed = electron.handlers.get(CHANNELS.marketplaceContent.installed);
+    if (!installed) throw new Error("Installed content handler was not registered");
+    await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: repair } });
+    repair.pop();
+    await expect(installed({})).resolves.toEqual({ ok: true, content });
   });
 
   it("serves an asset request through the same load, even before the renderer asks", async () => {
