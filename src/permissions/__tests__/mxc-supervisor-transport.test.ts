@@ -446,13 +446,14 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const request = createMxcExtensionRequest();
     const { workingDirectory: grant, filesystem } = request;
     ok(grant && filesystem);
-    const deny = win32.join(grant, "private");
+    const directDeny = win32.join(grant, "private");
+    const deny = win32.join(grant, "nested", "private");
     filesystem.deniedPaths = [deny];
     const parent = mkdtempSync(join(tmpdir(), "mxc-ranked-admission-"));
     const root = vi.spyOn(runtimeRoot, "requireMxcContainerStartRoot").mockReturnValue(parent);
     const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
     const lookup = vi.spyOn(obligations, "admitWindowsLookupPaths").mockImplementation((paths) =>
-      new Map(paths.map(path => [path, { target: path } as obligations.AdmittedObligation])));
+      new Map(paths.map(path => [path, { kind: "dir", target: path } as obligations.AdmittedObligation])));
     const proof = vi.spyOn(releaseGate, "createMxcReleaseGate").mockReturnValue({
       path: join(parent, "release.json"),
       digest: "0".repeat(64),
@@ -489,9 +490,11 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       }
       expect(supervisor).not.toHaveBeenCalled();
       expect(onLifecycle).not.toHaveBeenCalled();
-      filesystem.deniedPaths = ["C:\\Ave\\private"];
-      for (const start of launch) await expect(start()).rejects.toBe(stoppedAtSpawn);
-      expect(supervisor).toHaveBeenCalledTimes(2);
+      for (const admittedDeny of [directDeny, "C:\\Ave\\private"]) {
+        filesystem.deniedPaths = [admittedDeny];
+        for (const start of launch) await expect(start()).rejects.toBe(stoppedAtSpawn);
+      }
+      expect(supervisor).toHaveBeenCalledTimes(4);
     } finally {
       supervisor.mockReset();
       vi.mocked(getHostResources).mockReset();
