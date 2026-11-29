@@ -1,13 +1,14 @@
 // A contained worker under a real row-2 plugin child parent: the plugin child adapter, the worker route, the holder
 // adapter and row 2 run for real; only admission ranking input, the egress lease and the native process are mocked.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
 
 const state = vi.hoisted(() => ({ plan: undefined as unknown, holdCompletion: false, denyRead: [] as string[],
-  natives: [] as Array<{ label: string; dispose: ReturnType<typeof vi.fn> }> }));
+  natives: [] as Array<{ label: string; filesystem: ContainerRequest["filesystem"]; dispose: ReturnType<typeof vi.fn> }> }));
 // A real staging parent of this suite's own: the runtime root's is shared by every suite of a run.
 vi.mock("../mxc-runtime-root.js", async (original) => ({
   ...await original<typeof import("../mxc-runtime-root.js")>(),
@@ -39,7 +40,7 @@ vi.mock("../../main/managed-child-processes.js", () => ({
   trackManagedChildProcess: () => () => {},
 }));
 vi.mock("../mxc-extension-process.js", () => ({
-  spawnMxcExtensionProcess: async (request: { command: string }, options: { onOwned(owned: unknown): void; beforeSpawn(): void }) => {
+  spawnMxcExtensionProcess: async (request: ContainerRequest, options: { onOwned(owned: unknown): void; beforeSpawn(): void }) => {
     let finish!: (result: { exitCode: number; timedOut: boolean }) => void;
     const stdout = new PassThrough();
     const stderr = new PassThrough();
@@ -53,7 +54,7 @@ vi.mock("../mxc-extension-process.js", () => ({
         stdout.end(); stderr.end(); finish({ exitCode: 0, timedOut: false });
       }),
     };
-    state.natives.push({ label: request.command, dispose: native.dispose });
+    state.natives.push({ label: request.command, filesystem: request.filesystem, dispose: native.dispose });
     options.onOwned(native);
     options.beforeSpawn();
     return native;
@@ -113,8 +114,8 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     const launch = await prepareMxcPluginChildLaunch(intent);
     return spawnMxcPluginChild(launch, { ...intent, floorPierces: [] });
   };
-  const startWorker = (grants: { read?: string[]; write?: string[]; stateDirectory?: boolean } = {}) => spawnWorker({
-    pluginId: PLUGIN, workerId: "indexer", command: process.execPath, control: "output-only-v1",
+  const startWorker = (grants: { read?: string[]; write?: string[]; stateDirectory?: boolean } = {}, workerId = "indexer") => spawnWorker({
+    pluginId: PLUGIN, workerId, command: process.execPath, control: "output-only-v1",
     allowReadPaths: grants.read ?? [work()], allowWritePaths: grants.write ?? [work()],
     ...(grants.stateDirectory === true ? { stateDirectory: true } : {}),
   });
@@ -178,6 +179,33 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     await replacement.waitForExit();
     await exited;
   });
+  it("refuses a worker's equal-root write while its live parent retains a direct-child deny", async () => {
+    const root = dataDir();
+    const denied = join(root, "private.txt");
+    writeFileSync(denied, "private");
+    state.denyRead = [denied];
+
+    const child = await startPluginChild();
+    const parent = liveMxcPluginChildHolder(PLUGIN);
+    expect(parent).toBeDefined();
+    expect(state.natives[0]?.filesystem?.readwritePaths).toContain(root);
+    expect(state.natives[0]?.filesystem?.deniedPaths).toContain(denied);
+    const staged = stagingEntries();
+    const workerId = "equal-root-worker";
+    const stateDir = join(pluginRoot(), "workers", workerId);
+    expect(existsSync(stateDir)).toBe(false);
+
+    await expect(startWorker({ read: [root], write: [root], stateDirectory: true }, workerId)).rejects.toThrow(
+      "refusing a container grant that nests with its plugin's container process: Container path lies inside another live holder's writable root",
+    );
+    expect(liveMxcPluginChildHolder(PLUGIN)).toBe(parent);
+    expect(existsSync(stateDir)).toBe(false);
+    expect(stagingEntries()).toEqual(staged);
+    expect(state.natives).toHaveLength(1);
+    child.link.terminate("stop");
+    await child.waitForExit();
+  });
+
   it("treats a parent row 2 has released as gone, though its adapter never reported termination", async () => {
     await startPluginChild();
     const parent = liveMxcPluginChildHolder(PLUGIN);
