@@ -539,8 +539,8 @@ function guardWritePhase(path: string): void {
   // Manifest-owned inputs use their trust record. Other stores bind their logical destinations.
   const gate = gateFor(path);
   if (!gate) return;
-  if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, gate.trust.unavailable);
   assertAveHomeRootWritable(gate.trust.home, path);
+  if (gate.trust.unavailable !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, gate.trust.unavailable);
 }
 
 /** The atomic-file guard: every whole-file write of a covered input is admitted, staged and recorded. */

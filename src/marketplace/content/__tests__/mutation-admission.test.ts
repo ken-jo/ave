@@ -433,7 +433,7 @@ describe("installed content mutation admission", () => {
     }
   });
 
-  it("refuses activation when home permissions drift after the ledger is written", async () => {
+  it.runIf(process.platform === "win32")("refuses activation when home permissions drift after the ledger is written", async () => {
     const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
     const put = ContentLedger.prototype.put;
     const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry, previous) {

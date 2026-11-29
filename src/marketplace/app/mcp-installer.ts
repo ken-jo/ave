@@ -1,6 +1,6 @@
 /** Owns recorded servers only; unreadable provenance stops changes.
  * Config and file swaps roll back on failure; updates retain the separate data directory. */
-import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { aveHomeTreeDigest, readAveHomeInput, readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import AdmZip from "adm-zip";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
@@ -299,10 +299,8 @@ export class McpInstaller implements McpInstallerPort {
       const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, afterSave });
       return added.connected ? null : added.warning ?? "the server did not connect";
     }
-    assertAveHomeAcceptsInstalls();
     if (previous) await this.deps.manager.removeConfig(previous.name);
     try {
-      if (previous) assertAveHomeAcceptsInstalls();
       const added = await this.deps.manager.addConfig(next);
       return added.connected ? null : added.warning ?? "the server did not connect";
     } catch (error) {
@@ -321,8 +319,7 @@ export class McpInstaller implements McpInstallerPort {
       return await this.register(records, previous, record, zipBuffer);
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
-      const windowsWriteRefused = process.platform === "win32" && error instanceof AveHomeConfigurationRefusedWriteError;
-      if (createdDataDir && !windowsWriteRefused) {
+      if (createdDataDir && !(error instanceof WindowsAveHomeDaclRefusedError)) {
         await this.files.remove(dataDir, { recursive: true, force: true });
       }
       throw error;

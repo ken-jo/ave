@@ -1,4 +1,4 @@
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -267,7 +267,7 @@ export class AgentPluginMcpRuntime {
       }
       try { await restoreCredentials?.(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       if (rollbackErrors.length > 0) {
-        if (!(error instanceof AveHomeConfigurationRefusedWriteError)) {
+        if (!(error instanceof WindowsAveHomeDaclRefusedError)) {
           throw new AggregateError([error, ...rollbackErrors], "agent plugin MCP activation rollback failed");
         }
         log.warn({ errors: rollbackErrors.length }, "MCP activation could not finish rollback after home permissions refusal");

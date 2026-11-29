@@ -1,6 +1,6 @@
 /** Installs use unique directories and roll back failed activation without moving live files.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
-import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
@@ -275,9 +275,9 @@ export class ContentStore {
         await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
         try {
-          assertAveHomeAcceptsInstalls();
           const args = [staged.content, entry, previous, options.adopt === true, dir, options.componentConsents] as const;
           if (process.platform === "win32") {
+            assertAveHomeAcceptsInstalls();
             activated = await this.options.activation.activate(...args, () => this.ledger.finishPendingInstall());
             if (this.ledger.hasPendingInstall) throw new Error("Content activation did not commit the pending install");
           } else {
@@ -288,7 +288,7 @@ export class ContentStore {
             try { await this.ledger.recoverPendingInstall(); }
             catch (rollbackError) {
               log.warn({ err: errorMessage(rollbackError) }, "content install will recover its predecessor on restart");
-              if (rollbackError instanceof AveHomeConfigurationRefusedWriteError) throw rollbackError;
+              if (rollbackError instanceof WindowsAveHomeDaclRefusedError) throw rollbackError;
             }
           } else {
             await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);

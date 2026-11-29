@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { EventEmitter } from "node:events";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ISOLATED_APP_FRAME_URL } from "../../../__tests__/test-helpers.js";
-import { AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError } from "../../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../../../shared/ave-home.js";
 import * as aveHome from "../../../shared/ave-home.js";
 
 const {
@@ -631,14 +631,17 @@ describe("workspace handlers", () => {
   });
 
   it.each([
-    { reason: "permissions", expected: process.platform === "win32" ? "ave-home-permissions-unverified" : "persist-failed" },
+    { reason: "dacl", expected: process.platform === "win32" ? "ave-home-permissions-unverified" : "persist-failed" },
+    { reason: "permissions", expected: "persist-failed" },
     { reason: "pending", expected: "persist-failed" },
     { reason: "recovery", expected: "persist-failed" },
     { reason: "io", expected: "persist-failed" },
   ] as const)("returns the expected project add code for a $reason prune failure", async ({ reason, expected }) => {
     const picked = mkdtempSync(join(tmpdir(), "ave-ws-prune-refusal-"));
     const hiddenPath = join(picked, "private-store");
-    const error = reason === "io" ? new Error(hiddenPath) : new AveHomeConfigurationRefusedWriteError(hiddenPath, "prune grants", reason);
+    const error = reason === "io" ? new Error(hiddenPath)
+      : reason === "dacl" ? new WindowsAveHomeDaclRefusedError(hiddenPath, "prune grants")
+      : new AveHomeConfigurationRefusedWriteError(hiddenPath, "prune grants", reason);
     showOpenDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [picked] });
     registerWorkspaceHandlers(withSandboxRuntime({
       getMainWindow: () => null,
@@ -662,7 +665,7 @@ describe("workspace handlers", () => {
     const picked = mkdtempSync(join(tmpdir(), "ave-ws-config-refusal-"));
     const hiddenPath = join(picked, "private-store");
     const check = vi.spyOn(aveHome, "assertAveHomeRootWritable").mockImplementation(() => {
-      if (drifted) throw new AveHomeConfigurationRefusedWriteError(hiddenPath, "add project", "permissions");
+      if (drifted) throw new WindowsAveHomeDaclRefusedError(hiddenPath, "add project");
     });
     addAllowedDirectoryPersistMock.mockRejectedValueOnce(new AveHomeConfigurationUntrustedError(hiddenPath, "Unverified boundary"));
     showOpenDialogMock.mockResolvedValueOnce({ canceled: false, filePaths: [picked] });

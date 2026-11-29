@@ -207,7 +207,7 @@ describe("createContentActivation", () => {
       kind: "agent-plugin", files: [],
       components: {
         skills: [], agents: [], prompts: [], routineTemplates: [],
-        hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test" }, timeoutMs: 1500, digest }],
+        hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test", method: "POST" }, timeoutMs: 1500, digest }],
         mcpServers: { notes: { transport: "http", url: "https://mcp.example.test", digest } },
       },
     }, userDataPath, [{ kind: "hook", index: 0, digest }]);

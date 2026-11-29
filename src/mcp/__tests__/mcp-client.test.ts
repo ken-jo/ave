@@ -14,7 +14,7 @@ import { getAveAppVersion } from "../../shared/app-version.js";
 import { EventEmitter } from "node:events";
 import { windowsAppAliasFixture } from "../../__tests__/support/windows-app-alias-fixture.js";
 import * as hostPrograms from "../../shared/host-program-path.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 
 /** Read the fetch stub at call time so per-test replacements affect the injected HTTP transport. */
 const stubbedGlobalNetworkFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
@@ -94,7 +94,7 @@ function httpApproval(
   };
 }
 
-it.runIf(process.platform === "win32")("refuses HTTP dispatch after the request DNS lookup", async () => {
+it.runIf(process.platform === "win32").each(["dacl", "pending"] as const)("refuses HTTP dispatch after the request DNS lookup (%s)", async (reason) => {
   const url = "https://mcp.example.com/rpc";
   let requestLookupComplete = false;
   lookupMock.mockImplementation(async () => {
@@ -103,12 +103,14 @@ it.runIf(process.platform === "win32")("refuses HTTP dispatch after the request 
   });
   const request = vi.fn<typeof fetch>();
   const registry = new ToolRegistry();
-  const refusal = new AveHomeConfigurationRefusedWriteError(url);
+  const refusal = reason === "dacl" ? new WindowsAveHomeDaclRefusedError(url)
+    : new AveHomeConfigurationRefusedWriteError(url, undefined, reason);
   const client = new McpClient({ id: "http", transport: "http", url },
     governanceWithPolicy(buildPolicy([httpApproval("http", url)])), registry, request,
     undefined, undefined, undefined, () => { if (requestLookupComplete) throw refusal; });
 
-  await expect(client.connect()).rejects.toBe(refusal);
+  if (reason === "dacl") await expect(client.connect()).rejects.toBe(refusal);
+  else await expect(client.connect()).rejects.toMatchObject({ message: expect.stringContaining(refusal.message), name: "Error" });
   expect(request).not.toHaveBeenCalled();
   expect(registry.listAll()).toEqual([]);
 });
@@ -735,7 +737,7 @@ describe("StdioTransport — regression", () => {
       executablePrepared = true;
       return command;
     });
-    const refuse = new AveHomeConfigurationRefusedWriteError(command);
+    const refuse = new WindowsAveHomeDaclRefusedError(command);
     const client = new McpClient({ id: "fs", transport: "stdio", command },
       governanceWithPolicy(buildPolicy([stdioApproval("fs", command)])), new ToolRegistry(), stubbedGlobalNetworkFetch,
       undefined, undefined, undefined, () => { if (executablePrepared) throw refuse; });

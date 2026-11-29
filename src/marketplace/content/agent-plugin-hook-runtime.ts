@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -195,7 +195,7 @@ export class AgentPluginHookRuntime {
       for (const projection of newlyApproved) {
         try { trust.revoke(projection); }
         catch (rollbackError) {
-          if (!(error instanceof AveHomeConfigurationRefusedWriteError)) throw rollbackError;
+          if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw rollbackError;
         }
       }
       throw error;

@@ -4,7 +4,7 @@ import { lstat, open } from "node:fs/promises";
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isMissingPathError, withBoundAtomicWrite } from "../../lib/atomic-file.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { writeFileAtomicAtPath, writeFileAtomicAtPathIf } from "./feature-namespace.js";
 import { parseStrictJsonText } from "../../shared/strict-json.js";
@@ -78,7 +78,7 @@ export async function rewriteKeepingBytes(
     if (held === "absent") {
       const made = await write(copy, () => writeFileAtomicAtPath(copy, prior))
         .then(() => copyHolds(copy, filePath, hash, prior.length), (error: Error) => error);
-      if (admit && made instanceof AveHomeConfigurationRefusedWriteError) throw made;
+      if (admit && made instanceof WindowsAveHomeDaclRefusedError) throw made;
       if (made !== true) {
         log.warn("%s was not written: its bytes could not be copied to %s: %s", filePath, copy, made instanceof Error ? made.message : "the copy made does not hold them");
         throw new WorkBoardWriteRefusal("work-board-backup-failed", copy);

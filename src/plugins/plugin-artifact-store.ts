@@ -1,4 +1,4 @@
-import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { bindAveHomeFiles, retryAveHomeRename } from "../shared/ave-home-authority.js";
 /** Artifact storage owns atomic extraction, version snapshots and history for separate plugin-kind roots. */
 
@@ -276,7 +276,7 @@ export class PluginArtifactStore {
               log.warn({ safeSlug, attempt, code }, "retrying stage->installDir promotion under fs lock"),
           });
         } catch (renameErr) {
-          if (renameErr instanceof AveHomeConfigurationRefusedWriteError) throw renameErr;
+          if (renameErr instanceof WindowsAveHomeDaclRefusedError) throw renameErr;
           if (hadOldDir) {
             try {
               await retryAveHomeRename(oldDir, installDir);
@@ -293,7 +293,7 @@ export class PluginArtifactStore {
         // Move state into the surviving root before removing the failed promoted root.
         const discardPromotedRoot = async (cause: unknown, failedStep: string): Promise<never> => {
           // Leave the predecessor available for recovery once verified privacy returns.
-          if (cause instanceof AveHomeConfigurationRefusedWriteError) throw cause;
+          if (cause instanceof WindowsAveHomeDaclRefusedError) throw cause;
           if (hadOldDir) {
             try {
               await retryOnTransientFsLock(() => carryPluginStateDirs(installDir, oldDir, { onConflict: "reject" }));
@@ -445,7 +445,7 @@ export class PluginArtifactStore {
       if (committedPublicationError) throw committedPublicationError;
       return { files, result: coordinated.result, predecessorRetired };
     } catch (err) {
-      if (!(err instanceof AveHomeConfigurationRefusedWriteError) && existsSync(stageDir)) {
+      if (!(err instanceof WindowsAveHomeDaclRefusedError) && existsSync(stageDir)) {
         try {
           await retryOnTransientFsLock(() => this.removeAbandonedStage(stageDir), {
             onRetry: (attempt, code) =>
@@ -621,7 +621,7 @@ export class PluginArtifactStore {
         );
       }
     } catch (err) {
-      if (err instanceof AveHomeConfigurationRefusedWriteError && err.reason === "permissions") throw err;
+      if (err instanceof WindowsAveHomeDaclRefusedError) throw err;
       log.warn(
         `cacheVersion failed for ${slug}: ${(err as Error).message}`,
       );

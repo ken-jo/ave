@@ -10,7 +10,7 @@ import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import type { ResolvedMcpServer } from "../../resolve/mcp.js";
 import { assertInstalledMcpFilesIntact, McpInstaller, mcpInstallOrigins } from "../mcp-installer.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../../shared/ave-home.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
 
 const SNAPSHOT = "a".repeat(40);
@@ -288,16 +288,23 @@ describe("McpInstaller", () => {
     expect(await readFile(join(home, "mcp-data", "notes", "state.db"), "utf8")).toBe("kept");
   });
 
-  it.each(["win32", "darwin", "linux"] as const)("handles first-install data after a configuration write refusal on %s", async (platform) => {
+  it.each([
+    ["win32", "dacl"],
+    ["win32", "pending"],
+    ["darwin", "pending"],
+    ["linux", "pending"],
+  ] as const)("handles first-install data on %s after a %s refusal", async (platform, reason) => {
     const data = join(home, "mcp-data", "notes");
     const saved = join(data, "state.db");
-    const refusal = new AveHomeConfigurationRefusedWriteError(join(home, "mcp", "servers.json"), "save the MCP config", "pending");
+    const configPath = join(home, "mcp", "servers.json");
+    const refusal = reason === "dacl" ? new WindowsAveHomeDaclRefusedError(configPath, "save the MCP config")
+      : new AveHomeConfigurationRefusedWriteError(configPath, "save the MCP config", reason);
     const host = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     const addConfig = vi.spyOn(manager, "addConfig");
     try {
       addConfig.mockRejectedValueOnce(refusal);
       await expect(installer.install(resolved("1.0.0"), { switchSource: false })).rejects.toBe(refusal);
-      if (platform === "win32") expect((await stat(data)).isDirectory()).toBe(true);
+      if (reason === "dacl") expect((await stat(data)).isDirectory()).toBe(true);
       else await expect(stat(data)).rejects.toMatchObject({ code: "ENOENT" });
 
       await mkdir(data, { recursive: true });

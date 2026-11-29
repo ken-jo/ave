@@ -1,5 +1,5 @@
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
-import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { forgetAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { readFile, stat as statAsync } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -865,7 +865,7 @@ export class PluginMarketplaceService {
               assertProcessEntryAdmitted(preparedManifest, processEntryProvenance(committing.receipt));
             }
             try {
-              assertAveHomeAcceptsInstalls();
+              if (process.platform === "win32") assertAveHomeAcceptsInstalls();
               return await opts.activatePreparedArtifact({
                 installId: pluginId,
                 pluginRoot,
@@ -935,7 +935,7 @@ export class PluginMarketplaceService {
     previousEntry: PluginRegistryEntry | null,
     installError: unknown,
   ): Promise<never> {
-    if (isCommittedPluginGenerationPublicationError(installError) || installError instanceof AveHomeConfigurationRefusedWriteError) {
+    if (isCommittedPluginGenerationPublicationError(installError) || installError instanceof WindowsAveHomeDaclRefusedError) {
       throw installError;
     }
     if (!pendingEntry) {
@@ -1205,7 +1205,7 @@ export class PluginMarketplaceService {
           return commitAttempt;
         };
 
-        assertAveHomeAcceptsInstalls();
+        if (process.platform === "win32") assertAveHomeAcceptsInstalls();
         const activated = await activatePreparedArtifact({
           installId: pluginId,
           pluginRoot: stagingDir,
@@ -1224,7 +1224,7 @@ export class PluginMarketplaceService {
         await settleCommittedLocalUpdate(activated);
         return { pluginId, installed: true as const };
       } catch (err) {
-        if (err instanceof AveHomeConfigurationRefusedWriteError) throw err;
+        if (err instanceof WindowsAveHomeDaclRefusedError) throw err;
         // After commit begins, a fresh-install stage may hold candidate-bound runtime directories and is no longer payload-only.
         await removePluginTreeNowOrAtBoot(stagingDir, this.pluginsRoot, removeTreeNow).catch((cleanupErr) => {
           log.error(`installLocal staging cleanup failed for ${pluginId}: ${errorMessage(cleanupErr)}`);

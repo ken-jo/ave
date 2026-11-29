@@ -84,6 +84,14 @@ export class AveHomeConfigurationRefusedWriteError extends Error {
   }
 }
 
+/** A Windows authority effect could not verify the home root's owner-only DACL. */
+export class WindowsAveHomeDaclRefusedError extends AveHomeConfigurationRefusedWriteError {
+  constructor(path: string, action?: string) {
+    super(path, action, "permissions");
+    this.name = "WindowsAveHomeDaclRefusedError";
+  }
+}
+
 const REFUSED_WRITE_CAUSE = {
   permissions: "Ave could not verify that only your account can change its folder, so its permission, configuration and extension files are not trusted. Fix the folder permissions first (Settings > Permissions shows the fix), then restart Ave.",
   recovery: "Ave's configuration folder is incomplete, so its configuration is not read or changed. Move the config folder aside and restart Ave to start fresh (Settings > Permissions shows the folder).",
@@ -100,8 +108,8 @@ function refusalReasonFor(path: string): AveHomeRefusalReason {
  */
 export function assertAveHomeAcceptsInstalls(action = "install or update extensions"): void {
   const home = aveHome();
-  if (isAveHomeConfigurationRefused(home)) throw new AveHomeConfigurationRefusedWriteError(home, action);
   assertAveHomeRootWritable(home, home, action);
+  if (isAveHomeConfigurationRefused(home)) throw new AveHomeConfigurationRefusedWriteError(home, action);
 }
 
 /** A fresh root-only check at a trusted write boundary, using the identity sealed by boot. */
@@ -123,7 +131,8 @@ export function assertAveHomeRootWritable(home: string, path = home, action?: st
       homePrivacyWriteFailure = { enforcement: "none", home, category: "read-back-failed", reason: "Home root DACL could not be read" };
     }
   }
-  throw new AveHomeConfigurationRefusedWriteError(path, action, aveHomeRefusalReason(home) ?? "permissions");
+  if (aveHomeRefusalReason(home) === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, action, "recovery");
+  throw new WindowsAveHomeDaclRefusedError(path, action);
 }
 
 /** The host sets this requirement before its provisional instance-lock filesystem work. */
@@ -134,9 +143,10 @@ export function requireAveHomeEffectSeal(): void {
 export function assertAveHomeAuthorityEffect(home: string, path: string): void {
   if (process.platform !== "win32") return;
   const refused = aveHomeRefusalReason(home);
-  if (refused !== undefined) throw new AveHomeConfigurationRefusedWriteError(path, undefined, refused);
+  if (refused === "recovery") throw new AveHomeConfigurationRefusedWriteError(path, undefined, refused);
+  if (refused === "permissions") throw new WindowsAveHomeDaclRefusedError(path);
   if (requireEffectSeal && (bootHomePrivacy === undefined || configurationKey(home) !== configurationKey(bootHomePrivacy.home))) {
-    throw new AveHomeConfigurationRefusedWriteError(path);
+    throw new WindowsAveHomeDaclRefusedError(path);
   }
   assertAveHomeRootWritable(home, path);
 }

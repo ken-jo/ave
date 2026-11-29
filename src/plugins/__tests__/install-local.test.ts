@@ -7,7 +7,10 @@ import { mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { PluginMarketplaceService, type PreparedMarketplacePluginActivation } from "../marketplace.js";
-import { ArtifactRollbackError } from "../plugin-artifact-store.js";
+import { ArtifactRollbackError, PluginArtifactStore } from "../plugin-artifact-store.js";
+import { installReceiptPath } from "../plugin-install-receipt.js";
+import { readPluginRegistry } from "../registry.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
@@ -172,6 +175,32 @@ describe("PluginMarketplaceService.installLocal", () => {
       plugins?: unknown[];
     };
     expect(registry.plugins).toEqual([]);
+  });
+
+  it("rolls back a local update when its promoted receipt awaits review", async () => {
+    const service = makeService();
+    await service.installLocal(sourceDir, preparedActivationOptionsForTest);
+    const pluginId = "test-plugin";
+    const installed = join(pluginsDir, pluginId);
+    const payload = join("dist", "hostPlugin.js");
+    const predecessor = await readFile(join(installed, payload), "utf8");
+    const receiptPath = installReceiptPath(cacheRoot, pluginId);
+    const rawReceipt = await readFile(receiptPath, "utf8");
+    const priorRegistry = await readPluginRegistry(registryPath);
+    const refusal = new AveHomeConfigurationRefusedWriteError(receiptPath, "save the install receipt", "pending");
+    const candidate = "export default { candidate: true };\n";
+    await writeFile(join(sourceDir, payload), candidate);
+    vi.spyOn(PluginArtifactStore.prototype, "persistPreparedInstallReceipt").mockImplementationOnce(async () => {
+      expect(await readFile(join(installed, payload), "utf8")).toBe(candidate);
+      throw refusal;
+    });
+
+    await expect(service.installLocal(sourceDir, preparedActivationOptionsForTest)).rejects.toBe(refusal);
+    expect(await readFile(join(installed, payload), "utf8")).toBe(predecessor);
+    expect(await readFile(receiptPath, "utf8")).toBe(rawReceipt);
+    expect(await readPluginRegistry(registryPath)).toEqual(priorRegistry);
+    expect((await readdir(pluginsDir)).filter((name) => name.startsWith(`${pluginId}.tmp-`))).toEqual([]);
+    expect(await readdir(join(cacheRoot, "local-install-rollback"))).toEqual([]);
   });
 
   // Local installs have no pinned artifact and must refuse process entries before copying.

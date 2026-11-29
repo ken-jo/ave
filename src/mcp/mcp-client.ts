@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
-import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
 import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
 import type {
@@ -2361,7 +2361,7 @@ class HttpTransport implements McpTransport {
     } catch (err) {
       clearTimeout(timeoutId);
       this.inflight.delete(controller);
-      if (err instanceof AveHomeConfigurationRefusedWriteError) throw err;
+      if (err instanceof WindowsAveHomeDaclRefusedError) throw err;
       if (err instanceof NetworkGuardError) {
         throw new NetworkGuardError(`network guard: ${err.message}`);
       }

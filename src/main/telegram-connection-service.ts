@@ -2,7 +2,7 @@
 // errors can embed tokens in URLs.
 import { createHash } from "node:crypto";
 import { SecretEncryptionUnavailableError } from "../data/secret-document-store.js";
-import { AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError } from "../shared/ave-home.js";
+import { AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import {
   TELEGRAM_PAIRING_CODE_TTL_MS,
@@ -542,7 +542,7 @@ export function createTelegramConnectionService(
       admitProbe();
       identity = await client.getMe();
     } catch (error) {
-      if (error instanceof AveHomeConfigurationRefusedWriteError) return UNAVAILABLE;
+      if (error instanceof WindowsAveHomeDaclRefusedError) return UNAVAILABLE;
       return failure("telegram-provider-unreachable");
     }
     if (!identity.ok) return providerFailure(identity.reason);
@@ -554,7 +554,7 @@ export function createTelegramConnectionService(
       admitProbe();
       webhook = await client.getWebhookInfo();
     } catch (error) {
-      if (error instanceof AveHomeConfigurationRefusedWriteError) return UNAVAILABLE;
+      if (error instanceof WindowsAveHomeDaclRefusedError) return UNAVAILABLE;
       return failure("telegram-provider-unreachable");
     }
     if (!webhook.ok) return providerFailure(webhook.reason);

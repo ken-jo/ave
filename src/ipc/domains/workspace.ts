@@ -55,7 +55,7 @@ import { buildEditorArgv, launchEditor } from "../../main/editor-command.js";
 import { readUserEditableFile, saveUserFileEdit, type UserFileEditError } from "../../memory/code-checkpoints.js";
 import { decodeEditableText, encodeEditableText, type EditableTextRefusal } from "../../shared/editable-text.js";
 import { isWindowsNetworkOrDevicePath } from "../../shared/shell-native-path.js";
-import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationRefusedWriteError, AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
+import { assertAveHomeRootWritable, aveHome, AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import {
   searchWorkspaceFiles,
@@ -91,10 +91,10 @@ function isWindowsHomePermissionsRefusal(error: unknown): boolean {
     try {
       assertAveHomeRootWritable(aveHome(), error.path);
     } catch (rootError) {
-      return rootError instanceof AveHomeConfigurationRefusedWriteError && rootError.reason === "permissions";
+      return rootError instanceof WindowsAveHomeDaclRefusedError;
     }
   }
-  return error instanceof AveHomeConfigurationRefusedWriteError && error.reason === "permissions";
+  return error instanceof WindowsAveHomeDaclRefusedError;
 }
 
 function prunePendingPicks(now: number): void {

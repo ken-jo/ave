@@ -1,7 +1,7 @@
 import { authorizeDeviceCode, discoverDeviceAuthorizationMetadata, isOAuthConnectionTimeout, DeviceAuthorizationError, DEVICE_CODE_GRANT_TYPE, type DeviceCodePresentation } from "../auth/oauth-device-code.js";
 import { createDpopFetch, DpopKey, DpopError, negotiateDpop } from "../auth/oauth-dpop.js";
 import { createHash, randomBytes } from "node:crypto";
-import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { dispatchMcpRequest, getMcpStartAdmission, runMcpAdmittedTurn } from "./mcp-start-admission.js";
 import {
   discoverAuthorizationServerMetadata,
@@ -32,9 +32,9 @@ import type { McpAuthErrorCode, McpAuthStatus, McpHttpServerConfig } from "./typ
 import { isValidOAuthClientId } from "./safe-names.js";
 import { MCP_PROTOCOL_VERSION } from "./protocol-constants.js";
 
-function homeAdmissionRefusal(error: unknown): AveHomeConfigurationRefusedWriteError | undefined {
+function homeAdmissionRefusal(error: unknown): WindowsAveHomeDaclRefusedError | undefined {
   for (let depth = 0; depth < 8 && error instanceof Error; depth += 1) {
-    if (error instanceof AveHomeConfigurationRefusedWriteError) return error;
+    if (error instanceof WindowsAveHomeDaclRefusedError) return error;
     error = error.cause;
   }
 }

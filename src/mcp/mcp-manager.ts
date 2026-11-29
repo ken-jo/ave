@@ -28,7 +28,7 @@ import type { Tool } from "../tools/base.js";
 import type { McpInputRequestResolver } from "./mcp-client.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
-import { aveHome, AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
+import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
 import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
@@ -396,7 +396,7 @@ export class McpManager {
         }
         await this.saveConfigs(result.servers);
       } catch (error) {
-        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+        if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
         throw new McpCredentialMigrationError();
       }
     }
@@ -977,7 +977,7 @@ export class McpManager {
         return { connected: true };
       }));
     } catch (error) {
-      if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+      if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
       if (unpublishedSession) return { connected: false, errorCode: oauthErrorCode(error, unpublishedSession.getStatus()) };
       const status = this.oauthSessions.get(serverId)?.session.getStatus();
       if (status === "required" || status === "error") {
@@ -1032,7 +1032,7 @@ export class McpManager {
         runMcpAdmittedTurn(() => undefined, this.admitConfigEffect);
         await withMcpStartAdmission(this.admitConfigEffect, () => session.authenticate());
       } catch (error) {
-        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+        if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
         return { connected: false, errorCode: oauthErrorCode(error, session.getStatus()) };
       }
       if (process.platform !== "win32") {
@@ -1042,7 +1042,7 @@ export class McpManager {
       }
       try { await this.reconnectBundled(source, ref.packageRef, ref.server, candidate); }
       catch (error) {
-        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+        if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
         return { connected: false, errorCode: "mcp-auth-failed" };
       }
       const connected = [...this.activeBundledServerIds].some(isThisServer);
@@ -1213,7 +1213,7 @@ export class McpManager {
               `bundled MCP candidate connection and cleanup failed (${projection.serverId})`,
             );
           }
-          if (stagedOAuth || replacingConnection || error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+          if (stagedOAuth || replacingConnection || error instanceof WindowsAveHomeDaclRefusedError) throw error;
           const message = scrubSecrets(errorMessage(error));
           degraded.push(Object.freeze({
             pluginId: owner.pluginId,
@@ -1791,7 +1791,7 @@ export class McpManager {
       if (!configFirst && configs !== undefined) await this.saveConfigs(configs);
       await afterSave?.();
     } catch (error) {
-      if (configFirst && !configSaved && error instanceof AveHomeConfigurationRefusedWriteError && attemptedSecrets.length === 0) throw error;
+      if (configFirst && !configSaved && error instanceof WindowsAveHomeDaclRefusedError && attemptedSecrets.length === 0) throw error;
       const recoveryErrors: unknown[] = [];
       try {
         const current = await readAveHomeInput(this.configPath);
@@ -1817,7 +1817,7 @@ export class McpManager {
       }
       if (recoveryErrors.length > 0) {
         this.configRecoveryBlocked = true;
-        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+        if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
         throw new McpConfigRecoveryError(new AggregateError([error, ...recoveryErrors], "MCP configuration transaction failed"));
       }
       throw error;
@@ -2142,7 +2142,7 @@ export class McpManager {
       this.admitConfigEffect();
       try { await this.bundledSecrets.deleteSecret(key); }
       catch (error) {
-        if (error instanceof AveHomeConfigurationRefusedWriteError) throw error;
+        if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
         try {
           this.admitConfigEffect();
           if (previous === null) await this.bundledSecrets.deleteSecret(key);
