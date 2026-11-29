@@ -9,7 +9,7 @@ import {
   DEFAULT_CORP_CA_COMMON_NAME,
   normalizeCorpCaCommonName,
 } from "../shared/corp-ca-common-name.js";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, type BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -19,6 +19,7 @@ import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHom
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { settingsSelectionsResolve } from "../marketplace/content/ledger.js";
+import { admitWindowsReparse, holdWindowsDirectory } from "../shared/windows-path-facts.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
 import {
@@ -937,7 +938,7 @@ export class SettingsService {
   }
   private readonly pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly marketplaceSelectionAtBoot: MarketplaceContentSelection["status"];
-  private settingsRecovery?: { bytes: Buffer; needsBackup: boolean };
+  private settingsRecovery?: { bytes: Buffer; needsBackup: boolean; directory: BigIntStats | undefined };
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -1941,13 +1942,17 @@ export class SettingsService {
     const windows = process.platform === "win32";
     if (!windows && !existsSync(this.settingsPath)) return missing();
     let raw: string | Buffer | undefined;
+    let recoveryDirectory: BigIntStats | undefined;
     const unreadable = (corruptDocument = false) => {
-      if (corruptDocument && Buffer.isBuffer(raw)) this.settingsRecovery = { bytes: raw, needsBackup: true };
+      if (corruptDocument && Buffer.isBuffer(raw)) {
+        this.settingsRecovery = { bytes: raw, needsBackup: true, directory: recoveryDirectory };
+      }
       const defaults = structuredClone(DEFAULT_SETTINGS);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" } as const;
     };
     try {
+      if (windows) recoveryDirectory = lstatSync(dirname(this.settingsPath), { bigint: true, throwIfNoEntry: false });
       raw = windows ? readFileSync(this.settingsPath) : readFileSync(this.settingsPath, "utf-8");
       let rawParsed: unknown;
       try {
@@ -2121,7 +2126,7 @@ export class SettingsService {
       if (Buffer.isBuffer(raw) && Object.hasOwn(stored, "marketplaceContentRecoveryRequired")) {
         // Replacing corrupt settings cannot establish which marketplace generation was selected.
         if (stored.marketplaceContentRecoveryRequired === true && marketplaceSelection === "verified"
-          && !hasMarketplaceSelectionData(marketplace)) this.settingsRecovery = { bytes: raw, needsBackup: false };
+          && !hasMarketplaceSelectionData(marketplace)) this.settingsRecovery = { bytes: raw, needsBackup: false, directory: recoveryDirectory };
         marketplaceSelection = "unavailable";
       }
       return {
@@ -2155,12 +2160,27 @@ export class SettingsService {
       while (this.unsaved.length > 0) {
         const batch = this.unsaved.splice(0);
         const snapshot = structuredClone(this.settings);
+        const recovery = this.settingsRecovery;
+        let profile: Awaited<ReturnType<typeof holdWindowsDirectory>>;
         try {
-          const recovery = this.settingsRecovery;
+          if (recovery) {
+            const path = dirname(this.settingsPath);
+            if (recovery.directory?.isDirectory()) profile = await holdWindowsDirectory(path);
+            const directory = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+            if (!profile?.isHeld() || admitWindowsReparse(profile.facts) !== true || !directory?.isDirectory()
+              || directory.dev !== recovery.directory?.dev || directory.ino !== recovery.directory?.ino) {
+              throw new Error("Settings recovery directory could not be verified");
+            }
+          }
           if (recovery?.needsBackup) {
             if (!this.settingsRecoverySourceMatches(recovery.bytes)) throw new Error("Settings changed during recovery");
             const backup = `${this.settingsPath}.corrupt-${randomUUID()}.bak`;
-            await writeAuthorityFileAtomicAtPath(backup, recovery.bytes);
+            await writeAuthorityFileAtomicAtPath(backup, recovery.bytes, {
+              validate: () => {
+                if (!profile?.isHeld()) throw new Error("Settings recovery directory could not be verified");
+              },
+              publish() {},
+            });
             recovery.needsBackup = false;
             log.warn({ backup }, "Preserved corrupt settings");
           }
@@ -2178,15 +2198,18 @@ export class SettingsService {
             this.saved = snapshot;
             if (content) this.providerConfigChanged();
           };
+          if (recovery && !profile?.isHeld()) throw new Error("Settings recovery directory could not be verified");
           if (content) await this.saveSettings(snapshot, publish);
           else {
             await this.saveSettings(snapshot);
             publish();
           }
+          if (profile) await profile.release();
           if (featuresChanged) this.notifyFeaturesSaved();
           if (this.withheldSecretKeys.size > 0) void this.deleteWithheldSecrets();
           for (const write of batch) write.resolve();
         } catch (err) {
+          if (profile) await profile.release();
           this.settings = structuredClone(this.saved);
           this.providerConfigChanged();
           for (const write of [...batch, ...this.unsaved.splice(0)]) write.reject(err);

@@ -3,7 +3,7 @@ import { useConfigurationOwner } from "../../../__tests__/support/configuration-
 useConfigurationOwner();
 
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import fsPromisesDefault, * as fsPromises from "node:fs/promises";
+import * as fsPromises from "node:fs/promises";
 import { chmodSync, existsSync, promises as fs, readFileSync, renameSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
@@ -28,6 +28,7 @@ import { createContentActivation, loadInstalledContent } from "../../../ipc/doma
 import type { IpcDeps } from "../../../ipc/types.js";
 import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { writeAuthorityFileAtomicAtPath, writeFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
+import * as featureNamespace from "../../../main/storage/feature-namespace.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
@@ -533,11 +534,11 @@ describe("installed content mutation admission", () => {
     expect(runtime.store.list()).toEqual([]);
     expect(readFileSync(settingsPath)).toEqual(corrupt);
     const choice = { features: { onboardingCompleted: true }, marketplace: { autoUpdate: false } };
-    const rename = vi.spyOn(fsPromisesDefault, "rename").mockRejectedValueOnce(new Error("fixture backup failed"));
+    const backup = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockRejectedValueOnce(new Error("fixture backup failed"));
     try {
       await expect(recovering.patch(choice)).rejects.toThrow("fixture backup failed");
     } finally {
-      rename.mockRestore();
+      backup.mockRestore();
     }
     expect(readFileSync(settingsPath)).toEqual(corrupt);
     expect(recovering.get("features")?.onboardingCompleted).toBeUndefined();
@@ -944,6 +945,36 @@ describe("installed content mutation admission", () => {
     await service.set("appearance", service.get("appearance"));
     expect(service.get("features")?.osToolSandbox).toBe(true);
     expect(hasMarketplaceInstallInFlight()).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32")("refuses corrupt settings recovery through a profile junction", async () => {
+    await bootFixture();
+    const profile = join(fixtureRoot, "profile");
+    const alias = join(fixtureRoot, "profile-alias");
+    await fs.mkdir(profile);
+    await fs.symlink(profile, alias, "junction");
+    const corrupt = "{broken";
+    await fs.writeFile(settingsFilePath(profile), corrupt);
+    const settings = new SettingsService({ userDataPath: alias, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    await expect(settings.patch({ marketplace: { updateCheckIntervalMs: 0 } })).rejects.toThrow("directory could not be verified");
+    expect(await fs.readdir(profile)).toEqual(["ave-settings.json"]);
+    expect(readFileSync(settingsFilePath(profile), "utf8")).toBe(corrupt);
+  });
+
+  it.runIf(process.platform === "win32")("refuses recovery after the profile directory is replaced with the same corrupt bytes", async () => {
+    await bootFixture();
+    const profile = join(fixtureRoot, "profile");
+    const prior = join(fixtureRoot, "prior-profile");
+    await fs.mkdir(profile);
+    const corrupt = "{broken";
+    await fs.writeFile(settingsFilePath(profile), corrupt);
+    const settings = new SettingsService({ userDataPath: profile, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    await fs.rename(profile, prior);
+    await fs.mkdir(profile);
+    await fs.writeFile(settingsFilePath(profile), corrupt);
+    await expect(settings.patch({ marketplace: { updateCheckIntervalMs: 0 } })).rejects.toThrow("directory could not be verified");
+    expect(await fs.readdir(profile)).toEqual(["ave-settings.json"]);
+    expect(await fs.readdir(prior)).toEqual(["ave-settings.json"]);
   });
 
   it.runIf(process.platform === "win32")("isolates selected provider credentials when retirement fails", async () => {
