@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 
 const mockedElectron = vi.hoisted(() => ({
   safeStorage: {
@@ -27,6 +28,13 @@ vi.mock("electron", () => ({
 import { SettingsService } from "../../data/settings-store.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { bundledCredentialKey } from "../../mcp/bundled-credential.js";
+import { McpManager } from "../../mcp/mcp-manager.js";
+import { McpGovernance } from "../../mcp/mcp-governance.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
+import { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
+import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
 import { ContentLedger, type LedgerEntry } from "../../marketplace/content/ledger.js";
 import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
@@ -44,6 +52,10 @@ const entry = (kind: LedgerEntry["kind"], name: string): LedgerEntry => ({
   version: "1.0.0",
   origin: { sourceId: "acme", sourceOrigin: "custom", commit: "c".repeat(40), packagePath: `x/${name}`, version: "1.0.0", contentSha256: "d".repeat(64), installedAt: "2026-09-23T00:00:00.000Z" },
 });
+
+function revokeDuringPreparation(selected: LedgerEntry): void {
+  revocationRegistry.replace([{ kind: selected.kind, name: selected.name, sourceId: "acme", versions: selected.version, action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" }]);
+}
 
 const preset = {
   providerId: "harbor-llm",
@@ -144,6 +156,73 @@ describe("createContentActivation", () => {
       expect(beforePublish).toHaveBeenCalledOnce();
       expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([connection]);
     } finally {
+      revocationRegistry.resetForTesting();
+    }
+  });
+
+  it("keeps settings inactive when a feed revokes a package during install preparation", async () => {
+    const activation = createContentActivation(deps);
+    const selected = entry("messaging-connection", "harbor-chat");
+    const release = deferred<void>();
+    const install = activation.activate({ kind: "messaging-connection", connection }, selected, null, false, undefined, [], () => release.promise);
+    const rejected = expect(install).rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+    try {
+      revokeDuringPreparation(selected);
+      release.resolve();
+      await rejected;
+      expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
+      expect(sent).toEqual([]);
+    } finally {
+      revocationRegistry.resetForTesting();
+    }
+  });
+
+  it("never publishes hooks or MCP when a feed revokes a package during component approval", async () => {
+    const selected = entry("agent-plugin", "team-kit");
+    const digest = "a".repeat(64);
+    const hookManager = new ScriptHookManager();
+    const prepareHook = hookManager.preparePluginGeneration.bind(hookManager);
+    const publishHook = vi.fn();
+    vi.spyOn(hookManager, "preparePluginGeneration").mockImplementation((...args) => {
+      const prepared = prepareHook(...args);
+      return { ...prepared, publish: () => { publishHook(); prepared.publish(); } };
+    });
+    const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(),
+      async () => { throw new Error("Unexpected MCP request"); }, undefined, undefined, undefined, settingsService);
+    const publishMcp = vi.spyOn(mcpManager, "publishBundledGeneration");
+    const ready = deferred<void>();
+    const release = deferred<void>();
+    const prepareMcp = mcpManager.prepareBundledGeneration.bind(mcpManager);
+    vi.spyOn(mcpManager, "prepareBundledGeneration").mockImplementationOnce(async (...args) => {
+      const prepared = await prepareMcp(...args);
+      ready.resolve();
+      await release.promise;
+      return prepared;
+    });
+    const dataDirForPackage = async () => userDataPath;
+    const hooks = new AgentPluginHookRuntime(hookManager, { trust: new PluginHookTrustStore(), dataDirForPackage });
+    const mcp = new AgentPluginMcpRuntime(mcpManager, { dataDirForPackage });
+    const activation = createContentActivation(deps, mcp, hooks);
+    const approval = activation.approveComponents(selected, {
+      kind: "agent-plugin", files: [],
+      components: {
+        skills: [], agents: [], prompts: [], routineTemplates: [],
+        hooks: [{ event: "pre", command: [], handlerType: "http", http: { url: "https://hooks.example.test" }, timeoutMs: 1500, digest }],
+        mcpServers: { notes: { transport: "http", url: "https://mcp.example.test", digest } },
+      },
+    }, userDataPath, [{ kind: "hook", index: 0, digest }]);
+    try {
+      await Promise.race([ready.promise, approval]);
+      revokeDuringPreparation(selected);
+      const rejected = expect(approval).rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+      release.resolve();
+      await rejected;
+      expect(publishHook).not.toHaveBeenCalled();
+      expect(publishMcp).not.toHaveBeenCalled();
+      expect(await hooks.approvals(selected.name)).toEqual([]);
+      expect(await mcp.approvals(selected.name)).toEqual([]);
+    } finally {
+      release.resolve();
       revocationRegistry.resetForTesting();
     }
   });

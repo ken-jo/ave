@@ -15,7 +15,7 @@ import { type LegacyActivations } from "../../marketplace/migration/legacy-conte
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
-import { aveHome, AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { commitContentProjections, type ContentProjectionCommit } from "../../marketplace/content/projection-turn.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -32,6 +32,11 @@ const log = createLogger("marketplace-content");
 
 function contentPackagesRoot(home: string = aveHome()): string {
   return join(home, "packages");
+}
+
+function assertPackageNotRevoked(entry: LedgerEntry): void {
+  const revocation = installedContentRevocation(entry);
+  if (revocation !== null) throw new MarketplaceError("PACKAGE_REVOKED", revocation);
 }
 
 // Migrate existing package activations without retaining obsolete locale registrations.
@@ -81,18 +86,22 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     const mcpConsents = componentConsents.filter((consent): consent is McpComponentConsent => !("kind" in consent));
     if (hookConsents.length > 0 && !hookRuntime) throw new Error("hook consent requires the hook runner");
     if (beforePublish) await beforePublish();
-    const hooks = hookRuntime ? await hookRuntime.activate(item, hookConsents) : { rollback: async () => undefined, retired: Promise.resolve() };
-    let servers: { retired: Promise<void> };
-    try { servers = await mcpRuntime.activate(item, mcpConsents); }
-    catch (error) {
-      try { await hooks.rollback(); }
-      catch (rollbackError) {
-        if (!(error instanceof AveHomeConfigurationRefusedWriteError)) throw rollbackError;
-        log.warn("hook activation could not finish rollback after home permissions refusal");
-      }
-      throw error;
-    }
-    return { retired: Promise.all([hooks.retired, servers.retired]).then(() => undefined) };
+    const retired: Promise<void>[] = [];
+    const preparations = [async (commit: ContentProjectionCommit) => {
+      retired.push((await mcpRuntime.activate(item, mcpConsents, commit)).retired);
+    }];
+    if (hookRuntime) preparations.unshift(async (commit) => {
+      retired.push((await hookRuntime.activate(item, hookConsents, commit)).retired);
+    });
+    const admitPublication = bindAveHomeAuthority(dir);
+    await commitContentProjections(preparations, async (projections) => {
+      publishAveHomeAuthority(admitPublication, () => {
+        assertPackageNotRevoked(entry);
+        projections?.validate();
+        projections?.publish();
+      });
+    });
+    return { retired: Promise.all(retired).then(() => undefined) };
   };
 
   const activation: ContentActivation = {
@@ -100,13 +109,13 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       await activation.activate(content, entry, null, false, dir, consents);
     },
     async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], beforePublish?: () => Promise<void>) {
-      const revocation = installedContentRevocation(entry);
-      if (revocation !== null) throw new MarketplaceError("PACKAGE_REVOKED", revocation);
+      assertPackageNotRevoked(entry);
       if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, beforePublish);
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
         if (!adopt) throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
         if (beforePublish) await beforePublish();
+        assertPackageNotRevoked(entry);
         return { retired: Promise.resolve() };
       }
       if (!previous && (content.kind === "skill" || content.kind === "agent")) {
@@ -114,11 +123,15 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
         if (held) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${held} already defines ${content.kind} ${entry.name}; rename or remove it first`);
       }
       if (beforePublish) await beforePublish();
+      assertPackageNotRevoked(entry);
       if (content.kind === "provider" && "vendor" in content) {
         // Bundled vendor configuration belongs to Settings, independent of package metadata.
         return { retired: Promise.resolve() };
       } else if (content.kind === "provider") {
-        const { finishError } = await mutateMarketplaceProviderPresets(deps, () => settings.installMarketplaceProviderPreset(content.preset));
+        const { finishError } = await mutateMarketplaceProviderPresets(deps, () => {
+          assertPackageNotRevoked(entry);
+          return settings.installMarketplaceProviderPreset(content.preset);
+        });
         await afterPersist(`activating ${entry.name}`, finishError);
       } else if (content.kind === "messaging-connection") {
         await settings.patch({ marketplace: { installedMessagingConnections: [...connectionsWithout(content.connection.connectionId), content.connection] } });
@@ -247,7 +260,7 @@ async function reloadWindowsContent(deps: IpcDeps, root: string, service: Instal
   const runtime: Array<(commit: ContentProjectionCommit) => Promise<unknown>> = [
     (commit) => mcpRuntime.sync(agentPlugins, commit),
   ];
-  if (hookRuntime) runtime.push((commit) => hookRuntime.sync(agentPlugins, commit));
+  if (hookRuntime) runtime.unshift((commit) => hookRuntime.sync(agentPlugins, commit));
   const admitPublication = bindAveHomeAuthority(root);
   await commitContentProjections(runtime, async (projections) => {
     publishAveHomeAuthority(admitPublication, () => {

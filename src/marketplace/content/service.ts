@@ -1,6 +1,7 @@
 /** Duplicate font families fail installation; corrupt ledgers apply the first claimant deterministically. */
 import { join } from "node:path";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { MarketplaceError } from "../errors.js";
 import {
   contentAssetUrl,
   installedFontStack,
@@ -82,6 +83,7 @@ export class InstalledContentService {
     const instructions: InstalledInstruction[] = [];
     const agentPlugins: InstalledAgentPlugin[] = [];
     const agentPluginRuntime: InstalledAgentPluginRuntime[] = [];
+    const allowed: LedgerEntry[] = [];
     const from = (item: LoadedContent) => {
       if (item.entry.origin.sourceId === null) throw new Error(`${item.entry.kind} ${item.entry.name} has no catalog source`);
       return { sourceId: item.entry.origin.sourceId, version: item.entry.version };
@@ -95,6 +97,7 @@ export class InstalledContentService {
         refuse(item, revocation);
         continue;
       }
+      allowed.push(entry);
       if (content.kind === "font") {
         const holder = fonts.find((font) => font.family === content.family);
         if (holder) {
@@ -134,6 +137,10 @@ export class InstalledContentService {
       view, instructions, agentPlugins, agentPluginRuntime,
       validate: () => {
         if (this.view !== predecessor) throw new Error("Installed content changed during reload");
+        for (const entry of allowed) {
+          const revocation = installedContentRevocation(entry, this.revoked);
+          if (revocation !== null) throw new MarketplaceError("PACKAGE_REVOKED", revocation);
+        }
       },
       publish: () => {
         this.view = view;

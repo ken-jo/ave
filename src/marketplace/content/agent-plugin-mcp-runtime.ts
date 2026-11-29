@@ -161,7 +161,7 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publication resolves first; retired resolves after the predecessor drains and disconnects. */
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined): Promise<{ retired: Promise<void> }> {
     const pluginId = `${OWNER_PREFIX}${item.name}`;
     const previous = this.active.get(item.name);
     const nextCredentials = credentialDeclarations(item);
@@ -175,12 +175,22 @@ export class AgentPluginMcpRuntime {
       selected.add(consent.name);
     }
     if (Object.keys(item.content.components.mcpServers).length === 0) {
-      if (commit) return this.prepareRemoval(item.name, commit);
+      if (commit && !stageCredentials) return this.prepareRemoval(item.name, commit);
       const restoreCredentials = await this.stageChangedCredentials(item.name, previous, nextCredentials, []);
+      const publish = () => {
+        if (!previous) return;
+        this.active.delete(item.name);
+        const record = this.activations.get(previous.activationId);
+        if (record) record.retired = true;
+      };
+      try {
+        if (commit) await commit({ validate() {}, publish });
+        else publish();
+      } catch (error) {
+        await restoreCredentials();
+        throw error;
+      }
       if (!previous) return { retired: Promise.resolve() };
-      this.active.delete(item.name);
-      const record = this.activations.get(previous.activationId);
-      if (record) record.retired = true;
       const retired = this.retire(item.name, previous.activationId).catch(async (error: unknown) => {
         await restoreCredentials();
         throw error;
@@ -207,8 +217,9 @@ export class AgentPluginMcpRuntime {
     for (const projection of projections) trust.recordDigest(projection);
     const newApprovals = projections.filter((projection) => selected.has(projection.owner.localId) && !trust.isApproved(projection));
     // Reload prepares declaration-bound connections while leaving stored credentials intact.
-    const restoreCredentials = commit ? undefined
-      : await this.stageChangedCredentials(item.name, previous, nextCredentials, Object.keys(item.content.components.mcpServers));
+    const restoreCredentials = stageCredentials
+      ? await this.stageChangedCredentials(item.name, previous, nextCredentials, Object.keys(item.content.components.mcpServers))
+      : undefined;
     const replacing = previous !== undefined && previous.activationId !== activationId;
     if (!this.activations.has(activationId)) this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [] });
     try {
@@ -270,8 +281,8 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publish inside the store transaction so refusal rolls back the ledger; retirement waits for draining. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = []): Promise<{ retired: Promise<void> }> {
-    return this.serialize(() => this.publishOne(item, consents));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
+    return this.serialize(() => this.publishOne(item, consents, false, commit, true));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {

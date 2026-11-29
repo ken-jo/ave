@@ -25,6 +25,7 @@ import * as aveHome from "../../../shared/ave-home.js";
 import { loadInstalledContent } from "../../../ipc/domains/marketplace-content.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 
@@ -115,8 +116,8 @@ describe("installed content mutation admission", () => {
     });
   }
 
-  it.runIf(process.platform === "win32").each(["after load", "after runtime preparation"] as const)("retains each installed content view when reload admission is refused %s", async (phase) => {
-    await bootFixture();
+  it.runIf(process.platform === "win32").each(["after load", "after runtime preparation", "by revocation during preparation"] as const)("retains each installed content view when reload admission is refused %s", async (phase) => {
+    if (phase !== "by revocation during preparation") await bootFixture();
     const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
     const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
     const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settingsService);
@@ -163,21 +164,28 @@ describe("installed content mutation admission", () => {
         if (phase === "after load") restamp();
         return snapshots("2.0.0", "New");
       });
-      if (phase === "after runtime preparation") {
+      if (phase !== "after load") {
         stagedMcp.mockImplementationOnce(async (...args) => {
           const prepared = await prepare(...args);
-          restamp();
+          if (phase === "by revocation during preparation") {
+            revocationRegistry.replace([{ kind: "agent-plugin", name: "team-kit", sourceId: "fixture",
+              versions: "2.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" }]);
+          } else {
+            restamp();
+          }
           return prepared;
         });
       }
-      await expect(runtime.reload()).rejects.toMatchObject({ reason: "permissions" });
+      await expect(runtime.reload()).rejects.toMatchObject(phase === "by revocation during preparation"
+        ? { code: "PACKAGE_REVOKED" } : { reason: "permissions" });
       expect(runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2")).toEqual(priorAsset);
       expect(runtime.service.installed()).toEqual(priorView);
       expect(source?.list()).toMatchObject([{ apiKeyHeader: "X-Old" }]);
       expect(setInstalledAgentPlugins).not.toHaveBeenCalled();
       expect(publishMcp).not.toHaveBeenCalled();
-      if (phase === "after runtime preparation") expect(stagedMcp).toHaveBeenCalledOnce();
+      if (phase !== "after load") expect(stagedMcp).toHaveBeenCalledOnce();
     } finally {
+      if (phase === "by revocation during preparation") revocationRegistry.resetForTesting();
       stagedMcp.mockRestore();
       publishMcp.mockRestore();
       load.mockRestore();

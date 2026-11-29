@@ -211,8 +211,8 @@ export class AgentPluginHookRuntime {
   }
 
   /** Transactional rollback undoes activation; retirement resolves after replaced hooks drain. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = []): Promise<HookActivation> {
-    return this.serialize(() => this.publishOne(item, consents));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly HookComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<HookActivation> {
+    return this.serialize(() => this.publishOne(item, consents, commit));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<HookActivation> {
