@@ -21,6 +21,7 @@ import { normalizePathForSandbox } from "@anthropic-ai/sandbox-runtime/dist/sand
 import { containsGlobChars, containsGlobCharsWin, expandWindowsEnvRefs, globPatternBaseDir, isUncPath, stripExtendedPathPrefix, toForwardSlashes } from "./sandbox-path-spelling.js";
 import { existingWindowsGrants, expandWindowsGrantRequests, pinWindowsFilesystemConfig, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants, type WindowsGrantRequests } from "./windows-stamp-targets.js";
 import { assertWindowsGrantGrammar, expandWindowsGrantPath, windowsGrantBase, type ExpandedWindowsGrant } from "./windows-grant-targets.js";
+import { classifyWindowsSpelling } from "../shared/windows-path-spelling.js";
 import { admittedWindowsEntry, assertWindowsAclPolicyBudget, expandWindowsAclDenyLists, expandWindowsFsPaths, isAdmittedWindowsEntry, setWindowsAclRecoveryListener, WindowsSandboxError, type WindowsAclRecoveryReport, type WindowsAdmission } from "@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js";
 import { readAsrtSignalReleaseClaim } from "./asrt-signal-ownership.js";
 import { getSrtWinArchitecture, getSrtWinIntegrityEpoch, invalidateSrtWinIntegrity, markSrtWinRuntimeReleased, markSrtWinRuntimeReleasePending, prepareSrtWinExecutable, srtWinPrivateDirectories } from "./srt-win-integrity.js";
@@ -2242,9 +2243,15 @@ function windowsMachineRoots(): string[] {
   ].filter((path): path is string => Boolean(path));
 }
 
-/** Check requested spellings before grant preparation. Native path resolution stays at pinned admission. */
-export function assertWindowsMachineRootWriteRequests(paths: readonly string[]): void {
-  assertWindowsMachineRootWriteGrants(paths.map(expandWindowsGrantPath), path => foldCanonicalPathSeparators(win32.resolve(path)));
+/** Plugin envelopes name literal directories. Native path resolution stays at pinned admission. */
+export function assertWindowsPluginGrantRequests(read: readonly string[], write: readonly string[]): void {
+  for (const path of [...read, ...write]) {
+    const spelling = classifyWindowsSpelling(path, "win32");
+    if (spelling.kind !== "local-drive" || spelling.driveAlias !== undefined) {
+      throw new Error(`Windows filesystem grant requires a literal local absolute path: ${path}`);
+    }
+  }
+  assertWindowsMachineRootWriteGrants(write, path => foldCanonicalPathSeparators(win32.resolve(path)));
 }
 
 function assertWindowsMachineRootWriteGrants(

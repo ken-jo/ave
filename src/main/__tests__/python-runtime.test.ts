@@ -13,7 +13,7 @@ import { homedir, tmpdir, type as osType } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { resolveUvTarget } from "../../../scripts/uv-targets.mjs";
-import { aveHome } from "../../shared/ave-home.js";
+import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { configureHostResources } from "../host-resources.js";
 import { initializeAveHomeFixture, protectAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
@@ -271,6 +271,7 @@ describe("PythonRuntimeBootstrapper", () => {
   });
 
   afterEach(async () => {
+    _resetAveHomePrivacyForTest();
     vi.restoreAllMocks();
     while (registryTempRoots.length > 0) {
       await cleanupTmpDir(registryTempRoots.pop()!);

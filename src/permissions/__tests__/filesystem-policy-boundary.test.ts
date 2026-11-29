@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import childProcess, { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -170,6 +170,55 @@ describe.runIf(process.platform === "win32")("pinned filesystem admission bounda
     vi.spyOn(integrity, "srtWinPrivateDirectories").mockReturnValue([target]);
     await expect(sandbox.grantWindowsWorkerFilesystemAccess({ holderPid: process.pid, allowWrite: [target.toLowerCase()] }))
       .rejects.toThrow(/private helper/);
+    expect(runtime.grantWindowsAcl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["case", (root: string) => root.toUpperCase(), "write", /contains machine root/],
+    ["trailing separators", (root: string) => `${root}\\\\`, "write", /contains machine root/],
+    ["extended drive", (root: string) => `\\\\?\\${root}`, "write", /literal local absolute path/],
+    ["local admin share", (root: string) => `\\\\localhost\\${root[0]}$${root.slice(2)}`, "write", /literal local absolute path/],
+    ["remote share", () => "\\\\fixture.invalid\\share\\data", "write", /literal local absolute path/],
+    ["device namespace", () => "\\\\.\\pipe\\fixture", "read", /literal local absolute path/],
+  ] as const)("refuses a plugin envelope with %s before home admission or directory preparation", async (_name, spell, field, refusal) => {
+    const { sandbox, runtime } = await setup();
+    vi.spyOn(sandbox, "isPluginWorkerConfinementActive").mockReturnValue(true);
+    const machine = "C:\\FixtureProgramData";
+    vi.stubEnv("ProgramData", machine);
+    const authority = await import("../../shared/ave-home-authority.js");
+    const admit = vi.spyOn(authority, "bindAveHomeAuthority").mockImplementation(() => {
+      throw new Error("Home admission reached before envelope refusal");
+    });
+    const prepare = join(scratch(), "unprepared");
+    const envelope = { read: [prepare], write: [] as string[] };
+    envelope[field].push(spell(machine));
+    const { spawnConfinedPluginChild } = await import("../../plugins/isolation/out-of-process-plugin.js");
+    await expect(spawnConfinedPluginChild({ pluginId: "fixture", envelope,
+      socketDir: join(scratch(), "sockets"), launch: { kind: "entry", childEntryPath: join(scratch(), "entry.js") } }))
+      .rejects.toThrow(refusal);
+    expect(admit).not.toHaveBeenCalled();
+    expect(existsSync(prepare)).toBe(false);
+    expect(runtime.grantWindowsAcl).not.toHaveBeenCalled();
+  });
+
+  it.each(["short name", "junction"] as const)("keeps %s refusal at pinned admission", async kind => {
+    const { sandbox, runtime } = await setup();
+    const machine = scratch();
+    vi.stubEnv("ProgramData", machine);
+    const parent = scratch();
+    const alias = kind === "short name" ? join(parent, "MACHIN~1") : link(machine, join(parent, "alias"));
+    const allowWrite = [alias];
+    const beforePin = vi.fn();
+    const afterPin = vi.fn();
+    phase.before = beforePin;
+    phase.after = afterPin;
+
+    expect(() => sandbox.assertWindowsPluginGrantRequests([], allowWrite)).not.toThrow();
+    expect(beforePin).not.toHaveBeenCalled();
+    await expect(sandbox.grantWindowsWorkerFilesystemAccess({ holderPid: process.pid, allowWrite }))
+      .rejects.toThrow(kind === "short name" ? /not a plain drive path/ : /contains machine root/);
+    expect(beforePin).toHaveBeenCalledOnce();
+    expect(afterPin).toHaveBeenCalledTimes(kind === "short name" ? 0 : 1);
     expect(runtime.grantWindowsAcl).not.toHaveBeenCalled();
   });
 

@@ -1,12 +1,13 @@
 // The local inference child through the real launch path: it starts with the telemetry opt-out and reaches no listener, directly or through the proxy, that the host reaches in the same run.
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { protectAveHomeFixture, useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from '../../../__tests__/support/ave-home-privacy.js';
+import { initializeAveHomeFixture, protectAveHomeFixture } from '../../../__tests__/support/ave-home-privacy.js';
+import { _resetAveHomePrivacyForTest, aveHome } from '../../../shared/ave-home.js';
 import { configureHostResources } from '../../host-resources.js';
 import { initializeAsrtSandbox, isAsrtSandboxActive, isOfflineHolderConfinementActive, isOfflineProcessConfinementActive, registerWorkerUnixSocketDir, resetAsrtSandbox } from '../../../permissions/asrt-sandbox.js';
 import { verifyHolderSweepHelper } from '../../../permissions/holder-label-sweep.js';
@@ -39,7 +40,10 @@ vi.mock('node:os', async importOriginal => {
   return { ...original, userInfo: vi.fn(original.userInfo) };
 });
 
-installVerifiedAveHomePrivacy();
+beforeEach(async () => {
+  if (process.platform === 'win32') await initializeAveHomeFixture(aveHome());
+});
+afterEach(_resetAveHomePrivacyForTest);
 
 const WRAP_PLATFORM = process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32';
 // macOS with its holder route on runs the child as an offline holder (the real chain and label helper), not the wrap.
@@ -61,9 +65,9 @@ beforeAll(async () => {
   if (previousAveHome === undefined) throw new Error('the test run sets AVE_HOME');
   configureHostResources({ resourcePath: fileURLToPath(new URL('../../../../resources/', import.meta.url)), isPackaged: false });
   root = mkdtempSync(join(previousAveHome, 'mmc-'));
-  protectAveHomeFixture(root);
   const aveHome = join(root, '.ave');
   mkdirSync(aveHome, { recursive: true, mode: 0o700 });
+  protectAveHomeFixture(aveHome);
   process.env.AVE_HOME = aveHome;
   if (process.platform === 'win32') {
     // A fixture-owned profile keeps the sandbox's deny stamps off the account's real profile.
