@@ -54,6 +54,7 @@ export interface AtomicWriteTicket {
 }
 
 export type AtomicFileIdentity = Readonly<Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">>;
+type OnAtomicFileStaged = (identity: AtomicFileIdentity, path: string, beforeDiscard: (discardEvidence: () => void) => void) => void;
 
 /** Sees every whole-file write before it starts. It may refuse the write by throwing, or return a ticket to settle afterwards. */
 export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) => AtomicWriteTicket | undefined;
@@ -257,7 +258,7 @@ export function replaceUtf8FileAtomicSyncIf(
   content: string,
   precondition: () => boolean,
   mode = PRIVATE_FILE_MODE,
-  onStaged?: (identity: AtomicFileIdentity) => void,
+  onStaged?: OnAtomicFileStaged,
 ): boolean {
   return guardAtomicWrite(filePath, content, () => writeUtf8FileAtomicSyncInternal(
     filePath,
@@ -275,7 +276,7 @@ function writeUtf8FileAtomicSyncInternal(
   mode: number,
   directorySyncRuntime: ParentDirectorySyncRuntime,
   precondition?: () => boolean,
-  onStaged?: (identity: AtomicFileIdentity) => void,
+  onStaged?: OnAtomicFileStaged,
 ): boolean {
   const parentDir = dirname(filePath);
   guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
@@ -286,6 +287,7 @@ function writeUtf8FileAtomicSyncInternal(
   let fd: number | undefined;
   let committed = false;
   let operationError: unknown;
+  let discardEvidence: (() => void) | undefined;
 
   try {
     fd = observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => openSync(tempPath, "wx", mode)));
@@ -294,7 +296,7 @@ function writeUtf8FileAtomicSyncInternal(
     fsyncSync(fd);
     if (onStaged) {
       const { dev, ino, birthtimeNs } = fstatSync(fd, { bigint: true });
-      onStaged({ dev, ino, birthtimeNs });
+      onStaged({ dev, ino, birthtimeNs }, tempPath, (discard) => { discardEvidence = discard; });
     }
     closeSync(fd);
     fd = undefined;
@@ -321,6 +323,8 @@ function writeUtf8FileAtomicSyncInternal(
     }
     if (!committed) {
       try {
+        // If the evidence cannot be withdrawn, keep the stage so recovery can still recognize it.
+        discardEvidence?.();
         unlinkSync(tempPath);
       } catch (error) {
         if (!isMissingPathError(error)) cleanupErrors.push(error);

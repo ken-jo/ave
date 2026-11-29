@@ -18,7 +18,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { readPendingSettingsContent, settingsSelectionsResolve } from "../marketplace/content/ledger.js";
+import { readPendingSettingsContent, recordLegacySettingsSupersession, settingsSelectionsResolve } from "../marketplace/content/ledger.js";
 import { admitWindowsReparse, holdWindowsDirectory } from "../shared/windows-path-facts.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
@@ -1944,7 +1944,7 @@ export class SettingsService {
       defaults.appearance.language = isDefaultVisibleLocale(locale) ? locale : DEFAULT_LOCALE;
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       if (windows && sealLegacyMarketplace && !this.pendingMarketplaceContent) {
-        settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), defaults.marketplace, {}, true);
+        settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), this.settingsPath, defaults.marketplace, {}, true);
       }
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: "missing" } as const;
     };
@@ -2047,7 +2047,7 @@ export class SettingsService {
       if (windows && ((["contentSelections", "contentProviderKeyRevisions"] as const).some((field) => Object.hasOwn(marketplaceParsed, field)
           && !isDeepStrictEqual(marketplaceParsed[field], marketplace[field]))
         || (this.pendingMarketplaceContent?.kind !== "unavailable"
-          && !settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), marketplace, marketplaceParsed,
+          && !settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), this.settingsPath, marketplace, marketplaceParsed,
             sealLegacyMarketplace && !hasRecoveryMarker)))) {
         marketplaceSelection = "unavailable";
       }
@@ -2298,7 +2298,19 @@ export class SettingsService {
       }
       recovery.bytes = Buffer.from(body);
     } else {
-      writeAveHomeAuthorityFile(this.settingsPath, JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2));
+      const body = JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2);
+      const previous = this.saved.marketplace.contentSelections;
+      const selectionChanges = process.platform === "win32" && publish
+        ? Object.entries(settings.marketplace.contentSelections ?? {}).filter(([key, id]) => id !== previous?.[key])
+        : [];
+      if (selectionChanges.length > 0) {
+        replaceAveHomeAuthorityFileIf(this.settingsPath, body, () => true, undefined, (identity, stagePath, beforeDiscard) => {
+          recordLegacySettingsSupersession(join(aveHome(), "packages", "ledger.json"), this.settingsPath,
+            Object.fromEntries(selectionChanges), identity, stagePath, beforeDiscard);
+        });
+      } else {
+        writeAveHomeAuthorityFile(this.settingsPath, body);
+      }
     }
     this.savedSkillMemoryGeneration = skillMemoryGeneration;
     publish?.();

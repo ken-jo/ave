@@ -2,11 +2,11 @@
  * Current installs have unique payload directories; legacy installs use version directories. */
 import { lstatSync, readdirSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
-import { isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
+import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
@@ -67,6 +67,13 @@ interface LedgerFile {
   pendingInstall?: PendingInstall;
   settingsRevisions?: LedgerEntry[];
   legacySettings?: Record<string, string>;
+  legacySettingsSupersessions?: Record<string, SettingsSelectionStage>;
+}
+
+interface SettingsSelectionStage {
+  installId: string;
+  file: string;
+  identity: string;
 }
 
 export type MarketplaceContentSelection =
@@ -108,14 +115,20 @@ interface RetiredPayload {
   digest: string;
 }
 
-function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPayloads: RetiredPayload[]; pendingInstall?: PendingInstall; settingsRevisions?: LedgerEntry[]; legacySettings?: Record<string, string> } {
+function isSettingsContentKey(key: string): boolean {
+  return key.startsWith("provider:") ? isMarketplaceProviderPresetId(key.slice("provider:".length))
+    : key.startsWith("messaging-connection:") && isPackageName(key.slice("messaging-connection:".length));
+}
+
+function parse(text: string, path: string): Omit<LedgerFile, "version" | "packages"> & { entries: LedgerEntry[]; retiredPayloads: RetiredPayload[] } {
   const fail = (why: string): never => {
     throw new Error(`${path}: ${why}`);
   };
   const value = parseStrictJson(text);
   if (!isRecord(value)) return fail("not an object");
   if (Object.keys(value).some((key) => key !== "version" && key !== "packages"
-    && !(process.platform === "win32" && (key === "pendingInstall" || key === "settingsRevisions" || key === "legacySettings")))) fail("unknown field");
+    && !(process.platform === "win32" && (key === "pendingInstall" || key === "settingsRevisions" || key === "legacySettings"
+      || key === "legacySettingsSupersessions")))) fail("unknown field");
   if (value.version !== 1) fail("version must be 1");
   if (!Array.isArray(value.packages)) fail("packages must be a list");
   const seen = new Set<string>();
@@ -190,14 +203,21 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
   }
   let legacySettings: Record<string, string> | undefined;
   if (value.legacySettings !== undefined) {
-    if (!isRecord(value.legacySettings) || Object.entries(value.legacySettings).some(([key, digest]) => {
-      const validKey = key.startsWith("provider:") ? isMarketplaceProviderPresetId(key.slice("provider:".length))
-        : key.startsWith("messaging-connection:") && isPackageName(key.slice("messaging-connection:".length));
-      return !validKey || typeof digest !== "string" || !/^[0-9a-f]{64}$/u.test(digest);
-    })) return fail("invalid legacy settings evidence");
+    if (!isRecord(value.legacySettings) || Object.entries(value.legacySettings).some(([key, digest]) =>
+      !isSettingsContentKey(key) || typeof digest !== "string" || !/^[0-9a-f]{64}$/u.test(digest))) return fail("invalid legacy settings evidence");
     legacySettings = value.legacySettings as Record<string, string>;
   }
-  if (value.pendingInstall === undefined) return { entries, retiredPayloads, settingsRevisions, legacySettings };
+  let legacySettingsSupersessions: LedgerFile["legacySettingsSupersessions"];
+  if (value.legacySettingsSupersessions !== undefined) {
+    if (!isRecord(value.legacySettingsSupersessions) || Object.entries(value.legacySettingsSupersessions).some(([key, stage]) =>
+      !isSettingsContentKey(key) || !isRecord(stage) || Object.keys(stage).length !== 3
+      || typeof stage.installId !== "string" || !INSTALL_ID.test(stage.installId)
+      || typeof stage.file !== "string" || !/^\.[a-z0-9.-]+\.tmp$/u.test(stage.file)
+      || typeof stage.identity !== "string" || !/^\d+:\d+:\d+$/u.test(stage.identity))) return fail("invalid legacy settings supersession");
+    legacySettingsSupersessions = value.legacySettingsSupersessions as LedgerFile["legacySettingsSupersessions"];
+  }
+  const parsed = { entries, retiredPayloads, settingsRevisions, legacySettings, legacySettingsSupersessions };
+  if (value.pendingInstall === undefined) return parsed;
   const pending = value.pendingInstall;
   if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
     || pending.previous === undefined) return fail("invalid pending install");
@@ -214,7 +234,7 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
     }
     previous = predecessor;
   }
-  return { entries, retiredPayloads, settingsRevisions, legacySettings, pendingInstall: { installId: pending.installId, previous } };
+  return { ...parsed, pendingInstall: { installId: pending.installId, previous } };
 }
 
 export type MarketplaceContentRecovery =
@@ -264,8 +284,64 @@ function selectedDeclaration(path: string, entry: LedgerEntry) {
   });
 }
 
+function fileIdentity({ dev, ino, birthtimeNs }: AtomicFileIdentity): string {
+  return `${dev}:${ino}:${birthtimeNs}`;
+}
+
+function settingsStageStillPresent(settingsPath: string, stage: SettingsSelectionStage): boolean {
+  if (!stage.file.startsWith(`.${basename(settingsPath)}.`)) return false;
+  const file = lstatSync(join(dirname(settingsPath), stage.file), { bigint: true, throwIfNoEntry: false });
+  return file?.isFile() === true && file.nlink === 1n && fileIdentity(file) === stage.identity;
+}
+
+/** Write the receipt before the settings rename. The rename consumes the exact stage and fences legacy fallback
+ * at the same instant it selects the revision. A refused write must withdraw its receipt before discarding that stage. */
+export function recordLegacySettingsSupersession(
+  ledgerPath: string,
+  settingsPath: string,
+  selectionChanges: MarketplaceSettings["contentSelections"],
+  stageIdentity: AtomicFileIdentity,
+  stagePath: string,
+  beforeDiscard: (discardEvidence: () => void) => void,
+): void {
+  const input = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
+  if (input.status === "absent") return;
+  if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(ledgerPath, "change the installed content ledger", "pending");
+  const original = input.bytes.toString("utf8");
+  const { entries, settingsRevisions = [], legacySettings, legacySettingsSupersessions } = parse(original, ledgerPath);
+  const next = { ...legacySettingsSupersessions };
+  let changed = false;
+  for (const [key, installId] of Object.entries(selectionChanges ?? {})) {
+    if (!installId || !findSettingsRevision(settingsRevisions, key, installId)) continue;
+    const legacy = Object.hasOwn(legacySettings ?? {}, key) || entries.some((entry) => ledgerKey(entry.kind, entry.name) === key);
+    if (!legacy) continue;
+    const prior = next[key];
+    // The staging files for a settings document share its directory. A consumed receipt remains authoritative.
+    if (prior && !settingsStageStillPresent(settingsPath, prior)) continue;
+    next[key] = { installId, file: basename(stagePath), identity: fileIdentity(stageIdentity) };
+    changed = true;
+  }
+  if (!changed) return;
+  const body = `${JSON.stringify({ ...JSON.parse(original), legacySettingsSupersessions: next }, null, 2)}\n`;
+  beforeDiscard(() => {
+    const current = readAveHomeInputSync(ledgerPath, { requireRegularFile: true });
+    if (current.status === "trusted") {
+      const text = current.bytes.toString("utf8");
+      if (text === original) return;
+      if (text === body) {
+        writeAveHomeAuthorityFile(ledgerPath, original);
+        return;
+      }
+    }
+    throw new Error("Marketplace content receipt changed before settings discard");
+  });
+  writeAveHomeAuthorityFile(ledgerPath, body);
+}
+
 /** Compare saved declarations and credential references to the selected ledger evidence. */
-export function settingsSelectionsResolve(path: string, marketplace: MarketplaceSettings, raw: Record<string, unknown>, sealLegacy: boolean): boolean {
+export function settingsSelectionsResolve(
+  path: string, settingsPath: string, marketplace: MarketplaceSettings, raw: Record<string, unknown>, sealLegacy: boolean,
+): boolean {
   const selectors = marketplace.contentSelections ?? {};
   const references = marketplace.contentProviderKeyRevisions ?? {};
   const presets = new Map(marketplace.installedProviderPresets.map((preset) => [preset.providerId, preset]));
@@ -273,8 +349,13 @@ export function settingsSelectionsResolve(path: string, marketplace: Marketplace
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
     if (input.status === "untrusted") return false;
-    const { entries, pendingInstall, settingsRevisions = [], legacySettings } = input.status === "trusted"
+    const { entries, pendingInstall, settingsRevisions = [], legacySettings, legacySettingsSupersessions } = input.status === "trusted"
       ? parse(input.bytes.toString("utf8"), path) : { entries: [] };
+    for (const [key, stage] of Object.entries(legacySettingsSupersessions ?? {})) {
+      const selection = selectors[key];
+      if (selection === undefined && !settingsStageStillPresent(settingsPath, stage)) return false;
+      if (selection === stage.installId && settingsStageStillPresent(settingsPath, stage)) return false;
+    }
     const pending = pendingInstall && entries.find((entry) => entry.origin.installId === pendingInstall.installId);
     const pendingKey = pending && ledgerKey(pending.kind, pending.name);
     const strict = (key: "installedProviderPresets" | "installedMessagingConnections") =>
@@ -432,7 +513,8 @@ export class ContentLedger {
       await withInstalledStateMutation(async () => {
         const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), parsed.retiredPayloads);
         await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries, pendingInstall: parsed.pendingInstall,
-          settingsRevisions: parsed.settingsRevisions, legacySettings: parsed.legacySettings }, null, 2)}\n`);
+          settingsRevisions: parsed.settingsRevisions, legacySettings: parsed.legacySettings,
+          legacySettingsSupersessions: parsed.legacySettingsSupersessions }, null, 2)}\n`);
         log.info({ entriesRemoved: parsed.retiredPayloads.length, payloadsRemoved: payloadsRemoved.length }, "Retired content migrated");
       });
     }
@@ -632,6 +714,14 @@ export class ContentLedger {
   private async write(next: Map<string, LedgerEntry>, selection?: LedgerSelection, revisions = this.settingsRevisions, pending = this.pendingInstall ?? null): Promise<void> {
     const file: LedgerFile = { version: 1, packages: [...next.values()], pendingInstall: pending ?? undefined,
       settingsRevisions: revisions.length > 0 ? revisions : undefined, legacySettings: this.legacySettings };
+    if (process.platform === "win32") {
+      // Settings records commit receipts under the same installed-state mutation lock.
+      const input = readAveHomeInputSync(this.path, { requireRegularFile: true });
+      if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(this.path, "change the installed content ledger", "pending");
+      if (input.status === "trusted") {
+        file.legacySettingsSupersessions = parse(input.bytes.toString("utf8"), this.path).legacySettingsSupersessions;
+      }
+    }
 
     const body = `${JSON.stringify(file, null, 2)}\n`;
     const apply = () => {

@@ -502,17 +502,19 @@ describe("installed content mutation admission", () => {
     const revisions = JSON.parse(stagedLedger.toString("utf8")).settingsRevisions as storeModule.LoadedContent["entry"][];
     expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual([false]);
 
-    const restarted = bootSettings();
-    expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
-    expect(restarted.get("marketplace").installedProviderPresets).toMatchObject([PROVIDER_PRESET, sealedPreset]);
-    expect(restarted.get("marketplace").installedMessagingConnections).toEqual([messaging.content.connection]);
-    for (const { providerId } of [PROVIDER_PRESET, sealedPreset]) {
-      expect(await restarted.getSecret(marketplaceProviderPresetSecretKey(providerId))).toBe(providerId);
+    for (let restart = 0; restart < 2; restart++) {
+      const restarted = bootSettings();
+      expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
+      expect(restarted.get("marketplace").installedProviderPresets).toMatchObject([PROVIDER_PRESET, sealedPreset]);
+      expect(restarted.get("marketplace").installedMessagingConnections).toEqual([messaging.content.connection]);
+      for (const { providerId } of [PROVIDER_PRESET, sealedPreset]) {
+        expect(await restarted.getSecret(marketplaceProviderPresetSecretKey(providerId))).toBe(providerId);
+      }
+      const reopened = await open(restarted);
+      expect(await reopened.sweep()).toEqual([]);
+      expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual(legacy);
+      expect(readFileSync(ledgerPath)).toEqual(stagedLedger);
     }
-    const reopened = await open(restarted);
-    expect(await reopened.sweep()).toEqual([]);
-    expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual(legacy);
-    expect(readFileSync(ledgerPath)).toEqual(stagedLedger);
 
     const altered = JSON.parse(original.toString("utf8")) as AppSettings;
     altered.marketplace.installedProviderPresets[scenario.startsWith("ledger-backed") ? 0 : 1].baseUrl = "https://other.example.test/v1";
@@ -521,6 +523,99 @@ describe("installed content mutation admission", () => {
     expect(withheld.get("marketplace").installedProviderPresets).toEqual([]);
     expect(await withheld.getSecret(marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId))).toBeNull();
   });
+
+  it.runIf(process.platform === "win32").each(["replacement", "adoption", "removal"] as const)(
+    "withholds restored legacy settings after a committed %s",
+    async (operation) => {
+      await bootFixture();
+      const packageRoot = join(root, "packages");
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const settingsPath = settingsFilePath(root);
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
+      const bootSettings = () => new SettingsService({ ...options, sealLegacyMarketplace: true });
+      const initial = new SettingsService(options);
+      const messaging = stagedMessaging();
+      if (messaging.content.kind !== "messaging-connection") throw new Error("Expected a messaging fixture");
+      const { connection } = messaging.content;
+      const legacy = operation === "adoption" ? undefined : (await store.install(messaging)).entry;
+      if (legacy) await initial.patch({ marketplace: { installedMessagingConnections: [connection] } });
+      else await initial.installMarketplaceProviderPreset(PROVIDER_PRESET);
+      const settings = bootSettings();
+      expect(settings.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
+      const original = readFileSync(settingsPath);
+      const activation = createContentActivation({ settingsService: settings, getMainWindow: () => null } as IpcDeps);
+      const retirement = deferred<void>();
+      const active = await ContentStore.open({
+        root: packageRoot,
+        settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+        activation: {
+          ...activation,
+          async activate(...args) {
+            const result = await activation.activate(...args);
+            return args[2] ? { retired: retirement.promise } : result;
+          },
+          async deactivate(...args) {
+            await activation.deactivate(...args);
+            return { retired: retirement.promise };
+          },
+        },
+      });
+      if (operation === "replacement") {
+        const refused = new Error("Fixture refused the settings rename");
+        const realRename = (await vi.importActual<typeof import("node:fs")>("node:fs")).renameSync;
+        const rename = vi.mocked(renameSync).mockImplementation((from, to) => {
+          if (to !== settingsPath) return realRename(from, to);
+          // The candidate and its receipt are durable, but the settings rename has yet to run.
+          expect(bootSettings().get("marketplace").installedMessagingConnections).toEqual([connection]);
+          throw refused;
+        });
+        try {
+          await expect(active.install(stagedMessaging("2.0.0", "b"))).rejects.toBe(refused);
+        } finally {
+          rename.mockRestore();
+        }
+        expect(readFileSync(settingsPath)).toEqual(original);
+        expect(bootSettings().get("marketplace").installedMessagingConnections).toEqual([connection]);
+      }
+      let selected: string;
+      if (operation === "removal") {
+        await active.uninstall(messaging.plan.kind, messaging.plan.name, EMPTY_MARKETPLACE_POLICY);
+        const selection = settings.getSavedMarketplaceContentSelection();
+        if (selection.status !== "verified") throw new Error("Expected a committed removal");
+        selected = selection.selections[`messaging-connection:${messaging.plan.name}`] ?? "";
+        expect(active.list()).toEqual([]);
+      } else {
+        const staged = operation === "adoption" ? stagedProvider() : stagedMessaging("2.0.0", "b");
+        const { entry } = await active.install(staged, { adopt: operation === "adoption" });
+        selected = entry.origin.installId ?? "";
+        expect(active.list()).toEqual([entry]);
+      }
+      expect(selected).toBeTruthy();
+      expect(readFileSync(settingsPath)).not.toEqual(original);
+      const committedLedger = readFileSync(ledgerPath);
+      const evidencePath = legacy ? join(active.packageDir(legacy), "connection.json") : ledgerPath;
+      const evidence = readFileSync(evidencePath);
+      if (!legacy) {
+        expect(JSON.parse(evidence.toString("utf8")).legacySettings).toHaveProperty([`provider:${PROVIDER_PRESET.providerId}`]);
+      }
+      await fs.writeFile(settingsPath, original);
+
+      for (let restart = 0; restart < 2; restart++) {
+        const restarted = bootSettings();
+        const { store: reopened } = await loadInstalledContent({
+          settingsService: restarted,
+          mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+          getMainWindow: () => null,
+        } as unknown as IpcDeps, "token", packageRoot);
+        expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
+        expect(restarted.get("marketplace").installedMessagingConnections).toEqual([]);
+        expect(restarted.get("marketplace").installedProviderPresets).toEqual([]);
+        expect((await reopened.load()).loaded).toEqual([]);
+        expect(readFileSync(evidencePath)).toEqual(evidence);
+        expect(readFileSync(ledgerPath)).toEqual(committedLedger);
+      }
+    },
+  );
 
   it.runIf(process.platform === "win32").each([
     "missing", "unreadable", "unmatched", "malformed", "malformed credential", "missing declaration",
@@ -1016,7 +1111,10 @@ describe("installed content mutation admission", () => {
     expect(members(ContentStore, store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
-    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent", "settingsSelectionsResolve"].sort());
+    expect(Object.keys(ledgerModule).sort()).toEqual([
+      "ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
+      "recordLegacySettingsSupersession", "settingsSelectionsResolve",
+    ].sort());
   });
 
   it("classifies every settings member including installed package writers", async () => {
