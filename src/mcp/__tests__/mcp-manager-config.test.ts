@@ -93,6 +93,7 @@ vi.mock("../../tools/registry.js", async (original) => {
 });
 
 import { McpManager } from "../mcp-manager.js";
+import { mcpSelectedCredentialKey } from "../windows-mcp-selection.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import type { McpServerConfig, ValidationResult } from "../types.js";
@@ -991,8 +992,8 @@ it.runIf(process.platform === "win32").each([false, true])("restarts with one se
     await installerFor(fresh).uninstall("notes", { removeData: false });
     await (await makeManager(undefined, path)).loadFromConfig({ boot: true });
     if (current && priorDir) {
-      expect(existsSync(current)).toBe(false);
-      expect(existsSync(priorDir)).toBe(false);
+      expect(await readFile(join(current, "server", "notes.js"), "utf8")).toBe("2.0.0");
+      expect(await readFile(join(priorDir, "server", "notes.js"), "utf8")).toBe("1.0.0");
     }
   } finally {
     fixture.close();
@@ -1272,6 +1273,36 @@ it.runIf(process.platform === "win32").each([
     expect(constructedConfigs).toEqual([]);
     expect(mockConnect).not.toHaveBeenCalled();
     expect(JSON.parse(await readFile(path, "utf8")).credentials).toEqual(selected.credentials);
+  } finally {
+    fixture.close();
+  }
+});
+
+it.runIf(process.platform === "win32")("retains unbound legacy MCP evidence across two boots without a logical slot", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-unbound-retirement-")));
+  const path = join(fixture.home, "mcp", "servers.json");
+  const key = "mcp.server.apiKey.notes";
+  const retired = "20000000-1000-4000-8000-100000000000";
+  const server = { id: "notes", transport: "http", url: "https://notes.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Key", apiKey: "current-fixture-key" } as const;
+  try {
+    const manager = await makeManager(undefined, path);
+    await manager.addConfig(server);
+    await manager.disconnectAll();
+    const selected = JSON.parse(await readFile(path, "utf8"));
+    expect(selected.credentials[key]).toBeDefined();
+    expect(selected.credentials[key]).not.toBe(retired);
+    selected.legacyRetirement = { credentials: { [key]: retired } };
+    await writeFileAtomicAtPath(path, JSON.stringify(selected));
+    const evidence = mcpSelectedCredentialKey(key, retired);
+    storedSecrets.set(evidence, "unbound-fixture-key");
+    const originalSecrets = new Map(storedSecrets);
+    secretStore.deleteSecret.mockClear();
+    for (let boot = 0; boot < 2; boot++) {
+      const restarted = await makeManager(undefined, path);
+      expect(await restarted.loadFromConfig({ boot: true })).toMatchObject([server]);
+      expect(storedSecrets).toEqual(originalSecrets);
+    }
+    expect(secretStore.deleteSecret).not.toHaveBeenCalled();
   } finally {
     fixture.close();
   }

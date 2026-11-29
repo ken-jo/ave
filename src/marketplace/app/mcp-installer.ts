@@ -386,24 +386,6 @@ async function assertSelectedTree(serverId: string, installDir: string, expected
   }
 }
 
-/** Before connecting any server, collect unselected generation paths after the verified config load. */
-export async function sweepMcpPayloadRevisions(home: string, selection: McpSelection, servers: readonly McpServerConfig[]): Promise<void> {
-  const root = join(home, "mcp");
-  const records = new Map(selectedRecords(selection, mcpSelectionPath(home)).map((record) => [record.name, record]));
-  for (const config of servers) {
-    const record = records.get(config.id);
-    await assertManagedLaunchMatches(root, config, record?.hasFiles ? selection.packages[config.id]?.payload ?? record.name : undefined);
-  }
-  const selected = new Set(Object.values(selection.packages).map(({ payload }) => payload));
-  const configText = JSON.stringify(servers).toLowerCase();
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !isMcpPayloadRevision(entry.name) || selected.has(entry.name)
-      || configText.includes(entry.name.toLowerCase())) continue;
-    const path = join(root, entry.name);
-    await bindAveHomeFiles(path).remove(path, { recursive: true, force: true });
-  }
-}
-
 export function mcpInstallOrigins(recordsPath: string): OriginReader {
   return async () => (await readRecords(recordsPath)).flatMap((record) => (record.origin ? [{ kind: "mcp" as const, name: record.name, sourceId: record.origin.sourceId, commit: record.origin.commit }] : []));
 }

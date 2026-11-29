@@ -2,7 +2,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { assertInstalledMcpFilesIntact, prepareLegacyMcpPackages, retireLegacyMcpRecords, sweepMcpPayloadRevisions } from "../marketplace/app/mcp-installer.js";
+import { assertInstalledMcpFilesIntact, prepareLegacyMcpPackages, retireLegacyMcpRecords } from "../marketplace/app/mcp-installer.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { join } from "node:path";
 import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput } from "../shared/ave-home-trust.js";
@@ -402,10 +402,6 @@ export class McpManager {
   async loadFromConfig(options?: { boot?: boolean }): Promise<McpServerConfig[]> {
     return this.withConfigFileLock(async () => {
       const result = await this.loadConfigFile(options?.boot);
-      if (options?.boot && result.selection) {
-        await sweepMcpPayloadRevisions(aveHome(), result.selection, result.servers).catch((error: unknown) =>
-          log.warn({ err: error }, "MCP payload retirement is pending"));
-      }
       return result.servers;
     });
   }
@@ -484,14 +480,17 @@ export class McpManager {
         const apiKey = serverApiKeySecretId(server.id);
         const trust = userServerTrustSecretId(server.id);
         if (server.apiKey !== undefined && server.auth !== "api-key") throw new McpCredentialMigrationError();
-        // A legacy key indexed only by ID may predate the surviving launch. The inline value
-        // belongs to the config being selected and gives us evidence for exact retirement.
-        if (server.auth === "api-key" && server.apiKey !== undefined) {
+        // The original user-server format stored encrypted keys by server ID. A marketplace
+        // install could leave that ID's predecessor key behind, so require its inline evidence.
+        if (server.auth === "api-key" && (server.apiKey !== undefined || !Object.hasOwn(packages, server.id))) {
           const stored = await this.bundledSecrets?.getSecret(apiKey);
-          const key = validatedApiKey(server.apiKey);
-          if (stored != null && stored !== key) throw new McpCredentialMigrationError();
-          changes.set(apiKey, key);
-          if (stored != null) keysToRetire.add(apiKey);
+          const legacyKey = server.apiKey ?? await this.readEncryptedMcpSecret(apiKey);
+          if (legacyKey != null) {
+            const key = validatedApiKey(legacyKey);
+            if (stored != null && stored !== key) throw new McpCredentialMigrationError();
+            changes.set(apiKey, key);
+            if (stored != null) keysToRetire.add(apiKey);
+          }
         }
         const fingerprint = await this.bundledSecrets?.getSecret(trust);
         if (fingerprint != null && fingerprint === userServerFingerprint(server)) {
@@ -521,18 +520,24 @@ export class McpManager {
     for (const [key, revision] of Object.entries(retired.credentials)) {
       const evidence = mcpSelectedCredentialKey(key, revision);
       try {
+        const server = servers.find(({ id }) => serverApiKeySecretId(id) === key || userServerTrustSecretId(id) === key);
+        const current = selection.credentials[key];
+        if (!server || !current || !selectedMcpPackageMatchesLaunch(selection, server)) continue;
+        const verify = (encrypted: string | null) => {
+          if (encrypted === null) return null;
+          if (key === serverApiKeySecretId(server.id)) return readBoundSelectedMcpApiKey(server, encrypted);
+          return encrypted === userServerFingerprint(server) ? encrypted : null;
+        };
+        const verified = verify(await this.readEncryptedMcpSecret(evidence));
+        if (verified === null || (current !== revision
+          && verify(await this.readEncryptedMcpSecret(mcpSelectedCredentialKey(key, current))) === null)) continue;
         const previous = await store.getSecret(key);
-        const encrypted = await this.readEncryptedMcpSecret(evidence);
         if (previous !== null) {
-          const server = servers.find(({ id }) => serverApiKeySecretId(id) === key);
-          const verified = key.startsWith(MCP_API_KEY_PREFIX)
-            ? server && encrypted !== null ? readBoundSelectedMcpApiKey(server, encrypted) : null
-            : encrypted;
           if (verified !== previous) continue;
           this.admitConfigEffect();
           await store.deleteSecret(key);
         }
-        if (selection.credentials[key] !== revision && encrypted !== null) {
+        if (current !== revision) {
           this.admitConfigEffect();
           await store.deleteSecret(evidence);
         }
