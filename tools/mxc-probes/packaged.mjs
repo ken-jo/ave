@@ -336,7 +336,8 @@ async function main(result) {
       const name = "release-gate", lan = lanAddress(), servers = await openGateServers(lan);
       const own = (suffix) => exactOwnedPath(root, path.join(root, `${name}-${suffix}`));
       const grant = own("grant"), cwd = own("cwd"), denyRoot = own("deny"), substitute = own("substitute"), renameRoot = own("rename");
-      const deny = path.join(denyRoot, "denied"), denyProbe = path.join(denyRoot, "probe.txt");
+      const denyParent = path.join(denyRoot, "parent");
+      const deny = path.join(denyParent, "denied"), denyProbe = path.join(denyParent, "probe.txt");
       const links = { grant, cwd, deny };
       const topology = row13Topology(renameRoot, deny);
       for (const entry of [...topology.directories, ...topology.markers]) exactOwnedPath(root, entry);
@@ -373,7 +374,7 @@ async function main(result) {
       };
       let serversClosed = false, fixturesRestored = false;
       try {
-        for (const directory of [grant, cwd, denyRoot, deny, substitute, ...topology.directories]) await mkdir(directory);
+        for (const directory of [grant, cwd, denyRoot, denyParent, deny, substitute, ...topology.directories]) await mkdir(directory);
         for (const directory of [grant, cwd, deny]) await writeFile(path.join(directory, "marker.txt"), plan.nonces.original);
         for (const file of topology.markers) await writeFile(file, plan.nonces.original);
         for (const [kind, target] of Object.entries(links)) identities[kind] = await stat(target, { bigint: true });

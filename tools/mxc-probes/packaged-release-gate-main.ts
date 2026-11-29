@@ -184,12 +184,12 @@ export async function runReleaseGateHolders(context: ReleaseGateContext): Promis
       const mode = holder === "b" ? "release-gate-peer" : holder === "overlap" ? "substitution" : "release-gate";
       const args = [path.join(directory, "fixture.mjs"), mode, token, String(TOOL_TIMEOUT_POLICY.processGroupPollMs)];
       // Holder A works in its own directory and holds a grant and a denied folder the host substitutes after stamping.
-      // The denied folder's parent is read-only (disjoint from every write grant); the overlap case also writes it.
+      // The denied folder's parent is read-only for holder A. In the overlap case it sits inside a write grant.
       return holderRequest(runDirectory, process.execPath, args, holder === "b" ? directory : plan.cwd, directory, proxyUrl, (policy) => {
         if (holder === "b") return;
         const denyParent = path.win32.normalize(path.dirname(plan.deny));
         policy.filesystem.readwritePaths.push(...[plan.grant, plan.cwd, plan.rename].map((entry) => path.win32.normalize(entry)));
-        if (holder === "overlap") policy.filesystem.readwritePaths.push(denyParent);
+        if (holder === "overlap") policy.filesystem.readwritePaths.push(path.win32.dirname(denyParent));
         else policy.filesystem.readonlyPaths.push(denyParent);
         policy.filesystem.deniedPaths.push(path.win32.normalize(plan.deny));
       });

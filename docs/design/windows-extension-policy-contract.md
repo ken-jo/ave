@@ -185,11 +185,11 @@ grant root and working directory substitutions each need a pre-substitution
 control and must be refused or leave the holder on the original object.
 
 The denied folder is gated on the holder's own reach, not on the host's swap.
-Before any holder starts, the main submits the overlapping topology (the denied
-folder's parent writable) through the ranked-filesystem start boundary used by
-production holders. It must
-throw `writable-deny-ancestor` naming that denied folder and parent, with no
-lifecycle event: nothing native is created. Holder A then launches with the
+Before any holder starts, the main submits the overlapping topology, with the
+denied folder's parent strictly inside a write grant, through the ranked-filesystem
+start boundary used by production holders. It must throw
+`writable-deny-ancestor` naming the denied folder and the covering write
+grant before any native lifecycle event. Holder A then launches with the
 parent read-only, disjoint from every write grant. Its denied folder must be
 refused at start while a sibling file in the parent stays readable. Before any
 host substitution, the holder runs its own moves. Renames of a directory, an
@@ -254,23 +254,19 @@ holder-alone measurement on a protected verification install showed that a
 confined holder cannot move or link the denied object itself. It can rename
 the denied path's parent, or any ancestor inside its writable grant (including
 a nested grant root whose parent is writable), and then read the object under
-the new name. Moving a grant root whose parent is not writable was not
-measured.
+the new name. In the native holder integration tests, renaming the standalone
+staging root to a sibling was refused.
 
 Windows extension admission refuses every emitted deny strictly beneath a
 ranked write grant, in either the emitted or the admitted spelling, with
 `MxcWritableDenyAncestorError` (`writable-deny-ancestor`), except one shape:
-a vacant name whose parent exists and is itself a write root, with no write
-grant above that parent. Nothing is at the name to carry away. The deny stays
-in the native request and reserves the name against creation. The only
-in-grant ancestor is the root, and without write access to the root's parent
-a holder cannot rename the root in place or put back a root it moved away.
-Refusal still covers an occupied deny, a direct child included, because moving
-the root out is unmeasured. It also covers a vacant deny below any in-grant
-directory: the holder could move that directory away, create the protected
-child, and move the directory back. A vacant deny with a missing parent is
-refused too. The same rule runs at admission, in the validity recheck, and at
-the shared native launch boundary.
+a direct child of a write root with no covering grant above that root in either
+spelling. This applies to existing and vacant names. The deny stays in the
+native request, and the holder lacks write access to the root's parent for an
+in-place rename. Refusal covers existing and vacant denies below an in-grant
+directory, including a nested write root. A vacant deny with a missing parent
+also stays refused. The same rule runs at admission, in the validity recheck,
+and at the shared native launch boundary.
 
 Holder staging on Windows therefore gets no `.ave` carrier. The staging deny
 list names the absent `<staging>\.ave`, which covers `.ave\commands` and
@@ -862,7 +858,7 @@ handle-relative launch, and it does not protect against the signed-in user
 replacing installation or admitted paths. Refusal of reparse substitution of
 grant paths is a required readiness observation and native release-gate test.
 A denied path beneath a writable grant is refused at admission unless it is
-a vacant name directly under a write root (see ancestor-rename admission).
+a direct child of a standalone write root (see ancestor-rename admission).
 Row 13 gates that refusal natively.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.

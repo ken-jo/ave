@@ -5,10 +5,8 @@ import { isWindowsPathAtOrUnder, strictlyUnder, type MxcFilesystemGrants } from 
 
 /**
  * Refuse an emitted deny that a holder could move out from under its name by renaming a writable ancestor. Both the
- * emitted ranks and their admitted targets are checked. One shape is admitted: a vacant name whose parent exists and is
- * a write root, with no write grant above that parent in either spelling. Nothing is there to carry away, the name stays
- * denied against creation, and the holder has no in-grant ancestor to rename or replace. An occupied deny, a vacant deny
- * beneath an in-grant directory and a vacant deny with a missing parent stay refused.
+ * emitted ranks and their admitted targets are checked. A direct child of a write root keeps its deny whether the name
+ * exists or is vacant. The root must be the only in-grant ancestor in both spellings. Deeper denies stay refused.
  */
 export function assertMxcNoWritableDenyAncestorExposure(
   grants: Pick<MxcFilesystemGrants, "readwrite" | "denied">,
@@ -24,10 +22,14 @@ export function assertMxcNoWritableDenyAncestorExposure(
   const samePath = (left: string, right: string): boolean => isWindowsPathAtOrUnder(left, right) && isWindowsPathAtOrUnder(right, left);
   for (const deny of grants.denied) {
     const { kind, target, anchorTarget } = observed(deny);
-    const grant = coveringWrite(deny) ?? coveringWrite(target);
+    const coveringGrants = writes.filter(write => write.forms.some(form => strictlyUnder(deny, form) || strictlyUnder(target, form)));
+    const [grant] = coveringGrants;
     if (grant === undefined) continue;
-    const vacantRootChild = kind === "missing" && samePath(anchorTarget, win32.dirname(target))
-      && [deny, target].every(form => coveringWrite(win32.dirname(form)) === undefined);
-    if (!vacantRootChild) throw new MxcWritableDenyAncestorError(deny, grant.write);
+    const targetParent = win32.dirname(target);
+    const directRootChild = (kind !== "missing" || samePath(anchorTarget, targetParent))
+      && coveringWrite(win32.dirname(win32.normalize(deny))) === undefined
+      && coveringWrite(targetParent) === undefined
+      && coveringGrants.every(write => write.forms.every(form => coveringWrite(form) === undefined));
+    if (!directRootChild) throw new MxcWritableDenyAncestorError(deny, grant.write);
   }
 }

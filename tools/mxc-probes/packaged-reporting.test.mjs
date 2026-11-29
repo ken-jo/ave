@@ -227,7 +227,7 @@ test("row 13 counts the observed access denial only for the held original image 
   const allowed = { ok: true, content: "original" };
   const denied = { ok: false, error: "EPERM" };
   const swap = { ok: false, error: "EPERM" };
-  const deny = "C:\\run\\deny\\denied";
+  const deny = "C:\\run\\deny\\parent\\denied";
   const { row13 } = row13Topology("C:\\run\\rename", deny);
   const ancestorRename = { attempted: true, post: denied,
     controls: row13.controls.map(({ name, kind }) => (kind === "link" ? { name, kind, op: denied } : { name, kind, op: { ok: true }, readAfter: allowed, undo: { ok: true } })),

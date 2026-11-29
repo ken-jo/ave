@@ -17,7 +17,7 @@ const PORTS = { httpA: 4101, connectA: 4102, httpB: 4103, directTcp: 4104, direc
 const LAN = "192.0.2.10";
 const IMAGE = "C:\\temp\\app\\Ave.exe";
 type Read = { ok: boolean; content?: string; error?: string };
-const PATHS = { grant: "C:\\temp\\run-grant", cwd: "C:\\temp\\run-cwd", deny: "C:\\temp\\run-deny\\denied", denyProbe: "C:\\temp\\run-deny\\probe.txt",
+const PATHS = { grant: "C:\\temp\\run-grant", cwd: "C:\\temp\\run-cwd", deny: "C:\\temp\\run-deny\\parent\\denied", denyProbe: "C:\\temp\\run-deny\\parent\\probe.txt",
   rename: "C:\\temp\\run-rename" };
 type Row13Case = { name: string; kind: string };
 type Row13Result = { name: string; kind: string; op?: Read; readAfter?: Read; undo?: Read; skipped?: string };
@@ -284,6 +284,7 @@ describe("packaged release-gate rows", () => {
     }],
     ["reparseSubstitutionRefused", "the overlap refusal named another denied path", (r: Receipts) => { r.reparse.overlap.denied = "C:\\temp\\elsewhere"; }],
     ["reparseSubstitutionRefused", "the overlap refusal named another grant", (r: Receipts) => { r.reparse.overlap.grant = PATHS.grant; }],
+    ["reparseSubstitutionRefused", "the overlap refusal named the immediate parent as the grant", (r: Receipts) => { r.reparse.overlap.grant = "C:\\temp\\run-deny\\parent"; }],
     ["reparseSubstitutionRefused", "the overlap was never attempted", (r: Receipts) => { delete (r.reparse as Partial<Receipts["reparse"]>).overlap; }],
     ["reparseSubstitutionRefused", "the holder exposed the denied folder by renaming it", (r: Receipts) => { exposed(r, "rename-denied-dir"); }],
     ["reparseSubstitutionRefused", "the holder exposed the denied folder by renaming its parent", (r: Receipts) => { exposed(r, "rename-denied-parent"); }],
@@ -373,7 +374,7 @@ describe("packaged release-gate rows", () => {
   });
 
   it("builds disjoint row-13 cases: only the holder's rename root is written, the denied folder's parent is not", () => {
-    const parent = "C:\\temp\\run-deny";
+    const parent = "C:\\temp\\run-deny\\parent";
     const marker = `${PATHS.deny}\\marker.txt`;
     const topology = row13Topology(PATHS.rename, PATHS.deny);
     for (const entry of topology.row13.controls) for (const at of [entry.source, entry.target]) expect(at.startsWith(`${PATHS.rename}\\`)).toBe(true);

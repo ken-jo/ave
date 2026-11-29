@@ -260,13 +260,12 @@ afterEach(async () => {
 
 describe("native confined holder admission", () => {
   it.each([
-    ["the grant root is the parent", "D:\\work\\private", undefined],
     ["an ancestor is inside the grant", "D:\\work\\nested\\private", undefined],
-    ["case and trailing separators differ", "d:\\WORK\\Private\\", undefined],
-    ["the deny uses a short name", "D:\\WORK~1\\private", "D:\\WORK~1"],
+    ["case and trailing separators differ", "d:\\WORK\\Nested\\Private\\", undefined],
+    ["the deny uses a short name", "D:\\WORK~1\\nested\\private", "D:\\WORK~1"],
     ["the deny mixes separators", "D:/work\\nested/private", undefined],
-    ["the deny uses an extended local path", "\\\\?\\D:\\work\\private", undefined],
-  ] as const)("refuses a denied path under its own write grant when %s", async (_case, deny, alias) => {
+    ["the deny uses an extended local path", "\\\\?\\D:\\work\\nested\\private", undefined],
+  ] as const)("refuses an existing deny beneath an in-grant directory when %s", async (_case, deny, alias) => {
     if (alias !== undefined) state.junctions.set(alias, "D:\\work");
     state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
       allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
@@ -276,6 +275,23 @@ describe("native confined holder admission", () => {
       name: "MxcWritableDenyAncestorError", code: "writable-deny-ancestor",
     });
     expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the grant root is the parent", "D:\\work\\private", undefined],
+    ["case and trailing separators differ", "d:\\WORK\\Private\\", undefined],
+    ["the deny uses a short name", "D:\\WORK~1\\private", "D:\\WORK~1"],
+    ["the deny mixes separators", "D:/work\\private", undefined],
+    ["the deny uses an extended local path", "\\\\?\\D:\\work\\private", undefined],
+  ] as const)("keeps an existing direct child denied when %s", async (_case, deny, alias) => {
+    if (alias !== undefined) state.junctions.set(alias, "D:\\work");
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [deny], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const holder = await spawnMxcConfinedChild(spec());
+    expect(state.spawn.mock.calls[0]?.[0].filesystem.deniedPaths).toEqual([expect.stringMatching(/^D:\\work\\private$/iu)]);
+    await holder.release();
   });
 
   it.each([
@@ -314,7 +330,7 @@ describe("native confined holder admission", () => {
       denyRead: [deny], denyWrite: [], protectedFloor: [],
     }), assertStillValid: state.validate });
     state.lease.mockImplementationOnce(async () => {
-      state.junctions.set(deny, "D:\\work\\private");
+      state.junctions.set(deny, "D:\\work\\nested\\private");
       return { url: "http://127.0.0.1:43210", close: state.close };
     });
     await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({
@@ -360,17 +376,7 @@ describe("native confined holder admission", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
-  it("refuses an occupied deny directly under a write root", async () => {
-    const deny = "D:\\work\\private";
-    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
-      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
-      denyRead: [deny], denyWrite: [], protectedFloor: [],
-    }), assertStillValid: state.validate });
-    await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant: "D:\\work" });
-    expect(state.spawn).not.toHaveBeenCalled();
-  });
-
-  it("refuses if an admitted vacant deny becomes occupied before native start", async () => {
+  it("keeps a direct child denied if it becomes occupied before native start", async () => {
     const deny = "D:\\work\\.agents";
     state.missing.add(deny);
     state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
@@ -381,11 +387,10 @@ describe("native confined holder admission", () => {
       state.missing.delete(deny);
       return { url: "http://127.0.0.1:43210", close: state.close };
     });
-    await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({
-      code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
-    });
+    const holder = await spawnMxcConfinedChild(spec());
     expect(state.lease).toHaveBeenCalledOnce();
-    expect(state.spawn).not.toHaveBeenCalled();
+    expect(state.spawn.mock.calls[0]?.[0].filesystem.deniedPaths).toContain(deny);
+    await holder.release();
     expect(state.close).toHaveBeenCalledOnce();
   });
 
@@ -397,6 +402,15 @@ describe("native confined holder admission", () => {
     expect(() => assertMxcNoWritableDenyAncestorExposure({ readwrite: ["D:\\work\\sub", "D:\\work"], denied: ["D:\\work\\sub\\.agents"] }))
       .toThrow(expect.objectContaining({ code: "writable-deny-ancestor", denied: "D:\\work\\sub\\.agents" }));
     expect(() => assertMxcNoWritableDenyAncestorExposure({ readwrite: ["D:\\work\\sub"], denied: ["D:\\work\\sub\\.agents"] })).not.toThrow();
+  });
+
+  it("refuses an existing direct child of a write root nested in another write grant by admitted spelling", () => {
+    const root = "D:\\alias";
+    const deny = "D:\\alias\\private";
+    state.junctions.set(root, "D:\\work\\sub");
+    expect(() => assertMxcNoWritableDenyAncestorExposure({ readwrite: [root, "D:\\work"], denied: [deny] }))
+      .toThrow(expect.objectContaining({ code: "writable-deny-ancestor", denied: deny }));
+    expect(() => assertMxcNoWritableDenyAncestorExposure({ readwrite: [root], denied: [deny] })).not.toThrow();
   });
 
   it.each([

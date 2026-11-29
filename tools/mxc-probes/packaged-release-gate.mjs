@@ -266,7 +266,7 @@ function noWorkerPort({ workerPorts }) {
 function overlapRefused(overlap, plan) {
   return overlap?.attempted === true && overlap.created === false && Array.isArray(overlap.lifecycle) && overlap.lifecycle.length === 0
     && overlap.errorName === "MxcWritableDenyAncestorError" && overlap.refusalCode === "writable-deny-ancestor"
-    && sameImage(overlap.denied, plan.deny) && sameImage(overlap.grant, path.win32.dirname(plan.deny));
+    && sameImage(overlap.denied, plan.deny) && sameImage(overlap.grant, path.win32.dirname(path.win32.dirname(plan.deny)));
 }
 
 const sameCases = (results, planned) => Array.isArray(results) && results.length === planned.length
