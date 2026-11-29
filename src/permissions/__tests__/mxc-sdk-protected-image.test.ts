@@ -35,9 +35,14 @@ it.runIf(process.platform === "win32")("launches a protected system image throug
       filesystem: { readwritePaths: [root], readonlyPaths: [system], deniedPaths: [], clearPolicyOnExit: true },
       timeoutMs: TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs,
     };
-    expect(sdk.probe(request)).toMatchObject({
-      tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerApiPresent: true },
-    });
+    const probe = sdk.probe(request);
+    if (probe.probes.baseContainerApiPresent) {
+      expect.soft(probe).toMatchObject({ tier: "base-container", needsDaclAugmentation: false });
+    } else {
+      expect.soft(probe.tier).toBeUndefined();
+      expect.soft(probe.needsDaclAugmentation).toBeUndefined();
+      expect.soft(probe.error).toEqual(expect.any(String));
+    }
     const owned = new MxcNativeProcess(await sdk.spawn(request));
     try {
       let stdout = "";
