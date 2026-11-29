@@ -69,6 +69,15 @@ const PROVIDER_PRESET = {
   defaultModel: "fixture", modelOptions: ["fixture"], requiresApiKey: true,
 };
 
+function stagedProvider(preset = PROVIDER_PRESET, version = "1.0.0", commit = "a"): storeModule.StagedContent {
+  const files = [{ path: "provider.json", data: Buffer.from(JSON.stringify(preset)), executable: false }];
+  return {
+    plan: { kind: "provider", name: preset.providerId, version, sourceId: "fixture", sourceOrigin: "custom",
+      snapshotCommit: commit.repeat(40), packagePath: `providers/${preset.providerId}` } as storeModule.StagedContent["plan"],
+    content: { kind: "provider", preset }, files, contentSha256: treeDigest(files), minAppVersion: null, hostProtocol: null,
+  };
+}
+
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
   return {
@@ -434,7 +443,9 @@ describe("installed content mutation admission", () => {
     expect(makeSettings().get("marketplace").installedMessagingConnections).toEqual([]);
   });
 
-  it.runIf(process.platform === "win32").each(["missing", "unreadable", "unmatched", "malformed"] as const)(
+  it.runIf(process.platform === "win32").each([
+    "missing", "unreadable", "unmatched", "malformed", "malformed credential", "missing declaration",
+  ] as const)(
     "retains a provider payload and credential through two boots with %s settings",
     async (failure) => {
       await bootFixture();
@@ -447,12 +458,7 @@ describe("installed content mutation admission", () => {
       } as unknown as IpcDeps, "token", packageRoot);
       const settings = makeSettings();
       const runtime = await makeRuntime(settings);
-      const files = [{ path: "provider.json", data: Buffer.from(JSON.stringify(PROVIDER_PRESET)), executable: false }];
-      const { entry } = await runtime.store.install({
-        plan: { kind: "provider", name: PROVIDER_PRESET.providerId, version: "1.0.0", sourceId: "fixture", sourceOrigin: "custom",
-          snapshotCommit: "a".repeat(40), packagePath: "providers/fixture-router" } as storeModule.StagedContent["plan"],
-        content: { kind: "provider", preset: PROVIDER_PRESET }, files, contentSha256: treeDigest(files), minAppVersion: null, hostProtocol: null,
-      });
+      const { entry } = await runtime.store.install(stagedProvider());
       const credential = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
       await settings.setSecret(credential, "fixture-selected-key");
       const settingsPath = settingsFilePath(root);
@@ -465,21 +471,29 @@ describe("installed content mutation admission", () => {
         const invalid = JSON.parse(savedSettings) as { marketplace: { contentSelections: unknown } };
         invalid.marketplace.contentSelections = { [`provider:${PROVIDER_PRESET.providerId}`]: true };
         await fs.writeFile(settingsPath, JSON.stringify(invalid));
-      } else {
+      } else if (failure === "unmatched") {
         const unmatched = JSON.parse(savedSettings) as AppSettings;
         unmatched.marketplace.contentSelections = { [`provider:${PROVIDER_PRESET.providerId}`]: "00000000-0000-4000-8000-000000000099" };
         await fs.writeFile(settingsPath, JSON.stringify(unmatched));
+      } else {
+        const invalid = JSON.parse(savedSettings) as AppSettings;
+        // The surviving base-slot key must not be read when a selected revision is malformed.
+        if (failure === "malformed credential") invalid.marketplace.contentProviderKeyRevisions = {
+          [PROVIDER_PRESET.providerId]: "invalid-revision",
+        };
+        else invalid.marketplace.installedProviderPresets = [];
+        await fs.writeFile(settingsPath, JSON.stringify(invalid));
       }
+      const damagedSettings = failure === "missing" ? undefined : readFileSync(settingsPath, "utf8");
 
       for (let boot = 0; boot < 2; boot++) {
         const settingsAtBoot = makeSettings();
+        expect(settingsAtBoot.get("marketplace").installedProviderPresets).toEqual([]);
+        expect(await settingsAtBoot.getSecret(credential)).toBeNull();
         const withheld = await makeRuntime(settingsAtBoot);
         expect(withheld.store.list()).toEqual([]);
-        if (failure === "malformed") {
-          expect(settingsAtBoot.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
-          expect(settingsAtBoot.get("marketplace").installedProviderPresets).toEqual([]);
-          expect(await settingsAtBoot.getSecret(credential)).toBeNull();
-        }
+        if (damagedSettings !== undefined) expect(readFileSync(settingsPath, "utf8")).toBe(damagedSettings);
+        else expect(existsSync(settingsPath)).toBe(false);
         expect(readFileSync(ledgerPath, "utf8")).toBe(savedLedger);
         expect(existsSync(runtime.store.packageDir(entry))).toBe(true);
       }
@@ -674,7 +688,7 @@ describe("installed content mutation admission", () => {
     expect(members(ContentStore, store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
-    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent"].sort());
+    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent", "settingsSelectionsResolve"].sort());
   });
 
   it("classifies every settings member including installed package writers", async () => {
@@ -737,19 +751,20 @@ describe("installed content mutation admission", () => {
       userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development",
     });
     const settings = makeSettings();
-    const key = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
-    await settings.installMarketplaceProviderPreset(PROVIDER_PRESET, {
-      "provider:fixture-router": "10000000-1000-4000-8000-100000000000",
+    const selected = await ContentStore.open({
+      root: join(root, "packages"),
+      activation: createContentActivation({ settingsService: settings } as IpcDeps),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
     });
+    const key = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+    await selected.install(stagedProvider());
     await settings.setSecret(key, "fixture-prior-key");
     const { secretStore } = settings as unknown as {
       secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
     };
     const cleanup = vi.spyOn(secretStore, "deleteMany").mockRejectedValueOnce(new Error("fixture cleanup refused"));
     const moved = { ...PROVIDER_PRESET, baseUrl: "https://new-router.example.test/v1" };
-    await settings.installMarketplaceProviderPreset(moved, {
-      "provider:fixture-router": "20000000-1000-4000-8000-100000000000",
-    });
+    await selected.install(stagedProvider(moved, "2.0.0", "b"));
     expect(cleanup).toHaveBeenCalledWith([key]);
     cleanup.mockRestore();
 

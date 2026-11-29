@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { readAveHomeInput } from "../../shared/ave-home-trust.js";
+import { readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
@@ -61,6 +61,10 @@ export type MarketplaceContentSelection =
   | { status: "missing" | "unavailable" };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
+
+function findSettingsRevision(revisions: readonly LedgerEntry[], key: string, installId: string | null): LedgerEntry | undefined {
+  return revisions.find((entry) => entry.origin.installId === installId && ledgerKey(entry.kind, entry.name) === key);
+}
 
 const log = createMarketplaceLogger("content-ledger");
 
@@ -216,6 +220,23 @@ export async function readPendingSettingsContent(path: string): Promise<Marketpl
   }
 }
 
+/** Resolve the settings-owned generations from a verified, read-only ledger snapshot before boot consumers run. */
+export function settingsSelectionsResolve(path: string, selections: Readonly<Record<string, string | null>>): boolean {
+  const active = Object.entries(selections).filter(([, installId]) => installId !== null);
+  if (active.length === 0) return true;
+  try {
+    const input = readAveHomeInputSync(path);
+    if (input.status !== "trusted") return false;
+    const { entries, pendingInstall, settingsRevisions = [] } = parse(input.bytes.toString("utf8"), path);
+    const pending = pendingInstall && entries.find((entry) => entry.origin.installId === pendingInstall.installId);
+    const pendingKey = pending && ledgerKey(pending.kind, pending.name);
+    return active.every(([key, installId]) => key !== pendingKey && findSettingsRevision(settingsRevisions, key, installId));
+  } catch (error) {
+    log.warn({ err: error }, "Could not resolve settings-owned content generations");
+    return false;
+  }
+}
+
 /** A missing directory permits an interrupted cleanup to resume; tampered paths fail with their location. */
 async function retiredDirectoryExists(path: string): Promise<boolean> {
   try {
@@ -322,8 +343,7 @@ export class ContentLedger {
       if (settings?.status === "verified") for (const [key, installId] of Object.entries(settings.selections)) {
         if (key === settings.withheld) continue;
         selected.delete(key);
-        const revision = this.settingsRevisions.find((entry) =>
-          entry.origin.installId === installId && ledgerKey(entry.kind, entry.name) === key);
+        const revision = findSettingsRevision(this.settingsRevisions, key, installId);
         if (revision) selected.set(key, revision);
       }
       const candidate = this.pendingCandidate();

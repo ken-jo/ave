@@ -11,10 +11,12 @@ import {
 } from "../shared/corp-ca-common-name.js";
 import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { settingsSelectionsResolve } from "../marketplace/content/ledger.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
 import {
@@ -47,7 +49,7 @@ import {
   type RetiredLLMVendor,
   type LLMVendorSettingsMap,
   type LLMVendorSettings,
-  type MarketplaceEligibleLLMVendor,
+  isMarketplaceEligibleLLMVendor, type MarketplaceEligibleLLMVendor,
 } from "../shared/llm-vendor-defaults.js";
 import { resolveRouteModelRetirement, type LlmRouteProviderPreset } from "../shared/context-budget.js";
 import type { ModelDeprecation } from "../shared/model-deprecation.js";
@@ -750,6 +752,18 @@ export interface MarketplaceSettings {
 
 type MarketplaceContentRecovery = import("../marketplace/content/ledger.js").MarketplaceContentRecovery;
 type MarketplaceContentSelection = import("../marketplace/content/ledger.js").MarketplaceContentSelection;
+
+function marketplaceSelectionsHaveDeclarations(marketplace: MarketplaceSettings): boolean {
+  return Object.entries(marketplace.contentSelections ?? {}).every(([key, installId]) => {
+    const [kind, name] = key.split(":");
+    if (kind === "messaging-connection") {
+      return marketplace.installedMessagingConnections.some(({ connectionId }) => connectionId === name) === (installId !== null);
+    }
+    // Built-in vendor settings are independent of the package metadata.
+    if (isMarketplaceEligibleLLMVendor(name)) return installId !== null || !marketplace.installedProviderIds.includes(name);
+    return marketplace.installedProviderPresets.some(({ providerId }) => providerId === name) === (installId !== null);
+  });
+}
 type StageMarketplaceContent = (snapshot: AppSettings) => void;
 
 export interface SettingsServiceOptions {
@@ -1844,6 +1858,12 @@ export class SettingsService {
     const providerId = marketplaceProviderPresetIdFromSecretKey(key);
     if (providerId && (this.isMarketplaceSelectionUnavailable() || pending?.kind === "unavailable"
       || (pending?.kind === "provider" && pending.name === providerId))) return false;
+    if (process.platform === "win32" && providerId) {
+      const marketplace = this.saved.marketplace;
+      const selection = marketplace.contentSelections?.[`provider:${providerId}`];
+      if (selection === null || ((selection !== undefined || this.marketplaceSelectionAtBoot === "missing")
+        && !marketplace.installedProviderPresets.some((preset) => preset.providerId === providerId))) return false;
+    }
     if (this.withheldSecretKeys.has(key) || this.restoringSecretKeys.has(key)) return false;
     if (!this.invalidatingSecretKeys.has(key)) return true;
     return this.writtenReentries.has(key) && isDeepStrictEqual(
@@ -2061,10 +2081,14 @@ export class SettingsService {
         this.savedSkillMemoryGeneration = typeof generation === "string" && UUID_PATTERN.test(generation)
           ? generation : randomUUID();
       }
-      const marketplaceSelection = process.platform === "win32" && (!holdsSettings
-        || (Object.hasOwn(marketplaceParsed, "contentSelections")
-          && !isDeepStrictEqual(marketplaceParsed.contentSelections, result.marketplace.contentSelections)))
-        ? "unavailable" : "verified";
+      let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
+      if (process.platform === "win32" && (!holdsSettings
+        || (["contentSelections", "contentProviderKeyRevisions"] as const).some((field) => Object.hasOwn(marketplaceParsed, field)
+          && !isDeepStrictEqual(marketplaceParsed[field], result.marketplace[field]))
+        || !marketplaceSelectionsHaveDeclarations(result.marketplace)
+        || !settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), result.marketplace.contentSelections ?? {}))) {
+        marketplaceSelection = "unavailable";
+      }
       return {
         settings: result,
         writeBack: marketplaceSelection === "verified" && (needsAppearanceWriteBack || migrationWriteBack),
