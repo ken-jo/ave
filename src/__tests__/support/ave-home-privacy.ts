@@ -5,15 +5,21 @@ import { execFileSync } from "node:child_process";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
-/** Give a fresh fixture its boot input DACL rather than the test root's inherited ACL. */
+/** Give a fresh fixture the token owner and DACL that boot creates for a new home. */
 export function protectAveHomeFixture(home: string): void {
   if (process.platform !== "win32") return;
   // SetAccessControl follows reparse points, so the resolved target must stay inside the run home.
   const target = realpathSync(home);
   const within = relative(realpathSync(process.env.AVE_TEST_RUN_HOME!), target);
   if (!within || isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`)) throw new Error("Expected an isolated per-file home");
-  const script = "$ErrorActionPreference='Stop'; $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; "
+  const script = "$ErrorActionPreference='Stop'; "
+    + "$identity=[System.Security.Principal.WindowsIdentity]::GetCurrent(); $u=$identity.User; "
+    + "$owner=[System.IO.Directory]::GetAccessControl($env:AVE_TEST_TARGET).GetOwner([System.Security.Principal.SecurityIdentifier]); "
     + "$s=[System.Security.AccessControl.DirectorySecurity]::new(); "
+    + "if ($owner -ne $u) { "
+    + "$principal=[System.Security.Principal.WindowsPrincipal]::new($identity); "
+    + "if ($owner.Value -ne 'S-1-5-32-544' -or !$principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Fixture home owner differs from the test account' }; "
+    + "$s.SetOwner($u) }; "
     + "$s.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;'+$u.Value+')',[System.Security.AccessControl.AccessControlSections]::Access); "
     + "[System.IO.Directory]::SetAccessControl($env:AVE_TEST_TARGET,$s)";
   execFileSync(resolve(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0/powershell.exe"),

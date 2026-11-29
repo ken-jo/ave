@@ -23,6 +23,7 @@ vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     connect = connect;
     disconnect = vi.fn(async () => undefined);
+    setPublicationTargets() {}
     getState() { return { id: "local-notes", status: "connected", registeredTools: [] }; }
   },
   scrubSecrets: (value: string) => value,

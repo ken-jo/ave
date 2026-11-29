@@ -26,13 +26,20 @@ function fixture(): { home: string; script: string } {
     import { configureHostResources } from ${JSON.stringify(fileURLToPath(new URL("../../main/host-resources.ts", import.meta.url)))};
     configureHostResources({ resourcePath: ${JSON.stringify(resolve("resources"))}, isPackaged: false });
     import { acquireHostInstanceLock } from ${JSON.stringify(lockSource)};
+    import { ensureAveHomePrivate, setAveHomePrivacyAtBoot } from ${JSON.stringify(fileURLToPath(new URL("../ave-home.ts", import.meta.url)))};
     import { isAveHomeConfigurationOwner, withAveHomeConfigurationWrite } from ${JSON.stringify(accessSource)};
     import { migrateAveHomeConfiguration } from ${JSON.stringify(migrationSource)};
     const fs = require('node:fs'), path = require('node:path');
     (async () => {
       try {
         await acquireHostInstanceLock();
-        migrateAveHomeConfiguration(process.env.AVE_HOME);
+        if (process.platform === 'win32') {
+          const privacy = ensureAveHomePrivate();
+          setAveHomePrivacyAtBoot(privacy);
+          migrateAveHomeConfiguration(privacy.home, privacy);
+        } else {
+          migrateAveHomeConfiguration(process.env.AVE_HOME);
+        }
         await withAveHomeConfigurationWrite(path.join(process.env.AVE_HOME, 'settings.json'), async target => fs.writeFileSync(target, '{}'));
         console.log(JSON.stringify({owner:isAveHomeConfigurationOwner(), wrote:true}));
       } catch(error) { console.log(JSON.stringify({name:error.name, message:error.message})); }

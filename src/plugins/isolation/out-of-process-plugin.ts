@@ -30,6 +30,7 @@ import {
   cleanupAsrtSandboxAfterCommand,
   isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
+  assertWindowsMachineRootWriteRequests,
   outermostContainingRoots,
   pluginGrantPathsBeyondOwnRoots,
   appOwnedSandboxPrivateRoots,
@@ -488,6 +489,9 @@ export async function spawnConfinedPluginChild(
   const processLaunch = launch.kind === "process";
   if (processLaunch && processLaunchRefusedOnThisPlatform()) throw new ProcessEntryUnconfinedError();
   spec.assertStillValid?.();
+  if (process.platform === "win32" && isPluginWorkerConfinementActive()) {
+    assertWindowsMachineRootWriteRequests(spec.envelope.write);
+  }
   const admitStart = bindAveHomeAuthority();
   admitStart();
   const sandboxHome = createSandboxProcessHome();

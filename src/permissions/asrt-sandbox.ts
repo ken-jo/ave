@@ -50,7 +50,7 @@ import { llmRouteBaseUrls } from "../shared/llm-vendor-defaults.js";
 import { isAveHomeReadReallowed } from "./ave-home-read-boundary.js";
 import { isBoundStageWorkspacePath } from "./stage-workspace-binding.js";
 import { unattendedShellProfileOf } from "./unattended-lane-registry.js";
-import { canonicalizePathForMatch, caseFoldForMatch, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, getConfiguredSessionReadPolicy, getRuntimeSensitiveKeyPaths, MAX_WALK_UP, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "./sensitive-paths.js";
 import { executableIdentity, readPinnedLinuxExecutableIdentity } from "./linux-executable-pin.js";
 import { hardenLinuxSandboxWrap } from "./linux-sandbox-wrap.js";
 import { assertMacSandboxWrapperSize, hardenMacSandboxGitMetadata, macAppOwnedDirectoryWriteRules, macWriteRootLinkedNameRules, macWriteRootNameRules } from "./macos-sandbox-wrap.js";
@@ -2242,7 +2242,15 @@ function windowsMachineRoots(): string[] {
   ].filter((path): path is string => Boolean(path));
 }
 
-function assertWindowsMachineRootWriteGrants(grants: readonly (string | ExpandedWindowsGrant)[]): void {
+/** Check requested spellings before grant preparation. Native path resolution stays at pinned admission. */
+export function assertWindowsMachineRootWriteRequests(paths: readonly string[]): void {
+  assertWindowsMachineRootWriteGrants(paths.map(expandWindowsGrantPath), path => foldCanonicalPathSeparators(win32.resolve(path)));
+}
+
+function assertWindowsMachineRootWriteGrants(
+  grants: readonly (string | ExpandedWindowsGrant)[],
+  canonicalize = canonicalizePathForMatch,
+): void {
   if (process.platform !== "win32") return;
   const machineRoots = windowsMachineRoots();
   for (const grant of grants) {
@@ -2250,8 +2258,8 @@ function assertWindowsMachineRootWriteGrants(grants: readonly (string | Expanded
     const base = typeof grant === "string" ? grant : windowsGrantBase(grant);
     const patternTail = typeof grant === "string" ? undefined : grant.patternTail;
     for (const root of machineRoots) {
-      if (!isGrantPathWithin(base, root)) continue;
-      if (patternTail === undefined || !isGrantPathWithin(root, base) || patternTail.includes("**")) {
+      if (!isGrantPathWithin(base, root, canonicalize)) continue;
+      if (patternTail === undefined || !isGrantPathWithin(root, base, canonicalize) || patternTail.includes("**")) {
         throw new Error(`Windows write grant ${typeof grant === "string" ? grant : grant.original} contains machine root ${root}`);
       }
     }

@@ -605,6 +605,7 @@ vi.mock("../../ipc/domains/permissions.js", () => ({
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { bootstrap, type AppServices } from "../../boot.js";
 import { configureHostResources, getHostResources } from "../../main/host-resources.js";
+import { createAveHomeIfAbsent } from "../../shared/ave-home.js";
 import { aveScratchDir, removeAveScratchDirIfEmpty } from "../../shared/ave-scratch.js";
 import { onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
 import { reproveUnattendedStages } from "../../permissions/unattended-lane-registry.js";
@@ -614,6 +615,7 @@ import { wireModelCatalogRefresh } from "../steps/model-catalog-refresh.js";
 // Both boots need a scratch AVE_HOME because marketplace setup removes retired caches.
 const savedAveHome = process.env["AVE_HOME"];
 process.env["AVE_HOME"] = `${h.root}/ave-home`;
+beforeAll(() => { createAveHomeIfAbsent(); });
 const legacyAuditDir = `${h.root}/ave-home/audit`;
 const legacyAuditPath = `${legacyAuditDir}/2026-11-24.permission-audit.jsonl`;
 const legacySealPath = `${legacyAuditDir}/2026-11-24.permission-audit.seal.json`;

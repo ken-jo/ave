@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
-import { assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT } from "../ave-home.js";
+import { assertAveHomeAuthorityEffect, assertAveHomeRuntimeBoundary, setAveHomePrivacyAtBoot, AVE_HOME_PROTECTED_DIRECTORIES, AVE_HOME_RUNTIME_DIRECTORY, createAveHomeIfAbsent, ensureAveHomePrivate, aveHome, aveHomeConfigurationDirectory, setAveHomeConfigurationRefusedAtBoot, win32SystemBinary, windowsDirectoryProtectionRequest, readWindowsDirectoryDacls, _resetAveHomePrivacyForTest, type WindowsDirectoryDacl, type WindowsAccessRule, verifyAveHomeConfiguration, AVE_HOME_CONFIGURATION_MARKER_CONTENT, WindowsAveHomeDaclRefusedError } from "../ave-home.js";
 import { useTempPaths } from "../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { WINDOWS_OWNER_CLAIM_SOURCE } from "../windows-owner-claim.js";
@@ -830,6 +830,32 @@ describe("ensureAveHomePrivate", () => {
   it.runIf(process.platform === "win32")("refuses a home junction without changing its target", () => { checkJunction("home"); });
   it.runIf(process.platform === "win32")("refuses a secrets junction without changing its target", () => { checkJunction("secrets"); });
   it.runIf(process.platform === "win32")("refuses a subscription-runtimes junction without changing its target", () => { checkJunction("subscription-runtimes"); });
+  it.runIf(process.platform === "win32")("refuses an inherited group grant and admits a home created by boot under the same parent", () => {
+    const dir = home();
+    const parent = dirname(dir);
+    setFixtureOwner(parent);
+    const authenticatedUsers = "S-1-5-11";
+    execFileSync(win32SystemBinary("icacls"), [parent, "/grant:r", `*${authenticatedUsers}:(OI)(CI)M`, "/q"], { windowsHide: true });
+    mkdirSync(dir);
+    setFixtureOwner(dir);
+    const [before] = readWindowsDirectoryDacls([dir]);
+    expect(before).toMatchObject({ ownerSid: before.currentUserSid, protected: false });
+    expect(before.rules).toContainEqual(expect.objectContaining({ sid: authenticatedUsers, isInherited: true, inheritanceFlags: 3 }));
+    const inherited = sddl(dir);
+    const refused = ensureAveHomePrivate(dir);
+    expect(refused).toMatchObject({ enforcement: "none", category: "extra-principals", extraPrincipals: expect.arrayContaining([expect.objectContaining({ sid: authenticatedUsers })]) });
+    setAveHomePrivacyAtBoot(refused);
+    expect(() => assertAveHomeAuthorityEffect(dir, dir)).toThrow(WindowsAveHomeDaclRefusedError);
+    expect(sddl(dir)).toBe(inherited);
+    expect(existsSync(join(dir, "secrets"))).toBe(false);
+
+    const freshHome = join(parent, "fresh-home");
+    expect(createAveHomeIfAbsent(freshHome)).toBe("created");
+    const sealed = ensureAveHomePrivate(freshHome);
+    expect(sealed).toMatchObject({ enforcement: "win32-dacl", rootIdentity: expect.any(String) });
+    setAveHomePrivacyAtBoot(sealed);
+    expect(() => assertAveHomeAuthorityEffect(freshHome, freshHome)).not.toThrow();
+  });
   it.runIf(process.platform === "win32")("refuses an existing home owned by another account and leaves its DACL unchanged", (context) => {
     requireRestorePrivilege(context);
     const dir = home();
@@ -837,7 +863,7 @@ describe("ensureAveHomePrivate", () => {
     execFileSync(win32SystemBinary("icacls"), [dir, "/setowner", "*S-1-5-18", "/q"], { encoding: "utf-8", windowsHide: true });
     const before = sddl(dir);
     const result = ensureAveHomePrivate(dir);
-    expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "invalid-owner-grant", reason: "Home protection was refused before writing" });
+    expect(result).toMatchObject({ enforcement: "none", failedPath: dir, category: "invalid-owner-grant", reason: "Directory is owned by another account" });
     expect(sddl(dir)).toBe(before);
     expect(existsSync(join(dir, "secrets"))).toBe(false);
   });
