@@ -1,10 +1,12 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createUnixServer } from "node:net";
-import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, posix, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { collectStream as collect } from "../../__tests__/support/collect-stream.js";
+import { tsxChildEnv } from "../../__tests__/support/tsx-child-env.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import seccompPins from "../mxc-linux-seccomp-pins.json" with { type: "json" };
 import { buildBubblewrapHolderRequest, linuxHolderBwrap, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
@@ -30,45 +32,393 @@ import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../sandbox
 import { spawnMxcBundledHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { initializeAsrtSandbox, resetAsrtSandbox } from "../asrt-sandbox.js";
+import { redactHomePathsInText } from "../../audit/dlp-filter.js";
 
 const NATIVE = process.env.AVE_RUN_MXC_LINUX_BOUNDARY === "1";
 const BWRAP = "/usr/bin/bwrap";
+const HOLDER_LEADING_FLAGS = [
+  "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
+];
+// Both measured layouts emit each root row, even for a missing path.
+const HOLDER_ROOT_PATHS = ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] as const;
+const HOLDER_SYSTEM_ROWS: readonly (readonly [string, string, string, optional?: true])[] = [
+  ["--ro-bind-try", "/usr/bin", "/usr/bin"],
+  ["--ro-bind-try", "/usr/sbin", "/usr/sbin"],
+  ["--ro-bind-try", "/usr/lib", "/usr/lib"],
+  ["--ro-bind-try", "/usr/lib32", "/usr/lib32", true],
+  ["--ro-bind-try", "/usr/lib64", "/usr/lib64", true],
+  ["--ro-bind-try", "/usr/libx32", "/usr/libx32", true],
+  ["--ro-bind-try", "/usr/libexec", "/usr/libexec"],
+  ["--ro-bind-try", "/usr/share", "/usr/share"],
+  ["--ro-bind-try", "/etc", "/etc"],
+  ["--symlink", "/run", "/var/run"],
+];
+const HOST_RESOLVER_PATH = "/etc/resolv.conf";
+const SYSTEMD_RESOLVER_PATH = "/run/systemd/resolve/stub-resolv.conf";
 
+interface HolderPathState {
+  type?: string;
+  link?: string;
+  resolved?: string;
+  resolutionError?: string;
+  statError?: string;
+}
 
-function expectPinnedHolderCall(call: LinuxHolderCall): void {
-  const names = call.options.filter(word => word.startsWith("--"));
-  // A host resolver snapshot adds its file and read-only remount. The rest of the sequence is fixed for this request.
-  const resolverOptions = call.resolver === undefined ? [] : ["--file", "--remount-ro"];
-  expect([...new Set(names)]).toEqual([
-    "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
-    "--symlink", "--ro-bind-try", "--dev", "--proc", "--tmpfs", "--dir", ...resolverOptions, "--ro-bind", "--bind",
-    "--chdir", "--clearenv", "--seccomp",
-  ]);
-  expect(call.command).toEqual(["sh", "-c", "/bin/echo holder"]);
+function holderRootRow(path: string, state: HolderPathState | undefined, diagnostic: string): readonly [string, string, string] {
+  const target = `usr${path}`;
+  if (state?.type === "symlink" && (state.link === target || state.link === `/${target}`)) {
+    return ["--symlink", target, path];
+  }
+  if (state?.type === "directory" || (state?.type === undefined && state?.statError === "ENOENT")) {
+    return ["--ro-bind-try", path, path];
+  }
+  throw new Error(`Unsupported holder root layout for ${path}\n${diagnostic}`);
+}
+
+function holderResolverLayout({ resolved, resolutionError, statError }: HolderPathState): "systemd" | "absent" | "unsupported" {
+  const error = resolutionError ?? statError;
+  if (error !== undefined) return error === "ENOENT" ? "absent" : "unsupported";
+  if (resolved === SYSTEMD_RESOLVER_PATH) return "systemd";
+  if (resolved?.startsWith("/etc/")) return "absent";
+  return "unsupported";
+}
+
+function holderFilesystem(work: string) {
+  return { readwritePaths: [work], readonlyPaths: ["/usr", "/etc", "/bin", "/lib"], deniedPaths: [posix.join(work, ".ave")] };
+}
+
+function holderDiagnosticPath(work: string, requestRoot?: string): (path: string) => string {
+  const temp = tmpdir();
+  const roots = [
+    [work, "<WORK>"],
+    [requestRoot, "<REQUEST>"],
+    [temp, "<TMP>"],
+    [holderPathState(temp).resolved, "<TMP>"],
+    ["/tmp", "<TMP>"],
+    ["/private/tmp", "<TMP>"],
+  ] as const;
+  return (path) => {
+    const normalized = posix.isAbsolute(path) ? posix.normalize(path) : path;
+    for (const [root, label] of roots) {
+      if (root && (normalized === root || normalized.startsWith(`${root}/`))) {
+        return redactHomePathsInText(`${label}${normalized.slice(root.length)}`);
+      }
+    }
+    return redactHomePathsInText(normalized);
+  };
+}
+
+function redactHolderSnapshot(snapshot: Record<string, HolderPathState>, normalizePath: (path: string) => string) {
+  return Object.fromEntries(Object.entries(snapshot).map(([path, { link, resolved, ...state }]) => {
+    const target = link === undefined ? undefined : posix.resolve(posix.dirname(path), link);
+    const normalizedTarget = target === undefined ? undefined : normalizePath(target);
+    return [normalizePath(path), {
+      ...state,
+      link: normalizedTarget === target && link !== undefined ? normalizePath(link) : normalizedTarget,
+      resolved: resolved === undefined ? undefined : normalizePath(resolved),
+    }];
+  }));
+}
+
+function expectPinnedHolderCall(call: LinuxHolderCall, work: string, context: {
+  resolverState: HolderPathState;
+  requestRoot?: string;
+  hostState: { before: Record<string, HolderPathState>; after?: Record<string, HolderPathState> };
+}): void {
+  const { resolverState, requestRoot, hostState } = context;
+  const normalizePath = holderDiagnosticPath(work, requestRoot);
+  const { options } = call;
+  const resolverCaptured = call.resolver !== undefined;
+  const diagnostic = JSON.stringify({
+    options: options.map(normalizePath),
+    resolverCaptured,
+    resolverState: redactHolderSnapshot({ [HOST_RESOLVER_PATH]: resolverState }, normalizePath)[HOST_RESOLVER_PATH],
+    hostState: {
+      before: redactHolderSnapshot(hostState.before, normalizePath),
+      after: hostState.after && redactHolderSnapshot(hostState.after, normalizePath),
+    },
+  }, null, 2);
+  const resolverLayout = holderResolverLayout(resolverState);
+  if (resolverLayout === "unsupported") {
+    throw new Error(`Unsupported holder resolver layout\n${diagnostic}`);
+  }
+  expect(isDeepStrictEqual(options.slice(0, HOLDER_LEADING_FLAGS.length), HOLDER_LEADING_FLAGS), diagnostic).toBe(true);
+
+  let prefixIndex = HOLDER_LEADING_FLAGS.length;
+  const suffixStart = options.indexOf("--dev", HOLDER_LEADING_FLAGS.length);
+  const rootRows = HOLDER_ROOT_PATHS.map(path => holderRootRow(path, hostState.before[path], diagnostic));
+  for (const [option, source, destination, optional] of [...rootRows, ...HOLDER_SYSTEM_ROWS]) {
+    if (options[prefixIndex] === option && options[prefixIndex + 1] === source && options[prefixIndex + 2] === destination) {
+      prefixIndex += 3;
+    } else if (!optional) {
+      throw new Error(`Holder argv prefix expected ${option} ${source} ${destination} at index ${prefixIndex}\n${diagnostic}`);
+    }
+  }
+  expect(prefixIndex, `Holder argv prefix must end before --dev\n${diagnostic}`).toBe(suffixStart);
+
+  const hasResolverBlock = resolverLayout === "systemd";
+  expect(resolverCaptured, `Holder resolver descriptor presence\n${diagnostic}`).toBe(hasResolverBlock);
+  const resolverOptions = hasResolverBlock ? [
+    "--tmpfs", "/run/systemd/resolve", "--dir", "/run", "--dir", "/run/systemd", "--dir", "/run/systemd/resolve",
+    "--file", "6", SYSTEMD_RESOLVER_PATH, "--remount-ro", "/run/systemd/resolve",
+  ] : [];
+
+  const filesystem = holderFilesystem(work);
+  const readonlyPaths = filesystem.readonlyPaths.map(path => path === "/bin" || path === "/lib" ? `/usr${path}` : path);
+  const denyOptions = filesystem.deniedPaths.flatMap(path => ["--tmpfs", path, "--remount-ro", path]);
+  // The denied path is masked and remounted read-only after its writable parent is bound.
+  const suffix = [
+    "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", ...resolverOptions,
+    ...readonlyPaths.flatMap(path => ["--ro-bind", path, path]),
+    "--bind", work, work, ...denyOptions,
+    "--chdir", work, "--clearenv", "--seccomp", "5",
+  ];
+  if (!isDeepStrictEqual(options.slice(suffixStart), suffix)) {
+    throw new Error(`Holder argv suffix expected ${JSON.stringify(suffix.map(normalizePath))}\n${diagnostic}`);
+  }
+  expect(isDeepStrictEqual(call.command, ["sh", "-c", "/bin/echo holder"]), `Holder command\n${diagnostic}`).toBe(true);
   expect(call.seccomp.length).toBeGreaterThan(0);
 }
 
-it.each([false, true])("accepts the pinned holder option sequence with resolver snapshot %s", (hasResolver) => {
+function holderPathState(path: string): HolderPathState {
+  try {
+    const entry = lstatSync(path);
+    const type = entry.isSymbolicLink() ? "symlink" : entry.isDirectory() ? "directory" : entry.isFile() ? "file" : "other";
+    let link: string | undefined;
+    try {
+      link = entry.isSymbolicLink() ? readlinkSync(path) : undefined;
+      return { type, link, resolved: realpathSync.native(path) };
+    } catch (error) {
+      return { type, link, resolutionError: (error as NodeJS.ErrnoException).code ?? "unknown" };
+    }
+  } catch (error) {
+    return { statError: (error as NodeJS.ErrnoException).code ?? "unknown" };
+  }
+}
+
+const SYSTEMD_RESOLVER_STATE = { resolved: SYSTEMD_RESOLVER_PATH };
+const MISSING_RESOLVER_STATE = { statError: "ENOENT" };
+
+// The captures share the leading flags and all rows from /usr/bin onward.
+const X64_ROOT_OPTIONS = [
+  "--symlink", "usr/bin", "/bin",
+  "--symlink", "usr/sbin", "/sbin",
+  "--symlink", "usr/lib", "/lib",
+  "--symlink", "usr/lib32", "/lib32",
+  "--symlink", "usr/lib64", "/lib64",
+  "--ro-bind-try", "/libx32", "/libx32",
+];
+const ARM64_ROOT_OPTIONS = [
+  "--symlink", "usr/bin", "/bin",
+  "--symlink", "usr/sbin", "/sbin",
+  "--symlink", "usr/lib", "/lib",
+  "--ro-bind-try", "/lib32", "/lib32",
+  "--ro-bind-try", "/lib64", "/lib64",
+  "--ro-bind-try", "/libx32", "/libx32",
+];
+const X64_ROOT_STATE = {
+  "/bin": { type: "symlink", link: "usr/bin" },
+  "/sbin": { type: "symlink", link: "usr/sbin" },
+  "/lib": { type: "symlink", link: "usr/lib" },
+  "/lib32": { type: "symlink", link: "usr/lib32" },
+  "/lib64": { type: "symlink", link: "usr/lib64" },
+  "/libx32": { statError: "ENOENT" },
+};
+const ARM64_ROOT_STATE = {
+  ...X64_ROOT_STATE,
+  "/lib32": { statError: "ENOENT" },
+  "/lib64": { statError: "ENOENT" },
+};
+
+function holderFixtureContext(resolverState: HolderPathState, before: Record<string, HolderPathState> = X64_ROOT_STATE) {
+  return { resolverState, hostState: { before } };
+}
+
+function pinnedHolderFixture(hasResolver: boolean, rootOptions = X64_ROOT_OPTIONS) {
   const commandLine = "/bin/echo holder";
+  const filesystem = holderFilesystem("/work");
   const resolverOptions = hasResolver
-    ? ["--file", "11", "/run/systemd/resolve/stub-resolv.conf", "--remount-ro", "/run/systemd/resolve"]
+    ? [
+      "--tmpfs", "/run/systemd/resolve", "--dir", "/run", "--dir", "/run/systemd", "--dir", "/run/systemd/resolve",
+      "--file", "11", "/run/systemd/resolve/stub-resolv.conf", "--remount-ro", "/run/systemd/resolve",
+    ]
     : [];
   const descriptors = new Map([[10, Buffer.from("filter-bytes")]]);
   if (hasResolver) descriptors.set(11, Buffer.from("nameserver 127.0.0.53\n"));
-  const call = checkBwrapCall({
+  return checkBwrapCall({
     words: [
       "--new-session", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--unshare-net",
-      "--symlink", "usr/bin", "/bin", "--ro-bind-try", "/usr/lib", "/usr/lib", "--dev", "/dev", "--proc", "/proc",
-      "--tmpfs", "/tmp", "--dir", "/work", ...resolverOptions, "--ro-bind", "/usr", "/usr", "--bind", "/work", "/work",
+      ...rootOptions,
+      "--ro-bind-try", "/usr/bin", "/usr/bin",
+      "--ro-bind-try", "/usr/sbin", "/usr/sbin",
+      "--ro-bind-try", "/usr/lib", "/usr/lib",
+      ...(hasResolver ? ["--ro-bind-try", "/usr/lib32", "/usr/lib32", "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--ro-bind-try", "/usr/libx32", "/usr/libx32"] : []),
+      "--ro-bind-try", "/usr/libexec", "/usr/libexec",
+      "--ro-bind-try", "/usr/share", "/usr/share",
+      "--ro-bind-try", "/etc", "/etc",
+      "--symlink", "/run", "/var/run",
+      "--dev", "/dev", "--proc", "/proc",
+      "--tmpfs", "/tmp", ...resolverOptions,
+      "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
+      "--bind", "/work", "/work", "--tmpfs", "/work/.ave", "--remount-ro", "/work/.ave",
       "--chdir", "/work", "--clearenv", "--seccomp", "10", "--", "sh", "-c", commandLine,
     ],
     descriptors,
   }, {
     process: { commandLine },
-    filesystem: { readwritePaths: ["/work"], readonlyPaths: ["/usr"], deniedPaths: [] },
+    filesystem: { ...filesystem, readonlyPaths: [...filesystem.readonlyPaths, "/usr/bin", "/usr/lib"] },
   });
-  expect(call.resolver).toEqual(descriptors.get(11));
-  expectPinnedHolderCall(call);
+}
+
+it.each([
+  ["x64", X64_ROOT_OPTIONS, X64_ROOT_STATE],
+  ["arm64", ARM64_ROOT_OPTIONS, ARM64_ROOT_STATE],
+] as const)("accepts the measured %s holder options for the matching root snapshot", (_arch, rootOptions, before) => {
+  expectPinnedHolderCall(pinnedHolderFixture(true, rootOptions), "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE, before));
+});
+
+it.each([
+  ["a bind for a symlink", ARM64_ROOT_OPTIONS, X64_ROOT_STATE, "--symlink usr/lib32 /lib32"],
+  ["a symlink for a bind", X64_ROOT_OPTIONS, ARM64_ROOT_STATE, "--ro-bind-try /lib32 /lib32"],
+] as const)("rejects holder root options with %s", (_name, rootOptions, before, expected) => {
+  expect(() => expectPinnedHolderCall(pinnedHolderFixture(true, rootOptions), "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE, before)))
+    .toThrow(`Holder argv prefix expected ${expected} at index 16`);
+});
+
+it("accepts a holder root bind when the host path is a directory", () => {
+  const before = { ...ARM64_ROOT_STATE, "/lib32": { type: "directory" } };
+  expectPinnedHolderCall(pinnedHolderFixture(true, ARM64_ROOT_OPTIONS), "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE, before));
+});
+
+it.each([
+  { type: "file" },
+  { type: "symlink", link: "usr/lib" },
+  { type: "symlink", resolutionError: "ENOENT" },
+  { statError: "EACCES" },
+])("rejects an unsupported holder root state %j with its diagnostic", (state) => {
+  const context = holderFixtureContext(SYSTEMD_RESOLVER_STATE, { ...X64_ROOT_STATE, "/lib32": state });
+  expect(() => expectPinnedHolderCall(pinnedHolderFixture(true), "/work", context))
+    .toThrow(/Unsupported holder root layout for \/lib32\n[\s\S]*"before": \{[\s\S]*"\/lib32": \{/u);
+});
+
+it("requires the measured bind row for a missing holder root path", () => {
+  const call = pinnedHolderFixture(true, X64_ROOT_OPTIONS.slice(0, -3));
+  expect(() => expectPinnedHolderCall(call, "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE)))
+    .toThrow("Holder argv prefix expected --ro-bind-try /libx32 /libx32");
+});
+
+it.each([false, true])("accepts the pinned holder option sequence with resolver snapshot %s", (hasResolver) => {
+  const call = pinnedHolderFixture(hasResolver);
+  expect(call.resolver).toEqual(hasResolver ? Buffer.from("nameserver 127.0.0.53\n") : undefined);
+  expectPinnedHolderCall(call, "/work", holderFixtureContext(hasResolver ? SYSTEMD_RESOLVER_STATE : MISSING_RESOLVER_STATE));
+});
+
+it.each([
+  { resolved: HOST_RESOLVER_PATH },
+  { resolutionError: "ENOENT" },
+])("accepts a holder call without a resolver block for resolver state %j", (resolverState) => {
+  expectPinnedHolderCall(pinnedHolderFixture(false), "/work", holderFixtureContext(resolverState));
+});
+
+it.each([
+  ["EACCES", { resolutionError: "EACCES" }],
+  ["an unknown error", { statError: "unknown" }],
+] as const)("rejects a holder resolver probe that records %s", (_name, resolverState) => {
+  expect(() => expectPinnedHolderCall(pinnedHolderFixture(false), "/work", holderFixtureContext(resolverState)))
+    .toThrow(/Unsupported holder resolver layout\n[\s\S]*"(?:resolutionError|statError)": "(?:EACCES|unknown)"/u);
+});
+
+it.each([MISSING_RESOLVER_STATE, { resolved: HOST_RESOLVER_PATH }])("rejects a holder resolver block for resolver state %j", (resolverState) => {
+  expect(() => expectPinnedHolderCall(pinnedHolderFixture(true), "/work", holderFixtureContext(resolverState)))
+    .toThrow(/Holder resolver descriptor presence/);
+});
+
+it("rejects a holder call without a resolver block for the systemd layout", () => {
+  expect(() => expectPinnedHolderCall(pinnedHolderFixture(false), "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE)))
+    .toThrow(/Holder resolver descriptor presence/);
+});
+
+it("rejects a holder call missing the deny mask remount", () => {
+  const call = pinnedHolderFixture(true);
+  const options = [...call.options];
+  options.splice(options.lastIndexOf("--remount-ro"), 2);
+  expect(() => expectPinnedHolderCall({ ...call, options }, "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE)))
+    .toThrow(/Holder argv suffix/);
+});
+
+it("rejects reordered holder read-only binds", () => {
+  const call = pinnedHolderFixture(true);
+  const options = [...call.options];
+  const firstBind = options.indexOf("--ro-bind");
+  const firstRow = options.splice(firstBind, 3);
+  options.splice(firstBind + 3, 0, ...firstRow);
+  expect(() => expectPinnedHolderCall({ ...call, options }, "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE)))
+    .toThrow(/Holder argv suffix/);
+});
+
+it.each(["/run/systemd/resolve/wrong.conf", `/run/..${SYSTEMD_RESOLVER_PATH}`])("rejects a holder resolver file with destination %s", (destination) => {
+  const call = pinnedHolderFixture(true);
+  const options = [...call.options];
+  options[options.indexOf("--file") + 2] = destination;
+  expect(() => expectPinnedHolderCall({ ...call, options }, "/work", holderFixtureContext(SYSTEMD_RESOLVER_STATE)))
+    .toThrow(/Holder argv suffix/);
+});
+
+it.each(["empty prefix", "crossed operands", "duplicate row", "bind before the first symlink"])(
+  "rejects a holder prefix with %s",
+  (defect) => {
+    const call = pinnedHolderFixture(false);
+    const options = [...call.options];
+    const firstSymlink = options.indexOf("--symlink");
+    const firstBind = options.indexOf("--ro-bind-try");
+    switch (defect) {
+      case "empty prefix":
+        options.splice(firstSymlink, options.indexOf("--dev") - firstSymlink);
+        break;
+      case "crossed operands":
+        options[firstSymlink + 2] = "/lib";
+        break;
+      case "duplicate row":
+        options.splice(firstBind, 0, ...options.slice(firstBind, firstBind + 3));
+        break;
+      case "bind before the first symlink":
+        options.splice(firstSymlink, 0, ...options.splice(firstBind, 3));
+        break;
+    }
+    expect(() => expectPinnedHolderCall({ ...call, options }, "/work", holderFixtureContext(MISSING_RESOLVER_STATE)))
+      .toThrow(/Holder argv prefix/);
+  },
+);
+
+it("redacts holder diagnostic argv and host snapshot paths", () => {
+  const call = pinnedHolderFixture(true);
+  const requestRoot = "/tmp/holder-request";
+  const work = `${requestRoot}/work`;
+  const homePath = "/home/example/resolver.conf";
+  const tmpPath = "/run/../tmp/holder-path";
+  const options = [...call.options, homePath, requestRoot, work, tmpPath];
+  const snapshot = { [work]: { link: "resolver", resolved: homePath }, [tmpPath]: { resolved: work } };
+  let message = "";
+  try {
+    expectPinnedHolderCall({ ...call, options }, work, {
+      resolverState: { resolved: homePath },
+      requestRoot,
+      hostState: { before: snapshot, after: snapshot },
+    });
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    message = error.message;
+  }
+  expect([homePath, requestRoot, work, tmpPath].some(path => message.includes(path))).toBe(false);
+  expect(message).toMatch(/^Unsupported holder resolver layout\n/);
+  const diagnostic = JSON.parse(message.slice(message.indexOf("\n") + 1));
+  expect(diagnostic.options.slice(-4)).toEqual(["[home]/resolver.conf", "<REQUEST>", "<WORK>", "<TMP>/holder-path"]);
+  expect(diagnostic.resolverState).toEqual({ resolved: "[home]/resolver.conf" });
+  const redacted = {
+    "<WORK>": { link: "<REQUEST>/resolver", resolved: "[home]/resolver.conf" },
+    "<TMP>/holder-path": { resolved: "<WORK>" },
+  };
+  expect(diagnostic.hostState).toEqual({ before: redacted, after: redacted });
 });
 
 describe.runIf(NATIVE)("native Linux holder translation", () => {
@@ -88,7 +438,7 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
     const request = {
       version: "0.9.0-alpha", containment: "bubblewrap",
       process: { commandLine, cwd: work, inheritDefaultEnv: false, env: [...env] },
-      filesystem: { readwritePaths: [work], readonlyPaths: ["/usr", "/etc", "/bin", "/lib"], deniedPaths: [join(work, ".ave")] },
+      filesystem: holderFilesystem(work),
       network: { egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } },
     };
     const requestPath = join(root, `request-${Math.random().toString(16).slice(2)}.json`);
@@ -105,8 +455,15 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
   }
 
   it("records the pinned launcher's call through the helper on an inherited socket, with the measured option sequence", async () => {
+    const paths = [...HOLDER_ROOT_PATHS, HOST_RESOLVER_PATH, "/run/systemd/resolve", "/run", "/var/run", "/tmp", work, join(work, ".ave")];
+    const hostState = () => Object.fromEntries(paths.map(path => [path, holderPathState(path)]));
+    const before = hostState();
     const call = await translate("/bin/echo holder");
-    expectPinnedHolderCall(call);
+    expectPinnedHolderCall(call, work, {
+      resolverState: before[HOST_RESOLVER_PATH],
+      requestRoot: root,
+      hostState: { before, after: hostState() },
+    });
   });
 
   it("translates the holder request Ave builds, with its proxy socket as a read-only row", async () => {
@@ -747,7 +1104,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       const host = spawnSacrificialHost(source, [resolve("src/sandbox/wrap-bundled-command.ts"), resolve("src/permissions/linux-holder-route.ts"),
         resolve("src/permissions/mxc-linux.ts"), resolve("src/permissions/mxc-linux-holder-launch.ts"), resolve("src/permissions/sandbox-capability.ts"),
         resolve("src/permissions/mxc-runtime-root.ts"), resolve("src/permissions/egress-relay/relay.ts"), resolve("resources"), report, write],
-        { HOME: hostBase, AVE_HOME: hostHome, AVE_TEST_MXC_RUNTIME_ROOT: "null" });
+        tsxChildEnv({ HOME: hostBase, AVE_HOME: hostHome, AVE_TEST_MXC_RUNTIME_ROOT: "null" }));
       let pids: number[] = [];
       const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
       try {
