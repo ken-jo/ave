@@ -124,8 +124,25 @@ describe.runIf(NATIVE)("native Linux holder translation", () => {
     const paths = ["/etc/resolv.conf", "/run/systemd/resolve", "/run", "/var/run", "/tmp", work, join(work, ".ave")];
     const hostState = () => Object.fromEntries(paths.map(path => [path, holderPathState(path)]));
     const before = hostState();
-    const call = await translate("/bin/echo holder");
-    expectPinnedHolderCall(call, { before, after: hostState() });
+    let call: LinuxHolderCall | undefined;
+    let after: ReturnType<typeof hostState>;
+    try {
+      call = await translate("/bin/echo holder");
+    } finally {
+      after = hostState();
+      const descriptorOperand = (option: "--seccomp" | "--file") => {
+        const index = call?.options.indexOf(option) ?? -1;
+        return call && index >= 0 ? Number(call.options[index + 1]) : null;
+      };
+      const evidence = JSON.stringify({
+        options: call?.options ?? null,
+        descriptors: { seccomp: descriptorOperand("--seccomp"), resolver: descriptorOperand("--file") },
+        resolverCaptured: call ? call.resolver !== undefined : null,
+        hostState: { before, after },
+      }).replaceAll(work, "<WORK>").replaceAll(root, "<REQ>");
+      process.stdout.write(`[holder-golden-argv] ${evidence}\n`);
+    }
+    expectPinnedHolderCall(call, { before, after });
   });
 
   it("translates the holder request Ave builds, with its proxy socket as a read-only row", async () => {
