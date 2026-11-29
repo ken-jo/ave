@@ -903,8 +903,11 @@ It denies a missing child by name when its parent exists. A project without
 If either exists at shell exit, at holder release, or when a host-side
 consumer of the project is about to run, that child is quarantined,
 preserving the carrier and any siblings. The disposable process home
-and holder staging supply their own `.ave` so the two child denies can be
-exact there.
+supplies its own `.ave` so the two child denies can be exact there. Holder
+staging on Windows instead denies the absent `.ave` by name, which covers
+both children without a writable directory between them and the staging
+root (see the ancestor-rename admission in
+[windows-extension-policy-contract.md](../design/windows-extension-policy-contract.md)).
 
 Findings from holder release, a host consumer check, or a shell job whose
 result already returned are logged and can reach the user in a later

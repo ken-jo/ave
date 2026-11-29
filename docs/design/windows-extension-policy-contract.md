@@ -249,26 +249,39 @@ comparison of the mapped image against the held leaf before any child code
 runs. Terminate the suspended process if the comparison shows a mismatch or
 the evidence is indeterminate.
 
-**Ancestor-rename finding: refused on this route.** The MXC SDK's
-`deniedPaths` is name-based. A holder-alone measurement on a protected
-verification install showed that a confined holder cannot move or link the
-denied object itself. It can rename the denied path's parent, or any ancestor
-inside its writable grant, and then read the object under the new name.
-Windows extension admission therefore refuses every emitted deny strictly
-beneath a ranked write grant before native creation, with
-`MxcWritableDenyAncestorError` (`writable-deny-ancestor`). The localized message
-names the denied path and the covering grant. This is a refusal, not an accepted
-limit: no overlapping policy is launched on this route.
+**Ancestor-rename admission.** The MXC SDK's `deniedPaths` is name-based. A
+holder-alone measurement on a protected verification install showed that a
+confined holder cannot move or link the denied object itself. It can rename
+the denied path's parent, or any ancestor inside its writable grant (including
+a nested grant root whose parent is writable), and then read the object under
+the new name. Moving a grant root whose parent is not writable was not
+measured.
 
-When Windows extension confinement is enabled (opt-in; fresh settings leave it
-off), the refusal also covers the host's own staging. Each holder's writable
-staging root receives the mandatory protected-write floor, whose missing
-`.agents` child is emitted as a deny beneath that root. The boot-installed
-`meeting` and `local-indexer` process plugins, and any other process holder on
-this route, are refused until the staging no-follow hold slice lands. The same
-applies to any protected-floor or user read deny emitted beneath a write grant.
-The durable route is a lifetime object-bound deny in the MXC SDK, alongside
-the name-based deny. No upstream request has been posted.
+Windows extension admission refuses every emitted deny strictly beneath a
+ranked write grant, in either the emitted or the admitted spelling, with
+`MxcWritableDenyAncestorError` (`writable-deny-ancestor`), except one shape:
+a vacant name whose parent exists and is itself a write root, with no write
+grant above that parent. Nothing is at the name to carry away. The deny stays
+in the native request and reserves the name against creation. The only
+in-grant ancestor is the root, and without write access to the root's parent
+a holder cannot rename the root in place or put back a root it moved away.
+Refusal still covers an occupied deny, a direct child included, because moving
+the root out is unmeasured. It also covers a vacant deny below any in-grant
+directory: the holder could move that directory away, create the protected
+child, and move the directory back. A vacant deny with a missing parent is
+refused too. The same rule runs at admission, in the validity recheck, and at
+the shared native launch boundary.
+
+Holder staging on Windows therefore gets no `.ave` carrier. The staging deny
+list names the absent `<staging>\.ave`, which covers `.ave\commands` and
+`.ave\hooks`. Every floor entry under a fresh staging root or MCP sandbox is
+then a vacant name directly under that root, and those holders start with
+the floor in place. Still refused: a grant nested inside another write grant,
+and an existing `.ave` with an absent protected child under any write root
+(a project, plugin data, or an MCP sandbox where the server created `.ave`
+earlier). The
+durable route for those cases is a lifetime object-bound deny in the MXC SDK
+alongside the name-based deny. No upstream request has been posted.
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
@@ -848,8 +861,9 @@ This narrows the raw-path interval but does not remove it: it is not a
 handle-relative launch, and it does not protect against the signed-in user
 replacing installation or admitted paths. Refusal of reparse substitution of
 grant paths is a required readiness observation and native release-gate test.
-A denied path beneath a writable grant is refused at admission (see the
-ancestor-rename finding), and row 13 gates that refusal natively.
+A denied path beneath a writable grant is refused at admission unless it is
+a vacant name directly under a write root (see ancestor-rename admission).
+Row 13 gates that refusal natively.
 Native traversal, root replacement, host/supervisor crash and descendant-death
 acceptance remain required too; no source-only test establishes them.
 
