@@ -55,7 +55,7 @@ function members(type: { prototype: object }, instance: object): string[] {
 }
 
 const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "assertSettingsSelectionAvailable"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "inventoryUnresolved"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
@@ -1118,7 +1118,7 @@ describe("installed content mutation admission", () => {
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
+      "ContentLedger", "contentLedgerOrigins", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
       "recordLegacySettingsSupersession", "settingsSelectionsResolve",
     ].sort());
   });
@@ -1262,9 +1262,9 @@ describe("installed content mutation admission", () => {
     expect((await (await open(restored)).load()).loaded.map(({ entry }) => entry.name)).toEqual([entry.name]);
   });
 
-  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
-    "repairs a null selector with a cleanly absent ledger via %s after two boots",
-    async (action) => {
+  it.runIf(process.platform === "win32").each([["remove", false], ["reinstall", false], ["reinstall", true]] as const)(
+    "repairs a null selector with a cleanly absent ledger via %s across two boots (current catalog: %s)",
+    async (action, currentCatalog) => {
       await bootFixture();
       const packageRoot = join(root, "packages");
       const ledgerPath = join(packageRoot, "ledger.json");
@@ -1278,46 +1278,51 @@ describe("installed content mutation admission", () => {
       await initial.setSecret(key, "unverified-fixture-key");
       const original = Buffer.from(JSON.stringify({ marketplace: { contentSelections: { [selectionKey]: null } } }));
       await fs.writeFile(path, original);
+      if (currentCatalog) {
+        const source = join(root, "marketplaces", "fixture");
+        const dir = join(source, "snapshots");
+        const pin = stagedProvider().plan.snapshotCommit;
+        await fs.mkdir(dir, { recursive: true });
+        await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ pinnedCommit: pin, enabled: true }));
+        await fs.writeFile(join(dir, `${pin}.json`), "current catalog");
+      }
       const reopen = async () => {
         const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
-        const content = await ContentStore.open({
-          root: packageRoot, activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as IpcDeps),
-          settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
-        });
+        const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch);
+        const deps = { settingsService: settings, mcpManager, getMainWindow: () => null } as IpcDeps;
+        const { store: content } = await loadInstalledContent(deps, "token", packageRoot);
         return { settings, content };
       };
 
-      for (let boot = 0; boot < 2; boot++) {
-        const { settings, content } = await reopen();
-        if (boot > 0) expect(settings.get("features")?.onboardingCompleted).toBe(true);
-        const selection = settings.getSavedMarketplaceContentSelection();
-        expect(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
-        expect(content.installed("provider", name)).toMatchObject({ sourceId: null });
-        expect((await content.load()).loaded).toEqual([]);
-        expect(await content.sweep()).toEqual([]);
-        expect(await settings.getSecret(key)).toBeNull();
-        await settings.patch({ features: { onboardingCompleted: true } });
-        expect(existsSync(ledgerPath)).toBe(false);
-        if (boot === 0) continue;
+      const first = await reopen();
+      const firstSelection = first.settings.getSavedMarketplaceContentSelection();
+      expect(firstSelection.status === "verified" && [...firstSelection.repair?.keys() ?? []]).toEqual([selectionKey]);
+      expect(first.content.installed("provider", name)).toMatchObject({ sourceId: null });
+      expect((await first.content.load()).loaded).toEqual([]);
+      expect(await first.content.sweep()).toEqual([]);
+      expect(await first.settings.getSecret(key)).toBeNull();
+      await first.settings.patch({ features: { onboardingCompleted: true } });
+      expect(existsSync(ledgerPath)).toBe(false);
 
-        const repair = () => action === "remove"
-          ? content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
-          : content.install(stagedProvider(), { switchSource: true });
-        const conflict = join(packageRoot, "provider", name);
-        const payloadDir = join(conflict, "1.0.0");
-        const evidence = join(payloadDir, "provider.json");
-        await fs.mkdir(payloadDir, { recursive: true });
-        await fs.writeFile(evidence, "unverified payload");
-        await expect(repair()).rejects.toThrow("recovery");
-        expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
-        expect(existsSync(ledgerPath)).toBe(false);
-        await rm(conflict, { recursive: true });
-        await repair();
-      }
+      const repair = () => action === "remove"
+        ? first.content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
+        : first.content.install(stagedProvider(), { switchSource: true });
+      const conflict = join(packageRoot, "provider", name);
+      const payloadDir = join(conflict, "1.0.0");
+      const evidence = join(payloadDir, "provider.json");
+      await fs.mkdir(payloadDir, { recursive: true });
+      await fs.writeFile(evidence, "unverified payload");
+      await expect(repair()).rejects.toThrow("recovery");
+      expect(readFileSync(evidence, "utf8")).toBe("unverified payload");
+      expect(existsSync(ledgerPath)).toBe(false);
+      await rm(conflict, { recursive: true });
+      await repair();
 
       const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(root, file)))).toEqual([original]);
       const { settings, content } = await reopen();
+      expect(settings.get("features")?.onboardingCompleted).toBe(true);
+      expect(content.hasVerifiedInventory()).toBe(true);
       const selection = settings.getSavedMarketplaceContentSelection();
       expect(selection).toMatchObject({ status: "verified" });
       expect(selection).not.toHaveProperty("repair");
@@ -1334,36 +1339,55 @@ describe("installed content mutation admission", () => {
     },
   );
 
-  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
-    "preserves bundled OAuth across a first settings repair via %s and the next boot",
-    async (action) => {
+  it.runIf(process.platform === "win32").each([
+    ["remove", "payload and indexed grant"], ["reinstall", "payload and indexed grant"],
+    ["remove", "payload"], ["reinstall", "indexed grant"], ["remove", "snapshot"],
+  ] as const)(
+    "refuses first settings repair via %s with retained %s across two boots",
+    async (action, evidence) => {
       await bootFixture();
       const packageRoot = join(root, "packages");
       const ledgerPath = join(packageRoot, "ledger.json");
-      const url = "https://notes.example.test/mcp";
-      const plugin = stageLocalAgentPlugin([
-        { path: "plugin.json", data: Buffer.from(JSON.stringify({
-          $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-          name: "team-kit", version: "1.0.0", description: "Team tools",
-        })) },
-        { path: "mcp.json", data: Buffer.from(JSON.stringify({
-          $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-          mcpServers: { notes: { type: "streamable-http", url } },
-        })) },
-      ]);
-      const { entry } = await store.install(plugin);
-      const payload = join(store.packageDir(entry), "mcp.json");
-      const payloadBytes = readFileSync(payload);
-      await fs.unlink(ledgerPath);
+      const hasPayload = evidence.includes("payload");
+      const hasGrant = evidence.includes("grant");
+      let retained: { path: string; bytes: Buffer } | undefined;
+      if (hasPayload) {
+        const url = "https://notes.example.test/mcp";
+        const plugin = stageLocalAgentPlugin([
+          { path: "plugin.json", data: Buffer.from(JSON.stringify({
+            $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            name: "team-kit", version: "1.0.0", description: "Team tools",
+          })) },
+          { path: "mcp.json", data: Buffer.from(JSON.stringify({
+            $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+            mcpServers: { notes: { type: "streamable-http", url } },
+          })) },
+        ]);
+        const { entry } = await store.install(plugin);
+        const path = join(store.packageDir(entry), "mcp.json");
+        retained = { path, bytes: readFileSync(path) };
+        await fs.unlink(ledgerPath);
+      }
+      if (evidence === "snapshot") {
+        const source = join(root, "marketplaces", "Fixture");
+        const dir = join(source, "snapshots");
+        const path = join(dir, `${"a".repeat(40)}.json`);
+        const pin = "b".repeat(40);
+        await fs.mkdir(dir, { recursive: true });
+        await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ pinnedCommit: pin, enabled: true }));
+        const bytes = Buffer.from("retained snapshot");
+        await fs.writeFile(path, bytes);
+        retained = { path, bytes };
+      }
       const name = PROVIDER_PRESET.providerId;
       const selectionKey = `provider:${name}`;
       await fs.writeFile(settingsFilePath(root), JSON.stringify({ marketplace: { contentSelections: { [selectionKey]: null } } }));
 
-      const id = bundledConfigId({ kind: "agent-plugin", name: entry.name }, "notes");
+      const id = bundledConfigId({ kind: "agent-plugin", name: "team-kit" }, "notes");
       const grantKey = "mcp.oauth.fixture-grant";
       const indexKey = "mcp.oauth.index";
       const index = JSON.stringify({ [id]: grantKey });
-      const secrets = new Map([[grantKey, "fixture grant"], [indexKey, index]]);
+      const secrets = new Map(hasGrant ? [[grantKey, "fixture grant"], [indexKey, index]] : []);
       const deleteSecret = vi.fn(async (key: string) => { secrets.delete(key); });
       const offline = async () => { throw new Error("Unexpected OAuth request"); };
       const boot = async () => {
@@ -1384,29 +1408,29 @@ describe("installed content mutation admission", () => {
         return { settings, content };
       };
 
-      const first = await boot();
-      expect(secrets.get(indexKey)).toBe(index);
-      expect(secrets.get(grantKey)).toBe("fixture grant");
-      expect(existsSync(ledgerPath)).toBe(false);
-      if (action === "remove") await first.content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY);
-      else await first.content.install(stagedProvider(), { switchSource: true });
-
-      const second = await boot();
-      expect(second.settings.get("marketplace").installedProviderPresets).toEqual(action === "remove" ? [] : [PROVIDER_PRESET]);
-      const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
-      expect(ledger.settingsRevisions).toHaveLength(1);
-      expect(ledger.settingsRevisions[0].settingsBinding).not.toHaveProperty("predecessor");
-      expect(second.settings.getSavedMarketplaceContentSelection()).toMatchObject({
-        status: "verified", selections: { [selectionKey]: ledger.settingsRevisions[0].origin.installId },
-      });
-      expect(second.content.list().some((item) => item.kind === "agent-plugin")).toBe(false);
-      expect(readFileSync(payload)).toEqual(payloadBytes);
-      expect(secrets.get(grantKey)).toBe("fixture grant");
-      expect(secrets.get(indexKey)).toBe(index);
-      expect(deleteSecret).not.toHaveBeenCalled();
-      expect(first.content.hasVerifiedInventory()).toBe(false);
-      expect(second.content.hasVerifiedInventory()).toBe(false);
-      await expect(ledgerModule.contentLedgerOrigins(ledgerPath, undefined, "retained")()).rejects.toThrow("Content inventory unresolved");
+      for (let turn = 0; turn < 2; turn++) {
+        const { settings, content } = await boot();
+        if (hasGrant) {
+          expect.soft(secrets.get(grantKey)).toBe("fixture grant");
+          expect.soft(secrets.get(indexKey)).toBe(index);
+        }
+        if (retained) expect.soft(readFileSync(retained.path)).toEqual(retained.bytes);
+        expect.soft(existsSync(ledgerPath)).toBe(false);
+        expect.soft(content.hasVerifiedInventory()).toBe(false);
+        expect.soft(content.list()).toEqual([]);
+        expect.soft(settings.get("marketplace").installedProviderPresets).toEqual([]);
+        const selection = settings.getSavedMarketplaceContentSelection();
+        expect.soft(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
+        if (turn === 1) {
+          expect.soft(settings.get("features")?.onboardingCompleted).toBe(true);
+          continue;
+        }
+        await settings.patch({ features: { onboardingCompleted: true } });
+        const repair = action === "remove" ? content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
+          : content.install(stagedProvider(), { switchSource: true });
+        await expect.soft(repair).rejects.toThrow("recovery");
+      }
+      expect.soft(deleteSecret).not.toHaveBeenCalled();
     },
   );
 

@@ -249,10 +249,6 @@ export function scrubMarketplaceErrorDetail<D extends MarketplaceErrorDetail>(co
   return scrubMarketplaceStrings(detail);
 }
 
-export class ContentInventoryUnresolvedError extends Error {
-  constructor() { super("Content inventory unresolved"); }
-}
-
 export class MarketplaceError extends Error {
   readonly detail: MarketplaceErrorDetail | undefined;
 

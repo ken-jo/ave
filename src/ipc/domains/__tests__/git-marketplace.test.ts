@@ -5,7 +5,7 @@ import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { CHANNELS, isPublicChannel } from "../../../contract/app-contract.js";
-import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { SettingsService } from "../../../data/settings-store.js";
 import { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
@@ -16,7 +16,7 @@ import { MARKETPLACE_ERROR_DETAIL_FIELDS, MarketplaceError } from "../../../mark
 import { NetworkGate } from "../../../marketplace/net/network-gate.js";
 import { normalizeSourceUrl } from "../../../marketplace/net/source-url.js";
 import { createPinnedFetch } from "../../../marketplace/net/pinned-fetch.js";
-import { EMPTY_MARKETPLACE_POLICY, FilePolicySource } from "../../../marketplace/sources/policy.js";
+import { FilePolicySource } from "../../../marketplace/sources/policy.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
@@ -210,16 +210,14 @@ afterEach(() => {
 describe("agent-plugin credential removal on Windows", () => {
   useConfigurationOwner();
 
-  it.runIf(process.platform === "win32").each([false, true])(
-    "removes only the uninstalled package's OAuth credentials across two boots (repaired profile: %s)",
-    async (repaired) => {
+  it.runIf(process.platform === "win32").each(["none", "grant deletion", "index write"] as const)(
+    "reconciles the uninstalled package's OAuth credentials across two boots with failure %s",
+    async (failure) => {
       const fixture = mkdtempSync(join(tmpdir(), "ave-agent-plugin-uninstall-"));
       const home = join(fixture, "home");
       const packageRoot = join(home, "packages");
-      const ledgerPath = join(packageRoot, "ledger.json");
       const target = "remove-kit";
       const retained = "keep-kit";
-      const provider = "fixture-router";
       const url = "https://notes.example.test/mcp";
       const configId = (name: string) => bundledConfigId({ kind: "agent-plugin", name }, "notes");
       const grantKey = (name: string) => {
@@ -243,7 +241,8 @@ describe("agent-plugin credential removal on Windows", () => {
           mcpServers: { notes: { type: "streamable-http", url } },
         })) },
       ]));
-      const boot = async () => {
+      const failedWrite = vi.fn();
+      const boot = async (injectFailure: boolean) => {
         const settings = new SettingsService({
           userDataPath: home, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true,
         });
@@ -253,8 +252,20 @@ describe("agent-plugin credential removal on Windows", () => {
             secrets: {
               canStoreEncrypted: async () => true,
               getSecret: async (key) => secrets.get(key) ?? null,
-              setSecret: async (key, value) => { secrets.set(key, value); },
-              deleteSecret: async (key) => { secrets.delete(key); },
+              setSecret: async (key, value) => {
+                if (injectFailure && failure === "index write" && key === indexKey) {
+                  failedWrite();
+                  throw new Error("Fixture index write failed");
+                }
+                secrets.set(key, value);
+              },
+              deleteSecret: async (key) => {
+                if (injectFailure && failure === "grant deletion" && key === grantKey(target)) {
+                  failedWrite();
+                  throw new Error("Fixture grant deletion failed");
+                }
+                secrets.delete(key);
+              },
             },
           });
         const registerSource = manager.registerBundledCredentialSource.bind(manager);
@@ -267,7 +278,6 @@ describe("agent-plugin credential removal on Windows", () => {
           pluginMarketplace: { listInstalledPackages: async () => [] },
         } as unknown as IpcDeps;
         const content = await loadInstalledContent(deps, "token", packageRoot);
-        await manager.reconcileBundledCredentials("agent-plugin");
         return { manager, deps, content };
       };
       const lifetime = new AbortController();
@@ -290,20 +300,10 @@ describe("agent-plugin credential removal on Windows", () => {
         const { entry } = await install(seed, retained);
         const payload = join(seed.packageDir(entry), "mcp.json");
         const payloadBytes = readFileSync(payload);
-        if (repaired) {
-          rmSync(ledgerPath);
-          writeFileSync(settingsFilePath(home), JSON.stringify({ marketplace: { contentSelections: { [`provider:${provider}`]: null } } }));
-        } else {
-          await install(seed, target);
-        }
+        await install(seed, target);
 
-        const first = await boot();
-        if (repaired) {
-          await first.content.store.uninstall("provider", provider, EMPTY_MARKETPLACE_POLICY);
-          await install(first.content.store, target);
-          await first.content.reload();
-        }
-        expect(first.content.store.hasVerifiedInventory()).toBe(!repaired);
+        const first = await boot(true);
+        expect(first.content.store.hasVerifiedInventory()).toBe(true);
         expect(secrets.get(indexKey)).toBe(index);
         expect(secrets.get(grantKey(target))).toBe("removed grant");
         const { registerGitMarketplaceHandlers } = await import("../git-marketplace.js");
@@ -313,18 +313,19 @@ describe("agent-plugin credential removal on Windows", () => {
         await expect(invokeFileIpcHandler(handlers, channels.uninstall, {
           sourceId: null, kind: "agent-plugin", name: target, removeData: true,
         })).resolves.toMatchObject({ ok: true });
-        if (!repaired) await vi.waitFor(() => expect(selectedCredentials()).toEqual(expectedAfterRemoval));
-        const afterUninstall = selectedCredentials();
+        if (failure === "none") {
+          await vi.waitFor(() => expect(selectedCredentials()).toEqual(expectedAfterRemoval));
+        } else {
+          await vi.waitFor(() => expect(failedWrite).toHaveBeenCalled());
+          expect(selectedCredentials()).toEqual({ index, grant: failure === "grant deletion" ? "removed grant" : undefined });
+        }
 
-        const second = await boot();
-        expect(second.content.store.hasVerifiedInventory()).toBe(!repaired);
+        const second = await boot(false);
+        expect(second.content.store.hasVerifiedInventory()).toBe(true);
+        await vi.waitFor(() => expect(selectedCredentials()).toEqual(expectedAfterRemoval));
         expect(second.content.store.installed("agent-plugin", target)).toBeNull();
         expect(readFileSync(payload)).toEqual(payloadBytes);
         expect(secrets.get(grantKey(retained))).toBe("retained grant");
-        expect({ afterUninstall, afterBoot: selectedCredentials() }).toEqual({
-          afterUninstall: expectedAfterRemoval,
-          afterBoot: expectedAfterRemoval,
-        });
       } finally {
         lifetime.abort();
         try { await close?.(); }

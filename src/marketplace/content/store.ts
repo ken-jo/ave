@@ -22,7 +22,7 @@ import { isDataContentKind, parseContent, type ContentFile, type DataContentKind
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { readInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
-import { ContentLedger, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
+import { ContentLedger, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -143,6 +143,7 @@ export interface ContentStoreOptions {
   activation: ContentActivation;
   now?: () => Date;
   settingsSelections?: () => MarketplaceContentSelection;
+  hasRetainedInventory?: () => Promise<boolean>;
   prepareProjection?: (content: { loaded: LoadedContent[]; broken: BrokenContent[] }) => PreparedContentProjection;
 }
 
@@ -228,7 +229,12 @@ export class ContentStore {
       this.ledger.assertSettingsSelectionCurrent(kind, name, current, prepared);
     };
     validate();
-    if (snapshot.status === "verified" && !this.ledger.missing) return validate;
+    if (this.ledger.missing) {
+      // A first ledger makes boot and sync treat its package inventory as complete.
+      if (hasContentPayloadSync(this.options.root, CONTENT_KINDS) || await this.options.hasRetainedInventory?.()) throw unavailable();
+      return validate;
+    }
+    if (snapshot.status === "verified") return validate;
     try {
       await lstat(join(this.options.root, kind, name));
     } catch (error) {
@@ -243,8 +249,7 @@ export class ContentStore {
   }
 
   hasVerifiedInventory(): boolean {
-    const ledger = this.ledger;
-    return process.platform !== "win32" || !(ledger.missing || ledger.pendingReview || ledger.hasPendingInstall || ledger.inventoryUnresolved);
+    return process.platform !== "win32" || !(this.ledger.missing || this.ledger.pendingReview || this.ledger.hasPendingInstall);
   }
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
@@ -390,7 +395,7 @@ export class ContentStore {
       // A ledger pending review names nothing it can vouch for; sweeping by it would delete every installed package before the
       // user has reviewed anything. Nothing is swept until the ledger is approved.
       if (this.ledger.pendingReview || this.ledger.hasPendingInstall) {
-        log.warn("installed content sweep skipped: the installed content ledger is awaiting review or recovery");
+        log.warn("Content sweep awaits ledger review or recovery");
         return [];
       }
       const settings = this.options.settingsSelections?.();

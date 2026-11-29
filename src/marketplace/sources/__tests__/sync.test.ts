@@ -16,7 +16,7 @@ import {
 import { createTestGitRunner, type TestGitRunner } from "../../__tests__/fixtures/git-runner.js";
 import { cachedFixtureGit } from "../../__tests__/fixtures/cached-git.js";
 import { aggregateCatalog, versionExclusions } from "../../catalog/aggregate.js";
-import { ContentInventoryUnresolvedError, MarketplaceError } from "../../errors.js";
+import { MarketplaceError } from "../../errors.js";
 import { NetworkGate } from "../../net/network-gate.js";
 import { createPinnedFetch } from "../../net/pinned-fetch.js";
 import { normalizeSourceUrl, parseSourcePattern } from "../../net/source-url.js";
@@ -144,8 +144,7 @@ describe("SourceSyncer", () => {
     return { repo, name };
   }
 
-  async function setup(options: { policy?: PolicyLoad; official?: OfficialMarketplace; retained?: string[];
-    unresolvedInventory?: boolean; runner?: typeof fixtureGit } = {}) {
+  async function setup(options: { policy?: PolicyLoad; official?: OfficialMarketplace; retained?: string[]; runner?: typeof fixtureGit } = {}) {
     const policy = policySource(options.policy ?? policyWith({}));
     const registry = await SourceRegistry.open({ root, policy, ...(options.official ? { official: options.official } : {}) });
     const changed: string[] = [];
@@ -156,10 +155,7 @@ describe("SourceSyncer", () => {
       runner: options.runner ?? fixtureGit,
       root,
       now: () => new Date(AT),
-      retainedCommits: async () => {
-        if (options.unresolvedInventory) throw new ContentInventoryUnresolvedError();
-        return new Set(options.retained ?? []);
-      },
+      retainedCommits: async () => new Set(options.retained ?? []),
       onCatalogChanged: (id) => changed.push(id),
     });
     return { registry, syncer, changed };
@@ -251,20 +247,6 @@ describe("SourceSyncer", () => {
     const fourth = repo.commit(files("2.1.0"), "v2.1");
     await syncer.sync("acme");
     expect(snapshotFiles("acme")).toEqual([`${first}.json`, `${third}.json`, `${fourth}.json`].sort());
-  });
-
-  it.runIf(process.platform === "win32")("publishes a fresh pin and preserves snapshots with unresolved inventory", async () => {
-    const { repo, name } = fixture();
-    const first = repo.commit({ "marketplace.json": index("acme", []) }, "first");
-    const { registry, syncer, changed } = await setup({ unresolvedInventory: true });
-    await registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
-    await syncer.sync("acme");
-    const second = repo.commit({ "README.md": "second\n" }, "second");
-    await syncer.sync("acme");
-    const third = repo.commit({ "README.md": "third\n" }, "third");
-    expect(await syncer.sync("acme")).toEqual({ status: "ok", pinnedCommit: third, changed: true });
-    expect(changed).toEqual(["acme", "acme", "acme"]);
-    expect(snapshotFiles("acme")).toEqual([`${first}.json`, `${second}.json`, `${third}.json`].sort());
   });
 
   it("re-proves ancestry from a fresh fetch when the local repository is lost", async () => {

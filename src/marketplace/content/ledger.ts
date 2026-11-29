@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
-import { ContentInventoryUnresolvedError } from "../errors.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
@@ -66,7 +65,6 @@ interface PendingInstall {
 interface LedgerFile {
   version: 1;
   packages: LedgerEntry[];
-  inventoryUnresolved?: true;
   pendingInstall?: PendingInstall;
   settingsRevisions?: LedgerEntry[];
   legacySettings?: Record<string, string>;
@@ -125,11 +123,9 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
   if (!isRecord(value)) return fail("not an object");
   if (Object.keys(value).some((key) => key !== "version" && key !== "packages"
     && !(process.platform === "win32" && (key === "pendingInstall" || key === "settingsRevisions" || key === "legacySettings"
-      || key === "legacySettingsSupersessions" || key === "inventoryUnresolved")))) fail("unknown field");
+      || key === "legacySettingsSupersessions")))) fail("unknown field");
   if (value.version !== 1) fail("version must be 1");
   if (!Array.isArray(value.packages)) fail("packages must be a list");
-  const inventoryUnresolved = value.inventoryUnresolved;
-  if (inventoryUnresolved !== undefined && inventoryUnresolved !== true) return fail("invalid inventory");
   const seen = new Set<string>();
   const entries: LedgerEntry[] = [];
   const retiredPayloads: RetiredPayload[] = [];
@@ -218,7 +214,7 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
       || typeof stage.identity !== "string" || !/^\d+:\d+:\d+$/u.test(stage.identity))) return fail("invalid legacy settings supersession");
     legacySettingsSupersessions = value.legacySettingsSupersessions as LedgerFile["legacySettingsSupersessions"];
   }
-  const parsed: ReturnType<typeof parse> = { entries, retiredPayloads, settingsRevisions, legacySettings, legacySettingsSupersessions, inventoryUnresolved };
+  const parsed = { entries, retiredPayloads, settingsRevisions, legacySettings, legacySettingsSupersessions };
   if (value.pendingInstall === undefined) return parsed;
   const pending = value.pendingInstall;
   if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
@@ -248,7 +244,7 @@ export function readPendingSettingsContent(path: string): MarketplaceContentReco
   if (process.platform !== "win32") return;
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
-    if (input.status === "absent") return hasSettingsPayloadSync(dirname(path)) ? { kind: "unavailable" } : undefined;
+    if (input.status === "absent") return hasContentPayloadSync(dirname(path)) ? { kind: "unavailable" } : undefined;
     if (input.status === "untrusted") return { kind: "unavailable" };
     const { entries, pendingInstall } = parse(input.bytes.toString("utf8"), path);
     if (!pendingInstall) return;
@@ -437,7 +433,7 @@ export function settingsSelectionsResolve(
       for (const [key, digest] of Object.entries(unrecorded)) if (legacySettings[key] !== digest) invalid.add(key);
       return invalid;
     }
-    if (input.status === "absent" && hasSettingsPayloadSync(dirname(path))) return null;
+    if (input.status === "absent" && hasContentPayloadSync(dirname(path))) return null;
     const oldFormat = Object.keys(selectors).length === 0 && settingsRevisions.length === 0 && !pendingInstall;
     if (!oldFormat || invalid.size > 0) {
       for (const key of Object.keys(unrecorded)) invalid.add(key);
@@ -456,8 +452,8 @@ export function settingsSelectionsResolve(
   }
 }
 
-function hasSettingsPayloadSync(root: string): boolean {
-  for (const kind of CONTENT_KINDS.filter(isSettingsOwnedContent)) {
+export function hasContentPayloadSync(root: string, kinds: readonly ContentKind[] = CONTENT_KINDS.filter(isSettingsOwnedContent)): boolean {
+  for (const kind of kinds) {
     try {
       const path = join(root, kind);
       if (!lstatSync(path).isDirectory() || readdirSync(path).length > 0) return true;
@@ -540,7 +536,6 @@ export class ContentLedger {
     private settingsRevisions: LedgerEntry[] = [],
     public missing = false,
     private legacySettings?: Record<string, string>,
-    public inventoryUnresolved?: true,
   ) {}
 
   static async open(path: string, selections?: SettingsSelections): Promise<ContentLedger> {
@@ -558,7 +553,7 @@ export class ContentLedger {
       });
     }
     return new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
-      false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings, metadata.inventoryUnresolved);
+      false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings);
   }
 
   get(kind: ContentKind, name: string): LedgerEntry | undefined {
@@ -644,7 +639,7 @@ export class ContentLedger {
     const selected = typeof revision === "string" ? findSettingsRevision(settingsRevisions, key, revision) : undefined;
     const fromDisk = typeof revision === "string" ? (selected?.settingsBinding?.removed ? undefined : selected)
       : settings.status === "verified" && revision !== null ? legacy : undefined;
-    // Repair starts from the protected ledger check above and the store's package path check for clean absence.
+    // Repair starts from the protected ledger check above and the store's inventory check for clean absence.
     if (!(settings.status === "verified" && settings.repair?.has(key))
       && (revision === null || (typeof revision === "string" && !selected)
         || !isDeepStrictEqual(fromDisk, this.list(kind, settings).find(matches)))) throw unavailable();
@@ -762,7 +757,6 @@ export class ContentLedger {
     this.pendingInstall = reopened.pendingInstall;
     this.settingsRevisions = reopened.settingsRevisions;
     this.legacySettings = reopened.legacySettings;
-    this.inventoryUnresolved = reopened.inventoryUnresolved;
   }
 
   /** The file is written first, so a failed write leaves memory and disk agreeing. */
@@ -774,12 +768,7 @@ export class ContentLedger {
       const input = readAveHomeInputSync(this.path, { requireRegularFile: true });
       if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
       if (input.status === "trusted") {
-        const { legacySettingsSupersessions, inventoryUnresolved } = parse(input.bytes.toString("utf8"), this.path);
-        file.legacySettingsSupersessions = legacySettingsSupersessions;
-        file.inventoryUnresolved = inventoryUnresolved;
-      } else if (revisions.length) {
-        // A first settings revision proves only that selection. Later writes still have no complete inventory.
-        file.inventoryUnresolved = true;
+        file.legacySettingsSupersessions = parse(input.bytes.toString("utf8"), this.path).legacySettingsSupersessions;
       }
     }
 
@@ -792,7 +781,6 @@ export class ContentLedger {
       this.pendingInstall = pending ?? undefined;
       this.settingsRevisions = revisions;
       this.missing = false;
-      this.inventoryUnresolved = file.inventoryUnresolved;
     };
     if (process.platform !== "win32") {
       await writeAuthorityFileAtomicAtPath(this.path, body);
@@ -814,9 +802,8 @@ export class ContentLedger {
 export function contentLedgerOrigins(ledgerPath: string, selections?: SettingsSelections, purpose: "active" | "retained" = "active"): OriginReader {
   return async () => {
     const ledger = await openVouchingLedger(ledgerPath, selections);
-    if (process.platform === "win32" && purpose === "retained") {
-      if (ledger.inventoryUnresolved) throw new ContentInventoryUnresolvedError();
-      if (ledger.missing && hasSettingsPayloadSync(dirname(ledgerPath))) throw new Error("Settings provenance unavailable");
+    if (process.platform === "win32" && purpose === "retained" && ledger.missing && hasContentPayloadSync(dirname(ledgerPath))) {
+      throw new Error("Settings provenance unavailable");
     }
     return ledger.list(undefined, undefined, purpose)
       .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)

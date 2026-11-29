@@ -313,6 +313,15 @@ export class McpManager {
     void this.reconcileBundledOAuthCredentials(kind, source);
   }
 
+  /** Refuse a first content inventory if reconciliation could retire an existing grant. */
+  async hasRetainedAgentPluginOAuth(): Promise<boolean> {
+    const secrets = this.oauthPresentation?.secrets;
+    if (!secrets) return false;
+    const index = await this.readOAuthIndex(secrets);
+    return !index || [...Object.keys(index), ...this.bundledOAuthSessions.keys()]
+      .some((id) => this.bundledGrantRetired(id, "agent-plugin"));
+  }
+
   /** Committed removal revokes grants even if a same-id reinstall already appears in the installed set. */
   reconcileBundledCredentials(kind: BundledPackageRef["kind"], options: { removed?: string } = {}): Promise<void> {
     const revoked = options.removed === undefined ? Promise.resolve() : this.revokeRemovedBundledPackage({ kind, name: options.removed });
@@ -1125,16 +1134,16 @@ export class McpManager {
     });
   }
 
-  private bundledGrantRetired(serverId: string, kind: BundledPackageRef["kind"], inventory: {
+  private bundledGrantRetired(serverId: string, kind: BundledPackageRef["kind"], inventory?: {
     installed: ReadonlySet<string>; listed: ReadonlySet<string>; declared: Map<string, string>;
   }): boolean {
-    if (!serverId.startsWith("bundled:") || inventory.declared.has(serverId)) return false;
+    if (!serverId.startsWith("bundled:") || inventory?.declared.has(serverId)) return false;
     let ref: ReturnType<typeof parseBundledConfigId>;
     try { ref = parseBundledConfigId(serverId); }
     catch { ref = null; }
     if (usesWindowsMcpSelection(this.configPath) && !ref) return false;
     if (ref && ref.packageRef.kind !== kind) return false;
-    return !(ref && inventory.installed.has(ref.packageRef.name) && !inventory.listed.has(ref.packageRef.name));
+    return !(ref && inventory?.installed.has(ref.packageRef.name) && !inventory.listed.has(ref.packageRef.name));
   }
 
   private discardOAuthSession(serverId: string, session: McpOAuthSession): void {

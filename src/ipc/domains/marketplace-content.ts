@@ -1,7 +1,7 @@
 // Load installed content lazily during renderer hydration; settings own activation and removal defaults.
 import { ipcMain, protocol } from "electron";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
 import { installedContentRevocation, InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
@@ -11,6 +11,7 @@ import { ContentStore, type ContentActivation, type ContentSelection } from "../
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import type { LedgerEntry } from "../../marketplace/content/ledger.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
+import { hasUnpinnedSnapshots } from "../../marketplace/sources/sync.js";
 import { type LegacyActivations } from "../../marketplace/migration/legacy-content.js";
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
@@ -376,6 +377,8 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     activation: createContentActivation(deps, mcpRuntime, hookRuntime),
     prepareProjection: process.platform === "win32" ? (content) => preparePassiveContent(deps, service.prepare(content)) : undefined,
     settingsSelections: process.platform === "win32" ? () => deps.settingsService.getSavedMarketplaceContentSelection() : undefined,
+    hasRetainedInventory: async () => await deps.mcpManager.hasRetainedAgentPluginOAuth()
+      || await hasUnpinnedSnapshots(join(dirname(root), "marketplaces")).catch(() => true),
   });
   const swept = await store.sweep();
   if (swept.length > 0) log.info({ count: swept.length }, "removed install directories no installed package names");
