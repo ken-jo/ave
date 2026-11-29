@@ -26,6 +26,7 @@ vi.mock("../gated.js", () => ({
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { SettingsService } from "../../data/settings-store.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -41,6 +42,7 @@ import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { revocationRegistry, type RevocationRule } from "../../plugins/revocation/revocation-registry.js";
+import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
 
@@ -377,7 +379,20 @@ describe("loadInstalledContent", () => {
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const personaPromptStore = agentPluginStoreFixture();
     const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
-    const loaded = await loadInstalledContent(deps, TOKEN, root);
+    // Wait for the actual removal to finish before teardown starts removing its parent.
+    const payloadRemoval = deferred<{ done: Promise<void> }>();
+    let removalTarget: string;
+    const bindFiles = aveHomeAuthority.bindAveHomeFiles;
+    const spy = vi.spyOn(aveHomeAuthority, "bindAveHomeFiles").mockImplementation((destination, home) => {
+      const files = bindFiles(destination, home);
+      if (destination !== root) return files;
+      return { ...files, remove(path, options) {
+        const done = files.remove(path, options);
+        if (path === removalTarget) payloadRemoval.resolve({ done });
+        return done;
+      } };
+    });
+    const loaded = await loadInstalledContent(deps, TOKEN, root).finally(() => spy.mockRestore());
     const files = {
       "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }),
       "skills/draft/SKILL.md": "---\nname: draft\ndescription: Draft text\n---\nDraft the text.",
@@ -396,11 +411,14 @@ describe("loadInstalledContent", () => {
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([
       expect.objectContaining({ name: "writer-plugin" }),
     ]);
+    const payloadDir = loaded.store.packageDir(entry);
+    removalTarget = process.platform === "win32" ? payloadDir : join(root, "agent-plugin", "writer-plugin");
     await loaded.store.uninstall("agent-plugin", "writer-plugin", EMPTY_MARKETPLACE_POLICY);
+    await (await payloadRemoval.promise).done;
     await loaded.reload();
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(agentProfileStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
-    await vi.waitFor(() => expect(access(loaded.store.packageDir(entry))).rejects.toHaveProperty("code", "ENOENT"));
+    await expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT");
   });
 });
