@@ -219,8 +219,9 @@ describe("plugin Studio IPC", () => {
     const consent = { kind: "hook", index: 0, digest: second.value.components.hooks[0]!.digest };
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), second.value.previewId, [consent]))
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });
-    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
-      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function)] : []));
+    // Windows selects agent plugins through the ledger; only settings-owned content gets a settings validator.
+    expect(activate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
+      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function), undefined] : []));
     const zipPath = join(root, "installed-export.zip");
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: zipPath } as never);
     expect(await invoke(CHANNELS.pluginStudio.exportInstalled, hostFrameEvent(), "team-kit", true))
