@@ -1279,17 +1279,24 @@ export class McpManager {
     }
   }
 
+  assertBundledGenerationAdmitted(prepared: PreparedBundledMcpGeneration): void {
+    if (prepared.published) return;
+    runMcpAdmittedTurn(() => {
+      prepared.governancePublication.assertAdmitted();
+      for (const { stagedOAuth } of prepared.records) {
+        if (!stagedOAuth) continue;
+        if (this.bundledOAuthSessions.get(stagedOAuth.stableId) !== stagedOAuth.previous) throw new Error("MCP connection retired");
+        stagedOAuth.entry.session.assertCandidateCurrent();
+      }
+    }, this.admitConfigEffect);
+  }
+
   publishBundledGeneration(prepared: PreparedBundledMcpGeneration): void {
     if (prepared.published) return;
-    prepared.governancePublication.assertAdmitted();
     const reconnect = this.bundledReconnect.getStore();
     const predecessors: Array<{ id: string; client: McpClient }> = [];
-    for (const { stagedOAuth } of prepared.records) {
-      if (!stagedOAuth) continue;
-      if (this.bundledOAuthSessions.get(stagedOAuth.stableId) !== stagedOAuth.previous) throw new Error("MCP connection retired");
-      stagedOAuth.entry.session.assertCandidateCurrent();
-    }
     runMcpAdmittedTurn(() => {
+      this.assertBundledGenerationAdmitted(prepared);
       prepared.registryReplacement.publish();
       prepared.governancePublication.publish();
       for (const serverId of prepared.predecessorServerIds) this.activeBundledServerIds.delete(serverId);

@@ -19,6 +19,7 @@ const log = createLogger("agent-plugin-mcp-runtime");
 
 type BundledManager = Pick<McpManager,
   | "prepareBundledGeneration"
+  | "assertBundledGenerationAdmitted"
   | "publishBundledGeneration"
   | "discardBundledGeneration"
   | "disconnectBundledGeneration"
@@ -238,7 +239,7 @@ export class AgentPluginMcpRuntime {
         };
         if (commit) {
           await commit({
-            validate: () => { validate(); prepared.governancePublication.assertAdmitted(); },
+            validate: () => { validate(); this.manager.assertBundledGenerationAdmitted(prepared); },
             publish: () => {
               this.manager.publishBundledGeneration(prepared);
               const retiring = replacing ? this.activations.get(previous.activationId) : undefined;
@@ -296,7 +297,7 @@ export class AgentPluginMcpRuntime {
     );
     try {
       await commit({
-        validate: () => prepared.governancePublication.assertAdmitted(),
+        validate: () => this.manager.assertBundledGenerationAdmitted(prepared),
         publish: () => {
           this.manager.publishBundledGeneration(prepared);
           const leases = this.activations.get(previous.activationId);
