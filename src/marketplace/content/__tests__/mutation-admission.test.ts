@@ -3,7 +3,7 @@ import { useConfigurationOwner } from "../../../__tests__/support/configuration-
 useConfigurationOwner();
 
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import * as fsPromises from "node:fs/promises";
+import fsPromisesDefault, * as fsPromises from "node:fs/promises";
 import { chmodSync, existsSync, promises as fs, readFileSync, renameSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
@@ -63,7 +63,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "no
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelectionAtBoot"];
+  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelectionAtBoot", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 const PROVIDER_PRESET = {
   providerId: "fixture-router", label: "Fixture Router", baseUrl: "https://router.example.test/v1",
@@ -506,6 +506,68 @@ describe("installed content mutation admission", () => {
     },
   );
 
+  it.runIf(process.platform === "win32")("keeps damaged settings evidence and withholds selected content after ordinary saves", async () => {
+    await bootFixture();
+    const makeSettings = () => new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    const packageRoot = join(root, "packages");
+    const makeRuntime = (settingsService: SettingsService) => loadInstalledContent({
+      settingsService,
+      mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+      getMainWindow: () => null,
+    } as unknown as IpcDeps, "token", packageRoot);
+
+    const settings = makeSettings();
+    const installed = await makeRuntime(settings);
+    const { entry } = await installed.store.install(stagedProvider());
+    const credential = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+    await settings.setSecret(credential, "fixture-selected-key");
+    const settingsPath = settingsFilePath(root);
+    const original = readFileSync(settingsPath);
+    const ledgerPath = join(packageRoot, "ledger.json");
+    const ledger = readFileSync(ledgerPath);
+    const corrupt = Buffer.from([0xff, 0x00, 0xfe]);
+    await fs.writeFile(settingsPath, corrupt);
+
+    const recovering = makeSettings();
+    const runtime = await makeRuntime(recovering);
+    expect(runtime.store.list()).toEqual([]);
+    expect(readFileSync(settingsPath)).toEqual(corrupt);
+    const choice = { features: { onboardingCompleted: true }, marketplace: { autoUpdate: false } };
+    const rename = vi.spyOn(fsPromisesDefault, "rename").mockRejectedValueOnce(new Error("fixture backup failed"));
+    try {
+      await expect(recovering.patch(choice)).rejects.toThrow("fixture backup failed");
+    } finally {
+      rename.mockRestore();
+    }
+    expect(readFileSync(settingsPath)).toEqual(corrupt);
+    expect(recovering.get("features")?.onboardingCompleted).toBeUndefined();
+    await recovering.patch(choice);
+
+    const reopened = makeSettings();
+    expect(reopened.get("features")?.onboardingCompleted).toBe(true);
+    expect(reopened.get("marketplace").autoUpdate).toBe(false);
+    expect(reopened.get("marketplace").installedProviderPresets).toEqual([]);
+    expect(reopened.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
+    expect(await reopened.hasStoredSecret(credential)).toBe(false);
+    expect(await reopened.getSecret(credential)).toBeNull();
+    const withheld = await makeRuntime(reopened);
+    expect(withheld.store.list()).toEqual([]);
+    await expect(withheld.store.install(stagedProvider())).rejects.toThrow("recovery");
+    await expect(reopened.installMarketplaceProviderPreset(PROVIDER_PRESET)).rejects.toThrow("recovery");
+    expect(readFileSync(ledgerPath)).toEqual(ledger);
+    expect(existsSync(installed.store.packageDir(entry))).toBe(true);
+    const backups = (await readdir(root)).filter((name) => name.startsWith("ave-settings.json.corrupt-") && name.endsWith(".bak"));
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(root, backups[0]!))).toEqual(corrupt);
+
+    await fs.writeFile(settingsPath, original);
+    await expect(reopened.patch({ features: { onboardingCompleted: false } })).rejects.toThrow("Settings changed during recovery");
+    expect(readFileSync(settingsPath)).toEqual(original);
+    const restored = makeSettings();
+    expect((await makeRuntime(restored)).store.list()).toEqual([entry]);
+    expect(await restored.getSecret(credential)).toBe("fixture-selected-key");
+  });
+
   it.runIf(process.platform === "win32").each(["missing", "digest mismatch"] as const)(
     "keeps predecessor evidence across two boot sweeps when the selected payload has %s",
     async (damage) => {
@@ -644,10 +706,10 @@ describe("installed content mutation admission", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("preserves unavailable settings evidence through an unrelated save", async () => {
+  it.runIf(process.platform === "win32")("preserves malformed marketplace selectors through an unrelated save attempt", async () => {
     await bootFixture();
     const path = settingsFilePath(root);
-    const original = "unreadable settings with selector evidence";
+    const original = JSON.stringify({ marketplace: { contentSelections: { [`provider:${PROVIDER_PRESET.providerId}`]: true } } });
     await fs.writeFile(path, original);
     const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await expect(settings.set("features", { ...settings.get("features"), automaticSkillMemory: false })).rejects.toThrow("Marketplace content recovery");

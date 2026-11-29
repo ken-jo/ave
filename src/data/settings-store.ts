@@ -9,13 +9,15 @@ import {
   DEFAULT_CORP_CA_COMMON_NAME,
   normalizeCorpCaCommonName,
 } from "../shared/corp-ca-common-name.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
-import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
+import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { settingsSelectionsResolve } from "../marketplace/content/ledger.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
@@ -764,6 +766,15 @@ function marketplaceSelectionsHaveDeclarations(marketplace: MarketplaceSettings)
     return marketplace.installedProviderPresets.some(({ providerId }) => providerId === name) === (installId !== null);
   });
 }
+
+function hasMarketplaceSelectionData(marketplace: MarketplaceSettings): boolean {
+  return marketplace.installedProviderIds.length > 0
+    || marketplace.installedProviderPresets.length > 0
+    || marketplace.installedMessagingConnections.length > 0
+    || marketplace.contentSelections !== undefined
+    || marketplace.contentProviderKeyRevisions !== undefined;
+}
+
 type StageMarketplaceContent = (snapshot: AppSettings) => void;
 
 export interface SettingsServiceOptions {
@@ -926,6 +937,7 @@ export class SettingsService {
   }
   private readonly pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly marketplaceSelectionAtBoot: MarketplaceContentSelection["status"];
+  private settingsRecovery?: { bytes: Buffer; needsBackup: boolean };
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -1207,6 +1219,7 @@ export class SettingsService {
         })
       : this.settings.marketplace;
     if (marketplacePatch) {
+      if (hasMarketplaceSelectionData(nextMarketplace)) this.assertSavedSettingsReadable();
       this.preservePendingMarketplaceContent(nextMarketplace);
       nextMarketplace.installedProviderPresets = preserveInstalledProviderPresetMetadata(
         this.settings.marketplace.installedProviderPresets,
@@ -1581,6 +1594,7 @@ export class SettingsService {
   ): Promise<AppSettings> {
     return withInstalledStateMutation(async () => {
       if (process.platform === "win32" && contentSelections) this.assertMarketplaceContentRecovered(contentSelections);
+      else this.assertSavedSettingsReadable();
       const prepare = (previous: MarketplaceSettings) => {
         const marketplace = normalizeMarketplace({
           ...previous,
@@ -1924,13 +1938,25 @@ export class SettingsService {
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: "missing" } as const;
     };
-    if (process.platform !== "win32" && !existsSync(this.settingsPath)) return missing();
-    let read = false;
+    const windows = process.platform === "win32";
+    if (!windows && !existsSync(this.settingsPath)) return missing();
+    let raw: string | Buffer | undefined;
+    const unreadable = (corruptDocument = false) => {
+      if (corruptDocument && Buffer.isBuffer(raw)) this.settingsRecovery = { bytes: raw, needsBackup: true };
+      const defaults = structuredClone(DEFAULT_SETTINGS);
+      defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
+      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" } as const;
+    };
     try {
-      const raw = readFileSync(this.settingsPath, "utf-8");
-      read = true;
-      const rawParsed = JSON.parse(raw) as unknown;
+      raw = windows ? readFileSync(this.settingsPath) : readFileSync(this.settingsPath, "utf-8");
+      let rawParsed: unknown;
+      try {
+        rawParsed = JSON.parse(raw.toString()) as unknown;
+      } catch {
+        return unreadable(true);
+      }
       const holdsSettings = rawParsed !== null && typeof rawParsed === "object" && !Array.isArray(rawParsed);
+      if (windows && !holdsSettings) return unreadable(true);
       const stored = holdsSettings
         ? rawParsed as Record<string, any>
         : {};
@@ -2086,25 +2112,29 @@ export class SettingsService {
           ? generation : randomUUID();
       }
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
-      if (process.platform === "win32" && (!holdsSettings
-        || (["contentSelections", "contentProviderKeyRevisions"] as const).some((field) => Object.hasOwn(marketplaceParsed, field)
+      if (windows && ((["contentSelections", "contentProviderKeyRevisions"] as const).some((field) => Object.hasOwn(marketplaceParsed, field)
           && !isDeepStrictEqual(marketplaceParsed[field], result.marketplace[field]))
         || !marketplaceSelectionsHaveDeclarations(result.marketplace)
         || !settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), result.marketplace.contentSelections ?? {}))) {
         marketplaceSelection = "unavailable";
       }
+      if (Buffer.isBuffer(raw) && Object.hasOwn(stored, "marketplaceContentRecoveryRequired")) {
+        // Replacing corrupt settings cannot establish which marketplace generation was selected.
+        if (stored.marketplaceContentRecoveryRequired === true && marketplaceSelection === "verified"
+          && !hasMarketplaceSelectionData(marketplace)) this.settingsRecovery = { bytes: raw, needsBackup: false };
+        marketplaceSelection = "unavailable";
+      }
       return {
         settings: result,
-        writeBack: marketplaceSelection === "verified" && (needsAppearanceWriteBack || migrationWriteBack),
+        writeBack: (marketplaceSelection === "verified" || this.settingsRecovery !== undefined)
+          && (needsAppearanceWriteBack || migrationWriteBack),
         mainLayout: mainLayoutAsStored(holdsSettings, parsed.system, result.system.mainLayout),
         marketplaceSelection,
       };
     } catch (error) {
       if (error instanceof LlmProviderSettingsError) throw error;
-      if (process.platform === "win32" && !read && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
-      const defaults = structuredClone(DEFAULT_SETTINGS);
-      defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
-      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" };
+      if (windows && raw === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
+      return unreadable();
     }
   }
 
@@ -2124,9 +2154,17 @@ export class SettingsService {
     try {
       while (this.unsaved.length > 0) {
         const batch = this.unsaved.splice(0);
-        // No yield from here to the file write below: an admission is checked in the step that saves its change.
         const snapshot = structuredClone(this.settings);
         try {
+          const recovery = this.settingsRecovery;
+          if (recovery?.needsBackup) {
+            if (!this.settingsRecoverySourceMatches(recovery.bytes)) throw new Error("Settings changed during recovery");
+            const backup = `${this.settingsPath}.corrupt-${randomUUID()}.bak`;
+            await writeAuthorityFileAtomicAtPath(backup, recovery.bytes);
+            recovery.needsBackup = false;
+            log.warn({ backup }, "Preserved corrupt settings");
+          }
+          // No yield from admission to the file write below.
           const admitted = this.applyAdmittedWrites(batch, snapshot);
           const contentWrites = batch.flatMap(({ marketplaceContent }) => marketplaceContent ? [marketplaceContent] : []);
           for (const stage of contentWrites) stage(snapshot);
@@ -2193,15 +2231,31 @@ export class SettingsService {
     return admitted;
   }
 
+  private settingsRecoverySourceMatches(bytes: Buffer): boolean {
+    const entry = lstatSync(this.settingsPath, { throwIfNoEntry: false });
+    if (!entry?.isFile() || entry.nlink !== 1) return false;
+    const input = readAveHomeInputSync(this.settingsPath, { requireRegularFile: true });
+    return input.status === "trusted" && input.bytes.equals(bytes);
+  }
+
   private async saveSettings(settings: AppSettings, publish?: () => void): Promise<void> {
-    this.assertSavedSettingsReadable();
+    const recovery = this.settingsRecovery;
+    if (!recovery || hasMarketplaceSelectionData(settings.marketplace)) this.assertSavedSettingsReadable();
     const wasOff = this.saved.features?.automaticSkillMemory === false;
     const isOff = settings.features?.automaticSkillMemory === false;
     // Fence old evidence at the settings commit, even if journal cleanup fails or the host exits.
     const skillMemoryGeneration = isOff && !wasOff
       ? randomUUID()
       : this.savedSkillMemoryGeneration ?? (wasOff || isOff ? randomUUID() : undefined);
-    writeAveHomeAuthorityFile(this.settingsPath, JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2));
+    if (recovery) {
+      const body = JSON.stringify({ ...settings, skillMemoryGeneration, marketplaceContentRecoveryRequired: true }, null, 2);
+      if (!replaceAveHomeAuthorityFileIf(this.settingsPath, body, () => this.settingsRecoverySourceMatches(recovery.bytes))) {
+        throw new Error("Settings changed during recovery");
+      }
+      recovery.bytes = Buffer.from(body);
+    } else {
+      writeAveHomeAuthorityFile(this.settingsPath, JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2));
+    }
     this.savedSkillMemoryGeneration = skillMemoryGeneration;
     publish?.();
   }
