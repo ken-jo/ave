@@ -15,7 +15,7 @@ import {
 } from "../../lib/transient-fs-lock-retry.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
-import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 
 const log = createLogger("feature-namespace");
 const authorityNamespaces = new WeakSet<FeatureNamespaceHandle>();
@@ -131,8 +131,8 @@ export async function readJsonFileOrEmpty<T>(
 async function quarantineCorruptJson(filePath: string, authority = false): Promise<boolean> {
   const backup = `${filePath}.corrupt-${Date.now()}-${randomBytes(4).toString("hex")}.bak`;
   try {
-    if (authority) await bindAveHomeFiles(filePath).rename(filePath, backup);
-    else await fs.rename(filePath, backup);
+    if (authority) bindAveHomeAuthority(filePath)();
+    await fs.rename(filePath, backup);
     log.warn(`corrupt JSON in ${filePath}; moved to ${backup}`);
     return true;
   } catch (err) {
@@ -385,7 +385,6 @@ export function openFeatureNamespace(featureId: string, root: string | undefined
   if (!featureId || featureId.includes("/") || featureId.includes("\\") || featureId.includes("..")) {
     throw new Error(`openFeatureNamespace: invalid featureId "${featureId}"`);
   }
-  if (options?.role !== "ordinary" && options?.role !== "authority") throw new Error("Feature namespace storage role is required");
   const resolveDir = (): string => join(root ?? aveHome(), featureId);
   if (options?.role !== "ordinary" && options?.role !== "authority") throw new Error("Feature namespace storage role is required");
   const authority = platform === "win32" && options.role === "authority";

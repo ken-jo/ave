@@ -131,6 +131,10 @@ describe("registerMarketplaceContentHandlers", () => {
   });
 });
 
+function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarketplaceContentSelection"> & { get(): { language: string } } {
+  return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }) };
+}
+
 describe("loadInstalledContent", () => {
   let root: string;
   beforeEach(() => {
@@ -162,7 +166,7 @@ describe("loadInstalledContent", () => {
 
   it("does not override the active locale while loading content", async () => {
     setLocale("ko");
-    const settingsService = { get: () => ({ language: "fr" }) };
+    const settingsService = settingsFixture("fr");
     const { service } = await loadInstalledContent({ settingsService, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
     expect(getLocale()).toBe("ko");
@@ -170,14 +174,14 @@ describe("loadInstalledContent", () => {
 
   it.runIf(process.platform === "win32")("requires projection preparation from a present store", async () => {
     const skillStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn() };
-    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     await expect(loadInstalledContent(deps, TOKEN, root)).rejects.toThrow(/prepareInstalledAgentPlugins/);
     expect(skillStore.setInstalledPackages).not.toHaveBeenCalled();
     expect(skillStore.setInstalledAgentPlugins).not.toHaveBeenCalled();
   });
 
   it("lists nothing and applies nothing for an empty store", async () => {
-    const { service } = await loadInstalledContent({ settingsService: { get: () => ({ language: "en" }) }, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
+    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed()).toEqual({ fonts: [], routineTemplates: [], broken: [] });
   });
 
@@ -185,7 +189,7 @@ describe("loadInstalledContent", () => {
     const { revocationSink } = await import("../domains/git-marketplace.js");
     const rule: RevocationRule = { kind: "skill", name: "review", sourceId: "other-source", versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
-    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const { entry } = await install("skill", "review", { "SKILL.md": "---\nname: review\ndescription: Reviews.\n---\nReview the change.\n" }, { kind: "skill", name: "review", description: "Reviews." });
     expect(entry.origin.sourceId).toBe("acme");
 
@@ -204,12 +208,15 @@ describe("loadInstalledContent", () => {
     }
   });
 
-  it("vouches for its installed agent plugins only when none failed to load", async () => {
+  it.each(["verified", "missing"])("reports ownership from %s agent-plugin inventory", async (inventory) => {
+    if (inventory === "verified") await writeFile(join(root, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
     const sources: Array<{ installedPackages(): Promise<ReadonlySet<string> | undefined> }> = [];
     const mcpManager = { ...LEASE_ONLY_MCP, registerBundledCredentialSource: (_kind: string, source: { installedPackages(): Promise<ReadonlySet<string> | undefined> }) => { sources.push(source); } };
-    await loadInstalledContent({ settingsService: { get: () => ({ language: "en" }) }, getAppWindows: () => [], mcpManager } as unknown as IpcDeps, TOKEN, root);
+    await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager } as unknown as IpcDeps, TOKEN, root);
     expect(sources).toHaveLength(1);
-    expect(await sources[0]!.installedPackages()).toEqual(new Set());
+    expect(await sources[0]!.installedPackages()).toEqual(
+      process.platform === "win32" && inventory === "missing" ? undefined : new Set(),
+    );
   });
 
   it.each(["language", "theme"])("keeps agent-plugin ownership known with a retired %s ledger entry", async (kind) => {
@@ -226,7 +233,7 @@ describe("loadInstalledContent", () => {
     saved.packages.push(legacy);
     await writeFile(path, JSON.stringify(saved));
     const register = vi.fn();
-    const { service } = await loadInstalledContent({ getAppWindows: () => [],
+    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [],
       mcpManager: { ...LEASE_ONLY_MCP, registerBundledCredentialSource: register } } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
     expect(register).toHaveBeenCalledTimes(1);
@@ -236,7 +243,7 @@ describe("loadInstalledContent", () => {
   it("hands installed skills and agents to their stores, and reload applies an install made after load", async () => {
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture(), userSkillFile: async () => null };
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
-    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, agentProfileStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const loaded = await loadInstalledContent(deps, TOKEN, root);
     expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
     expect(agentProfileStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
@@ -249,9 +256,9 @@ describe("loadInstalledContent", () => {
     expect(agentProfileStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
   });
 
-  it.runIf(process.platform === "win32").each(["replacement", "first install"])("reloads committed skills after failed clearance and recovery of a %s", async (scenario) => {
+  it.runIf(process.platform === "win32").each(["replacement", "first install"])("keeps the committed skill projection when the selector refuses a %s", async (scenario) => {
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture(), userSkillFile: async () => null };
-    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const { store, reload } = await loadInstalledContent(deps, TOKEN, root);
     const installSkill = (version: string, description: string) => install("skill", "review", {
       "SKILL.md": `---\nname: review\ndescription: ${description}\n---\nReview the change.\n`,
@@ -263,34 +270,34 @@ describe("loadInstalledContent", () => {
     expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith(projected);
 
     const ledgerPath = join(root, "ledger.json");
+    const saved = committed.length ? await readFile(ledgerPath, "utf8") : undefined;
     const write = featureNamespace.writeAuthorityFileAtomicAtPath;
     const obstruction = new Error("ledger write obstructed");
     const refused = vi.fn();
-    const obstructWrites = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (path, bytes) => {
-      if (path === ledgerPath && !JSON.parse(String(bytes)).pendingInstall) {
+    const obstructWrites = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (path, bytes, selection) => {
+      if (path === ledgerPath && selection) {
         refused();
         throw obstruction;
       }
-      await write(path, bytes);
+      await write(path, bytes, selection);
     });
     try {
       await expect(installSkill("2.0.0", "Uncommitted instructions.")).rejects.toBe(obstruction);
-      expect(refused).toHaveBeenCalledTimes(2);
+      expect(refused).toHaveBeenCalledTimes(1);
     } finally {
       obstructWrites.mockRestore();
     }
 
-    const journal = JSON.parse(await readFile(ledgerPath, "utf8"));
-    expect(journal.pendingInstall).toEqual({ installId: journal.packages[0].origin.installId, previous: committed[0] ?? null });
     await reload();
     expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith(projected);
     expect((await store.load()).loaded.map(({ entry }) => entry)).toEqual(committed);
     expect(store.list()).toEqual(committed);
     expect(store.installed("skill", "review")?.version ?? null).toBe(committed[0]?.version ?? null);
-    expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual(journal);
+    if (saved !== undefined) await expect(readFile(ledgerPath, "utf8")).resolves.toBe(saved);
+    else await expect(readFile(ledgerPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.each(process.platform === "win32" ? ["ordinary install", "pending replacement"] : ["ordinary install"])("keeps a revoked agent plugin inactive after reload and approval (%s)", async (scenario) => {
+  it.each(process.platform === "win32" ? ["ordinary install", "refused replacement"] : ["ordinary install"])("keeps a revoked agent plugin inactive after reload and approval (%s)", async (scenario) => {
     const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
     vi.spyOn(settingsService, "getSecret").mockResolvedValue(null);
     const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
@@ -317,12 +324,12 @@ describe("loadInstalledContent", () => {
       const active = await componentApprovals(name);
       expect(active.hooks).toHaveLength(1);
       expect(active.mcpServers).toHaveLength(1);
-      if (scenario === "pending replacement") {
+      if (scenario === "refused replacement") {
         const write = featureNamespace.writeAuthorityFileAtomicAtPath;
         const obstruction = new Error("ledger write obstructed");
-        const obstructWrites = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (path, bytes) => {
-          if (path === ledgerPath && !JSON.parse(String(bytes)).pendingInstall) throw obstruction;
-          await write(path, bytes);
+        const obstructWrites = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (path, bytes, selection) => {
+          if (path === ledgerPath && selection) throw obstruction;
+          await write(path, bytes, selection);
         });
         try {
           await expect(installPlugin(store, "2.0.0")).rejects.toBe(obstruction);
@@ -331,8 +338,8 @@ describe("loadInstalledContent", () => {
         }
       }
       const ledger = await readFile(ledgerPath, "utf8");
-      if (scenario === "pending replacement") {
-        expect(JSON.parse(ledger)).toMatchObject({ pendingInstall: { previous: entry }, packages: [{ version: "2.0.0" }] });
+      if (scenario === "refused replacement") {
+        expect(JSON.parse(ledger)).toEqual({ version: 1, packages: [entry] });
       }
 
       const [loaded] = (await store.load()).loaded;
@@ -369,7 +376,7 @@ describe("loadInstalledContent", () => {
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const personaPromptStore = agentPluginStoreFixture();
-    const deps = { settingsService: { get: () => ({ language: "en" }) }, skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const loaded = await loadInstalledContent(deps, TOKEN, root);
     const files = {
       "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }),
