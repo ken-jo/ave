@@ -85,7 +85,7 @@ export function useInstalledContent(): InstalledContentView {
 }
 
 export function useMarketplaceContentRecoveryRequired(): boolean {
-  return useSyncExternalStore(subscribeInstalledContent, () => Boolean(current.marketplaceRecoveryPackages?.length), () => false);
+  return useSyncExternalStore(subscribeInstalledContent, () => current.marketplaceRecoveryPackages !== undefined, () => false);
 }
 
 /** @internal test-only reset. */

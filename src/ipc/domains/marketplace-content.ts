@@ -430,9 +430,10 @@ export function registerMarketplaceContentHandlers(
     const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
     const repair = selection?.status === "verified" && selection.repair
       ? [...selection.repair.keys()].filter(isSettingsContentKey) : undefined;
+    const recovery = repair?.length ? repair : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
     return { ok: true, content: {
       ...content,
-      ...(repair?.length ? { marketplaceRecoveryPackages: repair } : {}),
+      ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });

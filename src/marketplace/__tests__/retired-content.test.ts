@@ -66,7 +66,7 @@ describe("retired installed content migration", () => {
     const path = join(root, "packages", "ledger.json");
     expect(readPendingSettingsContent(path)).toBeUndefined();
     write(join(dirname(path), "provider", "harbor", "1.0.0", "provider.json"), { providerId: "harbor" });
-    expect(readPendingSettingsContent(path)).toEqual({ kind: "unavailable" });
+    expect(readPendingSettingsContent(path)).toEqual({ kind: "unavailable", retainedPayload: true });
   });
 
   it("removes only released theme entries and payloads, preserving all other kinds and origin reads", async () => {

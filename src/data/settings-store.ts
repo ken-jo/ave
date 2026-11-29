@@ -758,6 +758,8 @@ export interface MarketplaceSettings {
 type MarketplaceContentRecovery = import("../marketplace/content/ledger.js").MarketplaceContentRecovery;
 type MarketplaceContentSelection = import("../marketplace/content/ledger.js").MarketplaceContentSelection;
 
+const marketplaceLedgerPath = () => join(aveHome(), "packages", "ledger.json");
+
 function hasMarketplaceSelectionData(marketplace: MarketplaceSettings): boolean {
   return marketplace.installedProviderIds.length > 0
     || marketplace.installedProviderPresets.length > 0
@@ -970,7 +972,7 @@ export class SettingsService {
 
   constructor(options: SettingsServiceOptions) {
     if (process.platform === "win32") {
-      this.pendingMarketplaceContent = readPendingSettingsContent(join(aveHome(), "packages", "ledger.json"));
+      this.pendingMarketplaceContent = readPendingSettingsContent(marketplaceLedgerPath());
     }
     const dir = resolve(options.userDataPath);
     prepareAppSettingsDirectory(dir);
@@ -1034,9 +1036,9 @@ export class SettingsService {
     return settings;
   }
 
-  private visibleMarketplace(marketplace: MarketplaceSettings): MarketplaceSettings {
+  private visibleMarketplace(marketplace: MarketplaceSettings, unavailable = this.isMarketplaceSelectionUnavailable()): MarketplaceSettings {
     const pending = this.pendingMarketplaceContent;
-    if (this.isMarketplaceSelectionUnavailable() || pending?.kind === "unavailable") return {
+    if (unavailable || pending?.kind === "unavailable") return {
       ...marketplace,
       installedProviderIds: [],
       installedProviderPresets: [],
@@ -1059,20 +1061,20 @@ export class SettingsService {
   /** Preserve settings evidence even if an editor submitted only the visible marketplace entries. */
   private preservePendingMarketplaceContent(next: MarketplaceSettings, prior = this.settings.marketplace): void {
     const pending = this.pendingMarketplaceContent;
-    if (pending?.kind === "unavailable") {
+    if (!pending) return;
+    if (pending.kind === "unavailable") {
       next.installedProviderIds = prior.installedProviderIds;
       next.installedProviderPresets = prior.installedProviderPresets;
       next.installedMessagingConnections = prior.installedMessagingConnections;
+      return;
     }
-    if (pending?.kind === "provider") {
-      next.installedProviderIds = next.installedProviderIds.filter((id) => id !== pending.name)
-        .concat(prior.installedProviderIds.filter((id) => id === pending.name));
-      next.installedProviderPresets = next.installedProviderPresets.filter(({ providerId }) => providerId !== pending.name)
-        .concat(prior.installedProviderPresets.filter(({ providerId }) => providerId === pending.name));
-    }
-    if (pending?.kind === "messaging-connection") {
-      next.installedMessagingConnections = next.installedMessagingConnections.filter(({ connectionId }) => connectionId !== pending.name)
-        .concat(prior.installedMessagingConnections.filter(({ connectionId }) => connectionId === pending.name));
+    const preserve = <T>(items: T[], previous: T[], id: (item: T) => string) => items.filter((item) => id(item) !== pending.name)
+      .concat(previous.filter((item) => id(item) === pending.name));
+    if (pending.kind === "provider") {
+      next.installedProviderIds = preserve(next.installedProviderIds, prior.installedProviderIds, (id) => id);
+      next.installedProviderPresets = preserve(next.installedProviderPresets, prior.installedProviderPresets, ({ providerId }) => providerId);
+    } else {
+      next.installedMessagingConnections = preserve(next.installedMessagingConnections, prior.installedMessagingConnections, ({ connectionId }) => connectionId);
     }
   }
 
@@ -1109,7 +1111,8 @@ export class SettingsService {
 
   getSavedMarketplaceContentSelection(): MarketplaceContentSelection {
     const pending = this.pendingMarketplaceContent;
-    if (this.marketplaceSelectionAtBoot === "unavailable" || pending?.kind === "unavailable") return { status: "unavailable" };
+    if (pending?.kind === "unavailable") return { status: "unavailable", retainedPayload: pending.retainedPayload };
+    if (this.marketplaceSelectionAtBoot === "unavailable") return { status: "unavailable" };
     const selections = this.saved.marketplace.contentSelections;
     if (!selections && this.marketplaceSelectionAtBoot === "missing") return { status: "missing" };
     return {
@@ -1969,7 +1972,7 @@ export class SettingsService {
       defaults.appearance.language = isDefaultVisibleLocale(locale) ? locale : DEFAULT_LOCALE;
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       if (windows && sealLegacyMarketplace && !this.pendingMarketplaceContent) {
-        settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), this.settingsPath, defaults.marketplace, {}, true);
+        settingsSelectionsResolve(marketplaceLedgerPath(), this.settingsPath, defaults.marketplace, {}, true);
       }
       return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: "missing" } as const;
     };
@@ -2068,27 +2071,29 @@ export class SettingsService {
 
       const marketplace = normalizeMarketplace(marketplaceParsed);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
+      const pending = this.pendingMarketplaceContent;
+      const retained = pending?.kind === "unavailable" && pending.retainedPayload;
       const marker: unknown = windows ? stored.marketplaceContentRecoveryRequired : undefined;
       const repair = Array.isArray(marker) && marker.length > 0 && marker.every(isSettingsContentKey)
         ? Object.fromEntries(marker.map((key) => [key, null]))
         : isRecord(marker) && Object.keys(marker).length > 0 && Object.entries(marker).every(([key, id]) =>
           isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)))
           ? marker as Record<string, string | null> : undefined;
-      const hasRecoveryMarker = windows && Object.hasOwn(stored, "marketplaceContentRecoveryRequired");
+      const hasRecoveryMarker = marker !== undefined;
       const malformed = windows && (["contentSelections", "contentProviderKeyRevisions"] as const).some((field) =>
         Object.hasOwn(marketplaceParsed, field) && !isDeepStrictEqual(marketplaceParsed[field], marketplace[field]));
-      const invalid = windows && !malformed && this.pendingMarketplaceContent?.kind !== "unavailable"
-        ? settingsSelectionsResolve(join(aveHome(), "packages", "ledger.json"), this.settingsPath, marketplace, marketplaceParsed,
+      const invalid = windows && !malformed && pending?.kind !== "unavailable"
+        ? settingsSelectionsResolve(marketplaceLedgerPath(), this.settingsPath, marketplace, marketplaceParsed,
           sealLegacyMarketplace && !hasRecoveryMarker, repair && Object.keys(repair))
         : undefined;
       if (malformed || invalid === null) {
         marketplaceSelection = "unavailable";
       }
-      if (Buffer.isBuffer(raw) && hasRecoveryMarker && (!repair || !invalid)) {
+      if (Buffer.isBuffer(raw) && (retained || hasRecoveryMarker && (!repair || !invalid))) {
         // A recovery replacement cannot establish which marketplace generation was selected.
-        if (marker === true && (marketplaceSelection === "verified" || invalid?.size)
-          && !hasMarketplaceSelectionData(marketplace)) {
-          this.settingsRecovery = { bytes: raw, needsBackup: false, directory: recoveryDirectory };
+        const replacement = marker === true && !hasMarketplaceSelectionData(marketplace);
+        if (retained || replacement && marketplaceSelection === "verified") {
+          this.settingsRecovery = { bytes: raw, needsBackup: !replacement, directory: recoveryDirectory };
         }
         marketplaceSelection = "unavailable";
       }
@@ -2101,12 +2106,10 @@ export class SettingsService {
         omitMarketplaceContent(marketplace, this.marketplaceContentRepair);
         const needsBackup = !repair || [...invalid].some((key) => !Object.hasOwn(repair, key)) || !isDeepStrictEqual(marketplace, original);
         this.settingsRecovery = { bytes: raw, needsBackup, directory: recoveryDirectory };
-        log.warn({ packages: [...invalid] }, "Marketplace content withheld. Reinstall or remove affected packages");
       }
-      const pending = this.pendingMarketplaceContent;
-      const providerPresets = marketplaceSelection === "unavailable" || pending?.kind === "unavailable" ? []
-        : pending?.kind === "provider" ? marketplace.installedProviderPresets.filter(({ providerId }) => providerId !== pending.name)
-          : marketplace.installedProviderPresets;
+      if (retained || this.marketplaceContentRepair.size) log.warn({ packages: [...this.marketplaceContentRepair.keys()] }, "Marketplace content withheld");
+      const visibleMarketplace = this.visibleMarketplace(marketplace, marketplaceSelection === "unavailable");
+      const providerPresets = visibleMarketplace.installedProviderPresets;
       const withheldRoute = windows && llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
         && !providerPresets.some(({ providerId }) => providerId === llm.marketplaceProviderPresetId)
         ? llm.marketplaceProviderPresetId : undefined;
@@ -2162,7 +2165,7 @@ export class SettingsService {
         chat: normalizeChat(parsed.chat),
         a2aRemote: normalizeA2ARemote(parsed.a2aRemote),
         webSearch: normalizeWebSearch(parsed.webSearch),
-        marketplace,
+        marketplace: retained ? visibleMarketplace : marketplace,
         routine: normalizedRoutine,
         homeDocs: normalizeHomeDocs(parsed.homeDocs),
         permissions: {
@@ -2355,7 +2358,7 @@ export class SettingsService {
       const replaced = replaceAveHomeAuthorityFileIf(this.settingsPath, body,
         () => !recovery || this.settingsRecoverySourceMatches(recovery.bytes), undefined,
         selectionChanges.length === 0 ? undefined : (identity, stagePath, beforeDiscard) => {
-          recordLegacySettingsSupersession(join(aveHome(), "packages", "ledger.json"), this.settingsPath,
+          recordLegacySettingsSupersession(marketplaceLedgerPath(), this.settingsPath,
             Object.fromEntries(selectionChanges), identity, stagePath, beforeDiscard);
         });
       if (!replaced) {

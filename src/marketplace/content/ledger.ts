@@ -79,7 +79,8 @@ interface SettingsSelectionStage {
 
 export type MarketplaceContentSelection =
   | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null> }
-  | { status: "missing" | "unavailable" };
+  | { status: "missing" }
+  | { status: "unavailable"; retainedPayload?: true };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
 
@@ -237,14 +238,14 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
 
 export type MarketplaceContentRecovery =
   | { kind: "provider" | "messaging-connection"; name: string }
-  | { kind: "unavailable" };
+  | { kind: "unavailable"; retainedPayload?: true };
 
 /** Read the former settings activation intent before providers and messaging are initialized. */
 export function readPendingSettingsContent(path: string): MarketplaceContentRecovery | undefined {
   if (process.platform !== "win32") return;
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
-    if (input.status === "absent") return hasContentPayloadSync(dirname(path)) ? { kind: "unavailable" } : undefined;
+    if (input.status === "absent") return hasContentPayloadSync(dirname(path)) ? { kind: "unavailable", retainedPayload: true } : undefined;
     if (input.status === "untrusted") return { kind: "unavailable" };
     const { entries, pendingInstall } = parse(input.bytes.toString("utf8"), path);
     if (!pendingInstall) return;

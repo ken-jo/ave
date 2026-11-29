@@ -56,6 +56,7 @@ export interface InstalledContentView {
   fonts: InstalledFontView[];
   routineTemplates: AgentPluginRoutineTemplate[];
   broken: BrokenContentView[];
+  /** An empty list denotes a marketplace-wide recovery hold. */
   marketplaceRecoveryPackages?: string[];
 }
 
