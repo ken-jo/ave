@@ -15,7 +15,10 @@ vi.mock("../../shared/tool-timeout-policy.js", async (actual) => {
     get: (target, key, receiver) => key === "mxcMacHolderOutputDrainMs" && drain.ms !== undefined ? drain.ms : Reflect.get(target, key, receiver),
   }) };
 });
-vi.mock("../../shared/ave-home-configuration-access.js", () => ({ isAveHomeConfigurationOwner: () => lock.held }));
+vi.mock("../../shared/ave-home-configuration-access.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/ave-home-configuration-access.js")>(),
+  isAveHomeConfigurationOwner: () => lock.held,
+}));
 vi.mock("../asrt-sandbox.js", () => ({
   seatbeltHolderFloorRows: () => [],
   getDefaultSensitiveWriteDenyEntries: () => [],
