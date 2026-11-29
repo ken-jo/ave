@@ -2401,7 +2401,7 @@ export class McpManager {
     let committed = false;
     return this.withConfigLock(async () => {
       let removedKey: string | undefined;
-      await this.withConfigFileLock(async () => {
+      const remove = async () => {
         const existing = await this.loadConfigForWrite();
         const removedConfig = existing.find((config) => config.id === serverId);
         const removedTrust = await this.readUserServerSecret(userServerTrustSecretId(serverId)) ?? null;
@@ -2413,13 +2413,24 @@ export class McpManager {
           return;
         }
         const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
-        await this.commitServerMutation(updated, new Map([
+        const committedSelection = await this.commitServerMutation(updated, new Map([
           [serverApiKeySecretId(serverId), null], [userServerTrustSecretId(serverId), null],
         ]));
         if (removedConfig) {
           this.removedUserServer = { config: removedConfig, trust: removedTrust, packageRevision: selection?.packages[serverId] };
         }
-      });
+        return committedSelection;
+      };
+      try {
+        await this.withConfigFileLock(remove);
+      } catch (error) {
+        if (!usesWindowsMcpSelection(this.configPath) || !(error instanceof FileLockReleaseError)) throw error;
+        const selection: McpSelection | undefined = error.result;
+        if (!selection || Object.hasOwn(selection.packages, serverId)
+          || Object.hasOwn(selection.credentials, serverApiKeySecretId(serverId))
+          || Object.hasOwn(selection.credentials, userServerTrustSecretId(serverId))) throw error;
+        log.warn({ err: error }, "MCP removal committed before its configuration lock could be released");
+      }
       committed = true;
       this.forgetUnconfinedStart(serverId);
       this.retireOAuth(serverId);
