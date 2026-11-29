@@ -56,16 +56,19 @@ async function start(f: ReturnType<typeof fixture>) {
 }
 
 describe("device authorization", () => {
-  it("preserves a Windows home permissions refusal as the cancellation cause", async () => {
+  it.runIf(process.platform === "win32").each([
+    [true, "oauth-device-canceled"],
+    [false, "oauth-device-failed"],
+  ] as const)("preserves a Windows home permissions refusal when presentation aborts (%s)", async (abort, code) => {
     const f = fixture();
     const refusal = new WindowsAveHomeDaclRefusedError("device-sign-in-authority");
     vi.mocked(f.presentation.show).mockImplementationOnce(async (_prompt, controller) => {
-      controller.abort(refusal);
+      if (abort) controller.abort(refusal);
       throw refusal;
     });
 
     const { pending } = await start(f);
-    await expect(pending).rejects.toMatchObject({ code: "oauth-device-canceled" });
+    await expect(pending).rejects.toMatchObject({ code });
     await expect(pending).rejects.toHaveProperty("cause", refusal);
     expect(f.requests).toHaveLength(1);
   });

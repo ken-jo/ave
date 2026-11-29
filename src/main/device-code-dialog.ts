@@ -82,6 +82,7 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       return parent !== null && !parent.isDestroyed();
     },
     async show(prompt, controller, admitPresentation) {
+      const windows = process.platform === "win32";
       const unattended = approvalPresentationDenial();
       if (unattended) throw new Error(unattended);
       const parent = parentWindow();
@@ -107,7 +108,7 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
       isolatedSession.setDevicePermissionHandler(() => false);
       isolatedSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "file://*/*"] }, (_details, callback) => callback({ cancel: true }));
       const runPresentationTurn = <T>(effect: () => T): T => {
-        admitPresentation?.();
+        if (windows) admitPresentation?.();
         return effect();
       };
       const window = presentRequiredApproval(() => runPresentationTurn(() => new BrowserWindow({
@@ -128,11 +129,15 @@ export function createDeviceCodePresentation(parentWindow: () => BaseWindow | nu
         if (!window.isDestroyed()) window.destroy();
       };
       const cancel = (error?: unknown): void => {
-        if (error instanceof WindowsAveHomeDaclRefusedError) controller.abort(error);
+        if (windows && error instanceof WindowsAveHomeDaclRefusedError) controller.abort(error);
         else controller.abort();
         close();
       };
       const startPresentationAction = (effect: () => Promise<void>): void => {
+        if (!windows) {
+          void effect().catch(() => cancel());
+          return;
+        }
         try {
           void runPresentationTurn(effect).catch(() => cancel());
         } catch (error) {

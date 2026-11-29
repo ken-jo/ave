@@ -17,7 +17,7 @@ import { configureHostResources } from "../host-resources.js";
 
 const state = vi.hoisted(() => ({
   windows: [] as unknown[], clipboard: vi.fn(async () => undefined), external: vi.fn(async () => undefined),
-  background: false, loadError: false,
+  background: false, constructorError: false, loadError: false,
   permissions: { request: vi.fn(), check: vi.fn(), device: vi.fn(), requestFilter: vi.fn() },
 }));
 
@@ -47,6 +47,7 @@ class DialogWindow extends EventEmitter {
   });
   constructor(options: Record<string, unknown>) {
     super();
+    if (state.constructorError) throw new Error("window construction failed");
     this.options = options;
     state.windows.push(this);
   }
@@ -98,6 +99,7 @@ function navigate(url: string, changes: Record<string, unknown> = {}, target = w
 beforeEach(() => {
   state.windows.length = 0;
   state.background = false;
+  state.constructorError = false;
   state.loadError = false;
   vi.clearAllMocks();
   setLocale("en");
@@ -271,10 +273,16 @@ describe("device sign-in dialog", () => {
     expect(window().destroyed).toBe(true);
   });
 
-  it.each(["darwin", "linux"] as const)("returns ordinary OAuth cancellation when the dialog fails to load on %s", async (platform) => {
+  it.each([
+    ["darwin", "constructor", "oauth-device-failed"],
+    ["linux", "constructor", "oauth-device-failed"],
+    ["darwin", "load", "oauth-device-canceled"],
+    ["linux", "load", "oauth-device-canceled"],
+  ] as const)("returns the ordinary OAuth error on %s when the dialog fails during %s", async (platform, phase, code) => {
     const platformProperty = Object.getOwnPropertyDescriptor(process, "platform");
     if (!platformProperty) throw new Error("Missing process.platform descriptor");
-    state.loadError = true;
+    state.constructorError = phase === "constructor";
+    state.loadError = phase === "load";
     const origin = "https://auth.example.test";
     const fetchFn = vi.fn(async () => Response.json({
       device_code: "device-code", user_code: "ABCD-EFGH", verification_uri: `${origin}/verify`, expires_in: 60,
@@ -288,16 +296,17 @@ describe("device sign-in dialog", () => {
         presentation: createDeviceCodePresentation(parent),
         signal: new AbortController().signal,
       });
-      await expect(outcome).rejects.toMatchObject({ code: "oauth-device-canceled" });
+      await expect(outcome).rejects.toMatchObject({ code });
       await expect(outcome).rejects.not.toHaveProperty("cause");
-      expect(window().destroy).toHaveBeenCalledOnce();
+      if (phase === "load") expect(window().destroy).toHaveBeenCalledOnce();
+      else expect(state.windows).toEqual([]);
       expect(fetchFn).toHaveBeenCalledOnce();
     } finally {
       Object.defineProperty(process, "platform", platformProperty);
     }
   });
 
-  it("rechecks admission after loading the hidden dialog", async () => {
+  it.runIf(process.platform === "win32")("rechecks admission after loading the hidden dialog", async () => {
     const controller = new AbortController();
     const refusal = new WindowsAveHomeDaclRefusedError(join(tmpdir(), "device-sign-in-authority"));
     const admit = vi.fn(() => {
