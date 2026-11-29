@@ -1,8 +1,10 @@
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Record host-observed effects independently of declared category without changing permission decisions.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import crypto from "node:crypto";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mkdtempSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -176,20 +178,35 @@ describe("executor effect ledger — host-observed read/write shadow", () => {
     expect(innerRows[0].hasMutatingEffect).toBe(true);
   });
 
-  it("keeps invocation correlation on effects without category comparison records", async () => {
+  it.each([
+    { id: undefined, draw: "a random UUID" },
+    { id: "a0101234-5678-4abc-8def-abcdefabcdef", draw: "a UUID containing phone-shaped digits" },
+  ] as const)("keeps invocation correlation on effects with $draw", async ({ id }) => {
     const registry = new ToolRegistry();
     registry.register(
       makePluginTool("ave-plugin-sampletool_corr", [{ kind: "config.get", effect: "read", target: "k" }]),
     );
-    await newExecutor(registry).executeAll(
-      [{ id: "tu-corr", name: "ave-plugin-sampletool_corr", input: {} }],
-      { sessionId: "sess-corr", permissionContext: userPermissionContext() },
-    );
+    const uuid = id === undefined ? undefined : vi.spyOn(crypto, "randomUUID").mockReturnValue(id);
+    if (uuid) syncBuiltinESMExports();
+    try {
+      await newExecutor(registry).executeAll(
+        [{ id: "tu-corr", name: "ave-plugin-sampletool_corr", input: {} }],
+        { sessionId: "sess-corr", permissionContext: userPermissionContext() },
+      );
+    } finally {
+      if (uuid) {
+        uuid.mockRestore();
+        syncBuiltinESMExports();
+      }
+    }
 
     const eff = capture.events.filter((row) => row.event === "permission_effect_observed").filter((r) => r.tool === "ave-plugin-sampletool_corr");
     expect(eff).toHaveLength(1);
     expect(typeof eff[0].correlationId).toBe("string");
     expect((eff[0].correlationId as string).length).toBeGreaterThan(0);
+    const decisions = capture.events.filter((row) => row.event === "permission_decision" && row.tool === "ave-plugin-sampletool_corr");
+    expect(decisions).toHaveLength(1);
+    expect(eff[0].correlationId).toBe(decisions[0].correlationId);
   });
 
   it("a plugin tool that mutates ONLY via ctx.storage.writeJson ⇒ hasMutatingEffect:true (not a confirmed read)", async () => {

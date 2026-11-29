@@ -58,6 +58,7 @@ export type InitialInvocationState = Pick<
 export function createInvocationContext(
   permissionContext: ToolPermissionContext,
   executionCwd: string,
+  correlationId: string,
 ): InitialInvocationState {
   // Refresh additional directories per invocation so earlier grants in an ordered batch are visible.
   const baseAdditionalDirectories: readonly string[] =
@@ -71,8 +72,7 @@ export function createInvocationContext(
   );
   // Capture the parent ledger first so delegated mutations propagate to wrappers and cannot appear read-only.
   const parentEffectLedger = currentEffectLedger();
-  // Create a fresh observability ledger before classification so category and effect audit share correlationId.
-  const effectLedger = createEffectLedger(undefined, parentEffectLedger);
+  const effectLedger = createEffectLedger(correlationId, parentEffectLedger);
   return {
     baseAdditionalDirectories,
     allowedScope,

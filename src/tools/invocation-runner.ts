@@ -1117,7 +1117,7 @@ async function runToolInvocationAttempt(
     // LOCALS here (not context fields): applyApprovedDirectory reassigns them and
     // the sandbox-relaxation blocks below read them inline — boxing them would
     // force edits inside those byte-identical trust-boundary blocks.
-    const initialState = createInvocationContext(permissionContext, executionCwd);
+    const initialState = createInvocationContext(permissionContext, executionCwd, services.invocationTerminal.correlationId);
     const baseAdditionalDirectories = initialState.baseAdditionalDirectories;
     let invocationAllowedScope = initialState.allowedScope;
     let invocationRuntimeAllowedDirectories = initialState.runtimeAllowedDirectories;

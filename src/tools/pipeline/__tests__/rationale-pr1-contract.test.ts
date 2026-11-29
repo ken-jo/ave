@@ -706,7 +706,7 @@ describe("invocation audit and sealed resume", () => {
     ]);
     const sourceMarkers = [
       ["script-pre-tool-use", "    : await runScriptHook(\n        services.scriptHookManager,\n        \"pre\","],
-      ["current-invocation-scope-revalidate", "createInvocationContext(permissionContext, executionCwd)"],
+      ["current-invocation-scope-revalidate", "const initialState = createInvocationContext("],
       ["current-policy-mode-revalidate", "policyMode: services.permissionManager?.getMode?.()"],
       ["current-permission-revalidate", "services.permissionManager.checkDetailed("],
       ["current-sandbox-capability-revalidate", "if (!sandboxCapability || !sandboxExecutionPlan)"],

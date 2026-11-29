@@ -1,10 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { maskSensitiveData } from "../shared/dlp.js";
 import { createLogger } from "./logger.js";
 
+const CORRELATION_ID_DIGITS = "ghijklmnop";
 let log: ReturnType<typeof createLogger> | undefined;
 
 type PermissionLogFields = Readonly<Record<string, string | number | boolean | undefined>>;
 type PermissionLogLevel = "info" | "warn";
+
+export function createPermissionCorrelationId(): string {
+  // Keep UUID entropy while avoiding numeric PII matches in logs and exports.
+  return randomUUID().replaceAll("-", "").replace(/\d/g, (digit) => CORRELATION_ID_DIGITS.charAt(Number(digit)));
+}
 
 export function logPermissionEvent(
   event: string,
