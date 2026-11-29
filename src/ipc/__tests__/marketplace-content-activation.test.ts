@@ -175,7 +175,7 @@ describe("createContentActivation", () => {
     });
     const method = process.platform === "win32" ? "stageSettingsRevision" : "put";
     const stage = ContentLedger.prototype[method];
-    const staging = vi.spyOn(ContentLedger.prototype, method).mockImplementationOnce(async function (this: ContentLedger, candidate) {
+    const staging = vi.spyOn(ContentLedger.prototype, method).mockImplementationOnce(async function (this: ContentLedger, candidate: Parameters<typeof stage>[0]) {
       await stage.call(this, candidate);
       revokeDuringPreparation(candidate);
     });
