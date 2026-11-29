@@ -307,13 +307,10 @@ export function settingsSelectionsResolve(path: string, marketplace: Marketplace
       if (!isSettingsOwnedContent(entry.kind) || key === pendingKey || Object.hasOwn(selectors, key)) continue;
       if (!matches(entry, false)) return false;
     }
-    // Omitting a selector cannot turn a managed declaration into a legacy one.
-    for (const entry of settingsRevisions) {
-      if (Object.hasOwn(selectors, ledgerKey(entry.kind, entry.name))) continue;
-      if (entry.kind === "provider" ? presets.has(entry.name) : connections.has(entry.name)) return false;
-    }
     if (!Object.keys(references).every((name) => verifiedReferences.has(name))) return false;
-    const known = new Set([...entries, ...settingsRevisions].map((entry) => ledgerKey(entry.kind, entry.name)));
+    // Staged revisions carry no selection authority. An unselected declaration still needs
+    // the exact legacy package checked above or its sealed settings-only digest below.
+    const known = new Set([...entries.map((entry) => ledgerKey(entry.kind, entry.name)), ...Object.keys(selectors)]);
     const unrecorded = Object.fromEntries([
       ...[...presets.values()].map((preset) => [ledgerKey("provider", preset.providerId), preset] as const),
       ...[...connections.values()].map((connection) => [ledgerKey("messaging-connection", connection.connectionId), connection] as const),

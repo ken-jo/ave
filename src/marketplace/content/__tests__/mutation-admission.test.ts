@@ -454,6 +454,76 @@ describe("installed content mutation admission", () => {
   });
 
   it.runIf(process.platform === "win32").each([
+    "ledger-backed provider", "ledger-backed messaging", "sealed settings-only provider", "refused adoption",
+  ] as const)("keeps a legacy selection after staging a candidate for a %s", async (scenario) => {
+    await bootFixture();
+    const packageRoot = join(root, "packages");
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
+    const sealedPreset = { ...PROVIDER_PRESET, providerId: "sealed-router", label: "Sealed router" };
+    const messaging = stagedMessaging();
+    if (messaging.content.kind !== "messaging-connection") throw new Error("Expected a messaging fixture");
+    const initial = new SettingsService(options);
+    await initial.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    await initial.installMarketplaceProviderPreset(sealedPreset);
+    await initial.patch({ marketplace: { installedMessagingConnections: [messaging.content.connection] } });
+    for (const { providerId } of [PROVIDER_PRESET, sealedPreset]) {
+      await initial.setSecret(marketplaceProviderPresetSecretKey(providerId), providerId);
+    }
+    const legacy = [
+      (await store.install(stagedProvider())).entry,
+      (await store.install(messaging)).entry,
+    ];
+    const bootSettings = () => new SettingsService({ ...options, sealLegacyMarketplace: true });
+    const settings = bootSettings();
+    const open = (settingsService: SettingsService) => ContentStore.open({
+      root: packageRoot,
+      activation: createContentActivation({ settingsService } as IpcDeps),
+      settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
+    });
+    const active = await open(settings);
+    const settingsPath = settingsFilePath(root);
+    const original = readFileSync(settingsPath);
+    const refused = new Error("Fixture refused before settings write");
+    if (scenario === "ledger-backed provider") {
+      vi.spyOn(settings, "installMarketplaceProviderPreset").mockRejectedValueOnce(refused);
+      await expect(active.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"))).rejects.toBe(refused);
+    } else if (scenario === "ledger-backed messaging") {
+      vi.spyOn(settings, "patch").mockRejectedValueOnce(refused);
+      await expect(active.install(stagedMessaging("2.0.0", "b"))).rejects.toBe(refused);
+    } else if (scenario === "refused adoption") {
+      vi.spyOn(settings, "patch").mockRejectedValueOnce(refused);
+      await expect(active.install(stagedProvider(sealedPreset), { adopt: true })).rejects.toBe(refused);
+    } else {
+      await expect(active.install(stagedProvider({ ...sealedPreset, label: "Replacement" }))).rejects.toThrow("settings already hold this id");
+    }
+    expect(readFileSync(settingsPath)).toEqual(original);
+    const ledgerPath = join(packageRoot, "ledger.json");
+    const stagedLedger = readFileSync(ledgerPath);
+    const revisions = JSON.parse(stagedLedger.toString("utf8")).settingsRevisions as storeModule.LoadedContent["entry"][];
+    expect(revisions).toHaveLength(1);
+    expect(existsSync(active.packageDir(revisions[0]!))).toBe(false);
+
+    const restarted = bootSettings();
+    expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
+    expect(restarted.get("marketplace").installedProviderPresets).toMatchObject([PROVIDER_PRESET, sealedPreset]);
+    expect(restarted.get("marketplace").installedMessagingConnections).toEqual([messaging.content.connection]);
+    for (const { providerId } of [PROVIDER_PRESET, sealedPreset]) {
+      expect(await restarted.getSecret(marketplaceProviderPresetSecretKey(providerId))).toBe(providerId);
+    }
+    const reopened = await open(restarted);
+    expect(await reopened.sweep()).toEqual([]);
+    expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual(legacy);
+    expect(readFileSync(ledgerPath)).toEqual(stagedLedger);
+
+    const altered = JSON.parse(original.toString("utf8")) as AppSettings;
+    altered.marketplace.installedProviderPresets[scenario.startsWith("ledger-backed") ? 0 : 1].baseUrl = "https://other.example.test/v1";
+    await fs.writeFile(settingsPath, JSON.stringify(altered));
+    const withheld = bootSettings();
+    expect(withheld.get("marketplace").installedProviderPresets).toEqual([]);
+    expect(await withheld.getSecret(marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId))).toBeNull();
+  });
+
+  it.runIf(process.platform === "win32").each([
     "missing", "unreadable", "unmatched", "malformed", "malformed credential", "missing declaration",
   ] as const)(
     "retains a provider payload and credential through two boots with %s settings",
