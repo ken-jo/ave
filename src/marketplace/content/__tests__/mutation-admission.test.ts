@@ -505,6 +505,57 @@ describe("installed content mutation admission", () => {
     },
   );
 
+  it.runIf(process.platform === "win32").each(["missing", "digest mismatch"] as const)(
+    "keeps predecessor evidence across two boot sweeps when the selected payload has %s",
+    async (damage) => {
+      await bootFixture();
+      const makeSettings = () => new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+      const packageRoot = join(root, "packages");
+      const settings = makeSettings();
+      const contentActivation = createContentActivation({ settingsService: settings } as IpcDeps);
+      const active = await ContentStore.open({
+        root: packageRoot,
+        settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+        activation: {
+          ...contentActivation,
+          async activate(...args) {
+            const result = await contentActivation.activate(...args);
+            // Simulate interruption before the replaced generation's files could be collected.
+            return args[2] ? { retired: new Promise<void>(() => {}) } : result;
+          },
+        },
+      });
+      const { entry: predecessor } = await active.install(stagedProvider());
+      const { entry: selected } = await active.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"));
+      const predecessorFile = join(active.packageDir(predecessor), "provider.json");
+      const predecessorBytes = readFileSync(predecessorFile);
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const ledgerBytes = readFileSync(ledgerPath, "utf8");
+      const selectedPath = active.packageDir(selected);
+      const selectedFile = join(selectedPath, "provider.json");
+      const selectedBytes = readFileSync(selectedFile);
+      if (damage === "missing") await fs.rm(selectedPath, { recursive: true });
+      else await fs.writeFile(selectedFile, JSON.stringify({ ...PROVIDER_PRESET, label: "Changed after selection" }));
+
+      const boot = () => loadInstalledContent({
+        settingsService: makeSettings(),
+        mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+        getMainWindow: () => null,
+      } as unknown as IpcDeps, "token", packageRoot);
+      for (let i = 0; i < 2; i++) {
+        const { store: reopened } = await boot();
+        expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
+        expect(readFileSync(predecessorFile)).toEqual(predecessorBytes);
+        expect(await reopened.load()).toMatchObject({ loaded: [], broken: [{ entry: selected }] });
+      }
+      await fs.mkdir(selectedPath, { recursive: true });
+      await fs.writeFile(selectedFile, selectedBytes);
+      await boot();
+      expect(existsSync(predecessorFile)).toBe(false);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).settingsRevisions).toEqual([selected]);
+    },
+  );
+
   it.runIf(process.platform === "win32")("preserves unavailable settings evidence through an unrelated save", async () => {
     await bootFixture();
     const path = settingsFilePath(root);

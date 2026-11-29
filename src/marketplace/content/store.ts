@@ -373,10 +373,19 @@ export class ContentStore {
       const settings = this.options.settingsSelections?.();
       if (settings && (settings.status !== "verified" || this.ledger.missing)) return [];
       const selected = this.ledger.list(undefined, settings);
-      if (process.platform === "win32") await this.ledger.sweepSettingsRevisions(settings);
-      const removed: string[] = [];
       const named = new Set(selected.map((entry) => this.packageDir(entry)));
-      const resolved = new Set(selected.map((entry) => `${entry.kind}:${entry.name}`));
+      const verifiedPayloads = new Set(selected.map((entry) => `${entry.kind}:${entry.name}`));
+      if (process.platform === "win32" && settings?.status === "verified") {
+        for (const entry of selected) {
+          if (!isSettingsOwnedContent(entry.kind)) continue;
+          const key = `${entry.kind}:${entry.name}`;
+          if (typeof settings.selections[key] !== "string") continue;
+          const payload = await this.loadOne(entry);
+          if (!("content" in payload)) verifiedPayloads.delete(key);
+        }
+        await this.ledger.sweepSettingsRevisions(settings, verifiedPayloads);
+      }
+      const removed: string[] = [];
       const entries = async (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return [];
         throw error;
@@ -390,7 +399,7 @@ export class ContentStore {
           if (settings?.status === "verified" && isSettingsOwnedContent(kind.name)) {
             const key = `${kind.name}:${name.name}`;
             const selection = settings.selections[key];
-            if (key === settings.withheld || (selection !== null && !resolved.has(key)) || selection === undefined) continue;
+            if (key === settings.withheld || (selection !== null && !verifiedPayloads.has(key)) || selection === undefined) continue;
           }
           const packageRoot = join(this.options.root, kind.name, name.name);
           for (const child of await entries(packageRoot)) {

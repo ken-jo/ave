@@ -380,13 +380,12 @@ export class ContentLedger {
     });
   }
 
-  async sweepSettingsRevisions(settings: MarketplaceContentSelection | undefined): Promise<void> {
+  async sweepSettingsRevisions(settings: MarketplaceContentSelection | undefined, verifiedPayloads: ReadonlySet<string>): Promise<void> {
     if (settings?.status !== "verified" || this.settingsRevisions.length === 0) return;
-    const resolved = new Set(this.list(undefined, settings).map((entry) => ledgerKey(entry.kind, entry.name)));
     const revisions = this.settingsRevisions.filter((entry) => {
       const key = ledgerKey(entry.kind, entry.name);
       const selection = settings.selections[key];
-      return key === settings.withheld || (selection !== null && !resolved.has(key)) || selection === undefined
+      return key === settings.withheld || (selection !== null && !verifiedPayloads.has(key)) || selection === undefined
         || selection === entry.origin.installId;
     });
     if (revisions.length !== this.settingsRevisions.length) await this.write(this.entries, undefined, revisions);
