@@ -8,7 +8,7 @@ import { readAveHomeInputSync, writeAveHomeInputFileSync } from "../shared/ave-h
 import { createLogger } from "../lib/logger.js";
 import {
   AGENTS_CUSTOM_DOC_NAME,
-  AveHomeConfigurationRefusedWriteError,
+  WindowsAveHomeDaclRefusedError,
   AGENTS_DOC_NAME,
   aveHome,
 } from "../shared/ave-home.js";
@@ -477,7 +477,7 @@ export class MemoryManager implements PromptMemorySource {
     try {
       work();
     } catch (error) {
-      if (!(error instanceof AveHomeConfigurationRefusedWriteError)) throw error;
+      if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
       log.warn({ reason: error.reason }, "Prompt memory setup was withheld");
     }
   }
