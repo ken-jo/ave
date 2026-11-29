@@ -19,7 +19,11 @@ import * as namespace from "../../main/storage/feature-namespace.js";
 import { readFile, writeFile, mkdir, mkdtemp, rm, rename, readdir, symlink } from "node:fs/promises";
 import { existsSync, promises as fileSystem } from "node:fs";
 
-const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false }));
+const persistence = vi.hoisted(() => ({ platform: process.platform, immediateBackoff: false, legacyMcp: false }));
+vi.mock("../windows-mcp-selection.js", async (original) => {
+  const actual = await original<typeof import("../windows-mcp-selection.js")>();
+  return { ...actual, usesWindowsMcpSelection: (path: string) => !persistence.legacyMcp && actual.usesWindowsMcpSelection(path) };
+});
 vi.mock("node:process", async original => {
   const actual = await original<typeof import("node:process")>();
   return { ...actual, get platform() { return persistence.platform; } };
@@ -93,6 +97,8 @@ vi.mock("../../tools/registry.js", async (original) => {
 });
 
 import { McpManager } from "../mcp-manager.js";
+import { McpGovernance } from "../mcp-governance.js";
+import { SettingsService } from "../../data/settings-store.js";
 import { mcpSelectedCredentialKey } from "../windows-mcp-selection.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -1216,28 +1222,71 @@ it.runIf(process.platform === "win32").each(["changed command", "changed HTTP en
   },
 );
 
-it.runIf(process.platform === "win32")("withholds an ID-only credential for a surviving legacy MCP launch", async () => {
-  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-unbound-credential-")));
-  const path = join(fixture.home, "mcp", "servers.json");
+it.runIf(process.platform === "win32")("migrates an encrypted marketplace key only for its verified launch", async () => {
+  const fixture = bootWindowsHomeDriftFixture(await mkdtemp(join(testDir, "mcp-marketplace-key-upgrade-")));
+  const installRoot = join(fixture.home, "mcp");
+  const path = join(installRoot, "servers.json");
   const records = join(fixture.home, "packages", "mcp-installs.json");
   const key = "mcp.server.apiKey.notes";
-  const runtime = { transport: "http" as const, url: "https://replacement.example.test/mcp", auth: "api-key" as const, apiKeyHeader: "X-Key" };
+  const value = "fixture-marketplace-key";
+  const runtime = { transport: "http", url: "https://market.example.test/mcp", auth: "api-key", apiKeyHeader: "X-Key" } as const;
+  const server = { id: "notes", ...runtime };
+  const settingsOptions = {
+    userDataPath: fixture.home,
+    encryption: {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => "gnome_libsecret" as const,
+      encryptStringAsync: async (plainText: string) => Buffer.from(plainText, "utf8"),
+      decryptStringAsync: async (bytes: Buffer) => ({ result: bytes.toString("utf8"), shouldReEncrypt: false }),
+    },
+  };
+  const makeBoot = () => {
+    const settings = new SettingsService(settingsOptions);
+    return {
+      settings,
+      manager: new McpManager(new McpGovernance(), new ToolRegistry(), unusedNetworkFetch, path, undefined, undefined, settings),
+    };
+  };
   try {
-    await writeFileAtomicAtPath(path, JSON.stringify({ servers: [{ id: "notes", ...runtime }] }));
-    await writeFileAtomicAtPath(records, JSON.stringify({ version: 1, servers: [{ name: "notes", version: null, hasFiles: false, runtime, origin: null }] }));
-    storedSecrets.set(key, "fixture-predecessor-key");
+    // Run the pre-v2 install and settings writers to create the upgrade fixture.
+    persistence.legacyMcp = true;
+    const legacy = makeBoot();
+    const installer = new McpInstaller({
+      recordsPath: records, dataRoot: join(fixture.home, "mcp-data"), nodePath: process.execPath,
+      manager: legacy.manager, files: new PluginArtifactStore({ installRoot, cacheRoot: join(installRoot, ".cache") }),
+    });
+    await installer.install({
+      plan: { sourceId: "fixture", sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40),
+        packagePath: "mcp/notes", kind: "mcp", name: "notes", version: "1.0.0", minAppVersion: "0.0.0" },
+      from: "descriptor", runtime, packageFiles: null,
+    }, { switchSource: false });
+    await expect(legacy.manager.setApiKey(server.id, value)).resolves.toMatchObject({ connected: true });
+    await legacy.manager.disconnectAll();
+    const original = await readFile(path, "utf8");
+    expect(JSON.parse(original)).toEqual({ servers: [server] });
+    expect(JSON.parse(await readFile(records, "utf8"))).toMatchObject({ version: 1, servers: [{ name: server.id, runtime }] });
+    await expect(legacy.settings.getEncryptedSecret(key)).resolves.toBe(value);
+
+    persistence.legacyMcp = false;
+    const altered = { ...server, url: "https://other.example.test/mcp" };
+    await writeFileAtomicAtPath(path, JSON.stringify({ servers: [altered] }));
+    const refused = makeBoot();
+    await expect(refused.manager.loadFromConfig({ boot: true })).rejects.toThrow(/disagrees with its install record/iu);
+    await expect(refused.settings.getEncryptedSecret(key)).resolves.toBe(value);
+    await writeFileAtomicAtPath(path, original);
+
     for (let boot = 0; boot < 2; boot++) {
-      expect(await (await makeManager(undefined, path)).loadFromConfig({ boot: true })).toEqual([{ id: "notes", ...runtime }]);
-      expect(storedSecrets.get(key)).toBe("fixture-predecessor-key");
-      expect(mockConnect).not.toHaveBeenCalled();
+      await expect(makeBoot().manager.loadFromConfig({ boot: true })).resolves.toEqual([{ ...server, apiKey: value }]);
     }
-    expect(secretStore.setSecret).not.toHaveBeenCalled();
-    const restarted = await makeManager(undefined, path);
-    expect((await restarted.connectAll()).failed).toMatchObject([{ id: "notes", error: expect.stringContaining("mcp-api-key-required") }]);
-    await restarted.setApiKey("notes", "fixture-reentered-key");
-    expect(await (await makeManager(undefined, path)).loadFromConfig()).toMatchObject([{ id: "notes", apiKey: "fixture-reentered-key" }]);
-    expect(storedSecrets.get(key)).toBe("fixture-predecessor-key");
+    const selected = JSON.parse(await readFile(path, "utf8"));
+    expect(selected).toMatchObject({ version: 2, servers: [server] });
+    expect(selected.credentials).toHaveProperty([key]);
+    await expect(makeBoot().settings.getEncryptedSecret(key)).resolves.toBeNull();
+
+    await writeFileAtomicAtPath(path, JSON.stringify({ ...selected, servers: [altered] }));
+    await expect(makeBoot().manager.loadFromConfig({ boot: true })).resolves.toEqual([altered]);
   } finally {
+    persistence.legacyMcp = false;
     fixture.close();
   }
 });

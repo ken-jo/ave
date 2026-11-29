@@ -480,9 +480,9 @@ export class McpManager {
         const apiKey = serverApiKeySecretId(server.id);
         const trust = userServerTrustSecretId(server.id);
         if (server.apiKey !== undefined && server.auth !== "api-key") throw new McpCredentialMigrationError();
-        // The original user-server format stored encrypted keys by server ID. A marketplace
-        // install could leave that ID's predecessor key behind, so require its inline evidence.
-        if (server.auth === "api-key" && (server.apiKey !== undefined || !Object.hasOwn(packages, server.id))) {
+        // Legacy marketplace launches have already been verified against their install records.
+        // Bind the original encrypted ID slot to this launch before committing the v2 selector.
+        if (server.auth === "api-key") {
           const stored = await this.bundledSecrets?.getSecret(apiKey);
           const legacyKey = server.apiKey ?? await this.readEncryptedMcpSecret(apiKey);
           if (legacyKey != null) {
