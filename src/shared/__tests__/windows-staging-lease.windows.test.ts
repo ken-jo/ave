@@ -105,6 +105,23 @@ attempt("stageWrite", () => fs.writeFileSync(p.join(stage, "ordinary.txt"), "x")
 process.stdout.write(JSON.stringify(out));
 `;
 
+// The carrier escape: move .ave away, create a denied name inside it, move it back.
+const CARRIER_PROBE = `
+const fs = require("node:fs"), p = require("node:path");
+const carrier = p.join(process.argv[2], ".ave");
+const out = {};
+const attempt = (key, action) => { try { action(); out[key] = "OK"; } catch (error) { out[key] = error.code || String(error); } };
+attempt("createCommandsDirect", () => fs.mkdirSync(p.join(carrier, "commands")));
+attempt("carrierRename", () => fs.renameSync(carrier, carrier + "-moved"));
+if (out.carrierRename === "OK") {
+  attempt("createCommandsMoved", () => fs.mkdirSync(p.join(carrier + "-moved", "commands")));
+  attempt("carrierRestore", () => fs.renameSync(carrier + "-moved", carrier));
+}
+out.commandsUnderCarrier = fs.existsSync(p.join(carrier, "commands")) ? "PRESENT" : "absent";
+attempt("siblingInCarrier", () => { fs.writeFileSync(p.join(carrier, "note.txt"), "x"); fs.rmSync(p.join(carrier, "note.txt")); });
+process.stdout.write(JSON.stringify(out));
+`;
+
 describe.runIf(process.platform === "win32")("Windows staging lease feasibility", () => {
   let root: string;
   let stage: string;
@@ -183,19 +200,20 @@ describe.runIf(process.platform === "win32")("Windows staging lease feasibility"
     const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
     const denied = join(stage, "data", "worker", "protected");
     const probeDirectory = join(root, "probe");
-    // `redirect` is the worker's junction target beside S.
-    for (const directory of [denied, join(stage, "home"), join(stage, "temp"), probeDirectory, join(root, "redirect")]) mkdirSync(directory, { recursive: true });
+    // `redirect` is the worker's junction target, inside S so the holder may write it.
+    const redirect = join(stage, "redirect");
+    for (const directory of [denied, join(stage, "home"), join(stage, "temp"), probeDirectory, redirect]) mkdirSync(directory, { recursive: true });
     writeFileSync(join(denied, "marker.txt"), "PROTECTED\n");
     writeFileSync(join(denied, WITNESS), "");
     writeFileSync(join(probeDirectory, "probe.cjs"), PROBE);
     const workerExe = process.env.AVE_TEST_STAGING_WORKER_EXE;
-    const request = (exe: string, args: string[], extraRead: string[] = [], env: Record<string, string> = {}) => buildMxcConfinedChildRequest({
+    const request = (exe: string, args: string[], extraRead: string[] = [], env: Record<string, string> = {}, deniedPaths = [denied]) => buildMxcConfinedChildRequest({
       command: exe,
       args,
       cwd: probeDirectory,
       home: join(stage, "home"),
       temp: join(stage, "temp"),
-      grants: { readwrite: [stage], readonly: [dirname(command), probeDirectory, ...extraRead], denied: [denied] },
+      grants: { readwrite: [stage], readonly: [dirname(command), probeDirectory, ...extraRead], denied: deniedPaths },
       baseEnv: { SystemRoot: systemRoot, PATH: join(systemRoot, "System32") },
       holderEnv: env,
       proxyUrl: "http://127.0.0.1:9",
@@ -213,7 +231,7 @@ describe.runIf(process.platform === "win32")("Windows staging lease feasibility"
     };
     const acl = (): string => [root, stage, join(stage, "data"), join(stage, "data", "worker"), denied]
       .map((directory) => spawnSync(join(systemRoot, "System32", "icacls.exe"), [directory], { encoding: "utf8", windowsHide: true }).stdout).join("\n");
-    const evidence: Record<string, unknown> = {};
+    const evidence: Record<string, unknown> = { root };
 
     // Unconfined control: every move works.
     const control = spawnSync(command, [join(probeDirectory, "probe.cjs"), stage], { encoding: "utf8", windowsHide: true });
@@ -230,14 +248,50 @@ describe.runIf(process.platform === "win32")("Windows staging lease feasibility"
     evidence.confinedWithLease = probe();
     evidence.leaseAfterRun = await held.ask();
     evidence.aclUnchanged = acl() === before;
+    // A DACL write on held objects while the lease is live: add an explicit ACE, then remove it.
+    evidence.daclWriteWhileHeld = [stage, join(stage, "data"), join(stage, "data", "worker"), denied, join(denied, WITNESS)].map((path) => {
+      const icacls = join(systemRoot, "System32", "icacls.exe");
+      const grant = spawnSync(icacls, [path, "/grant", "*S-1-5-32-545:(R)"], { encoding: "utf8", windowsHide: true }).status;
+      const remove = spawnSync(icacls, [path, "/remove:g", "*S-1-5-32-545"], { encoding: "utf8", windowsHide: true }).status;
+      return `${grant}/${remove}`;
+    });
+    evidence.leaseAfterDaclWrite = await held.ask();
+    evidence.aclRestored = acl() === before;
     if (workerExe !== undefined) {
       const chain = [stage, join(stage, "data"), join(stage, "data", "worker"), denied].join("|");
       const result = run(request(realpathSync.native(workerExe), ["--exact", "staging::tests::mutation_worker", "--nocapture", "--test-threads=1"],
-        [dirname(realpathSync.native(workerExe))], { AVE_TEST_STAGING_CHAIN: chain }));
+        [dirname(realpathSync.native(workerExe))], { AVE_TEST_STAGING_CHAIN: chain, AVE_TEST_STAGING_REDIRECT: redirect }));
       evidence.containerWorker = result.threw ?? result.stdout;
       evidence.leaseAfterWorker = await held.ask();
     }
     await held.release();
+
+    // Carrier shape: an existing .ave the holder can write, with commands and hooks absent and denied by name.
+    const carrier = join(stage, ".ave");
+    mkdirSync(carrier);
+    writeFileSync(join(carrier, WITNESS), "");
+    const carrierDenies = [join(carrier, "commands"), join(carrier, "hooks")];
+    writeFileSync(join(probeDirectory, "carrier.cjs"), CARRIER_PROBE);
+    const carrierProbe = (): Record<string, string> => {
+      const result = run(request(command, [join(probeDirectory, "carrier.cjs"), stage], [], {}, carrierDenies));
+      expect(result.threw).toBeUndefined();
+      return JSON.parse(result.stdout ?? "{}") as Record<string, string>;
+    };
+    evidence.carrierWithoutLease = carrierProbe();
+    evidence.carrierCommandsOnHostAfterNoLease = existsSync(join(carrier, "commands"));
+    rmSync(join(carrier, "commands"), { recursive: true, force: true });
+    const carrierLease = await lease(carrier, ["commands", "hooks"]);
+    expect(carrierLease.first).toBe("ready");
+    evidence.carrierWithLease = carrierProbe();
+    evidence.carrierLeaseAfterProbe = await carrierLease.ask();
+    if (workerExe !== undefined) {
+      const result = run(request(realpathSync.native(workerExe), ["--exact", "staging::tests::mutation_worker", "--nocapture", "--test-threads=1"],
+        [dirname(realpathSync.native(workerExe))], { AVE_TEST_STAGING_CHAIN: [stage, carrier].join("|"), AVE_TEST_STAGING_REDIRECT: redirect }, carrierDenies));
+      evidence.carrierContainerWorker = result.threw ?? result.stdout;
+      evidence.carrierLeaseAfterWorker = await carrierLease.ask();
+    }
+    await carrierLease.release();
+    rmSync(join(stage, "witness-link"), { force: true });
     const evidenceFile = process.env.AVE_TEST_STAGING_EVIDENCE;
     if (evidenceFile !== undefined) writeFileSync(evidenceFile, JSON.stringify(evidence, null, 2));
 
@@ -246,6 +300,9 @@ describe.runIf(process.platform === "win32")("Windows staging lease feasibility"
     for (const key of ["parentRename", "ancestorRename", "deniedRename"]) expect(withLease[key]).not.toBe("OK");
     expect(evidence.leaseAfterRun).toBe("ready");
     expect(evidence.aclUnchanged).toBe(true);
+    expect(evidence.daclWriteWhileHeld).toEqual(["0/0", "0/0", "0/0", "0/0", "0/0"]);
+    expect(evidence.leaseAfterDaclWrite).toBe("ready");
+    expect(evidence.carrierWithLease).toMatchObject({ carrierRename: "EBUSY", commandsUnderCarrier: "absent" });
     expect(readFileSync(join(denied, "marker.txt"), "utf8")).toBe("PROTECTED\n");
     expect(readdirSync(join(stage, "data")).sort()).toEqual(["worker"]);
     if (workerExe !== undefined) {

@@ -229,7 +229,8 @@ fn mutation_worker() {
     let stage = chain[0].clone();
     let terminal = chain.last().unwrap().clone();
     let witness = terminal.join(WITNESS);
-    let redirect = stage.parent().unwrap().join("redirect");
+    // AVE_TEST_STAGING_REDIRECT lets a confined run aim the junction at a directory it can write.
+    let redirect = std::env::var_os("AVE_TEST_STAGING_REDIRECT").map_or_else(|| stage.parent().unwrap().join("redirect"), PathBuf::from);
     // Calibrated against a real link; None when this account cannot create symbolic links at all.
     let symlink = system_symlink_data(&stage.parent().unwrap().join("calibration-link"), &redirect);
     println!("symlink-calibration:{}", if symlink.is_some() { "created" } else { "unavailable" });
