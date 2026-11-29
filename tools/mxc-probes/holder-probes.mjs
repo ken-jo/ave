@@ -3,13 +3,12 @@
 // `mxc-staging\<opaque-id>\{home,temp}`), but every grant stays inside this run's own temp directory. Only process
 // handles pinned by `pinRuntimeProcesses` are ever terminated, and nothing outside temp is written or deleted.
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, realpath } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { pinRuntimeProcesses } from "./process-lifecycle.mjs";
+import { disposeSdkProcess } from "./process-lifecycle.mjs";
 import { safeEnvironment } from "./probe-common.mjs";
 
 export const HOLDER_ENV_MARKER = "holder-env-marker";
-const STILL_ACTIVE = 258;
 
 /** A holder request: cwd in the admitted data root, HOME/temp in a fresh staging tree, host-owned variables on top. */
 export async function holderLayout(temp, holderEnv) {
@@ -114,10 +113,19 @@ export async function runHolderMcpProbe(ctx, wallClockMs = ctx.budgets.windowsAc
   const disposeAll = () => {
     for (const record of launched) {
       if (record.disposed) continue;
-      try { record.processHandle.dispose(); record.disposed = true; } catch { /* recorded by the supervisor's cleanup */ }
+      try { disposeSdkProcess(record); } catch { /* recorded by the supervisor's cleanup */ }
     }
   };
-  const tracked = { ...ctx, async launch(...args) {
+  const tracked = { ...ctx, async confirmFixture(record, identities, confirm) {
+    if (expired) throw new Error("Wall-clock bound expired");
+    await ctx.confirmFixture(record, identities, async () => {
+      await confirm();
+      if (expired) throw new Error("Wall-clock bound expired");
+    });
+  }, async finish(...args) {
+    if (expired) throw new Error("Wall-clock bound expired");
+    return ctx.finish(...args);
+  }, async launch(...args) {
     const record = await ctx.launch(...args);
     launched.push(record);
     if (expired) { disposeAll(); throw new Error("Wall-clock bound expired"); }
@@ -137,51 +145,41 @@ export async function runHolderMcpProbe(ctx, wallClockMs = ctx.budgets.windowsAc
   } finally { clearTimeout(timer); }
 }
 
-async function measureHolderMcp(ctx) {
-  const payload = path.join(ctx.temp, "holder-payload.mjs");
-  await copyFile(new URL("./holder-payload.mjs", import.meta.url), payload);
-  const runtimePath = await realpath(ctx.runtime);
-  const holderEnv = { AVE_PROBE_TOKEN: HOLDER_ENV_MARKER };
-
-  const firstLayout = await holderLayout(ctx.temp, holderEnv);
-  const launchedAfter = ctx.native.now();
-  const first = await ctx.launch(holderConfig(ctx, ctx.runtime, [payload, "mcp-server"], firstLayout, true), "script-file");
-  const rpc = rpcChannel(ctx, first);
-  const initial = await handshake(rpc);
-  const call = echoObservation(await rpc.call("tools/call", { name: "echo", arguments: { probe: "call" } }), firstLayout);
-  const identity = await rpc.call("probe/identity", { nonce: randomUUID() });
-  const pid = identity?.result?.pid;
-  if (!Number.isInteger(pid)) throw new Error("Server identity unavailable");
-  const handles = await pinRuntimeProcesses(ctx.native, [pid], launchedAfter, runtimePath, async () => {
+async function confirmMcpIdentity(ctx, record, rpc) {
+  const pid = record.processHandle.id;
+  await ctx.confirmFixture(record, [{ role: "container", pid }], async () => {
     const nonce = randomUUID();
     const confirmed = await rpc.call("probe/identity", { nonce });
     if (confirmed?.result?.nonce !== nonce || confirmed.result.pid !== pid) throw new Error("Server liveness challenge failed");
   });
-  let cancel;
-  try {
-    const pendingId = rpc.send("tools/call", { name: "hang", arguments: {} });
-    const unanswered = (await rpc.reply(pendingId, ctx.pollMs * 4)) === undefined;
-    // Cancellation is disposal of the whole container with input still open; the SDK wait rejection is not death evidence.
-    first.processHandle.dispose(); first.disposed = true;
-    const until = Date.now() + ctx.budgets.pluginRetirementDrainMs;
-    while (Date.now() < until && handles.some((handle) => ctx.native.wait(handle, 0) === STILL_ACTIVE)) await ctx.pause(ctx.pollMs);
-    const processDead = handles.every((handle) => ctx.native.wait(handle, 0) === 0);
-    cancel = { pendingUnanswered: unanswered, processDead, waitAfterDispose: await ctx.bounded(first.completion, ctx.ioBudget) };
-    first.closed = processDead;
-  } finally {
-    for (const handle of handles) { if (ctx.native.wait(handle, 0) === STILL_ACTIVE) ctx.native.terminate(handle, 2); }
-    first.closed = handles.every((handle) => ctx.native.wait(handle, ctx.ioBudget) === 0);
-    for (const handle of handles) ctx.native.close(handle);
-  }
+}
+
+async function measureHolderMcp(ctx) {
+  const payload = path.join(ctx.temp, "holder-payload.mjs");
+  await copyFile(new URL("./holder-payload.mjs", import.meta.url), payload);
+  const holderEnv = { AVE_PROBE_TOKEN: HOLDER_ENV_MARKER };
+
+  const firstLayout = await holderLayout(ctx.temp, holderEnv);
+  const first = await ctx.launch(holderConfig(ctx, ctx.runtime, [payload, "mcp-server"], firstLayout, true), "script-file", ctx.runtime);
+  const rpc = rpcChannel(ctx, first);
+  const initial = await handshake(rpc);
+  const call = echoObservation(await rpc.call("tools/call", { name: "echo", arguments: { probe: "call" } }), firstLayout);
+  await confirmMcpIdentity(ctx, first, rpc);
+  const pendingId = rpc.send("tools/call", { name: "hang", arguments: {} });
+  const unanswered = (await rpc.reply(pendingId, ctx.pollMs * 4)) === undefined;
+  // Cancellation keeps stdin open. The shared barrier checks stream closure and the retained process object.
+  const retired = await ctx.finish(first, { dispose: true, requireLive: true });
+  const cancel = { pendingUnanswered: unanswered, processDead: retired.processDeathVerified, waitAfterDispose: retired.waitAfterDispose };
 
   // Reconnect only after the first incarnation is verified dead, with its own staging tree.
   let reconnect = { attempted: false };
   if (cancel.processDead) {
     const secondLayout = await holderLayout(ctx.temp, holderEnv);
-    const second = await ctx.launch(holderConfig(ctx, ctx.runtime, [payload, "mcp-server"], secondLayout, true), "script-file");
+    const second = await ctx.launch(holderConfig(ctx, ctx.runtime, [payload, "mcp-server"], secondLayout, true), "script-file", ctx.runtime);
     const secondRpc = rpcChannel(ctx, second);
     const handshakeAgain = await handshake(secondRpc);
     const callAgain = echoObservation(await secondRpc.call("tools/call", { name: "echo", arguments: { probe: "call" } }), secondLayout);
+    await confirmMcpIdentity(ctx, second, secondRpc);
     const ended = await ctx.finish(second);
     reconnect = { attempted: true, ...handshakeAgain, call: callAgain, freshStaging: secondLayout.home !== firstLayout.home,
       exitCode: ended.exitCode };
@@ -200,7 +198,7 @@ const exitHex = (code) => `0x${(code >>> 0).toString(16).padStart(8, "0")}`;
 async function oneHook(ctx, executable, args, holderEnv, input, extraReads = []) {
   const layout = await holderLayout(ctx.temp, holderEnv);
   const record = await ctx.launch(holderConfig(ctx, executable, args, layout, false, extraReads),
-    executable === ctx.runtime ? "script-file" : "native-command");
+    executable === ctx.runtime ? "script-file" : "native-command", executable);
   record.stdin.write(input);
   const result = await ctx.finish(record);
   return { layout, exitCode: result.exitCode, exitHex: exitHex(result.exitCode), stdout: result.stdout, stderr: result.stderr };
@@ -247,6 +245,6 @@ export async function runHolderHookProbe(ctx) {
   const accepted = cases.length === 3 && cases.every((entry) => !entry.error && entry.statusMatches)
     && cases[0].jsonRoundTrip && cases[0].cwdAdmitted && cases[0].holderVariables && cases[0].decision?.action === "allow"
     && cases[1].stderrCarried && powershellControl.exitCode === 0 && powershellControl.decided
-    && gitBashControl.started === false;
+    && gitBashControl.bashIncompatible === true && gitBashControl.started === false;
   return { probe: "holder-hook-json", cases, powershellControl, gitBashControl, accepted };
 }

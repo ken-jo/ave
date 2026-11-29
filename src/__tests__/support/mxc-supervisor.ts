@@ -38,6 +38,11 @@ export function createMxcNativeProcess() {
 }
 
 
+export const MXC_FIXTURE_IMAGE_CHAIN = [
+  { path: "C:\\runtime", identity: "0".repeat(48) },
+  { path: "C:\\runtime\\fixture.exe", identity: `${"0".repeat(47)}1` },
+];
+
 export function createMxcExtensionRequest(): ContainerRequest {
   return {
     command: '"C:\\Ave\\runtime.exe" "C:\\Ave\\staging\\entry.js"',

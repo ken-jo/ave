@@ -1,34 +1,46 @@
+import { ok } from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import type { ContainerRequest, MxcProcess, ProbeOutput } from "@microsoft/mxc-sdk/v1";
+import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
-import { createMxcExtensionRequest, createMxcNativeProcess } from "../../__tests__/support/mxc-supervisor.js";
+import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
 import { _spawnMxcExtensionProcessForTest, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
 import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
+import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
+import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
-import { holdWindowsDirectory } from "../../shared/windows-path-facts.js";
+import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { getHostResources } from "../../main/host-resources.js";
+import { spawnManaged } from "../../main/managed-child-processes.js";
+import * as obligations from "../admitted-obligation.js";
+import * as runtimeRoot from "../mxc-runtime-root.js";
+import * as releaseGate from "../mxc-release-gate.js";
 
-vi.mock("../../main/host-resources.js", () => ({ getHostResources: () => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }) }));
+vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 
 function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?: (complete: () => void) => void) {
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));
   const spawn = vi.fn(async () => fixture.native as unknown as MxcProcess);
-  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
+  const runtime: MxcSupervisorRuntime = { ownerHandle: "271828", holdExecutable: vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: vi.fn() })), pinProcess: vi.fn(() => ({ value: "161803", close: vi.fn() })), sdk: { probe, spawn }, auditModules: vi.fn(() => ["verified-unit-path"]) };
   const bootstrap = vi.fn(async () => runtime);
   let child!: ChildProcess;
   let liveness!: PassThrough;
@@ -65,6 +77,217 @@ async function collect(stream: PassThrough): Promise<Buffer> {
 }
 
 describe("supervisor transport and lifecycle with an injected SDK (unit only)", () => {
+  it.runIf(process.platform === "win32").each([
+    "protected spelling", "remapped drive", "substituted directory", "different install identity", "unverified drive",
+    "missing native name", "different native volume", "different native suffix", "different native image identity",
+  ])(
+    "binds SDK creation to the native image path (%s)", async (scenario) => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-volume-binding-")));
+      const image = join(root, "image.exe");
+      const request = { ...createMxcExtensionRequest(), command: `"${image}" --fixture "with spaces"` };
+      const f = transportFixture(request);
+      const owned = deferred<void>();
+      try {
+        writeFileSync(image, "image fixture");
+        const { default: native } = await import("koffi");
+        const kernel = native.load("kernel32.dll");
+        let verifiedRoot: number | bigint | undefined;
+        let sdkImage: number | bigint | undefined;
+        const binding = { func(signature: string) {
+          const call = kernel.func(signature);
+          if (signature.includes("CreateFileW")) return (...args: unknown[]) => {
+            const handle = call(...args);
+            if (typeof args[0] === "string") {
+              if (args[0].includes("GLOBAL??")) verifiedRoot = handle;
+              if (args[0].endsWith("image.exe") && args[0].startsWith(String.raw`\\.\GLOBALROOT\Device`)) sdkImage = handle;
+            }
+            return handle;
+          };
+          if (signature.includes("GetFinalPathNameByHandleW")) {
+            return (handle: number | bigint, bytes: Buffer, size: number, flags: number) => {
+              const length = call(handle, bytes, size, flags);
+              if (!length) return length;
+              const original = bytes.toString("utf16le", 0, length * 2);
+              if (flags === 1 && handle !== verifiedRoot && scenario === "substituted directory") {
+                return bytes.write(original.replace(/(Volume\{[^}]+\}\\)/u, "$1substituted\\"), 0, "utf16le") / 2;
+              }
+              if (flags === 2 && original.endsWith("\\image.exe")) {
+                if (scenario === "missing native name") return 0;
+                if (scenario === "different native volume") return bytes.write(original.replace(/HarddiskVolume\d+/iu, "HarddiskVolume9999"), 0, "utf16le") / 2;
+                if (scenario === "different native suffix") return bytes.write(original.replace(/image\.exe$/iu, "other.exe"), 0, "utf16le") / 2;
+              }
+              return length;
+            };
+          }
+          if (signature.includes("GetFileInformationByHandleEx")) {
+            return (handle: number | bigint, kind: number, bytes: Buffer, size: number) => {
+              const ok = call(handle, kind, bytes, size);
+              if (ok && kind === 18 && handle === verifiedRoot) {
+                if (scenario === "remapped drive") bytes[0] ^= 1;
+                if (scenario === "different install identity") bytes[8] ^= 1;
+              }
+              if (ok && kind === 18 && handle === sdkImage && scenario === "different native image identity") bytes[8] ^= 1;
+              return ok;
+            };
+          }
+          return call;
+        } } as unknown as Ffi.LibraryHandle;
+        f.runtime.holdExecutable = command => holdMxcSupervisorImage(binding, command, root,
+          () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }),
+          scenario === "unverified drive" ? "" : win32.parse(root).root);
+        if (scenario !== "protected spelling") {
+          await expect(f.launch()).rejects.toMatchObject({ code: "image-path-unverified" });
+          await expect(f.service).rejects.toMatchObject({ code: "image-path-unverified" });
+          expect(f.probe).not.toHaveBeenCalled();
+          expect(f.spawn).not.toHaveBeenCalled();
+        } else {
+          const child = await f.launch(undefined, event => { if (event.type === "native-created") owned.resolve(); });
+          try {
+            await owned.promise;
+            expect(f.probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+              command: expect.stringMatching(/^"\\\\\.\\GLOBALROOT\\Device\\HarddiskVolume\d+\\.*\\image\.exe" --fixture "with spaces"$/u),
+            }));
+            expect(f.spawn.mock.calls).toEqual(f.probe.mock.calls);
+          } finally { await child.dispose(); }
+        }
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    },
+  );
+  it.runIf(process.platform === "win32").each(["inconsistent ACE size", "truncated SID", "decoder failure"])(
+    "refuses %s before any SDK request", async (scenario) => {
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-invalid-acl-")));
+      const image = join(root, "image.exe");
+      const f = transportFixture({ ...createMxcExtensionRequest(), command: `"${image}"` });
+      try {
+        writeFileSync(image, "image fixture");
+        const { default: native } = await import("koffi");
+        const kernel = native.load("kernel32.dll");
+        const ace = Buffer.alloc(24);
+        ace.writeUInt16LE(scenario === "inconsistent ACE size" ? 24 : 16, 2);
+        ace.writeUInt32LE(0x2, 4);
+        ace[8] = 1;
+        ace[9] = scenario === "truncated SID" ? 1 : 0;
+        const addresses = { descriptor: 100n, owner: 108n, dacl: 128n, ace: 136n };
+        const acl = Buffer.alloc(8);
+        acl.writeUInt16LE(24, 2);
+        acl.writeUInt16LE(1, 4);
+        const decode = vi.fn((pointer: unknown, _type: string, size: number) => {
+          if (scenario === "decoder failure") throw new Error("Unreadable bytes");
+          return (pointer === addresses.dacl ? acl : ace).subarray(0, size);
+        });
+        const bindings: Record<string, (...args: never[]) => unknown> = {
+          GetSecurityInfo(_handle, _kind, _info, owner: unknown[], _group, dacl: unknown[], _sacl, descriptor: unknown[]) {
+            [owner[0], dacl[0], descriptor[0]] = [addresses.owner, addresses.dacl, addresses.descriptor];
+            return 0;
+          },
+          IsValidAcl() { return true; },
+          GetSecurityDescriptorLength() { return 52; },
+          GetAclInformation(_acl, info: Buffer) {
+            info.writeUInt32LE(1, 0);
+            info.writeUInt32LE(24, 4);
+            return true;
+          },
+          GetAce(_acl, _index, output: unknown[]) { output[0] = addresses.ace; return true; },
+          ConvertSidToStringSidW(_sid, output: unknown[]) { output[0] = 1n; return true; },
+          LocalFree() { return null; },
+        };
+        const library = { func: (signature: string) => {
+          const name = /__stdcall (\w+)/u.exec(signature)?.[1];
+          if (!name || !Object.hasOwn(bindings, name)) throw new Error("Missing ACL test binding");
+          return bindings[name];
+        } } as unknown as Ffi.LibraryHandle;
+        const ffi = { address: (pointer: bigint) => pointer, decode: Object.assign(decode, { string16: () => "S-1-5-18" }) };
+        const readDacl = createMxcImageDaclReader(ffi as unknown as typeof Ffi, library, library);
+        f.runtime.holdExecutable = command => holdMxcSupervisorImage(kernel, command, root, readDacl, win32.parse(root).root);
+        const events: string[] = [];
+        await expect(f.launch(undefined, event => events.push(event.type))).rejects.toMatchObject({ code: "install-acl-weak" });
+        await expect(f.service).rejects.toBeInstanceOf(MxcInstallAclWeakError);
+        expect(events).toEqual(["supervisor-started"]);
+        expect(f.probe).not.toHaveBeenCalled();
+        expect(f.spawn).not.toHaveBeenCalled();
+        if (scenario === "inconsistent ACE size") {
+          expect(decode.mock.calls.filter(([pointer]) => pointer === addresses.ace).map(([, , size]) => size)).toEqual([4]);
+        }
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    },
+  );
+  it.runIf(process.platform === "win32")("holds an ordinary image and its ancestors against replacement", async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-supervisor-image-")));
+    const image = join(root, "image.exe");
+    const renamed = join(root, "renamed.exe");
+    const retired = `${root}-retired`;
+    try {
+      writeFileSync(image, "image fixture");
+      const { default: ffi } = await import("koffi");
+      const close = holdMxcSupervisorImage(ffi.load("kernel32.dll"), `"${image}" --fixture`, root,
+        () => ({ owner: "S-1-5-18", nullDacl: false, aces: [] }), win32.parse(root).root);
+      try {
+        expect(readFileSync(image, "utf8")).toBe("image fixture");
+        expect(() => renameSync(image, renamed)).toThrow();
+        expect(() => renameSync(root, retired)).toThrow();
+      } finally { close.release(); }
+      renameSync(image, renamed);
+      renameSync(root, retired);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(retired, { recursive: true, force: true });
+    }
+  });
+  it.runIf(process.platform === "win32").each([
+    ["writable image", "install-acl-weak"],
+    ["writable ancestor", "install-acl-weak"],
+    ["junctioned install root", "image-path-unverified"],
+    ["reparse ancestor", "image-path-unverified"],
+    ["outside install root", "image-path-unverified"],
+  ])("refuses a %s before native image lookup", async (scenario, code) => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-image-install-")));
+    try {
+      const install = join(root, "install");
+      const ordinary = join(install, "ordinary");
+      mkdirSync(ordinary, { recursive: true });
+      writeFileSync(join(ordinary, "image.exe"), "image fixture");
+      const link = join(install, "junction");
+      if (scenario === "reparse ancestor") symlinkSync(ordinary, link, "junction");
+      if (scenario === "junctioned install root") symlinkSync(install, join(root, "junction-root"), "junction");
+      const image = scenario === "junctioned install root" ? join(join(root, "junction-root"), "ordinary", "image.exe")
+        : join(scenario === "reparse ancestor" ? link : ordinary, "image.exe");
+      const { default: ffi } = await import("koffi");
+      const kernel = ffi.load("kernel32.dll");
+      const installRoot = scenario === "outside install root" ? join(root, "other") : scenario === "junctioned install root" ? join(root, "junction-root") : install;
+      const readNative = createMxcImageDaclReader(ffi, kernel, ffi.load("advapi32.dll"));
+      const sid = "S-1-5-32-545";
+      const ancestorCase = scenario === "writable ancestor";
+      if (ancestorCase) {
+        const grant = spawnSync(join(process.env.SystemRoot ?? "", "System32", "icacls.exe"),
+          [ordinary, "/grant", `*${sid}:(WA,WD)`], { encoding: "utf8", windowsHide: true });
+        expect(grant.status, grant.stderr).toBe(0);
+      }
+      // Standard users cannot assign the trusted owner. Exercise the real ACE independently of that owner's refusal.
+      const readDacl = vi.fn((handle: number | bigint) => {
+        const dacl = readNative(handle);
+        if (!ancestorCase || dacl === undefined) return dacl;
+        return { ...dacl, owner: "S-1-5-18", aces: dacl.aces.filter(ace => ace.sid === sid && (ace.mask & 0x102) === 0x102) };
+      });
+      const request = { ...createMxcExtensionRequest(), command: `"${image}" --fixture` };
+      const f = transportFixture(request);
+      f.runtime.holdExecutable = command => holdMxcSupervisorImage(kernel, command, installRoot, readDacl, win32.parse(root).root);
+      const lifecycle: string[] = [];
+      await expect(f.launch(undefined, event => lifecycle.push(event.type))).rejects.toMatchObject({ code });
+      await expect(f.service).rejects.toMatchObject({ code });
+      expect(lifecycle).toEqual(["supervisor-started"]);
+      expect(f.probe).not.toHaveBeenCalled();
+      expect(f.spawn).not.toHaveBeenCalled();
+      if (scenario === "writable image" || ancestorCase) {
+        expect(readDacl.mock.results.every(result => result.value !== undefined)).toBe(true);
+        expect(readDacl).toHaveBeenCalledTimes(ancestorCase ? 2 : 1);
+      } else expect(readDacl).not.toHaveBeenCalled();
+    } finally {
+      if (scenario === "reparse ancestor") rmdirSync(join(root, "install", "junction"));
+      if (scenario === "junctioned install root") rmdirSync(join(root, "junction-root"));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32").each(["stable", "cancel", "pre-start loss", "before-ready loss"] as const)(
     "owns real directory handles across the SDK creation boundary (%s)",
     async (scenario) => {
@@ -141,6 +364,46 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(f.spawnSupervisor).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [new Error("Image path is unverified"), "image-path-unverified"],
+    [new MxcInstallAclWeakError(), "install-acl-weak"],
+  ])("reports a typed image refusal before calling the SDK (%s)", async (error, code) => {
+    const f = transportFixture();
+    const holdExecutable = vi.fn(() => { throw error; });
+    f.runtime.holdExecutable = holdExecutable;
+    const lifecycle: MxcProcessLifecycleEvent[] = [];
+    await expect(f.launch(undefined, event => lifecycle.push(event))).rejects.toMatchObject({ code });
+    await expect(f.service).rejects.toMatchObject({ code });
+    expect(f.probe).not.toHaveBeenCalled();
+    expect(f.spawn).not.toHaveBeenCalled();
+    expect(lifecycle).toEqual([{ type: "supervisor-started", pid: 314159 }]);
+    expect(holdExecutable).toHaveBeenCalledOnce();
+  });
+
+  it("holds the executable from owner revalidation until native creation settles", async () => {
+    const f = transportFixture();
+    const entered = deferred<void>();
+    const pending = deferred<MxcProcess>();
+    const close = vi.fn();
+    f.runtime.holdExecutable = vi.fn(command => ({ command, chain: IMAGE_CHAIN, release: close }));
+    f.spawn.mockImplementation(() => { entered.resolve(); return pending.promise; });
+    const ownerCheck = vi.fn(() => {
+      expect(f.runtime.holdExecutable).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+    });
+    const starting = f.launch(undefined, undefined, ownerCheck);
+    try {
+      await Promise.race([entered.promise, starting]);
+      expect(ownerCheck).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve(f.fixture.native as unknown as MxcProcess);
+      await (await starting).dispose();
+    }
+    expect(close).toHaveBeenCalledOnce();
+    expect(f.runtime.holdExecutable).toHaveBeenCalledWith(createMxcExtensionRequest().command);
+  });
+
   it.each(["revoked authorization", "replaced filesystem identity", "current authorization"])("checks %s at the SDK call after authenticated delivery", async (change) => {
     const root = mkdtempSync(join(tmpdir(), "mxc-release-"));
     try {
@@ -177,6 +440,67 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
   it("refuses a production native spawn that carries no row-2 admission at the spawn boundary", async () => {
     const unadmitted = { signal: new AbortController().signal } as unknown as Parameters<typeof spawnMxcExtensionProcess>[1];
     await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), unadmitted)).rejects.toThrow(/requires row-2 admission/);
+  });
+
+  it.runIf(process.platform === "win32")("refuses the ranked writable ancestor before the production or diagnostic supervisor starts", async () => {
+    const request = createMxcExtensionRequest();
+    const { workingDirectory: grant, filesystem } = request;
+    ok(grant && filesystem);
+    const directDeny = win32.join(grant, "private");
+    const deny = win32.join(grant, "nested", "private");
+    filesystem.deniedPaths = [deny];
+    const parent = mkdtempSync(join(tmpdir(), "mxc-ranked-admission-"));
+    const root = vi.spyOn(runtimeRoot, "requireMxcContainerStartRoot").mockReturnValue(parent);
+    const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
+    const lookup = vi.spyOn(obligations, "admitWindowsLookupPaths").mockImplementation((paths) =>
+      new Map(paths.map(path => [path, { kind: "dir", target: path } as obligations.AdmittedObligation])));
+    const proof = vi.spyOn(releaseGate, "createMxcReleaseGate").mockReturnValue({
+      path: join(parent, "release.json"),
+      digest: "0".repeat(64),
+      revoke: vi.fn(),
+    });
+    const cwdHold: HeldWindowsDirectory = {
+      source: { pid: 1, creationTime: "1", handles: ["1"] },
+      facts: {
+        canonical: grant, exists: true, directory: true, attributes: 16, reparseTag: 0, reparseTarget: null,
+        volumeSerial: "1", fileId: "1", volumeSerialNumber: "1", fileIndex: "1", changeTime: "1", ancestors: [],
+      },
+      launcherArgs: [],
+      stdio: [],
+      command: () => { throw new Error("Unexpected held launcher command"); },
+      bind: () => { throw new Error("Unexpected held launcher bind"); },
+      isHeld: () => true,
+      release: async () => {},
+    };
+    const supervisor = vi.mocked(spawnManaged);
+    const stoppedAtSpawn = new Error("Reached the mocked supervisor start");
+    supervisor.mockImplementation(() => { throw stoppedAtSpawn; });
+    vi.mocked(getHostResources).mockReturnValue({ resourcePath: parent, isPackaged: true });
+    const onLifecycle = vi.fn();
+    const launch = [
+      () => spawnMxcExtensionProcess(request, {
+        onLifecycle, beforeSpawn: () => {}, beforeSupervisor: () => {}, paths: [], watchRelease: () => () => {},
+        cwdHold,
+      }),
+      () => spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle }),
+    ];
+    try {
+      for (const start of launch) {
+        await expect(start()).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant });
+      }
+      expect(supervisor).not.toHaveBeenCalled();
+      expect(onLifecycle).not.toHaveBeenCalled();
+      for (const admittedDeny of [directDeny, "C:\\Ave\\private"]) {
+        filesystem.deniedPaths = [admittedDeny];
+        for (const start of launch) await expect(start()).rejects.toBe(stoppedAtSpawn);
+      }
+      expect(supervisor).toHaveBeenCalledTimes(4);
+    } finally {
+      supervisor.mockReset();
+      vi.mocked(getHostResources).mockReset();
+      root.mockRestore(); staging.mockRestore(); lookup.mockRestore(); proof.mockRestore();
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -230,6 +554,26 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(checks).toBe(3);
     expect(received).toBe(2 * MXC_STREAM_CHUNK_BYTES);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+  });
+
+  it("kills and drains the native process even with a throwing clock collector on the runtime", async () => {
+    const f = transportFixture();
+    const processClock = vi.fn(() => { throw new Error("Diagnostic collector failed"); });
+    Object.assign(f.runtime, { processClock });
+    f.fixture.native.kill.mockImplementation(() => {
+      f.fixture.resolve({ exitCode: 1, timedOut: false });
+      f.fixture.stdout.end();
+    });
+    const owned = await f.launch();
+    const disposed = owned.dispose();
+    void disposed.catch(() => {});
+    await vi.waitFor(() => expect(f.fixture.native.kill).toHaveBeenCalledOnce());
+    expect(f.fixture.native.dispose).not.toHaveBeenCalled();
+    f.fixture.stderr.end();
+    await disposed;
+    await expect(owned.completion).resolves.toEqual({ exitCode: 1, timedOut: false });
+    expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
+    expect(processClock).not.toHaveBeenCalled();
   });
 
   it("forwards binary stdin, stdout, stderr and terminal status, omitting telemetry", async () => {
@@ -515,7 +859,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating" }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
     await f.service;
   });
 
@@ -589,6 +933,90 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(f.service).rejects.toBeInstanceOf(MxcIntegrityError);
   });
 
+  describe("SDK launch rejection before any native process", () => {
+    const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", nativeCode: "0x80070005", ffiStatus: 12 };
+    // The pinned SDK's native-status rejection shape: an `MxcError` carrying the native call's own error detail.
+    const sdkRejection = (fields: Record<string, unknown> = {}) => {
+      const { ffiStatus, ...rest } = { ...LAUNCH, ...fields };
+      return Object.assign(new Error("Native creation refused"), { name: "MxcError", ...rest, details: ffiStatus === undefined ? {} : { ffiStatus } });
+    };
+    const swapped = { ok: true, atBoundary: true };
+    const nonces = { original: "o", canary: "c" };
+    const IMAGE = "C:\\copy\\Ave.exe";
+    // What the release-gate main reports for a refused creation, judged by the row's own logic.
+    const attempt = async (f: ReturnType<typeof transportFixture>) => {
+      const events: MxcProcessLifecycleEvent[] = [];
+      const error = await f.launch(undefined, (event) => events.push(event)).then(() => undefined, (failure: unknown) => failure);
+      const receipt = { created: false, errorName: error instanceof Error ? error.name : "Error", launch: mxcLaunchRejection(error), lifecycle: events.map((event) => event.type),
+        supervisorDied: true, containerDied: false, unverified: [] };
+      return { error, receipt };
+    };
+
+    it("certifies a native-status rejection with no process through the supervisor and client", async () => {
+      const f = transportFixture();
+      f.spawn.mockRejectedValue(sdkRejection());
+      const { error, receipt } = await attempt(f);
+      expect(error).toBeInstanceOf(MxcLaunchRejectedError);
+      expect(error).toBeInstanceOf(MxcProcessCleanupError);
+      expect(receipt.launch).toEqual(LAUNCH);
+      expect(receipt.lifecycle).toEqual(["supervisor-started", "creating", "spawning"]);
+      await expect(f.service).rejects.toBeInstanceOf(MxcLaunchRejectedError);
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE)).toBe("ambiguous");
+    });
+
+    it.each([
+      ["an unstructured rejection", () => new Error("Native spawn lost its handle")],
+      ["a native status without the native call's detail", () => sdkRejection({ operation: undefined, nativeCode: undefined })],
+      ["a native code without the native call's operation", () => sdkRejection({ operation: undefined })],
+      ["a rejection without a native status", () => sdkRejection({ ffiStatus: undefined })],
+      ["a lost base containment", () => sdkRejection({ code: "backend_unavailable" })],
+      ["a malformed native code", () => sdkRejection({ nativeCode: "access denied" })],
+    ])("keeps cleanup unverified for %s", async (_name, rejection) => {
+      const f = transportFixture();
+      f.spawn.mockRejectedValue(rejection());
+      const { error, receipt } = await attempt(f);
+      expect(error).toBeInstanceOf(MxcProcessCleanupError);
+      expect(error).not.toBeInstanceOf(MxcLaunchRejectedError);
+      expect(receipt.launch).toBeUndefined();
+      expect(substitutionOutcome("executable", swapped, receipt, nonces, IMAGE)).toBe("ambiguous");
+      await f.service.catch(() => {});
+    });
+
+    it("does not certify a rejection when a lifecycle observer failed", async () => {
+      const f = transportFixture();
+      f.spawn.mockRejectedValue(sdkRejection());
+      const error = await f.launch(undefined, (event) => { if (event.type === "spawning") throw new Error("Observer failed"); }).then(() => undefined, (failure: unknown) => failure);
+      expect(mxcLaunchRejection(error)).toBeUndefined();
+      await f.service.catch(() => {});
+    });
+
+    it("does not certify a rejection when the control channel failed first", async () => {
+      const f = transportFixture();
+      let rejectSpawn!: (error: unknown) => void;
+      f.spawn.mockImplementation(() => new Promise<MxcProcess>((_resolve, reject) => { rejectSpawn = reject; }));
+      const send = MxcExtensionChannel.prototype.send;
+      const sending = vi.spyOn(MxcExtensionChannel.prototype, "send").mockImplementation(function (this: MxcExtensionChannel, frame, admit) {
+        if (frame.type === "spawning") { queueMicrotask(() => rejectSpawn(sdkRejection())); return Promise.reject(new Error("Event pipe closed")); }
+        return send.call(this, frame, admit);
+      });
+      try {
+        const error = await f.launch().then(() => undefined, (failure: unknown) => failure);
+        expect(mxcLaunchRejection(error)).toBeUndefined();
+        await expect(f.service).rejects.toBeInstanceOf(MxcProcessCleanupError);
+        await expect(f.service).rejects.not.toBeInstanceOf(MxcLaunchRejectedError);
+      } finally { sending.mockRestore(); }
+    });
+
+    it("does not certify a rejection after a native process was created", async () => {
+      const f = transportFixture();
+      vi.mocked(f.runtime.auditModules).mockImplementationOnce(() => ["verified-unit-path"]).mockImplementationOnce(() => { throw sdkRejection(); });
+      const error = await f.launch().then(() => undefined, (failure: unknown) => failure);
+      expect(mxcLaunchRejection(error)).toBeUndefined();
+      expect(f.fixture.native.kill).toHaveBeenCalledOnce();
+      await f.service.catch(() => {});
+    });
+  });
+
   it("keeps native teardown pending when spawn fails without returning an owned handle", async () => {
     const f = transportFixture();
     f.spawn.mockRejectedValue(new Error("Native spawn lost its handle"));
@@ -631,7 +1059,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const f = transportFixture();
     const events: MxcProcessLifecycleEvent[] = [];
     const owned = await f.launch(undefined, (event) => events.push(event));
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating" }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }]);
     expect(f.probe).toHaveBeenCalledOnce();
     expect(f.spawn.mock.calls[0]).toHaveLength(1);
     await owned.dispose();
@@ -684,7 +1112,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await new Promise<void>((resolve) => setImmediate(resolve));
     arrive(f.fixture.native as unknown as MxcProcess);
     expect(await launched).toBeInstanceOf(MxcProcessContractError);
-    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating" }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
+    expect(events).toEqual([{ type: "supervisor-started", pid: 314159 }, { type: "creating", imageChain: IMAGE_CHAIN }, { type: "spawning" }, { type: "native-created", id: 42, processHandle: "161803", supervisorPid: 314159 }, { type: "stopped", spawnPendingAtCancellation: true }]);
     expect(f.fixture.native.kill).toHaveBeenCalledOnce();
     expect(f.fixture.native.dispose).toHaveBeenCalledOnce();
     expect(duplicated).toBe(true);
@@ -800,7 +1228,8 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
                 requestDigest: mxcRequestDigest(createMxcExtensionRequest()), startEvidence: { installedPayloadVerified: true, baseContainerReady: true,
                   exactRequestAccepted: true, uiEnabledRuntimeStarted: true, ancestorQueriesSupported: true } });
               else if (type === "native-created") await channel.send({ type, id: 42, processHandle: "161803" });
-              else await channel.send({ type: type as "creating" | "spawning" });
+              else if (type === "creating") await channel.send({ type, imageChain: IMAGE_CHAIN });
+              else await channel.send({ type: "spawning" });
             }
             await channel.end();
           })().catch(() => {}).finally(() => { events.destroy(); child.emit("close", 1, null); });

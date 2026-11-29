@@ -6,9 +6,11 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { classifyEchoedTemp, HOLDER_ENV_MARKER, holderLayout, runHolderHookProbe, runHolderMcpProbe } from "./holder-probes.mjs";
 import { captureChild, loadBudgets } from "./probe-common.mjs";
+import { confirmRuntimePins, finishProcess, observeProcessDeath, observeRunStreams } from "./process-lifecycle.mjs";
 
 const payload = fileURLToPath(new URL("./holder-payload.mjs", import.meta.url));
 
@@ -30,22 +32,21 @@ async function fakeContext(temp) {
       const child = spawn(config.executable, config.args, { cwd: config.workingDirectory,
         env: { PATH: process.env.PATH, ...config.environment }, stdio: ["pipe", "pipe", "pipe"] });
       children.set(child.pid, child);
-      const record = { filesystemPolicy: null, stdin: child.stdin, stdout: "", stderr: "", disposed: false, closed: false,
+      const record = { filesystemPolicy: null, stdin: child.stdin, stdout: "", stderr: "", disposed: false,
+        records: [{ role: "container", pid: child.pid, createdAt: "1", imagePath: process.execPath, handle: { pid: child.pid } }],
+        unverifiedProcesses: [], launchedAfter: 0n, executable: process.execPath,
         processHandle: { id: child.pid, dispose: () => child.kill("SIGKILL"), kill: () => child.kill("SIGKILL") } };
+      record.transport = observeRunStreams({ stdin: child.stdin, stdout: child.stdout, stderr: child.stderr });
       child.stdout.on("data", (chunk) => { record.stdout += chunk; });
       child.stderr.on("data", (chunk) => { record.stderr += chunk; });
-      record.completion = new Promise((resolve) => child.once("close", (code, signal) => resolve(signal
+      record.completion = new Promise((resolve) => child.once("exit", (code, signal) => resolve(signal
         ? { error: "sandbox process was disposed before completion" } : { value: { exitCode: code, timedOut: false } })));
       await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
       return record;
     },
-    async finish(record) {
-      record.stdin.end();
-      const result = await ctx.bounded(record.completion);
-      if (result.error) throw new Error(result.error);
-      record.closed = true; record.disposed = true;
-      return { ...result.value, stdout: record.stdout, stderr: record.stderr };
-    },
+    confirmFixture: (record, identities, confirm) => confirmRuntimePins(ctx.native, record, identities, confirm),
+    finish: (record, options) => finishProcess(record, budgets.windowsAclHostStartupMs, { ...options,
+      verifyDeath: () => observeProcessDeath(ctx.native, record.records, record.unverifiedProcesses, 10, budgets.pluginRetirementDrainMs) }),
     native: {
       now: () => 0n,
       open: (_access, _inherit, pid) => ({ pid }),
@@ -192,5 +193,30 @@ test("the holder probes terminate only pinned handles and delete nothing", async
   const source = await readFile(new URL("./holder-probes.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /\b(?:rm|rmdir|unlink|rmSync|unlinkSync)\s*\(/u);
   for (const [call] of source.matchAll(/native\.terminate\([^)]*\)/gu)) assert.equal(call, "native.terminate(handle, 2)");
-  assert.match(source, /pinRuntimeProcesses\(ctx\.native/u);
+  assert.match(source, /ctx\.confirmFixture\(record,/u);
 });
+
+test("the hook negative control requires the documented startup status and absent marker", async () => withTemp(async (temp) => {
+  for (const [exitCode, started, accepted] of [[0, false, false], [5, false, false], [0xc0000142, true, false], [0xc0000142, false, true]]) {
+    const ctx = await fakeContext(temp);
+    const launch = ctx.launch;
+    ctx.options["git-bash"] = "fixture-bash";
+    ctx.options["git-root"] = temp;
+    ctx.launch = async (config, ...args) => {
+      if (config.executable === ctx.runtime) return launch(config, ...args);
+      const bash = config.executable === ctx.options["git-bash"];
+      const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+      const transport = observeRunStreams({ stdin, stdout, stderr });
+      stdin.resume(); stdout.resume(); stderr.resume();
+      stdout.end(); stderr.end();
+      const status = bash ? exitCode : 0;
+      return { stdin, transport, processHandle: { dispose() {} }, completion: Promise.resolve({ value: { exitCode: status, timedOut: false } }),
+        stdout: bash ? (started ? '{"reason":"bash"}' : "") : '{"reason":"fs_write"}', stderr: "",
+        records: [{ role: "container", pid: 1, createdAt: "1", handle: { pid: null } }], unverifiedProcesses: [] };
+    };
+    const result = await runHolderHookProbe(ctx);
+    assert.equal(result.gitBashControl.started, started);
+    assert.equal(result.gitBashControl.bashIncompatible, exitCode === 0xc0000142);
+    assert.equal(result.accepted, accepted, `exit status ${exitCode}, marker ${started}`);
+  }
+}));

@@ -2,10 +2,22 @@ import { isAbsolute, win32 as winPath } from "node:path";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { MxcProcessContractError } from "./mxc-extension-errors.js";
+import { MxcProcessContractError, type MxcLaunchRejection } from "./mxc-extension-errors.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
 export const MXC_FRAME_MAX_BYTES = 64 * 1024;
+
+/** Exactly the four fields of a native creation call's failure, each in the SDK's own format. */
+export function isMxcLaunchRejection(value: unknown): value is MxcLaunchRejection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const launch = value as Record<string, unknown>;
+  return Object.keys(launch).length === 4
+    && typeof launch.code === "string" && /^[a-z_]{1,64}$/.test(launch.code) && launch.code !== "backend_unavailable"
+    && typeof launch.operation === "string" && /^[!-~]{1,128}$/.test(launch.operation)
+    && typeof launch.nativeCode === "string" && /^(0x[0-9a-fA-F]{1,16}|-?[0-9]{1,20})$/.test(launch.nativeCode)
+    && Number.isSafeInteger(launch.ffiStatus) && launch.ffiStatus !== 0;
+}
 export const MXC_STREAM_CHUNK_BYTES = 32 * 1024;
 
 /** Contract fields 1-5: what a holder's own start observed, carried on its ready frame. Nothing else is start evidence. */
@@ -22,7 +34,8 @@ export function mxcRequestDigest(request: ContainerRequest): string {
 }
 
 type StreamFrame = { type: "stdin" | "stdout" | "stderr"; data: string };
-type ControlFrame = { type: "stdin-end" | "stop" | "creating" | "spawning" };
+type ControlFrame = { type: "stdin-end" | "stop" | "spawning" };
+type CreatingFrame = { type: "creating"; imageChain?: readonly MxcHeldImageEntry[] };
 type WindowsExtensionReleaseFrame = { type: "spawn-authorized"; releasePath?: string; releaseDigest?: string };
 type StoppedFrame = { type: "stopped"; spawnPendingAtCancellation: boolean };
 type NativeCreatedFrame = { type: "native-created"; id: number; processHandle: string };
@@ -39,9 +52,12 @@ type ReadyFrame = { type: "ready"; id: number; nodeVersion: string; nativeModule
 type ExitFrame = { type: "exit"; exitCode: number; timedOut: boolean };
 type FailureFrame = { type: "error"; message: string } & (
   { code: "contract" | "integrity" | "capability-unavailable" | "cleanup-unverified" | "supervisor-lost" | "cwd-changed"; backendLoss?: "extension" | "common" }
+  | { code: "image-path-unverified" }
+  | { code: "install-acl-weak" }
   | { code: "start-refused"; sdkCode?: string }
+  | { code: "launch-rejected"; launch: MxcLaunchRejection }
 );
-export type MxcStreamFrame = (StreamFrame | ControlFrame | WindowsExtensionReleaseFrame | StoppedFrame | NativeCreatedFrame | NativeObservedFrame | StartFrame | ReadyFrame | ShellStartFrame | ShellCwdVerifiedFrame | ShellReadyFrame | ExitFrame | FailureFrame) & {
+export type MxcStreamFrame = (StreamFrame | ControlFrame | CreatingFrame | WindowsExtensionReleaseFrame | StoppedFrame | NativeCreatedFrame | NativeObservedFrame | StartFrame | ReadyFrame | ShellStartFrame | ShellCwdVerifiedFrame | ShellReadyFrame | ExitFrame | FailureFrame) & {
   version: 1;
   generation: string;
   sequence: number;
@@ -62,7 +78,16 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
         || Buffer.byteLength(frame.data, "base64") > MXC_STREAM_CHUNK_BYTES) fail();
       fields = ["data"];
       break;
-    case "stdin-end": case "stop": case "creating": case "spawning": fields = []; break;
+    case "stdin-end": case "stop": case "spawning": fields = []; break;
+    case "creating":
+      fields = [];
+      if (protocol !== "windows-extension") break;
+      if (!Array.isArray(frame.imageChain) || frame.imageChain.length < 2
+        || frame.imageChain.some(entry => !entry || typeof entry !== "object" || Object.keys(entry).length !== 2
+          || typeof entry.path !== "string" || !/^[a-z]:\\/iu.test(entry.path) || entry.path.includes("\0")
+          || typeof entry.identity !== "string" || !/^[a-f0-9]{48}$/u.test(entry.identity))) fail();
+      fields = ["imageChain"];
+      break;
     case "spawn-authorized":
       fields = [];
       if (protocol !== "windows-extension") break;
@@ -120,10 +145,15 @@ function validateFrame(value: unknown, generation: string, sequence: number, pro
       fields = ["exitCode", "timedOut"];
       break;
     case "error":
-      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed"].includes(String(frame.code))
+      if (!["contract", "integrity", "capability-unavailable", "cleanup-unverified", "supervisor-lost", "start-refused", "cwd-changed", "launch-rejected", "image-path-unverified", "install-acl-weak"].includes(String(frame.code))
         || typeof frame.message !== "string" || frame.message.length > 1024) fail();
       fields = ["code", "message"];
-      if (frame.code === "start-refused") {
+      if (frame.code === "launch-rejected") {
+        if (protocol !== "windows-extension" || !isMxcLaunchRejection(frame.launch)) fail();
+        fields.push("launch");
+      } else if (frame.code === "image-path-unverified" || frame.code === "install-acl-weak") {
+        if (protocol !== "windows-extension") fail();
+      } else if (frame.code === "start-refused") {
         if (Object.hasOwn(frame, "sdkCode") && (typeof frame.sdkCode !== "string" || !/^[a-z_]{1,64}$/.test(frame.sdkCode))) fail();
         fields.push("sdkCode");
       } else if (protocol === "windows-extension") {

@@ -1,4 +1,5 @@
 import { t } from "../i18n/index.js";
+import { boundedPathDisplay } from "./bounded-path-display.js";
 
 export class MxcProcessContractError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -7,11 +8,66 @@ export class MxcProcessContractError extends Error {
   }
 }
 
+// Each path shown within this many UTF-8 bytes, so a 500-byte cut of the longest template keeps the code.
+const DENY_ANCESTOR_DISPLAY_BYTES = 120;
+
+/** A denied path lies beneath a writable grant: a writer there could move the denied object away from its name. */
+export class MxcWritableDenyAncestorError extends MxcProcessContractError {
+  readonly code = "writable-deny-ancestor";
+  constructor(readonly denied: string, readonly grant: string) {
+    super(t("be_mxcExtensionErrors.writableDenyAncestor", {
+      denied: boundedPathDisplay(denied, DENY_ANCESTOR_DISPLAY_BYTES),
+      grant: boundedPathDisplay(grant, DENY_ANCESTOR_DISPLAY_BYTES),
+      code: "writable-deny-ancestor",
+    }));
+    this.name = "MxcWritableDenyAncestorError";
+  }
+}
+
 export class MxcProcessCleanupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "MxcProcessCleanupError";
   }
+}
+
+export class MxcImagePathUnverifiedError extends MxcProcessContractError {
+  readonly code = "image-path-unverified";
+  constructor(options?: ErrorOptions) {
+    super("Extension image path could not be held for native creation", options);
+    this.name = "MxcImagePathUnverifiedError";
+  }
+}
+
+export class MxcInstallAclWeakError extends MxcProcessContractError {
+  readonly code = "install-acl-weak";
+  constructor(options?: ErrorOptions) {
+    super("Extension image requires an administrator-owned and write-protected installation", options);
+    this.name = "MxcInstallAclWeakError";
+  }
+}
+
+/** The native creation call's own failure, as the SDK reported it. */
+export interface MxcLaunchRejection {
+  readonly code: string;
+  readonly operation: string;
+  readonly nativeCode: string;
+  readonly ffiStatus: number;
+}
+
+/**
+ * The SDK refused native creation with a native status before any process handle existed. Still a cleanup error, so
+ * every caller keeps the same fail-closed handling; only a diagnostic reads `launch`.
+ */
+export class MxcLaunchRejectedError extends MxcProcessCleanupError {
+  constructor(message: string, readonly launch: MxcLaunchRejection, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "MxcLaunchRejectedError";
+  }
+}
+
+export function mxcLaunchRejection(error: unknown): MxcLaunchRejection | undefined {
+  return error instanceof MxcLaunchRejectedError ? error.launch : undefined;
 }
 
 /** A macOS holder start that the container refused before the holder ran: nothing of it is left, the sweep proved it. */

@@ -604,6 +604,10 @@
           "to": "mxc/${arch}/wxc-exec.exe"
         },
         {
+          "from": "resources/mxc-release-gate/${arch}.json",
+          "to": "mxc-release-gate/${arch}.json"
+        },
+        {
           "from": "resources/licenses/mxc",
           "to": "licenses/mxc"
         }

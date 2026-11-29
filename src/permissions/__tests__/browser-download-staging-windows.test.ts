@@ -1252,9 +1252,18 @@ describe("the browser download staging folder in a container holder's native req
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "fs" },
     });
     try {
-      const sent = lastCall(runtime.nativeSpawn)[0] as { filesystem: ContainerFilesystem };
+      const sent = lastCall(runtime.nativeSpawn)[0] as { filesystem: ContainerFilesystem; environment?: Record<string, string> };
       // The control: the server's own sandbox root is the container's to write.
       expect(containerAccess(sent.filesystem, `${sandboxRoot}\\cache.db`)).toBe("readwrite");
+      for (const name of [".vscode", ".agents", ".git"]) {
+        expect(containerAccess(sent.filesystem, `${sandboxRoot}\\${name}`)).toBe("denied");
+      }
+      // Its staging root has no .ave carrier: the absent name is denied, children included.
+      const stagingRoot = sent.environment?.HOME?.replace(/\\home$/u, "");
+      expect(stagingRoot).toMatch(/\\[0-9a-f]{32}$/u);
+      for (const name of [".agents", ".ave", ".ave\\commands", ".ave\\hooks"]) {
+        expect(containerAccess(sent.filesystem, `${stagingRoot}\\${name}`)).toBe("denied");
+      }
       return sent.filesystem;
     } finally {
       await holder.release();
@@ -1301,6 +1310,7 @@ describe("the browser download staging folder in a container holder's native req
   it.each([PROFILE_CHILD, OUTSIDE_PROFILE])("never opens the folder, a staged file, the Ave home or its parent to a server that asks for them under $name", async (layout) => {
     useLayout(layout, { staged: true });
     const asking = (kind: "read" | "write", path: string) => (kind === "read" ? { allowRead: [path], ownedReadRoots: [path] } : { allowWrite: [path] });
+    expectNoGrantInside(await containedServer());
     // A grant named inside the folder is withheld, and the server still starts without it.
     for (const [kind, asked] of [["read", staging()], ["read", stagedFile()], ["write", staging()]] as const) {
       const filesystem = await containedServer(asking(kind, asked));

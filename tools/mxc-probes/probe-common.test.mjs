@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { captureChild, loadBudgets, parseOptions, PROBE_NAMES, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
@@ -67,6 +68,31 @@ test("path options reject implicit paths, duplicates and a shell outside its dec
   assert.throws(() => parseOptions(["--sdk-root", root, "--runtime", runtime, "--runtime", runtime]), /unique/);
   assert.throws(() => parseOptions(["--sdk-root", root, "--runtime", runtime,
     "--git-root", root + "/git", "--git-bash", root + "/git-other/bash.exe"]), /within/);
+});
+
+test("capture retains a late pipe error after a valid receipt and exit zero", async () => {
+  const { mxcRequestTransportMs } = await loadBudgets();
+  const stdout = new EventEmitter(), stderr = new EventEmitter();
+  const child = Object.assign(new EventEmitter(), { stdout, stderr });
+  const done = captureChild(child, mxcRequestTransportMs);
+  stdout.emit("data", '{"verdict":"measured"}\n');
+  child.emit("exit", 0, null);
+  stderr.emit("error", new Error("pipe failed"));
+  stdout.emit("end"); stdout.emit("close"); stderr.emit("close");
+  child.emit("close", 0, null);
+  const result = await done;
+  assert.equal(result.transportClean, false);
+  assert.equal(result.transportError, "stderr: pipe failed");
+  assert.equal(result.stdout, '{"verdict":"measured"}\n');
+});
+
+test("capture rejects a child error with an empty message even with a matching exit", async () => {
+  const child = new EventEmitter();
+  const rejected = assert.rejects(captureChild(child, 500), /child: process error/);
+  child.emit("exit", 0, null);
+  child.emit("error", new Error());
+  child.emit("close", 0, null);
+  await rejected;
 });
 
 test("a stalled child is bounded and cannot be reported as completed", async () => {

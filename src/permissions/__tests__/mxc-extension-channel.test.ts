@@ -2,11 +2,35 @@ import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
-import { MxcFrameDecoder, MXC_STREAM_CHUNK_BYTES } from "../mxc-extension-protocol.js";
+import { encodeMxcFrame, MxcFrameDecoder, MXC_STREAM_CHUNK_BYTES, type MxcStreamFrame } from "../mxc-extension-protocol.js";
 import { MxcProcessContractError } from "../mxc-extension-errors.js";
 
 const GENERATION = "c".repeat(64);
 const KEY = Buffer.alloc(32, 7);
+
+describe("launch rejection receipt", () => {
+  const LAUNCH = { code: "backend_error", operation: "Container.CreateProcess", nativeCode: "0x80070005", ffiStatus: 12 };
+  const encode = (launch: unknown, protocol: "shell" | "windows-extension" = "windows-extension") => () => encodeMxcFrame(
+    { type: "error", code: "launch-rejected", message: "refused", launch, version: 1, generation: GENERATION, sequence: 0 } as MxcStreamFrame, KEY, "supervisor", protocol);
+
+  it("carries exactly the native creation call's failure on the extension protocol", () => {
+    expect(encode(LAUNCH)).not.toThrow();
+    const decoded = [...new MxcFrameDecoder(GENERATION, KEY, "supervisor", "windows-extension").read(encode(LAUNCH)())];
+    expect(decoded).toEqual([expect.objectContaining({ code: "launch-rejected", launch: LAUNCH })]);
+  });
+
+  it.each([
+    ["the shell protocol", LAUNCH, "shell"],
+    ["a missing receipt", undefined, "windows-extension"],
+    ["an extra field", { ...LAUNCH, details: {} }, "windows-extension"],
+    ["no native operation", { ...LAUNCH, operation: "" }, "windows-extension"],
+    ["a free-text native code", { ...LAUNCH, nativeCode: "access denied" }, "windows-extension"],
+    ["a zero native status", { ...LAUNCH, ffiStatus: 0 }, "windows-extension"],
+    ["lost base containment", { ...LAUNCH, code: "backend_unavailable" }, "windows-extension"],
+  ] as const)("refuses %s", (_name, launch, protocol) => {
+    expect(encode(launch, protocol)).toThrow(MxcProcessContractError);
+  });
+});
 
 describe("bounded supervisor channel writer", () => {
   it("caps queued frames while a slow consumer blocks the pipe", async () => {

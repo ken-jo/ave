@@ -1,0 +1,178 @@
+import { win32 as winPath } from "node:path";
+import type * as Ffi from "koffi";
+import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
+import { mxcReleaseGateWritableByOthers } from "./mxc-install-acl.js";
+import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
+
+export interface MxcHeldSupervisorImage {
+  command: string;
+  chain: readonly MxcHeldImageEntry[];
+  release(): void;
+}
+
+export interface MxcHeldImageEntry {
+  path: string;
+  identity: string;
+}
+
+const VOLUME_PATH = /^\\\\\?\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}\\/iu;
+const NATIVE_VOLUME_PATH = /^\\Device\\HarddiskVolume\d+\\/iu;
+const VOLUME_NAME_GUID = 1;
+const VOLUME_NAME_NT = 2;
+const GLOBAL_ROOT = "\\\\.\\GLOBALROOT";
+const SYSTEM_DEVICE_MAP = "\\\\?\\GLOBALROOT\\GLOBAL??\\";
+
+/** Find the boot-defined drive alias and prove it names the kernel's system root. */
+export function mxcBootDrive(kernel: Ffi.LibraryHandle): string {
+  const systemDirectory = Buffer.alloc(32768 * 2);
+  const units = kernel.func("uint32_t __stdcall GetSystemWindowsDirectoryW(void *, uint32_t)")(systemDirectory, systemDirectory.length / 2);
+  if (!units || units >= systemDirectory.length / 2) throw new MxcImagePathUnverifiedError();
+  const directory = systemDirectory.toString("utf16le", 0, units * 2);
+  if (!/^[a-z]:\\/iu.test(directory)) throw new MxcImagePathUnverifiedError();
+  const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+  const query = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+  const identify = (path: string): Buffer => {
+    const handle = open(path, 0x80, 7, null, 3, 0x02200000, null);
+    if (!handle || handle === -1 || handle === -1n) throw new MxcImagePathUnverifiedError();
+    try {
+      const id = Buffer.alloc(24);
+      if (!query(handle, 18, id, id.length)) throw new MxcImagePathUnverifiedError();
+      return id;
+    } finally { close(handle); }
+  };
+  const boot = identify("\\\\?\\GLOBALROOT\\SystemRoot");
+  if (!identify(SYSTEM_DEVICE_MAP + directory).equals(boot) || !identify(directory).equals(boot)) {
+    throw new MxcImagePathUnverifiedError();
+  }
+  return directory.slice(0, 3);
+}
+
+/** Hold the exact image name passed to the native launcher and each ancestor below the volume root. */
+export function holdMxcSupervisorImage(
+  kernel: Ffi.LibraryHandle,
+  command: string,
+  installRoot: string,
+  readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
+  bootDrive: string,
+): MxcHeldSupervisorImage {
+  const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
+  const image = match?.[1] ?? match?.[2];
+  if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
+    throw new MxcImagePathUnverifiedError();
+  }
+  const relative = winPath.relative(installRoot, image);
+  if (!/^[a-z]:\\/iu.test(installRoot) || !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) {
+    throw new MxcImagePathUnverifiedError();
+  }
+  const root = image.slice(0, 3);
+  if (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase()) {
+    throw new MxcImagePathUnverifiedError();
+  }
+  const components = image.slice(root.length).split("\\");
+  if (components.some(part => !part || /[<>:"/|?*]/u.test(part) || /[. ]$/u.test(part) || [...part].some(character => character < " "))) {
+    throw new MxcImagePathUnverifiedError();
+  }
+
+  const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+  const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
+  const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
+  const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
+  const driveType = kernel.func("uint32_t __stdcall GetDriveTypeW(str16)");
+  if (driveType(root) !== 3) throw new MxcImagePathUnverifiedError();
+
+  const handles: { handle: number | bigint; entry: string; directory: boolean; identity: Buffer }[] = [];
+  const opened: (number | bigint)[] = [];
+  const release = (): void => {
+    for (const handle of opened.splice(0).reverse()) close(handle);
+  };
+  const retain = (entry: string, directory: boolean): number | bigint => {
+    // Read sharing permits the loader to open the file. Withhold write and delete sharing.
+    const handle = open(entry, directory ? 0x20001 : 0x80000000, 1, null, 3, 0x02200000, null);
+    if (!handle || handle === -1 || handle === -1n) throw new MxcImagePathUnverifiedError();
+    opened.push(handle);
+    return handle;
+  };
+  const fileIdentity = (handle: number | bigint): Buffer => {
+    const info = Buffer.alloc(24); // FILE_ID_INFO: volume serial followed by the 128-bit file ID
+    if (!attributes(handle, 18, info, info.length)) throw new MxcImagePathUnverifiedError();
+    return info;
+  };
+  try {
+    let entry = root;
+    const info = Buffer.alloc(8);
+    const name = Buffer.alloc(32768 * 2);
+    const ordinaryPath = (handle: number | bigint, directory: boolean, volumeName = VOLUME_NAME_GUID): string => {
+      if (!attributes(handle, 9, info, info.length)) throw new MxcImagePathUnverifiedError();
+      const flags = info.readUInt32LE();
+      if ((flags & 0x400) !== 0 || ((flags & 0x10) !== 0) !== directory) throw new MxcImagePathUnverifiedError();
+      const units = finalPath(handle, name, name.length / 2, volumeName);
+      if (units === 0 || units >= name.length / 2) throw new MxcImagePathUnverifiedError();
+      return name.toString("utf16le", 0, units * 2);
+    };
+    // The install spelling comes from the per-machine known folder. Open it
+    // through the system's DOS device map independently of the caller's map.
+    const verifiedRoot = retain(SYSTEM_DEVICE_MAP + installRoot, true);
+    const verifiedRootPath = ordinaryPath(verifiedRoot, true);
+    const volume = VOLUME_PATH.exec(verifiedRootPath)?.[0];
+    const nativeRootPath = ordinaryPath(verifiedRoot, true, VOLUME_NAME_NT);
+    const nativeVolume = NATIVE_VOLUME_PATH.exec(nativeRootPath)?.[0];
+    const installSuffix = installRoot.slice(3).toLowerCase();
+    if (!volume || verifiedRootPath.slice(volume.length).toLowerCase() !== installSuffix
+      || !nativeVolume || nativeRootPath.slice(nativeVolume.length).toLowerCase() !== installSuffix) {
+      throw new MxcImagePathUnverifiedError();
+    }
+    const verifiedRootId = fileIdentity(verifiedRoot);
+    const verifyOrdinary = (held: typeof handles[number]): string => {
+      const suffix = held.entry.slice(3);
+      const nativePath = ordinaryPath(held.handle, held.directory, VOLUME_NAME_NT);
+      if (ordinaryPath(held.handle, held.directory).toLowerCase() !== (volume + suffix).toLowerCase()
+        || nativePath.toLowerCase() !== (nativeVolume + suffix).toLowerCase()) {
+        throw new MxcImagePathUnverifiedError();
+      }
+      return nativePath;
+    };
+    for (const [index, component] of components.entries()) {
+      entry = winPath.join(entry, component);
+      const directory = index < components.length - 1;
+      const handle = retain(entry, directory);
+      const identity = fileIdentity(handle);
+      const held = { handle, entry, directory, identity };
+      handles.push(held);
+      verifyOrdinary(held);
+      if (!identity.subarray(0, 8).equals(verifiedRootId.subarray(0, 8))
+        || (entry.toLowerCase() === installRoot.toLowerCase() && !identity.equals(verifiedRootId))) {
+        throw new MxcImagePathUnverifiedError();
+      }
+    }
+    if (!handles.some(held => held.entry.toLowerCase() === installRoot.toLowerCase())) throw new MxcImagePathUnverifiedError();
+    // Protect the install root's reachability through its own parents as well as the image below it.
+    // An attribute-only writer can change reparse metadata even while another handle withholds write sharing.
+    for (const held of [...handles].reverse()) {
+      if (mxcReleaseGateWritableByOthers(readDacl(held.handle), held.directory)) throw new MxcInstallAclWeakError();
+    }
+    const heldImage = handles[handles.length - 1];
+    for (const held of handles.slice(0, -1)) verifyOrdinary(held);
+    // For both SDK calls, Ave retains ordinary ancestors and the leaf with read-only sharing,
+    // checks the install chain and ACLs, derives the native path and volume from the held leaf,
+    // and checks the exact-token reopen against its identity. These checks cover Ave's opens.
+    // If an SDK lookup uses the caller's effective logon device map, a medium-integrity peer
+    // in the same logon session that can affect that map could shadow GLOBALROOT. Other logon
+    // sessions and accounts have distinct maps. Low-integrity and AppContainer processes cannot
+    // shadow it for a non-sandboxed caller's lookup. Both native lookup contexts and shadowability
+    // on supported builds remain unverified. The Windows extension policy contract records
+    // the owner acceptance and the object-bound and suspended-launch closure criteria.
+    const sdkPath = GLOBAL_ROOT + verifyOrdinary(heldImage);
+    const sdkImage = retain(sdkPath, false);
+    verifyOrdinary({ ...heldImage, handle: sdkImage });
+    if (!fileIdentity(sdkImage).equals(heldImage.identity)) throw new MxcImagePathUnverifiedError();
+    return {
+      command: `"${sdkPath}"${command.slice(match[0].length)}`,
+      chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),
+      release,
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}

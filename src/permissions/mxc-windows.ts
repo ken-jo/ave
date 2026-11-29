@@ -509,6 +509,13 @@ export function classifyMxcStartProbe(
   return { ok: false, reason: "powershell-start-failed", detail };
 }
 
+/** A normalized start-probe failure of the container substrate itself, which shells and extension holders share, rather
+ * than of PowerShell. Boot settlement and the post-shell-failure recheck both judge loss by it. */
+export function isSharedMxcStartLoss(result: { readonly state: string; readonly reason?: string; readonly detail?: string }): boolean {
+  return result.state === "unavailable" && (result.reason === "unverified-session"
+    || (result.reason === "powershell-start-failed" && result.detail === "base-container-start-failed"));
+}
+
 // Decide, once at boot, whether agent shells can run in MXC on this host. The OS build number is not the gate: MXC no longer requires PSEC 1.1 for an identity-less loopback proxy (the launcher queries host support, and the directions depend on the Windows build), so a build floor would not establish that the host can carry the request. The gate is what the shipped binary reports: its sha256 must match the pin, `--probe` of the request shape Ave launches (proxy mode, DACL fallback refused) must serve it (the container tier, no DACL changes; an unserved request has no tier and an error), `--dry-run` of that request must validate, and System32 Windows PowerShell 5.1 must actually start (`exit 0`) in a real container of that shape with the loopback proxy; that launch carries the network-policy and PSEC checks the probe does not make. Any failure leaves the shells on the approved-host route.
 export async function detectMxcSupport(deps: DetectMxcSupportDeps): Promise<MxcSupport> {
   const prerequisites = await detectMxcPrerequisites(deps);

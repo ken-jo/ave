@@ -25,8 +25,8 @@ export interface WindowsSandboxPlanInputs {
   readonly mxc: SandboxWindowsSubstrateInfo["mxc"];
   /** Whether extension holders may select the container. A successful shell launcher probe cannot supply this, and
    * neither can a holder's start evidence, which exists only after a start: it follows the install's release-gate record.
-   * Boot supplies a settled state only: `checking` belongs to per-holder readiness. */
-  readonly extensionMxc?: Exclude<WindowsExtensionMxcState, { readonly state: "checking" }>;
+   * `checking` while boot's container start check, which holders share, is pending. */
+  readonly extensionMxc?: WindowsExtensionMxcState;
   /** Readiness must belong to this boot, and the installed fallback must have the exact version. */
   readonly fallbackVersion?: string;
   /** Backend of an already-admitted holder/ancestor, if any; boot itself has none. */
@@ -55,8 +55,7 @@ function mxcCandidate(input: WindowsSandboxPlanInputs): boolean {
     || (input.workerRequested && extensionMxcFor(input).state === "available");
 }
 
-/** Production boot registers evidence in Slice 3 Stage 2, after Slice 2
- * merges and the packaged holder gate certifies a build-bound record. */
+/** Extension selection follows the install-wide record independently of shell readiness. */
 function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSandboxPlanInputs["extensionMxc"]> {
   if (input.extensionMxc !== undefined) return input.extensionMxc;
   const releaseGate = getMxcReleaseGateState();
@@ -111,6 +110,14 @@ function withoutWindowsExtensionBackend(plan: SandboxWindowsExtensionPlan): Sand
   };
 }
 
+/** The proxy-only boot label, naming the shell route this substrate actually has. */
+export function windowsProxyOnlyLabel(substrate: SandboxWindowsSubstrateInfo | null): string {
+  if (substrate === null || substrate.shells === "none") return "proxy only";
+  if (substrate.shells === "mxc") return "proxy only, shells in MXC";
+  return substrate.mxc.state === "checking"
+    ? "proxy only, shells in MXC once the start check passes" : "proxy only, shells on the approved host route";
+}
+
 /** Container confinement covers processes and applies endpoint-scoped proxy policy. */
 export function mxcShellCapability(): SandboxCapability {
   return {
@@ -150,8 +157,8 @@ export function windowsProxyOnlyCapability(substrate?: SandboxWindowsSubstrateIn
 export function windowsExtensionBootWarning(substrate: SandboxWindowsSubstrateInfo): string | undefined {
   if (substrate.extensions !== "none") return undefined;
   const plan = substrate.extensionPlan;
-  if (plan?.readiness === "checking" || plan?.readiness === "rejected") {
-    return `boot: extension confinement is ON and no extension backend admitted this session (${plan.readiness}, ${plan.reason}) — ` +
+  if (plan?.readiness === "checking" || plan?.readiness === "rejected" || getWindowsNoRecordPolicy() === "refused") {
+    return `boot: extension confinement is ON and no extension backend admitted this session (${plan?.readiness ?? "unavailable"}, ${plan?.reason ?? "runtime-unavailable"}) — ` +
       "plugin workers, plugin children, plugin hooks and MCP stdio servers are REFUSED until a backend is admitted; nothing runs unconfined.";
   }
   // The shell clause describes this substrate's shells, never a container route it does not have.
@@ -160,8 +167,10 @@ export function windowsExtensionBootWarning(substrate: SandboxWindowsSubstrateIn
     : substrate.shells === "mxc"
       ? "; agent shells run in Microsoft Execution Containers"
       : "; agent shells run in Microsoft Execution Containers once the container start check passes";
-  const reason = plan?.reason ?? "runtime-unavailable";
-  return `boot: extension confinement is ON but no extension backend is available (${reason}) — by default, ` +
+  const reason = plan?.reason === "readiness-deadline"
+    ? "the extension backend did not become ready in time (readiness-deadline)"
+    : `no extension backend is available (${plan?.reason ?? "runtime-unavailable"})`;
+  return `boot: extension confinement is ON but ${reason} — by default, ` +
     "plugin workers, plugin children, plugin hooks and MCP stdio servers each wait for a per-start approval and then run with NO OS isolation" +
-    `${shells}.`;
+    `; a start nobody can approve is refused${shells}.`;
 }

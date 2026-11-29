@@ -10,7 +10,8 @@ import { TOOL_TIMEOUT_POLICY } from "../../src/shared/tool-timeout-policy.js";
 import { FRAME_BYTES_MAX } from "../../src/plugins/isolation/host-api-wire.js";
 
 /** The native controller supplies pinned process ownership; this probe supplies the production plugin session. */
-export async function probePluginStreams(owned: OwnedMxcExtensionProcess, directory: string, overflow: boolean) {
+export async function probePluginStreams(owned: OwnedMxcExtensionProcess, directory: string, overflow: boolean,
+  finishManaged: (timeoutMs: number) => OwnedMxcExtensionProcess["completion"]) {
   const controller = new AbortController();
   let releases = 0, effects = 0, activeWatchers = 0;
   const watchers = new Map<string, Set<(value: unknown) => void>>();
@@ -57,7 +58,7 @@ export async function probePluginStreams(owned: OwnedMxcExtensionProcess, direct
       let refusal = "";
       try { await call("overflow"); } catch (error) { refusal = String(error); refused = refusal.includes(`exceeded ${FRAME_BYTES_MAX}`); }
       await session.teardown("overflow finished");
-      const terminal = await owned.completion;
+      const terminal = await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
       return { passed: refused && !terminal.timedOut && releases === 1 && activeWatchers === 0,
         oversizedFrameRejected: refused, refusal, frameLimit: FRAME_BYTES_MAX, terminal, releases, activeWatchers };
     }
@@ -97,7 +98,7 @@ export async function probePluginStreams(owned: OwnedMxcExtensionProcess, direct
       && refusalAudit.some((entry) => entry.pluginId === manifest.id && entry.method === "raiseAlert" && entry.code === "argument-marshalling-rejected");
     controller.abort();
     await session.teardown("native revocation");
-    const terminal = await owned.completion;
+    const terminal = await finishManaged(TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs);
     const subscription = subscribedWatchers > 0 && results.every((result) => result.subscriptionValue === "subscription-arrived");
     return { passed: handshake && subscription && largeOutputVerified && slowReadCycles === results.length && forgedIdentityRejected
         && !terminal.timedOut && releases === 1 && activeWatchers === 0,

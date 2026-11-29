@@ -47,6 +47,7 @@ import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
+import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import {
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
@@ -512,11 +513,16 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     } else {
       const windows = admitMxcExtensionFilesystem({
         allowRead: [...(spec.allowRead ?? [])], allowWrite: [...(spec.allowWrite ?? [])],
-        denyWrite: getDefaultSensitiveWriteDenyEntries(),
+        // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
+        denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
       }, spec.filesystemOwnership, spec.stagingRoot);
-      admitted = windows;
       grants = rankMxcFilesystem(windows.model);
+      const ranked = grants;
+      admitted = { assertStillValid: () => {
+        windows.assertStillValid();
+        assertMxcNoWritableDenyAncestorExposure(ranked);
+      } };
     }
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
     // The plugin runtime emits this notice once its child has started.
@@ -537,6 +543,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       // Windows: the footprint and the cwd identity are read in one observation.
       const lookup = admitWindowsLookupPaths(footprintList, "mxc-launch");
       assertCwd(lookup);
+      assertMxcNoWritableDenyAncestorExposure(grants, lookup);
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {

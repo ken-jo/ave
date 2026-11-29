@@ -160,7 +160,7 @@ describe.runIf(process.platform === "win32")("native extension container filesys
   });
 
   it.for(["worker", "mcp-server", "hook", "plugin-child"] as const)(
-    "starts a %s with the three exact denies and only its staging write grant", { timeout: 120_000 }, async (role, context) => {
+    "starts a %s with the protected names denied and only its staging write grant", { timeout: 120_000 }, async (role, context) => {
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       await requireMxcCapability(context.skip);
       establishMxcRuntimeRoot();
@@ -171,13 +171,22 @@ describe.runIf(process.platform === "win32")("native extension container filesys
       const command = realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? resolveHostProgram("node"));
       const entry = join(cwd, "entry.cjs");
       writeFileSync(entry, `
-const { mkdirSync, writeFileSync } = require("node:fs");
+const { mkdirSync, renameSync, rmdirSync, writeFileSync } = require("node:fs");
 const { dirname, join } = require("node:path");
 const root = dirname(process.env.HOME);
 writeFileSync(join(root, "ordinary.txt"), "keep");
-writeFileSync(join(root, ".ave", "ordinary.txt"), "keep");
-for (const leaf of [".agents", ".ave/commands", ".ave/hooks"]) {
-  try { mkdirSync(join(root, leaf)); } catch { continue; }
+// A vacant denied name refuses a rename into it, and the root cannot be renamed beside its ungranted parent.
+process.chdir(__dirname);
+mkdirSync(join(root, "renamed-in"));
+const refusals = {};
+try { renameSync(join(root, "renamed-in"), join(root, ".agents")); throw new Error("Renamed a directory into a protected name"); }
+catch (error) { if (!error.code) throw error; refusals.renameIn = error.code; }
+rmdirSync(join(root, "renamed-in"));
+try { renameSync(root, root + "-moved"); } catch (error) { refusals.rootRename = error.code; }
+if (!refusals.rootRename) { renameSync(root + "-moved", root); throw new Error("Renamed the staging root"); }
+writeFileSync(join(root, "refusals.json"), JSON.stringify(refusals));
+for (const leaf of [".vscode", ".git", ".agents", ".ave", ".ave/commands", ".ave/hooks"]) {
+  try { mkdirSync(join(root, leaf), { recursive: true }); } catch { continue; }
   throw new Error("Created a protected entry: " + leaf);
 }
 `);
@@ -194,15 +203,21 @@ for (const leaf of [".agents", ".ave/commands", ".ave/hooks"]) {
         const home = request.environment?.HOME;
         if (home === undefined) throw new Error("The admitted holder request has no HOME");
         const staging = dirname(home);
+        // No .ave carrier on Windows: its absent name is denied, so every emitted deny is a vacant name directly under the root.
         const carrier = join(staging, ".ave");
-        const protectedPaths = [join(staging, ".agents"), join(carrier, "commands"), join(carrier, "hooks")];
+        const protectedPaths = [join(staging, ".vscode"), join(staging, ".git"), join(staging, ".agents"), carrier];
         expect(request.filesystem?.readwritePaths).toEqual([staging]);
         expect(request.filesystem?.deniedPaths).toEqual(expect.arrayContaining(protectedPaths));
-        expect(readdirSync(carrier)).toEqual([]);
+        expect((request.filesystem?.deniedPaths ?? []).every((path) => dirname(path) === staging)).toBe(true);
+        expect(readdirSync(staging).sort()).toEqual(["home", "temp"]);
         const result = runMxcRequest(mxcSupervisorEnvironment({ ...baseEnv, TEMP: tmpdir(), TMP: tmpdir() }, join(root, "state")), request);
         expect(result).toMatchObject({ exitCode: 0 });
         expect(readFileSync(join(staging, "ordinary.txt"), "utf8").trim()).toBe("keep");
-        expect(readFileSync(join(carrier, "ordinary.txt"), "utf8").trim()).toBe("keep");
+        // The plugin child, whose cwd is outside staging, measures EPERM for the root. A holder whose cwd is its staging HOME
+        // can see EBUSY first, from a handle open beneath the root.
+        const refusals = JSON.parse(readFileSync(join(staging, "refusals.json"), "utf8")) as { renameIn: string; rootRename: string };
+        expect(refusals.renameIn).toBe("EPERM");
+        expect(role === "plugin-child" ? ["EPERM"] : ["EPERM", "EBUSY"]).toContain(refusals.rootRename);
         expect(protectedPaths.some(existsSync)).toBe(false);
         const owned: OwnedMxcExtensionProcess = {
           id: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),

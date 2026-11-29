@@ -260,3 +260,40 @@ describe("runEarlyBootEnv", () => {
     expect(JSON.stringify(appended)).not.toContain("internal-endpoint.example.com");
   });
 });
+
+describe("launch identity for the release-gate loader", () => {
+  const verdict = async () => {
+    const { currentMxcReleaseGateRuntime, isMxcReleaseGateIneligibleRuntime } = await import("../../permissions/mxc-release-gate-record.js");
+    return isMxcReleaseGateIneligibleRuntime(currentMxcReleaseGateRuntime(false));
+  };
+  beforeEach(async () => {
+    (await import("../launch-identity.js")).__resetLaunchIdentityForTest();
+    mockedElectron.app.isPackaged = true;
+    setIsPackaged(true);
+  });
+  afterEach(async () => {
+    mockedElectron.app.isPackaged = false;
+    (await import("../launch-identity.js")).__resetLaunchIdentityForTest();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["a packaged end-to-end launch", { AVE_E2E: "1" }, true],
+    ["a packaged test launch", { NODE_ENV: "test" }, true],
+    ["ordinary production with a stale inherited test-runner flag", { VITEST: "true", NODE_ENV: "production" }, false],
+    ["ordinary production", { NODE_ENV: "production" }, false],
+    ["an overridden headless launch", { AVE_RESOURCES_DIR: "C:/example/resources" }, true],
+  ] as const)("carries %s past the packaged scrub", async (_label, env, ineligible) => {
+    vi.stubEnv("AVE_E2E", undefined);
+    vi.stubEnv("AVE_RESOURCES_DIR", undefined);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    runEarlyBootEnv();
+    expect(process.env.NODE_ENV).toBe("production");
+    expect(process.env.AVE_E2E).toBeUndefined();
+    expect(await verdict()).toBe(ineligible);
+  });
+
+  it("gives a process whose entry never ran no launch identity", async () => {
+    expect(await verdict()).toBe(true);
+  });
+});

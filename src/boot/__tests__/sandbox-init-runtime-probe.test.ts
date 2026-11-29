@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   isMacProbeError: vi.fn(),
   detectMacShell: vi.fn<() => Promise<SandboxContainerShellSupport>>(),
   detectLinuxShell: vi.fn<() => Promise<SandboxContainerShellSupport>>(),
+  loadRecord: vi.fn(),
   logger: {
     debug: vi.fn(),
     info: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("../../lib/logger.js", () => ({
   createLogger: vi.fn(() => h.logger),
 }));
 
+vi.mock("../../permissions/mxc-release-gate-record.js", () => ({ loadPackagedMxcReleaseGateRecord: h.loadRecord }));
 vi.mock("../../permissions/mxc-macos.js", () => ({
   detectHostMxcMacShellSupport: h.detectMacShell,
 }));
@@ -82,7 +84,8 @@ vi.mock("../../permissions/asrt-sandbox.js", async () => {
   };
 });
 
-import { initSandboxGate } from "../steps/sandbox-init.js";
+import { __resetBootMxcReleaseGateForTest, initSandboxGate } from "../steps/sandbox-init.js";
+import { hasMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import {
   __resetActiveSandboxCapabilityForTest,
@@ -130,6 +133,7 @@ beforeEach(() => {
 afterAll(() => rmSync(join(tmpdir(), SANDBOX_ROOT_NAME), { recursive: true, force: true }));
 
 afterEach(() => {
+  __resetBootMxcReleaseGateForTest();
   vi.unstubAllEnvs();
   __resetActiveSandboxCapabilityForTest();
   __resetSandboxRequestedAtBootForTest();
@@ -159,6 +163,17 @@ it.each(["linux", "darwin"] as const)("waits for the %s dependency probe before 
     await boot;
     expect(await atNextWork).toEqual([expect.objectContaining({ platform, outcome: "degrade" })]);
   }
+});
+
+it.each(["linux", "darwin"] as const)("never reads or registers a Windows release-gate record on %s", async platform => {
+  setProcessPlatform(platform);
+  h.loadRecord.mockReturnValue({ ok: true, evidence: {
+    ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
+    forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: true,
+  } });
+  await initSandboxGate(harness.context(true, true));
+  expect(h.loadRecord).not.toHaveBeenCalled();
+  expect(hasMxcReleaseGateEvidence()).toBe(false);
 });
 
 describe("initSandboxGate — Linux ASRT runtime probe failures", () => {

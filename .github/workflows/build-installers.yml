@@ -19,6 +19,16 @@ on:
         options:
           - "true"
           - "false"
+      mxc_release_gate_run_id:
+        description: Run ID of the native-verify run whose release-gate record artifact this Windows build ships (empty = ungated)
+        required: false
+        default: ""
+        type: string
+      mxc_release_gate_payload_sha256:
+        description: Payload manifest digest the release-gate record artifact is keyed to (required with the run ID)
+        required: false
+        default: ""
+        type: string
   push:
     tags:
       - "v*.*.*"
@@ -96,8 +106,11 @@ jobs:
     needs: release-profile
     # Matrix builds only produce workflow artifacts. The atomic publisher owns
     # the sole contents:write permission in its separate job.
+    # actions:read lets a verified Windows build fetch the release-gate record
+    # artifact from the native-verify run named by its inputs.
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       # Pinned GitHub-hosted images: macos-15 (Apple silicon), windows-2025
@@ -240,6 +253,55 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun install --frozen-lockfile
+      # A verified Windows build takes the release-gate record as an artifact
+      # of the native-verify run, keyed to the payload digest it measured, and
+      # re-checks it against the packed bytes below. Records are never committed.
+      - name: Require a complete release-gate input
+        if: matrix.target == 'win' && (inputs.mxc_release_gate_run_id != '' || inputs.mxc_release_gate_payload_sha256 != '')
+        shell: bash
+        env:
+          GATE_RUN: ${{ inputs.mxc_release_gate_run_id }}
+          GATE_PAYLOAD: ${{ inputs.mxc_release_gate_payload_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$GATE_RUN" =~ ^[0-9]+$ ]] || { echo "release gate: run ID must be numeric" >&2; exit 1; }
+          [[ "$GATE_PAYLOAD" =~ ^[a-f0-9]{64}$ ]] || { echo "release gate: payload digest must be 64 lowercase hex" >&2; exit 1; }
+          if [ -e resources/mxc-release-gate ]; then echo "release gate: resources/mxc-release-gate must not be committed" >&2; exit 1; fi
+      # The artifact counts only from a completed, successful run of the native-verify
+      # workflow in this repository at this build's commit.
+      - name: Validate the release-gate producer run
+        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GATE_RUN: ${{ inputs.mxc_release_gate_run_id }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 6 --retry-delay 5 --retry-max-time 180 \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            --output "$RUNNER_TEMP/mxc-release-gate-run.json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GATE_RUN}"
+          node scripts/check-mxc-release-gate-producer.mjs --run "$RUNNER_TEMP/mxc-release-gate-run.json" --run-id "$GATE_RUN" --repository "$GITHUB_REPOSITORY" --head-sha "$GITHUB_SHA"
+      - name: Fetch the release-gate record
+        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mxc-release-gate-x64-${{ inputs.mxc_release_gate_payload_sha256 }}
+          run-id: ${{ inputs.mxc_release_gate_run_id }}
+          github-token: ${{ github.token }}
+          path: resources/mxc-release-gate
+      - name: Check the supplied release-gate record
+        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        shell: bash
+        env:
+          GATE_PAYLOAD: ${{ inputs.mxc_release_gate_payload_sha256 }}
+        run: node scripts/check-mxc-release-gate-package.mjs --supplied resources/mxc-release-gate --arch x64 --payload-sha256 "$GATE_PAYLOAD"
+      # An ungated build ships no record, whatever the tree holds.
+      - name: Withhold any release-gate record from an ungated build
+        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''
+        shell: bash
+        run: rm -rf resources/mxc-release-gate
       - name: Build installer
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -275,6 +337,18 @@ jobs:
           # explicitly uses publish=never; other builds use that script default.
           # The separate publisher assembles all platforms for tag releases.
           node scripts/build-installers.mjs "${args[@]}"
+      # The packed bytes must match the payload the supplied record is keyed to.
+      - name: Verify the release-gate record matches the Windows package
+        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id != ''
+        shell: bash
+        env:
+          GATE_PAYLOAD: ${{ inputs.mxc_release_gate_payload_sha256 }}
+        run: node scripts/check-mxc-release-gate-package.mjs --package release/win-unpacked/resources --arch x64 --verified --payload-sha256 "$GATE_PAYLOAD"
+      # Every other Windows build reports ungated: the record was withheld,
+      # extension containers stay unavailable, and the build does not fail.
+      - name: Report the Windows release gate
+        if: matrix.target == 'win' && inputs.mxc_release_gate_run_id == ''
+        run: node scripts/check-mxc-release-gate-package.mjs --package release/win-unpacked/resources --arch x64
       - name: Verify macOS app and helpers are arm64
         if: matrix.target == 'mac'
         run: node scripts/verify-macos-package-arch.mjs

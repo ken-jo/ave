@@ -83,6 +83,7 @@ smoke-live-app.status.txt
 /resources/macos-dir-ops/
 /resources/macos-holder-sweep/
 /resources/mxc/
+/resources/mxc-release-gate/
 
 /src/permissions/generated/srt-win-build-receipts.js
 /src/permissions/generated/srt-win-build-receipts.json

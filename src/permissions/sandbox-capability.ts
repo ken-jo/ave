@@ -208,6 +208,8 @@ export function setWindowsSandboxSubstrate(
   info: SandboxWindowsSubstrateInfo,
   mxcShellCapability?: SandboxCapability,
   measurement?: WindowsMxcShellEgressMeasurement,
+  /** Boot's bounded extension check is pending and settles the plan before boot completes. */
+  extensionCheckPending?: true,
 ): void {
   if (info.shells === "mxc" && mxcShellCapability === undefined) {
     throw new Error("setWindowsSandboxSubstrate: shells run in MXC but no MXC shell capability was given");
@@ -233,9 +235,9 @@ export function setWindowsSandboxSubstrate(
   if (info.extensionEgressIdentity !== (info.extensions === "mxc" ? "kernel-channel" : "shared")) {
     throw new Error("setWindowsSandboxSubstrate: extension egress identity contradicts the selected substrate");
   }
-  // Boot has no extension readiness settler, so a published checking plan would refuse every start forever.
+  // Only boot's bounded extension check settles a published checking plan; any other would refuse every start forever.
   // Per-holder readiness resolves `checking` itself and never publishes it.
-  if (info.extensionPlan?.readiness === "checking") {
+  if (info.extensionPlan?.readiness === "checking" && extensionCheckPending !== true) {
     throw new Error("setWindowsSandboxSubstrate: an extension plan in checking has no settle path and cannot be published");
   }
   // Admissions and live MXC parents are bound to the plan object. Republishing the substrate for an unrelated

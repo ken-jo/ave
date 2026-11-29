@@ -1,10 +1,94 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
-import { releasePackagedPins } from "./packaged-processes.mjs";
-import { PackagedImageQueryError, pinnedProcessIdentity } from "./packaged-protocol.mjs";
+import { observeMappedImage } from "./packaged-observer.mjs";
+import { finishPackagedMain, releasePackagedPins } from "./packaged-processes.mjs";
+import { duplicateObservedContainer, PackagedImageQueryError, pinnedProcessIdentity, removeExecutableFixtureLinks } from "./packaged-protocol.mjs";
+
+test("a live mapping match requires independent creator-object proof to qualify", () => {
+  const leaf = { handle: "retained-file", identity: "original-file-id" };
+  const closed = [];
+  const native = {
+    openImageProcess: () => "query",
+    creationTime: () => 12n,
+    pid: () => 42,
+    now: () => 15n,
+    sameProcess: (_, other) => ["pin", "creator"].includes(other),
+    wait: () => 258,
+    compareImageMapping(process, file) {
+      assert.equal(process, "query");
+      assert.equal(file, leaf.handle);
+      return 0;
+    },
+    close: handle => closed.push(handle),
+  };
+  const expected = { pid: 42, createdAt: "12", status: 0, identity: leaf.identity };
+  assert.deepEqual(observeMappedImage(native, leaf, "pin", 42, 10n), { ...expected, creatorBound: false });
+  assert.deepEqual(observeMappedImage(native, leaf, "pin", 42, 10n, "other"), { ...expected, creatorBound: false });
+  assert.deepEqual(observeMappedImage(native, leaf, "pin", 42, 10n, "creator"), { ...expected, creatorBound: true });
+  assert.deepEqual(observeMappedImage({ ...native, compareImageMapping: () => 0xc0000001 }, leaf, "pin", 42, 10n, "creator"),
+    { pid: 42, createdAt: "12", status: 0xc0000001, creatorBound: true });
+  assert.throws(() => observeMappedImage(native, leaf, "different-object-at-pid", 42, 10n, "creator"), /live process/);
+  assert.throws(() => observeMappedImage(native, leaf, "pin", 42, 13n, "creator"), /live process/);
+  assert.deepEqual(closed, Array(6).fill("query"));
+});
+
+test("a failed native close is reported after attempting the other released pins", async () => {
+  const closed = [];
+  await assert.rejects(releasePackagedPins(async () => {}, ["supervisor", "container"], (handle) => {
+    closed.push(handle);
+    return handle !== "supervisor";
+  }), /Cannot close 1 packaged probe pin/);
+  assert.deepEqual(closed, ["supervisor", "container"]);
+});
+
+for (const cleanupFailed of [false, true]) {
+  test(`diagnostic main waits for release, cleanup and output before exit (${cleanupFailed ? "failed" : "clean"})`, async () => {
+    const calls = [];
+    const output = new Writable({
+      write(chunk, _encoding, callback) {
+        setImmediate(() => {
+          const line = String(chunk).trim();
+          if (line) calls.push(JSON.parse(line).event);
+          callback();
+        });
+      },
+    });
+    const { promise: acknowledged, resolve: acknowledge } = Promise.withResolvers();
+    const finishing = finishPackagedMain(async () => {
+      output.write('{"event":"result"}\n');
+      try {
+        await releasePackagedPins(() => acknowledged, ["pin"], () => {
+          calls.push("close-pin");
+          return !cleanupFailed;
+        });
+      } catch {
+        output.write('{"event":"cleanup-failure"}\n');
+      }
+      calls.push("close-proxy");
+      return cleanupFailed ? 2 : 0;
+    }, output, (code) => calls.push(code));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, ["result"]);
+    acknowledge();
+    await finishing;
+    assert.deepEqual(calls, cleanupFailed
+      ? ["result", "close-pin", "close-proxy", "cleanup-failure", 2]
+      : ["result", "close-pin", "close-proxy", 0]);
+  });
+}
+
+test("an output failure keeps a completed diagnostic main nonzero", async () => {
+  const output = new Writable({ write(_chunk, _encoding, callback) { callback(new Error("Broken output")); } });
+  const exits = [];
+  await finishPackagedMain(async () => 0, output, (code) => exits.push(code));
+  assert.deepEqual(exits, [2]);
+});
 
 function releaseControl() {
   const input = new PassThrough(), controls = createInterface({ input });
@@ -99,6 +183,32 @@ test("a signaled model handle accepts matching PID, creation time and live pin-t
   assert.deepEqual(f.waits, [["duplicate", 0]]);
 });
 
+test("cleanup can retain a signaled process whose own queried image differs from the package", () => {
+  const f = exitedIdentityModel();
+  const imagePath = "C:\\Decoy\\Ave.exe";
+  const evidence = {
+    pid: f.pinTime.pid, createdAt: f.pinTime.createdAt, imagePath, expectedImagePath: imagePath,
+    observedOnRetainedHandle: true,
+  };
+  assert.equal(pinnedProcessIdentity(f.native, "duplicate", evidence.pid, evidence).imagePath, imagePath);
+  assert.throws(() => pinnedProcessIdentity(f.native, "duplicate", evidence.pid, { ...evidence, createdAt: "124" }), /creation time mismatch/);
+  const closed = [];
+  Object.assign(f.native, {
+    duplicateProcessHandle(source, handle) {
+      assert.deepEqual([source, handle], ["main", "source-container"]);
+      return "duplicate";
+    },
+    close(handle) { closed.push(handle); },
+  });
+  const pin = { ...evidence, handle: "source-container" };
+  const retained = duplicateObservedContainer(f.native, "main", pin, 120n);
+  assert.equal(retained.handle, "duplicate");
+  assert.equal(retained.imagePath, imagePath);
+  assert.deepEqual(closed, []);
+  assert.throws(() => duplicateObservedContainer(f.native, "main", pin, 124n), /identity mismatch/);
+  assert.deepEqual(closed, ["duplicate"]);
+});
+
 test("a running model handle cannot substitute pin-time evidence for a failed image query", () => {
   const f = exitedIdentityModel();
   f.native.wait = () => 258;
@@ -143,4 +253,21 @@ test("time-query failures and failed signal waits cannot use pin-time evidence",
   const failedTimes = new Error("GetProcessTimes failed (6)");
   f.native.identity = () => { throw failedTimes; };
   assert.throws(() => pinnedProcessIdentity(f.native, "duplicate", 59400, f.pinTime), (error) => error === failedTimes);
+});
+
+test("executable fixture teardown removes link names and preserves the target and ordinary entries", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "probe-image-cleanup-"));
+  const target = path.join(root, "target"), link = path.join(root, "image");
+  try {
+    await mkdir(target);
+    const marker = path.join(target, "identity");
+    await writeFile(marker, "unchanged");
+    await symlink(target, link, "junction");
+    await symlink(target, link + "-original", "junction");
+    assert.equal(await removeExecutableFixtureLinks(link), true);
+    await writeFile(link, "unexpected ordinary file");
+    assert.equal(await removeExecutableFixtureLinks(link), false);
+    assert.equal(await readFile(link, "utf8"), "unexpected ordinary file");
+    assert.equal(await readFile(marker, "utf8"), "unchanged");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

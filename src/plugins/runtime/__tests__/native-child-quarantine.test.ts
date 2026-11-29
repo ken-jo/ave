@@ -12,7 +12,7 @@ import { makeTestPluginRuntime, servedAgentPluginsDocument } from "../../__tests
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
 import { mxcStagingParentFor, removeSuiteMxcStagingParent } from "../../../__tests__/support/mxc-staging-parent.js";
 import * as runtimeRoot from "../../../permissions/mxc-runtime-root.js";
-import { MxcProcessCleanupError } from "../../../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcWritableDenyAncestorError } from "../../../permissions/mxc-extension-errors.js";
 import { createOutOfProcessPluginFactory } from "../../isolation/out-of-process-plugin.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
 import { servePluginChild } from "../../isolation/plugin-child-main.js";
@@ -175,6 +175,19 @@ describe("native plugin child quarantine through the runtime", () => {
     // The Doctor detail carries the host-localized refusal, ending with its stable code.
     expect(card?.installFailureMessage?.endsWith("(plugin-child-termination-unverified)")).toBe(true);
     expect(card?.loadStatus).toBe("failed");
+  });
+
+  it("shows the writable-deny-ancestor refusal with its denied path and grant in the Doctor detail", async () => {
+    await installPlugin(`export default async function createPlugin() { return { handlers: {} }; }`);
+    const refusal = new MxcWritableDenyAncestorError("C:\\ave\\staging\\run\\.agents", "C:\\ave\\staging\\run");
+    spawnNativeChild.mockReset().mockRejectedValue(refusal);
+    const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir });
+    routeNative(runtime, vi.fn());
+    await runtime.startAll();
+    const card = runtime.listPluginCards().find((entry) => entry.id === PLUGIN_ID);
+    expect(card?.loadStatus).toBe("failed");
+    expect(card?.installFailureMessage).toBe(refusal.message);
+    expect(card?.installFailureMessage).toContain("C:\\ave\\staging\\run\\.agents");
   });
 
   it("refuses a make-before-break replacement while a faulted incumbent is terminating, then quarantines", async () => {

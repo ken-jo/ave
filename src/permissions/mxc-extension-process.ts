@@ -11,20 +11,23 @@ import { mxcStagingParent, requireMxcContainerStartRoot } from "./mxc-runtime-ro
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confinement-evidence.js";
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
+import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
+import type { MxcHeldImageEntry } from "./mxc-supervisor-image-hold.js";
 
 interface ProcessResult { exitCode: number; timedOut: boolean }
 export type MxcProcessLifecycleEvent = { type: "supervisor-started"; pid: number }
   | { type: "native-created"; id: number; processHandle: string; supervisorPid: number }
-  | { type: "creating" | "spawning" } | { type: "stopped"; spawnPendingAtCancellation: boolean };
+  | { type: "creating"; imageChain: readonly MxcHeldImageEntry[] }
+  | { type: "spawning" } | { type: "stopped"; spawnPendingAtCancellation: boolean };
 type LifecycleObserver = (event: MxcProcessLifecycleEvent) => void;
 
 function notifyLifecycle(observer: LifecycleObserver | undefined, event: MxcProcessLifecycleEvent): void {
@@ -138,9 +141,10 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
     for await (const frame of this.channel.frames()) {
       if (this.result || this.stopped || this.failureReceipt) throw new MxcProcessContractError("Supervisor sent data after termination");
       if (frame.type === "creating") {
+        if (!frame.imageChain) throw new MxcProcessContractError("Missing supervisor image chain");
         if (this.creationRequested || this.id) throw new MxcProcessContractError("Duplicate supervisor creation receipt");
         this.creationRequested = true;
-        this.observe({ type: "creating" });
+        this.observe({ type: "creating", imageChain: frame.imageChain });
         if (this.stopping || this.failure) continue;
         try {
           await this.channel.send({ type: "spawn-authorized", ...(this.release ? { releasePath: this.release.path, releaseDigest: this.release.digest } : {}) }, () => {
@@ -194,7 +198,10 @@ class SupervisedMxcProcess implements OwnedMxcExtensionProcess {
         this.observe({ type: "stopped", spawnPendingAtCancellation: frame.spawnPendingAtCancellation });
       } else if (frame.type === "error") {
         this.failureReceipt = true;
-        if (frame.code !== "start-refused" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);
+        if (frame.code === "image-path-unverified") throw new MxcImagePathUnverifiedError();
+        if (frame.code === "install-acl-weak") throw new MxcInstallAclWeakError();
+        if (frame.code !== "start-refused" && frame.code !== "launch-rejected" && frame.backendLoss) reportWindowsBackendLoss(this.backendObservations[frame.backendLoss]);
+        if (frame.code === "launch-rejected") throw new MxcLaunchRejectedError(frame.message, frame.launch);
         if (frame.code === "cleanup-unverified") throw new MxcProcessCleanupError(frame.message);
         if (frame.code === "integrity") throw new MxcIntegrityError(frame.message);
         if (frame.code === "capability-unavailable") throw new MxcCapabilityUnavailableError(frame.message);
@@ -317,6 +324,8 @@ async function spawnWith(request: ContainerRequest, nodeModules: string, entry: 
   } catch (error) {
     signal?.removeEventListener("abort", abort);
     try { await owned.dispose(); } catch (cleanupError) {
+      // The supervisor's refused creation stays itself only as the start's own failure, with no observer failure.
+      if (cleanupError === error && error instanceof MxcLaunchRejectedError && !owned.observerFailure) throw error;
       if (cleanupError instanceof MxcProcessCleanupError) {
         throw new MxcProcessCleanupError("Extension startup cleanup is unverified", { cause: new AggregateError([error, cleanupError]) });
       }
@@ -370,6 +379,9 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   // The supervisor needs only the runtime mode; the admitted container environment
   // is a separate sealed request and never inherits the supervisor's environment.
   assertMxcExtensionRequest(request);
+  const filesystem = request.filesystem;
+  // Check the exact emitted ranks at the shared launch boundary, before either entry can start a supervisor.
+  assertMxcNoWritableDenyAncestorExposure({ readwrite: filesystem.readwritePaths, denied: filesystem.deniedPaths });
   const root = requireMxcContainerStartRoot();
   const cwdSource = holder?.cwdHold?.source;
   const assertDirectoryHold = () => {
@@ -386,7 +398,6 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     assertDirectoryHold();
     holder?.beforeSupervisor();
   };
-  const filesystem = request.filesystem;
   const paths = [request.workingDirectory, ...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? []),
     ...(filesystem?.deniedPaths ?? []), ...(holder?.paths ?? [])];
   for (const [key, value] of Object.entries(request.environment ?? {})) {

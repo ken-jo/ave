@@ -222,7 +222,7 @@ const { resolvePluginHostStorageDir } = await import("../../plugins/plugin-stora
 const { planWindowsExtensionHolder } = await import("../../permissions/mxc-extension-readiness.js");
 const { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError } = await import("../../permissions/mxc-extension-errors.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
-const { WorkerTransportUnsupportedError, MxcNativeEntryRequiredError, MxcExtensionReadinessRefusedError } = await import("../../permissions/mxc-extension-errors.js");
+const { WorkerTransportUnsupportedError, MxcNativeEntryRequiredError, MxcExtensionReadinessRefusedError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
 const { PluginChildTerminationUnverifiedError } = await import("../../plugins/isolation/plugin-child-transport.js");
 const { ConfinementStateWriteGrantError } = await import("../../permissions/confinement-state-paths.js");
 const { getLocale, setLocale, t } = await import("../../i18n/runtime.js");
@@ -303,6 +303,14 @@ describe("container holder selection", () => {
     expect(isMxcExtensionBackendSelected()).toBe(true);
     setProcessPlatform("linux");
     expect(isMxcExtensionBackendSelected()).toBe(false);
+  });
+
+  it("does not select a container holder when the plan requires native validation", () => {
+    for (const ready of [true, false]) {
+      state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "unavailable", reason: "native-validation-required" },
+        fallback: { version: "0.0.80", ready } });
+      expect(isMxcExtensionBackendSelected()).toBe(false);
+    }
   });
 
   it("refuses to run when the container backend is not selected", async () => {
@@ -871,6 +879,7 @@ describe("container refusal copy (row 6 disclosure)", () => {
     new ConfinementStateWriteGrantError("C:\\state", "container-runtime"),
     new ConfinementStateWriteGrantError(undefined),
     new ConfinementStateWriteGrantError("C:\\elsewhere", "grant-unresolved"),
+    new MxcWritableDenyAncestorError("D:\\work\\.agents", "D:\\work"),
   ];
 
   it.each(["en", "ko"] as const)("localizes every refusal from a real %s key and keeps its stable code", (locale) => {
@@ -886,7 +895,27 @@ describe("container refusal copy (row 6 disclosure)", () => {
       expect(codes).toEqual(["executable-not-admissible", "holder-workspace-busy", "holder-workspace-busy", "bash-incompatible", "holder-environment-refused",
         "holder-quarantined", "worker-transport-unsupported", "native-entry-required", "plugin-child-termination-unverified",
         "extension-readiness-refused", "confinement-state-write-grant", "confinement-state-write-grant", "confinement-state-write-grant",
-        "confinement-state-write-grant"]);
+        "confinement-state-write-grant", "writable-deny-ancestor"]);
+    } finally {
+      setLocale(previous);
+    }
+  });
+
+  it.each(["en", "ko"] as const)("names the writable-deny-ancestor rule, the denied path and its grant in %s, bounded so a 500-byte cut keeps the code", (locale) => {
+    const previous = getLocale();
+    setLocale(locale);
+    try {
+      const short = new MxcWritableDenyAncestorError("D:\\work\\.agents", "D:\\work");
+      expect(short).toMatchObject({ denied: "D:\\work\\.agents", grant: "D:\\work" });
+      expect(short.message).toBe(t("be_mxcExtensionErrors.writableDenyAncestor", { denied: "D:\\work\\.agents", grant: "D:\\work", code: "writable-deny-ancestor" }));
+      expect(short.message).toContain("D:\\work\\.agents");
+      expect(short.message).toMatch(/D:\\work[^\\]/u);
+      const grant = `D:\\${"한".repeat(200)}`;
+      const long = new MxcWritableDenyAncestorError(`${grant}\\${"d".repeat(400)}\\.agents`, grant);
+      expect(long.message.endsWith("(writable-deny-ancestor)")).toBe(true);
+      expect(long.message.includes(".agents")).toBe(true);
+      expect(Buffer.byteLength(long.message)).toBeLessThanOrEqual(500);
+      expect(long.message).not.toMatch(/S-1-|\{[A-Za-z]+\}/u);
     } finally {
       setLocale(previous);
     }

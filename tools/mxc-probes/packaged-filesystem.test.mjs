@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
 import { finalizePackagedObservation } from "./packaged-protocol.mjs";
+import { PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -41,7 +42,15 @@ test("copies and measures a real archive as bytes before restoring entry loading
     await require("@electron/asar").createPackage(input, archive);
     const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
     delete env.ELECTRON_NO_ASAR;
-    const child = spawnSync(require("electron"), ["--input-type=module", "-e", `
+    const runArchiveScript = (script) => {
+      const child = spawnSync(require("electron"), ["--input-type=module", "-e", script,
+        root, new URL("./packaged-filesystem.mjs", import.meta.url).href, new URL("./packaged-protocol.mjs", import.meta.url).href], {
+        env, encoding: "utf8", timeout: 30_000,
+      });
+      assert.equal(child.error, undefined);
+      assert.equal(child.status, 0, child.stderr || child.stdout);
+    };
+    runArchiveScript(`
       import assert from 'node:assert/strict';
       import { createRequire } from 'node:module';
       import { lstat, readFile } from 'node:fs/promises';
@@ -72,19 +81,26 @@ test("copies and measures a real archive as bytes before restoring entry loading
       assert.equal(result.retainedTempRemovalSafe, true);
       assert.equal(result.tempSizeBytes, await retainedTreeSize(copied));
       assert.equal(process.noAsar, previous);
-      // Exercise the real recursive removal under ordinary filesystem semantics.
-      const removed = await finalizePackagedObservation({ spawned: true, observations: Array.from({ length: 8 }, () => ({ passed: true })),
+    `);
+    // The archive reader has exited, just as the diagnostic main must exit before the controller removes its copy.
+    runArchiveScript(`
+      import assert from 'node:assert/strict';
+      import { createRequire } from 'node:module';
+      import { lstat } from 'node:fs/promises';
+      import path from 'node:path';
+      const root = process.argv[1];
+      const copied = path.join(root, 'copy');
+      const { finalizePackagedObservation } = await import(process.argv[3]);
+      const { PACKAGED_OBSERVATIONS } = await import(process.argv[3].replace('packaged-protocol.mjs', 'packaged-release-gate.mjs'));
+      const previous = process.noAsar;
+      const removed = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
         processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, copied, true);
-      assert.equal(removed.tempRemoved, true);
+      assert.equal(removed.tempRemoved, true, JSON.stringify(removed.finalizationErrors));
+      await assert.rejects(lstat(copied), { code: 'ENOENT' });
       assert.equal(process.noAsar, previous);
-      assert.equal(require(path.join(original, 'entry.cjs')), 'loaded-from-archive');
-      console.log(JSON.stringify({ archiveCopiedAsFile: true, entryLoaded: true, sourceIntact: true, rawSizeVerified: true, rawRemovalVerified: true }));
-    `, root, new URL("./packaged-filesystem.mjs", import.meta.url).href, new URL("./packaged-protocol.mjs", import.meta.url).href], {
-      env, encoding: "utf8", timeout: 30_000,
-    });
-    assert.equal(child.error, undefined);
-    assert.equal(child.status, 0, child.stderr || child.stdout);
-    assert.deepEqual(JSON.parse(child.stdout.trim()), { archiveCopiedAsFile: true, entryLoaded: true, sourceIntact: true, rawSizeVerified: true, rawRemovalVerified: true });
+      const require = createRequire(import.meta.url);
+      assert.equal(require(path.join(root, 'app', 'resources', 'app.asar', 'entry.cjs')), 'loaded-from-archive');
+    `);
     assert.ok((await readFile(archive)).length > 0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -108,20 +124,43 @@ test("retained deletion status distinguishes no launch from uncertain process de
   ]) assert.equal((await finalizePackagedObservation({ ...evidence, ...partial }, root, true, io)).retainedTempRemovalSafe, false);
 });
 
-test("verified removal refuses a run tree containing a link and leaves the link target intact", async () => {
+test("verified removal removes a link in the run tree as a link and leaves its target intact", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "packaged-link-refusal-"));
   try {
     const run = path.join(root, "run"), outside = path.join(root, "outside");
     await mkdir(run); await mkdir(outside);
     await writeFile(path.join(outside, "keep.txt"), "keep");
-    const { symlink } = await import("node:fs/promises");
     // A junction needs no privilege on Windows; elsewhere a directory symlink is the same redirection.
     await symlink(outside, path.join(run, "planted"), process.platform === "win32" ? "junction" : "dir");
-    const result = await finalizePackagedObservation({ spawned: true, observations: Array.from({ length: 8 }, () => ({ passed: true })),
+    const result = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
       processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, run, true);
-    assert.equal(result.tempRemoved, false);
-    assert.equal(result.verdict, "inconclusive");
-    assert.equal(result.finalizationErrors?.[0]?.stage, "remove-temp");
+    assert.equal(result.tempRemoved, true);
+    assert.equal(result.finalizationErrors, undefined);
     assert.equal(await readFile(path.join(outside, "keep.txt"), "utf8"), "keep");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+for (const cleanupVerified of [true, false]) {
+  test(`redirected evidence root is rejected when cleanup is ${cleanupVerified ? "verified" : "unverified"}`, async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "packaged-root-refusal-"));
+    try {
+      const run = path.join(root, "run"), outside = path.join(root, "outside"), target = path.join(root, "target");
+      await mkdir(outside); await mkdir(target);
+      const sentinel = path.join(outside, "keep.txt"), link = path.join(outside, "keep-link");
+      await writeFile(sentinel, "keep");
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      await symlink(target, link, linkType);
+      await symlink(outside, run, linkType);
+
+      const result = await finalizePackagedObservation({ spawned: true, observations: PACKAGED_OBSERVATIONS.map((name) => ({ name, passed: true })),
+        processCleanup: [{ cleanupDeathVerified: true }], unverifiedProcesses: [] }, run, cleanupVerified);
+      assert.equal(await readFile(sentinel, "utf8"), "keep");
+      assert.equal((await lstat(link)).isSymbolicLink(), true);
+      await assert.rejects(lstat(path.join(outside, "observations.json")), { code: "ENOENT" });
+      assert.equal(result.tempRemoved, false);
+      assert.equal(result.tempSizeBytes, null);
+      assert.equal(result.verdict, "inconclusive");
+      assert.match(result.finalizationErrors[0].message, /ordinary directory/);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}

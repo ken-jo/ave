@@ -6,12 +6,12 @@ import http from "node:http";
 import path from "node:path";
 import { release } from "node:os";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { captureChild, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
+import { captureChild, cleanCapturedExit, safeEnvironment, spawnWithoutTelemetry, windowsQuote } from "./probe-common.mjs";
 
 import { assertEnumerationSupport, buildProbeFilesystem, filesystemObservation, recordFilesystemObservation } from "./filesystem-policy.mjs";
 import { runEgressPolicyProbe } from "./egress-policy-run.mjs";
 import { evaluateAncestorExposure } from "./ancestor-exposure-results.mjs";
-import { finishProcess, pinRuntimeProcesses, ProcessIdentityError } from "./process-lifecycle.mjs";
+import { confirmRuntimePins, disposeSdkProcess, finishProcess, observeProcessDeath, observeRunStreams, pinnedRolesLive, pinSpawnedProcess, ProcessIdentityError } from "./process-lifecycle.mjs";
 import { runHolderHookProbe, runHolderMcpProbe } from "./holder-probes.mjs";
 
 const { name, options, budgets, temp } = JSON.parse(process.env.MXC_PROBE_INPUT);
@@ -46,6 +46,7 @@ async function initialize() {
   if (!kernel.func("bool __stdcall ProcessIdToSessionId(uint32_t, _Out_ uint32_t *)")(process.pid, session)) throw new Error("Cannot identify session");
   if (session[0] === 0) throw new Error("session-0: run from an interactive desktop session");
   const getTimes = kernel.func("bool __stdcall GetProcessTimes(void *, _Out_ uint64_t *, _Out_ uint64_t *, _Out_ uint64_t *, _Out_ uint64_t *)");
+  const getExitCode = kernel.func("bool __stdcall GetExitCodeProcess(void *, _Out_ uint32_t *)");
   const getImage = kernel.func("bool __stdcall QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)");
   const getTime = kernel.func("void __stdcall GetSystemTimePreciseAsFileTime(_Out_ uint64_t *)");
   const security = koffi.load(path.join(process.env.SYSTEMROOT, "System32", "advapi32.dll"));
@@ -68,6 +69,12 @@ async function initialize() {
       }
       return { createdAt: BigInt(created[0]), imagePath: image.toString("utf16le", 0, length[0] * 2) };
     },
+    exitCode(handle) {
+      const value = [0];
+      if (!getExitCode(handle, value)) throw new Error("Cannot query fixture exit status");
+      return value[0];
+    },
+    pid: kernel.func("uint32_t __stdcall GetProcessId(void *)"),
     open: kernel.func("void * __stdcall OpenProcess(uint32_t, bool, uint32_t)"),
     wait: kernel.func("uint32_t __stdcall WaitForSingleObject(void *, uint32_t)"),
     terminate: kernel.func("bool __stdcall TerminateProcess(void *, uint32_t)"),
@@ -81,6 +88,7 @@ async function initialize() {
     telemetryOmitted: true, proxyMode: "identity-less-endpoint-scoped", dllBootstrap: "trusted-addon-before-search-restriction",
     filesystemPolicy: null, filesystemPolicies: [] };
   await copyFile(new URL("./child-payload.mjs", import.meta.url), path.join(temp, "child-payload.mjs"));
+  if (name === "stdio-lifetime") await copyFile(new URL("./process-lifecycle.mjs", import.meta.url), path.join(temp, "process-lifecycle.mjs"));
 }
 
 function request(executable, args, uiDisabled, extraReads = [], longLived = false) {
@@ -97,23 +105,32 @@ function request(executable, args, uiDisabled, extraReads = [], longLived = fals
   };
 }
 
-async function launch(config, entryVariant) {
+async function launch(config, entryVariant, executable) {
   const filesystemPolicy = recordFilesystemObservation(observation, config.containment.config.filesystem.enumeratePaths, entryVariant);
   const probed = sdk.probe(config);
   assertEnumerationSupport(config.containment.config.filesystem.enumeratePaths, probed);
   if (probed.tier !== "base-container" || probed.needsDaclAugmentation) throw new Error(`BaseContainer unavailable: ${JSON.stringify(probed)}`);
+  executable = await realpath(executable);
+  const launchedAfter = native.now();
   // Intentionally one argument: telemetry must stay absent, including undefined opt-in objects.
   const processHandle = await spawnWithoutTelemetry(sdk, config);
+  const launchReturnedAt = native.now();
   const stdin = processHandle.standardInput;
   const stdout = processHandle.standardOutput;
   const stderr = processHandle.standardError;
-  if (!stdin || !stdout || !stderr) { processHandle.dispose(); throw new Error("Native streams unavailable"); }
-  const record = { filesystemPolicy, processHandle, stdin, stdout: "", stderr: "", disposed: false, closed: false };
-  stdout.on("data", (chunk) => { record.stdout = (record.stdout + chunk).slice(-1024 * 1024); });
-  stderr.on("data", (chunk) => { record.stderr = (record.stderr + chunk).slice(-1024 * 1024); });
-  stdout.on("error", () => {}); stderr.on("error", () => {}); stdin.on("error", () => {});
-  record.completion = processHandle.wait().then((value) => ({ value }), (error) => ({ error: error.message }));
+  const record = { filesystemPolicy, executable, launchedAfter, processHandle, stdin,
+    stdout: "", stderr: "", disposed: false, records: [], unverifiedProcesses: [] };
   resources.push(record);
+  record.transport = observeRunStreams({ stdout, stderr, stdin });
+  stdout?.on("data", (chunk) => { record.stdout = (record.stdout + chunk).slice(-1024 * 1024); });
+  stderr?.on("data", (chunk) => { record.stderr = (record.stderr + chunk).slice(-1024 * 1024); });
+  try {
+    record.records.push(pinSpawnedProcess(native, { role: "container", pid: processHandle.id, executable, launchedAfter, launchReturnedAt }));
+  } catch (error) {
+    record.unverifiedProcesses.push({ role: "container", pid: processHandle.id, reason: error.message });
+  }
+  record.completion = processHandle.wait().then((value) => ({ value }), (error) => ({ error: error.message }));
+  if (!stdin || !stdout || !stderr) throw new Error("Native streams unavailable");
   await journal({ event: "container-spawned", pid: processHandle.id, command: config.command });
   return record;
 }
@@ -135,8 +152,37 @@ async function firstJson(record) {
   throw new Error("Child readiness deadline");
 }
 
-async function finish(record) {
-  return finishProcess(record, bounded);
+function deathOf(record) {
+  return observeProcessDeath(native, record.records, record.unverifiedProcesses, pollMs, budgets.pluginRetirementDrainMs);
+}
+
+function finish(record, { dispose = false, requireLive = false } = {}) {
+  if (requireLive && !pinnedRolesLive(native, record.records, record.records.map(({ role }) => role))) {
+    throw new ProcessIdentityError("Fixture exited before intentional disposal");
+  }
+  return record.finishing ??= finishProcess(record, dispose ? ioBudget : deadline, {
+    dispose,
+    verifyDeath: async (settled) => {
+      const death = await deathOf(record);
+      if (!dispose && settled.value && death.processDeathVerified) {
+        const container = record.records.find(({ role }) => role === "container");
+        try { death.kernelExitCode = native.exitCode(container.handle); }
+        catch (error) {
+          return { ...death, processDeathVerified: false,
+            unverifiedProcesses: [{ role: container.role, pid: container.pid, createdAt: container.createdAt, reason: error.message }] };
+        }
+      }
+      return death;
+    },
+  }).catch((error) => {
+    record.completionError = error.message;
+    throw error;
+  });
+}
+
+async function confirmFixture(record, identities, confirm) {
+  await confirmRuntimePins(native, record, identities, confirm);
+  record.livenessConfirmed = true;
 }
 
 async function one(executable, args, uiDisabled, extraReads = []) {
@@ -145,7 +191,7 @@ async function one(executable, args, uiDisabled, extraReads = []) {
     const config = request(executable, args, uiDisabled, extraReads);
     filesystemPolicy = filesystemObservation({ enumeratePaths: config.containment.config.filesystem.enumeratePaths },
       executable === options.runtime ? "script-file" : "native-command");
-    const child = await launch(config, filesystemPolicy.entryVariant);
+    const child = await launch(config, filesystemPolicy.entryVariant, executable);
     const result = await finish(child);
     return { uiDisabled, filesystemPolicy, exitHex: `0x${(result.exitCode >>> 0).toString(16).padStart(8, "0")}`, ...result };
   } catch (error) { return { uiDisabled, filesystemPolicy, error: error.message }; }
@@ -153,12 +199,10 @@ async function one(executable, args, uiDisabled, extraReads = []) {
 const payloadArgs = (mode) => [path.join(temp, "child-payload.mjs"), mode, String(ioBudget)];
 
 async function lifetime() {
-  const runtimePath = await realpath(options.runtime);
-  const launchedAfter = native.now();
-  const child = await launch(request(options.runtime, payloadArgs("lifetime"), false, [], true), "script-file");
+  const child = await launch(request(options.runtime, payloadArgs("lifetime"), false, [], true), "script-file", options.runtime);
   const ready = await firstJson(child);
   if (!Number.isInteger(ready.pid) || !Number.isInteger(ready.grandchildPid)) throw new Error("Missing child PIDs");
-  const handles = await pinRuntimeProcesses(native, [ready.pid, ready.grandchildPid], launchedAfter, runtimePath, async () => {
+  await confirmFixture(child, [{ role: "container", pid: ready.pid }, { role: "grandchild", pid: ready.grandchildPid }], async () => {
     const nonce = randomUUID();
     child.stdin.write(JSON.stringify({ nonce }) + "\n");
     const until = Date.now() + ioBudget;
@@ -171,23 +215,10 @@ async function lifetime() {
     }
     throw new Error("Fixture liveness challenge failed");
   });
-  try {
-    if (handles.some((handle) => native.wait(handle, 0) !== 258)) throw new Error("Child exited before dispose");
-    // Keep stdin open. Observe kernel process handles, not the disposed wait rejection, for death.
-    child.processHandle.dispose(); child.disposed = true;
-    const until = Date.now() + budgets.pluginRetirementDrainMs;
-    while (Date.now() < until && handles.some((handle) => native.wait(handle, 0) === 258)) await pause(pollMs);
-    const signals = handles.map((handle) => native.wait(handle, 0));
-    const result = { filesystemPolicy: child.filesystemPolicy, ...ready, processDead: signals[0] === 0, grandchildDead: signals[1] === 0,
-      waitAfterDispose: await bounded(child.completion, ioBudget) };
-    child.closed = signals.every((signal) => signal === 0);
-    return result;
-  } finally {
-    // Only exact process handles acquired before disposal can be terminated by this cleanup.
-    for (const handle of handles) { if (native.wait(handle, 0) === 258) native.terminate(handle, 2); }
-    child.closed = handles.every((handle) => native.wait(handle, ioBudget) === 0);
-    for (const handle of handles) native.close(handle);
-  }
+  const final = await finish(child, { dispose: true, requireLive: true });
+  const dead = (role) => final.processObservations.some((record) => record.role === role && record.signaled);
+  return { filesystemPolicy: child.filesystemPolicy, ...ready, processDead: dead("container"), grandchildDead: dead("grandchild"),
+    waitAfterDispose: final.waitAfterDispose };
 }
 
 async function ancestorExposure() {
@@ -207,7 +238,7 @@ async function ancestorExposure() {
   const baseline = await captureChild(spawnHost(options.runtime, args, {
     cwd: holder, env: safeEnvironment(holder), stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   }), deadline);
-  if (baseline.code !== 0 || baseline.timedOut) throw new Error("Exposure host control failed");
+  if (!cleanCapturedExit(baseline)) throw new Error("Exposure host control failed");
   const host = JSON.parse(baseline.stdout.trim());
   if (host.observations.siblingContent.contents !== "host-only-marker"
     || host.observations.descendantContent.contents !== "descendant-marker") throw new Error("Exposure fixture control missing");
@@ -220,7 +251,7 @@ async function ancestorExposure() {
   config.filesystem = policy.filesystem;
   config.containment.config.filesystem.enumeratePaths = policy.enumeratePaths;
   if (sdk.probe(config).needsDaclAugmentation !== false) throw new Error("No-augmentation policy is unverified");
-  const child = await launch(config, "script-file");
+  const child = await launch(config, "script-file", options.runtime);
   const result = await finish(child);
   const after = policy.enumeratePaths.map((directory) => [directory, native.descriptor(directory)]);
   if (result.exitCode !== 0) throw new Error(`Exposure fixture failed: ${result.stderr}`);
@@ -242,7 +273,7 @@ async function kernelObjects() {
   await writeFile(script, 'param($Source,$Output)\n$ErrorActionPreference="Stop"\nAdd-Type -Path $Source -OutputAssembly $Output -OutputType ConsoleApplication -ReferencedAssemblies System.dll,System.Core.dll\n');
   const compile = await captureChild(spawnHost(powershell, ["-NoProfile", "-NonInteractive", "-File", script,
     path.join(temp, "kernel-objects.cs"), executable], { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
-  if (compile.code !== 0) throw new Error(`Fixture compilation failed: ${compile.stderr}`);
+  if (!cleanCapturedExit(compile)) throw new Error(`Fixture compilation failed: ${compile.stderr}`);
   const hostName = `ave-mxc-probe-${randomUUID()}`;
   const peerName = `ave-mxc-probe-${randomUUID()}`;
   const args = (mode, id) => [mode, id, String(ioBudget)];
@@ -256,15 +287,20 @@ async function kernelObjects() {
       const check = () => { if (hostOutput.includes('"ready":true')) resolve(); else if (host.exitCode !== null) reject(new Error("Host fixture failed")); else setTimeout(check, pollMs); }; check();
     }), deadline);
     const baseline = await captureChild(spawnHost(executable, args("read", hostName), { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
+    if (!cleanCapturedExit(baseline)) throw new Error("Kernel object host control failed");
     const containerToHost = await one(executable, args("read", hostName), false);
-    const peer = await launch(request(executable, args("serve", peerName), false, [], true), "native-command");
+    const peer = await launch(request(executable, args("serve", peerName), false, [], true), "native-command", executable);
     const peerReady = await firstJson(peer);
     const containerToPeer = await one(executable, args("read", peerName), false);
     const hostToContainer = await captureChild(spawnHost(executable, args("read", peerName), { cwd: temp, env: safeEnvironment(temp), stdio: ["ignore", "pipe", "pipe"] }), deadline);
-    await finish(peer);
+    const peerExit = await finish(peer);
+    if (peerExit.exitCode !== 0 || !cleanCapturedExit(hostToContainer)) throw new Error("Kernel object peer fixture failed");
     return { filesystemPolicy: peer.filesystemPolicy, hostReady: JSON.parse(hostOutput.trim()), peerReady, baseline, containerToHost, containerToPeer, hostToContainer,
       limits: ["Unique fixture names only; never existing Ave pipes", "Registry query only; write isolation remains unknown", "DACL/namespace-specific observations are not universal object isolation proof"] };
-  } finally { host.stdin.end(); await bounded(hostDone); }
+  } finally {
+    host.stdin.end();
+    if (!cleanCapturedExit(await bounded(hostDone))) throw new Error("Kernel object host fixture did not complete cleanly");
+  }
 }
 
 let verdict = "measured", cleanupError;
@@ -286,11 +322,11 @@ try {
     const result = await lifetime(); details.push(result);
     if (!result.processDead || !result.grandchildDead) verdict = "inconclusive";
   } else if (name === "egress-policy") {
-    const results = await runEgressPolicyProbe({ launch, request, temp, ioBudget, observation, bounded });
+    const results = await runEgressPolicyProbe({ launch, request, temp, ioBudget, bounded, finish });
     details.push(...results);
     if (!results.length || results.some((result) => result.accepted !== true)) verdict = "inconclusive";
   } else if (name === "holder-mcp-stdio" || name === "holder-hook-json") {
-    const holderContext = { launch, request, finish, bounded, pause, temp, ioBudget, pollMs, budgets, native, options, runtime: options.runtime };
+    const holderContext = { launch, request, finish, confirmFixture, pause, temp, ioBudget, pollMs, budgets, options, runtime: options.runtime };
     const result = name === "holder-mcp-stdio" ? await runHolderMcpProbe(holderContext) : await runHolderHookProbe(holderContext);
     details.push(result);
     if (!result.accepted) verdict = "inconclusive";
@@ -309,18 +345,28 @@ try {
 finally {
   for (const resource of resources) {
     try {
-      if (!resource.disposed) {
-        if (!resource.closed) resource.processHandle.kill();
-        const settled = await bounded(resource.completion, ioBudget);
-        if (settled.error) throw new Error(settled.error);
-        resource.closed = true;
-        resource.processHandle.dispose(); resource.disposed = true;
+      if (!resource.completionEvidence) {
+        try { await finish(resource, { dispose: true }); }
+        catch (error) { resource.completionError = error.message; }
       }
-    } catch (error) { cleanupError = error.message; try { resource.processHandle.dispose(); } catch {} }
+      if (!resource.disposed) disposeSdkProcess(resource);
+      // Forced cleanup may target only the retained objects from a fresh fixture challenge.
+      if (resource.livenessConfirmed) for (const { handle } of resource.records) {
+        if (native.wait(handle, 0) === 258) native.terminate(handle, 2);
+      }
+      resource.cleanupDeathVerified = (await deathOf(resource)).processDeathVerified;
+    } catch (error) { cleanupError ??= error.message; }
+    finally {
+      for (const { handle } of resource.records) {
+        if (!native.close(handle)) cleanupError ??= "Cannot close independently retained SDK process pin";
+      }
+    }
   }
   if (proxy) await new Promise((resolve) => { proxy.closeAllConnections(); proxy.close(resolve); });
 }
-const trackedCleanupVerified = resources.every((resource) => resource.closed);
+const trackedCleanupVerified = resources.every((resource) => resource.cleanupDeathVerified === true);
+const processRuns = resources.map((resource) => ({ pid: resource.processHandle.id, completion: resource.completionEvidence,
+  completionError: resource.completionError, unverifiedProcesses: resource.unverifiedProcesses, cleanupDeathVerified: resource.cleanupDeathVerified === true }));
 if (!trackedCleanupVerified && verdict === "measured") verdict = "inconclusive";
 process.stdout.write(JSON.stringify({ probe: name, verdict: cleanupError ? "error" : verdict, observation, details, trackedCleanupVerified,
-  cleanupError, temp, telemetryOmitted: true }) + "\n");
+  processRuns, cleanupError, temp, telemetryOmitted: true }) + "\n");

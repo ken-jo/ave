@@ -6,7 +6,7 @@ import {
   getWindowsConfinementRoute,
   isWindowsAccountConfinementOperational,
 } from "./asrt-sandbox.js";
-import { detectHostMxcPrerequisites, getHostWxcExecIdentity, mayIndicateMxcShellStartupFailure, probeHostMxcPowerShellStart, resolveHostWxcExecPath } from "./mxc-windows.js";
+import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath } from "./mxc-windows.js";
 import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
@@ -256,9 +256,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
   const flight: Promise<void> = (async () => {
     let confirmedLoss = false;
     try {
-      const support = await probeContainerPowerShellStart();
-      confirmedLoss = support.state === "unavailable" && (support.reason === "unverified-session"
-        || (support.reason === "powershell-start-failed" && mayIndicateMxcShellStartupFailure(1, support.detail)));
+      confirmedLoss = isSharedMxcStartLoss(await probeContainerPowerShellStart());
     } catch { /* An inconclusive check cannot establish shared backend loss. */ }
     if (confirmedLoss) reportWindowsBackendLoss(observation);
     const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;

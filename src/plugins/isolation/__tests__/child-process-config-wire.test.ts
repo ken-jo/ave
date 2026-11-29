@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { createServer, type Server, type Socket } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -102,9 +102,10 @@ async function spawnPlainChild(
   childEntryPath: string,
   canTerminate = true,
   transport = "stdio",
+  nativeArgs: readonly string[] = [],
 ): Promise<ChildLink & { disconnect(): void; rawOutput: Writable }> {
   const args = transport === "loopback" ? [CHILD_LOOPBACK_TRANSPORT_ARG, encodeChildEnv({})]
-    : transport === "stdio" ? [CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : [];
+    : transport === "stdio" ? [CHILD_PRIVATE_STDIO_TRANSPORT_ARG] : nativeArgs;
   const child = spawn(process.execPath, [childEntryPath, ...args], {
     stdio: [transport === "native stdio" ? "pipe" : "ignore", "pipe", "pipe",
       ...(transport === "stdio" ? ["pipe" as const] : [])],
@@ -315,6 +316,27 @@ afterEach(() => {
 });
 
 describe("the config values a plugin reads, across a real child process", () => {
+  it("constructs over credit-framed stdio when started by the packaged diagnostic fixture", async () => {
+    const root = temporaryRoot;
+    if (!root) throw new Error("Missing plugin fixture directory");
+    const fixture = join(root, "fixture.mjs");
+    const probe = join(repositoryRoot(), "tools", "mxc-probes");
+    copyFileSync(join(probe, "packaged-fixture.mjs"), fixture);
+    copyFileSync(join(probe, "packaged-processes.mjs"), join(root, "packaged-processes.mjs"));
+    writeFileSync(join(root, "go.json"), "{}");
+    const { hostApi } = hostApiFor();
+    const childEntryPath = await buildChildEntry(CHILD_BUNDLE_CACHE);
+    const link = await spawnPlainChild(fixture, true, "native stdio",
+      ["plugin", "test-token", String(TOOL_TIMEOUT_POLICY.processGroupPollMs), childEntryPath]);
+    const factory = plainSessionFactory({ manifest: MANIFEST, entryPath: writePluginEntry(root), childEntryPath, link });
+    const instance = await factory({
+      pluginId: PLUGIN_ID, pluginRoot: root, hostRoot: repositoryRoot(), pluginDataDir: root,
+      pluginSocketDir: resolvePluginSocketDir(root), userHome: root, aveHome: root, hostApi, config: {},
+    } as PluginRuntimeContext);
+    try { expect(await readChanges(instance)).toEqual([]); }
+    finally { await instance.stop?.(); }
+  }, 60_000);
+
   it(
     "carries the secret sentinel, keeps it out of the config snapshot, and still reports a real clear",
     async () => {

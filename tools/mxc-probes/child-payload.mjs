@@ -40,14 +40,20 @@ if (mode === "start") {
 } else if (mode === "lifetime" || mode === "grandchild") {
   const timer = setInterval(() => {}, budget);
   if (mode === "lifetime") {
+    const { watchLifetimeChild } = await import("./process-lifecycle.mjs");
     const child = spawn(process.execPath, [process.argv[1], "grandchild", budgetText], {
       env: process.env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
     });
-    child.once("error", (error) => { clearInterval(timer); emit({ error: error.message }); process.exitCode = 2; });
-    child.once("spawn", () => emit({ marker: "long-lived", pid: process.pid, grandchildPid: child.pid }));
-    child.stdin.on("error", () => {});
     const parentInput = createInterface({ input: process.stdin });
-    parentInput.on("line", (line) => child.stdin.write(line + "\n"));
+    watchLifetimeChild(child, budget, (error) => {
+      clearInterval(timer);
+      parentInput.close();
+      process.stdin.pause();
+      emit({ error });
+      process.exitCode = 2;
+    });
+    child.once("spawn", () => emit({ marker: "long-lived", pid: process.pid, grandchildPid: child.pid }));
+    parentInput.on("line", (line) => { if (!child.stdin.destroyed) child.stdin.write(line + "\n"); });
     createInterface({ input: child.stdout }).on("line", (line) => {
       const frame = JSON.parse(line);
       emit({ ...frame, pid: process.pid, grandchildPid: frame.pid });

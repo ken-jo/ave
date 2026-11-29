@@ -1,3 +1,4 @@
+import { completeRun, DiagnosticCompletionTimeoutError, observeDirectChild } from "./process-lifecycle.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -75,12 +76,12 @@ export async function runProbe(name) {
         const lines = result.stdout.trimEnd().split(/\r?\n/);
         const parsed = JSON.parse(lines.pop());
         if (lines.length) parsed.nativeDiagnostics = lines.join("\n");
-        if (result.code !== 0 || result.signal || result.timedOut) throw new Error("Supervisor failed");
+        if (!cleanCapturedExit(result)) throw new Error("Supervisor failed");
         if (parsed.probe !== name || !["measured", "inconclusive", "error", "unavailable"].includes(parsed.verdict)) throw new Error("Invalid verdict");
         verdict = parsed;
       } catch {
         verdict = { probe: name, verdict: "error", reason: "Supervisor exited without a complete verdict",
-          exitCode: result.code, signal: result.signal, timedOut: result.timedOut, stderr: result.stderr, temp, cleanupVerified: false };
+          exitCode: result.code, signal: result.signal, timedOut: result.timedOut, transportError: result.transportError, stderr: result.stderr, temp, cleanupVerified: false };
       }
     }
   } catch (error) {
@@ -90,16 +91,31 @@ export async function runProbe(name) {
   process.exitCode = verdict.verdict === "measured" ? 0 : 2;
 }
 
-export function captureChild(child, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let stdout = "", stderr = "", timedOut = false;
-    const cap = 1024 * 1024;
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
-    child.stdout?.on("data", (chunk) => { stdout = (stdout + chunk).slice(-cap); });
-    child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-cap); });
-    child.once("error", (error) => { clearTimeout(timer); reject(error); });
-    child.once("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal, stdout, stderr, timedOut }); });
-  });
+export function cleanCapturedExit(result) {
+  return result.code === 0 && result.signal === null && result.timedOut === false && result.transportClean === true;
+}
+
+export async function captureChild(child, timeoutMs) {
+  let stdout = "", stderr = "", timedOut = false, final;
+  const cap = 1024 * 1024;
+  const completion = observeDirectChild(child);
+  child.stdout?.on("data", (chunk) => { stdout = (stdout + chunk).slice(-cap); });
+  child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-cap); });
+  try {
+    final = await completeRun({ ...completion, timeoutMs, onTimeout: () => child.kill() });
+  } catch (error) {
+    if (!(error instanceof DiagnosticCompletionTimeoutError)) throw error;
+    timedOut = true;
+    final = await completeRun({ ...completion, timeoutMs }).catch((failure) => {
+      if (!(failure instanceof DiagnosticCompletionTimeoutError)) throw failure;
+      return { exit: { code: null, signal: null }, transportError: failure.message };
+    });
+  }
+  const result = { code: final.exit.code, signal: final.exit.signal, stdout, stderr, timedOut,
+    processDeathVerified: final.processDeathVerified === true,
+    transportClean: final.transportClean === true && final.processDeathVerified === true, transportError: final.transportError };
+  if (final.exit.childError !== undefined) throw new Error(final.transportError, { cause: result });
+  return result;
 }
 
 export async function spawnWithoutTelemetry(sdk, request, options) {

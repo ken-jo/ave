@@ -2,8 +2,13 @@ import { win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 
+type RequestFilesystem = NonNullable<ContainerRequest["filesystem"]>;
+type ValidatedMxcExtensionRequest = ContainerRequest & {
+  filesystem: RequestFilesystem & Required<Pick<RequestFilesystem, "readwritePaths" | "readonlyPaths" | "deniedPaths">>;
+};
+
 /** Admission and ancestor-query synthesis belong to the plan owner. This boundary never expands it. */
-export function assertMxcExtensionRequest(value: unknown): asserts value is ContainerRequest {
+export function assertMxcExtensionRequest(value: unknown): asserts value is ValidatedMxcExtensionRequest {
   const fail = (): never => { throw new MxcProcessContractError("Invalid extension container request"); };
   if (!value || typeof value !== "object" || Array.isArray(value)) fail();
   const request = value as ContainerRequest;

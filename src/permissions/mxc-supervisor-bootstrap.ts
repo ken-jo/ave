@@ -6,13 +6,16 @@ import type * as Ffi from "koffi";
 import type * as Sdk from "@microsoft/mxc-sdk/v1";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
-import { MxcCapabilityUnavailableError } from "./mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
+import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
+import { holdMxcSupervisorImage, mxcBootDrive, type MxcHeldSupervisorImage } from "./mxc-supervisor-image-hold.js";
 
 export interface MxcSupervisorRuntime {
   readonly ownerHandle: string;
   readonly sdk: Pick<typeof Sdk, "spawn" | "probe">;
+  holdExecutable(command: string): MxcHeldSupervisorImage;
   pinProcess(id: number): { value: string; close(): void };
   holdDirectory?(source: WindowsDirectoryHandleSource): () => void;
   auditModules(): string[];
@@ -24,6 +27,27 @@ interface BootstrapDependencies {
   loadAddon(file: string): typeof Ffi;
   importSdk(file: string): Promise<Pick<typeof Sdk, "spawn" | "probe">>;
   resolvePath(file: string): string;
+}
+
+const MACHINE_PROGRAM_FILES_ID = Buffer.from("b6635e90bfc14e49b29c65b732d3d21a", "hex");
+
+function machineInstallRoot(ffi: typeof Ffi, system: string, executable: string): string {
+  const knownFolder = ffi.load(winPath.join(system, "shell32.dll")).func("int32_t __stdcall SHGetKnownFolderPath(const void *, uint32_t, void *, _Out_ void **)");
+  const free = ffi.load(winPath.join(system, "ole32.dll")).func("void __stdcall CoTaskMemFree(void *)");
+  const output = [null];
+  try {
+    if (knownFolder(MACHINE_PROGRAM_FILES_ID, 0x4000, null, output) !== 0 || !output[0]) {
+      throw new MxcImagePathUnverifiedError();
+    }
+    const programFiles = ffi.decode.string16(output[0]);
+    const relative = winPath.relative(programFiles, winPath.dirname(executable));
+    if (!/^[a-z]:\\/iu.test(programFiles) || !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) {
+      throw new MxcImagePathUnverifiedError();
+    }
+    return winPath.join(programFiles, relative);
+  } finally {
+    if (output[0]) free(output[0]);
+  }
 }
 
 function createLifetimeJob(ffi: typeof Ffi, kernel: Ffi.LibraryHandle): void {
@@ -138,9 +162,11 @@ async function bootstrap(nodeModules: string, arch: string, environment: NodeJS.
   };
   assertModules();
   createLifetimeJob(ffi, kernel);
+  const readImageDacl = createMxcImageDaclReader(ffi, kernel, ffi.load(winPath.join(system, "advapi32.dll")));
   const sdk = await deps.importSdk(winPath.join(installed.sdkRoot, "dist", "v1", "index.js"));
   assertModules();
   return { sdk, ownerHandle, auditModules: assertModules,
+    holdExecutable: command => holdMxcSupervisorImage(kernel, command, machineInstallRoot(ffi, system, process.execPath), readImageDacl, mxcBootDrive(kernel)),
     holdDirectory: source => adoptMxcSupervisorDirectoryHold(kernel, source),
     pinProcess(id) {
       if (!Number.isSafeInteger(id) || id <= 0 || id > 0xffffffff) throw new MxcCapabilityUnavailableError("Native container PID is unavailable");

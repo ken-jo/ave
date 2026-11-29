@@ -1,9 +1,13 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { isSupervisorPinnedFrame } from "../../src/__tests__/support/mxc-packaged-frames.mjs";
+// @ts-expect-error standalone probe helpers intentionally have no declaration output
+import { PACKAGED_OBSERVATIONS } from "../../tools/mxc-probes/packaged-release-gate.mjs";
+import { establishProbeRuntimeRoot, ProbeRuntimeRootError } from "../../tools/mxc-probes/packaged-runtime-root.js";
 // @ts-expect-error standalone probe utilities do not emit declarations
-import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, plantedDllRejected, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
+import { cancellationObservation, exactOwnedPath, finalizePackagedObservation, handleSnapshot, inspectOwnerHandleCandidates, ownerHandleObservationPassed, packagedProbeOptions, pendingFrame, plantedDllRejected, removeRetainedTree, retainedTreeSize, stdioObservation, terminatePinnedProcess } from "../../tools/mxc-probes/packaged-protocol.mjs";
 
 const executable = path.resolve(tmpdir(), "packaged-probe", "Ave.exe");
 
@@ -46,7 +50,7 @@ describe("separate exact-object cleanup authority (unit only)", () => {
 
 describe("pending native cancellation evidence", () => {
   const frame = { pending: true, name: "MxcProcessContractError" };
-  const accounting = { exit: { code: 0, signal: null }, processDeathVerified: true,
+  const accounting = { exit: { code: 0, signal: null, transportClean: true }, processDeathVerified: true,
     processObservations: [{ role: "main", signaled: true }, { role: "supervisor", signaled: true }, { role: "container", signaled: true }] };
   it("can pass from a retained signaled container object without live fixture journals", () => {
     expect(cancellationObservation(frame, accounting).passed).toBe(true);
@@ -59,7 +63,8 @@ describe("pending native cancellation evidence", () => {
   it("refuses missing objects, timing misses and an unclean observer exit", () => {
     expect(cancellationObservation(frame, { ...accounting, processObservations: [] }).passed).toBe(false);
     expect(cancellationObservation({ ...frame, pending: false }, accounting).passed).toBe(false);
-    expect(cancellationObservation(frame, { ...accounting, exit: { code: 0, signal: "SIGTERM" } }).passed).toBe(false);
+    expect(cancellationObservation(frame, { ...accounting, exit: { ...accounting.exit, signal: "SIGTERM" } }).passed).toBe(false);
+    expect(cancellationObservation(frame, { ...accounting, exit: { ...accounting.exit, transportClean: false } }).passed).toBe(false);
   });
 });
 
@@ -168,7 +173,17 @@ describe("packaged probe entry", () => {
 
 describe("packaged observation finalization", () => {
   const root = path.resolve(tmpdir(), "packaged-finalization-owned");
-  const observed = () => ({ temp: root, observations: Array.from({ length: 8 }, (_, index) => ({ name: String(index), passed: true })) });
+  const observed = () => ({ temp: root, observations: PACKAGED_OBSERVATIONS.map((name: string) => ({ name, passed: true })) });
+
+  it.each([
+    ["the rows before the release gate", () => PACKAGED_OBSERVATIONS.slice(0, 8)],
+    ["a repeated row in place of another", () => [...PACKAGED_OBSERVATIONS.slice(1), PACKAGED_OBSERVATIONS[2]]],
+    ["an extra row", () => [...PACKAGED_OBSERVATIONS, "extra"]],
+  ])("is not measured with %s", async (_name, names) => {
+    const io = { measure: vi.fn(async () => 123), remove: vi.fn(async () => {}), write: vi.fn(async () => {}) };
+    const result = await finalizePackagedObservation({ temp: root, observations: names().map((name: string) => ({ name, passed: true })) }, root, true, io);
+    expect(result).toMatchObject({ nativeVerified: false, verdict: "inconclusive" });
+  });
 
   it("removes only the allocated root after verified cleanup", async () => {
     const io = { measure: vi.fn(async () => 123), remove: vi.fn(async () => {}), write: vi.fn(async () => {}) };
@@ -274,6 +289,82 @@ describe("negative-control identity and limited stdio claims", () => {
   it("does not claim that local writable thresholds establish end-to-end backpressure", () => {
     expect(stdioObservation(completeStdioFrame()).passed).toBe(true);
     expect(stdioObservation({ ...completeStdioFrame(), backpressureWrites: 0 }).passed).toBe(true);
+  });
+});
+
+describe("probe runtime root", () => {
+  it("establishes the root and HOME parent through the production function, once", () => {
+    const establish = vi.fn(() => "C:\\owned\\Ave\\mxc-runtime\\homes");
+    expect(establishProbeRuntimeRoot(establish)).toBe("C:\\owned\\Ave\\mxc-runtime\\homes");
+    expect(establish).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed with a probe-level error that keeps the refusal", () => {
+    const refusal = new Error("Container runtime root is not private");
+    const error = (() => { try { establishProbeRuntimeRoot(() => { throw refusal; }); } catch (caught) { return caught; } })();
+    expect(error).toBeInstanceOf(ProbeRuntimeRootError);
+    expect(error).toMatchObject({ name: "ProbeRuntimeRootError", message: expect.stringContaining(refusal.message), cause: refusal });
+  });
+
+  it("establishes the root in the probe main before any mode can spawn", () => {
+    const source = readFileSync("tools/mxc-probes/packaged-main.ts", "utf8");
+    const established = source.indexOf("establishProbeRuntimeRoot();");
+    expect(established).toBeGreaterThan(source.indexOf("configureHostResources("));
+    expect(established).toBeLessThan(source.indexOf("runReleaseGateHolders : runExecutableSubstitution"));
+    expect(established).toBeLessThan(source.indexOf("await spawnMxcExtensionProcessForDiagnostics("));
+    expect(source).toContain('import { establishProbeRuntimeRoot } from "./packaged-runtime-root.js"');
+  });
+});
+
+describe("waiting for a packaged frame", () => {
+  const failure = { event: "failure", name: "MxcRuntimeRootError", message: "Container runtime root was not established when the sandbox started" };
+
+  it("reports the start failure once the case completed without the awaited frame", () => {
+    expect(() => pendingFrame([{ event: "main-ready" }, failure, { event: "case-complete" }], isSupervisorPinnedFrame, { allowFailure: true }))
+      .toThrow(/MxcRuntimeRootError.*runtime root was not established/u);
+  });
+
+  it("keeps waiting through a tolerated failure while the case still runs", () => {
+    expect(pendingFrame([failure], isSupervisorPinnedFrame, { allowFailure: true })).toBeUndefined();
+    expect(pendingFrame([failure, { event: "supervisor-pinned", pid: 2 }, { event: "case-complete" }], isSupervisorPinnedFrame, { allowFailure: true })).toEqual({ event: "supervisor-pinned", pid: 2 });
+  });
+
+  it("reports an untolerated failure, a probe failure and an exited main at once", () => {
+    expect(() => pendingFrame([failure], isSupervisorPinnedFrame, {})).toThrow(/MxcRuntimeRootError/u);
+    expect(() => pendingFrame([], isSupervisorPinnedFrame, { failure: new Error("Packaged probe output exceeds bound") })).toThrow(/exceeds bound/u);
+    expect(() => pendingFrame([], isSupervisorPinnedFrame, { ended: true, diagnostic: "boom" })).toThrow(/Packaged main exited/u);
+    expect(() => pendingFrame([{ event: "case-complete" }], isSupervisorPinnedFrame, { allowFailure: true })).toThrow(/case completed without/u);
+  });
+});
+
+describe("retained evidence with a junction left in it", () => {
+  const fixture = () => {
+    const base = mkdtempSync(path.join(tmpdir(), "ave-retained-junction-"));
+    const root = path.join(base, "root"), outside = path.join(base, "outside"), link = path.join(root, "substitution-control", "image");
+    mkdirSync(path.join(root, "app"), { recursive: true }); mkdirSync(path.join(root, "substitution-control")); mkdirSync(outside);
+    writeFileSync(path.join(root, "app", "payload.bin"), Buffer.alloc(1234)); writeFileSync(path.join(outside, "kept.bin"), Buffer.alloc(99));
+    symlinkSync(path.join(root, "app"), link, "junction");
+    symlinkSync(outside, path.join(root, "outside-link"), "junction");
+    return { base, root, outside, link };
+  };
+
+  it("sizes each link as itself without entering its target", async () => {
+    const { base, root, link } = fixture();
+    try {
+      expect(await retainedTreeSize(root)).toBe(1234 + lstatSync(link).size + lstatSync(path.join(root, "outside-link")).size);
+      const result = await finalizePackagedObservation({ observations: [{ passed: false }] }, root, false);
+      expect(result.finalizationErrors).toBeUndefined();
+      expect(result.tempSizeBytes).toBeGreaterThan(1234);
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  it("removes the links as links, then the tree, leaving every target outside intact", async () => {
+    const { base, root, outside } = fixture();
+    try {
+      await removeRetainedTree(root, { recursive: true });
+      expect(existsSync(root)).toBe(false);
+      expect(readFileSync(path.join(outside, "kept.bin"))).toHaveLength(99);
+    } finally { rmSync(base, { recursive: true, force: true }); }
   });
 });
 

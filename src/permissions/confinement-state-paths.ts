@@ -1,5 +1,6 @@
 import { win32 as winPath } from "node:path";
 import { t } from "../i18n/index.js";
+import { boundedPathDisplay } from "./bounded-path-display.js";
 import { canonicalWhereItExists, mxcConfinementStatePaths } from "./mxc-runtime-root.js";
 import { isWindowsPathAtOrUnder } from "./mxc-windows.js";
 import { srtWinConfinementStatePaths } from "./srt-win-integrity.js";
@@ -22,24 +23,7 @@ const STATE_CLASS_KEY = {
 // The grant as shown in the message: with the longest template (277 bytes) a result's 500-byte cut keeps the code.
 const GRANT_DISPLAY_BYTES = 200;
 
-/** `path` within GRANT_DISPLAY_BYTES of UTF-8: its start and its leaf end, joined by `…`. */
-function boundedGrantDisplay(path: string): string {
-  if (Buffer.byteLength(path) <= GRANT_DISPLAY_BYTES) return path;
-  const chars = Array.from(path);
-  const take = (from: readonly string[], budget: number): string[] => {
-    const kept: string[] = [];
-    for (const char of from) {
-      budget -= Buffer.byteLength(char);
-      if (budget < 0) break;
-      kept.push(char);
-    }
-    return kept;
-  };
-  const budget = GRANT_DISPLAY_BYTES - Buffer.byteLength("…");
-  const head = take(chars, Math.floor(budget / 3));
-  const tail = take([...chars].reverse(), budget - Buffer.byteLength(head.join(""))).reverse();
-  return `${head.join("")}…${tail.join("")}`;
-}
+const boundedGrantDisplay = (path: string): string => boundedPathDisplay(path, GRANT_DISPLAY_BYTES);
 
 /** A write grant would equal, sit inside or contain a confinement backend's own state, or it or that state could not be
  * located. `path` is the full grant; the message shows it bounded. */

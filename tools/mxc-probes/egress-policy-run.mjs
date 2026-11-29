@@ -13,7 +13,7 @@ export function egressPolicyObservationPassed(result, attribution, expectedAttri
 }
 
 /** Real endpoint restrictions with independently observed host accepts and stamped labels. */
-export async function runEgressPolicyProbe({ launch, request, temp, ioBudget, bounded }) {
+export async function runEgressPolicyProbe({ launch, request, temp, ioBudget, bounded, finish }) {
   const { openInvocationProxyListener } = await import(new URL("../../node_modules/.cache/mxc-egress-listener.mjs", import.meta.url));
   const sockets = new Set();
   const servers = [];
@@ -84,11 +84,10 @@ export async function runEgressPolicyProbe({ launch, request, temp, ioBudget, bo
       forgedAuthorization: auth("holder-b"), deadline: ioBudget };
     config.command += " " + windowsQuote(JSON.stringify(childConfig));
     config.network.runtimeConfig.networkProxy = listeners[0].url;
-    const active = await launch(config, "script-file");
-    active.stdin.end();
-    const completion = await bounded(active.completion);
-    if (completion.error || completion.value?.timedOut || completion.value?.exitCode !== 0) throw new Error(`Native egress fixture failed: ${JSON.stringify(completion)}; ${active.stderr}`);
-    const lines = active.stdout.trim().split(/\r?\n/);
+    const active = await launch(config, "script-file", process.execPath);
+    const completion = await finish(active);
+    if (completion.exitCode !== 0) throw new Error(`Native egress fixture failed: ${completion.exitCode}; ${completion.stderr}`);
+    const lines = completion.stdout.trim().split(/\r?\n/);
     const result = JSON.parse(lines.at(-1));
     const expectedAttribution = [{ owner: auth("holder-a"), target: "http://allowed.example/fixture" }, { owner: auth("holder-a"), target: "http://denied.example/fixture" }];
     const passed = egressPolicyObservationPassed(result, attribution, expectedAttribution,

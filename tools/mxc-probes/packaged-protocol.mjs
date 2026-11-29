@@ -1,6 +1,7 @@
 import path from "node:path";
-import { lstat, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { assertOrdinaryTree, withOrdinaryFilesystem } from "./packaged-filesystem.mjs";
+import { cleanDiagnosticExit, PACKAGED_OBSERVATIONS } from "./packaged-release-gate.mjs";
 
 export function packagedProbeOptions(argv) {
   if (argv.length !== 2 || argv[0] !== "--app" || !path.isAbsolute(argv[1]) || !/\.exe$/i.test(argv[1])) throw new Error("Expected --app <absolute packaged executable>");
@@ -26,10 +27,42 @@ export function cancellationObservation(frame, accounting) {
   const containerObservationComplete = !!container;
   return { ...observation, ...accounting, errorName, containerObservationComplete,
     passed: frame.pending === true && frame.name === "MxcProcessContractError"
-      && accounting.exit.code === 0 && !accounting.exit.signal && accounting.processDeathVerified === true
+      && cleanDiagnosticExit(accounting.exit) && accounting.processDeathVerified === true
       && containerObservationComplete && container.signaled === true,
     ...(!containerObservationComplete ? { inconclusive: "Native container process object was not independently duplicated" }
       : frame.pending === true ? {} : { inconclusive: "Cancellation did not overlap the native spawn await" }) };
+}
+
+/**
+ * The awaited frame, undefined to keep waiting, or a throw carrying why it can no longer arrive. A tolerated failure
+ * stops being tolerable once the case completed: the main then only waits for release, so the failure is the answer.
+ */
+export function pendingFrame(frames, predicate, { allowFailure = false, failure, ended = false, diagnostic = "" } = {}) {
+  const found = frames.find(predicate);
+  if (found) return found;
+  const error = frames.find((frame) => frame.event === "failure");
+  const completed = frames.some((frame) => frame.event === "case-complete");
+  if (error && (!allowFailure || completed)) throw new Error(JSON.stringify(error));
+  if (completed) {
+    const refusal = frames.find((frame) => (frame.event === "substitution-result" && frame.created === false
+      && typeof frame.errorName === "string" && typeof frame.error === "string")
+      || (frame.event === "cancel" && frame.pending !== true && typeof frame.name === "string" && typeof frame.message === "string"));
+    if (refusal) {
+      const substitution = refusal.event === "substitution-result";
+      const startError = new Error(substitution ? refusal.error : refusal.message);
+      startError.name = substitution ? refusal.errorName : refusal.name;
+      throw startError;
+    }
+  }
+  if (failure || ended) throw new Error(JSON.stringify(error ?? { message: failure?.message ?? "Packaged main exited", diagnostic }));
+  if (completed) throw new Error("Packaged case completed without the awaited frame");
+  return undefined;
+}
+
+export function failedPackagedObservation(error, run) {
+  return { passed: false, errorName: error.name, error: error.message,
+    processes: run ? [{ mainPid: run.child.pid, observations: run.frames,
+      pinned: run.records.map(({ handle, ...record }) => record), unverifiedProcesses: run.unverifiedProcesses }] : [] };
 }
 
 export function packagedObservation(name, observation) {
@@ -54,11 +87,11 @@ export function pinnedProcessIdentity(native, handle, expectedPid, pinTime) {
   try { return native.identity(handle); }
   catch (error) {
     // Only an image-query failure after a successful native time query can use
-    // live pin-time image evidence. A running or unidentifiable object fails.
+    // pin-time image evidence. A running or unidentifiable object fails.
     if (!(error instanceof PackagedImageQueryError) || !pinTime || native.wait(handle, 0) !== 0) throw error;
     if (pinTime.pid !== expectedPid || typeof error.createdAt !== "bigint" || error.createdAt <= 0n
       || error.createdAt.toString() !== pinTime.createdAt) throw new Error("Duplicated container creation time mismatch", { cause: error });
-    if (pinTime.aliveAtPinTime !== true || typeof pinTime.imagePath !== "string"
+    if ((pinTime.aliveAtPinTime !== true && pinTime.observedOnRetainedHandle !== true) || typeof pinTime.imagePath !== "string"
       || !path.win32.isAbsolute(pinTime.imagePath) || typeof pinTime.expectedImagePath !== "string"
       || !path.win32.isAbsolute(pinTime.expectedImagePath)) throw new Error("Missing live pin-time image evidence", { cause: error });
     if (path.win32.normalize(pinTime.imagePath).toLowerCase() !== path.win32.normalize(pinTime.expectedImagePath).toLowerCase()) {
@@ -67,6 +100,23 @@ export function pinnedProcessIdentity(native, handle, expectedPid, pinTime) {
     return { createdAt: error.createdAt, imagePath: pinTime.imagePath,
       identityEvidence: "exited-before-duplication: pid+createdAt+pin-time image", imageQueryErrorCode: error.win32Error };
   }
+}
+
+/** The trusted main queried the image on the source handle it still retains. */
+export function duplicateObservedContainer(native, mainHandle, pinned, launchedAfter) {
+  if (typeof pinned.imagePath !== "string" || !path.win32.isAbsolute(pinned.imagePath)) throw new Error("Missing retained container image");
+  const handle = native.duplicateProcessHandle(mainHandle, pinned.handle);
+  try {
+    const identity = pinnedProcessIdentity(native, handle, pinned.pid, {
+      ...pinned, expectedImagePath: pinned.imagePath, observedOnRetainedHandle: true,
+    });
+    if (identity.createdAt < launchedAfter || identity.createdAt.toString() !== pinned.createdAt
+      || path.win32.normalize(identity.imagePath).toLowerCase() !== path.win32.normalize(pinned.imagePath).toLowerCase()) {
+      throw new Error("Duplicated container identity mismatch");
+    }
+    return { role: "container", pid: pinned.pid, handle, createdAt: pinned.createdAt, imagePath: identity.imagePath,
+      ...(identity.identityEvidence ? { identityEvidence: identity.identityEvidence, imageQueryErrorCode: identity.imageQueryErrorCode } : {}) };
+  } catch (error) { native.close(handle); throw error; }
 }
 
 // Observation pins deliberately lack mutation rights. Emergency cleanup opens
@@ -116,8 +166,29 @@ export function plantedDllRejected(failure, relativePath) {
     && key(failure.message).endsWith(key(relativePath));
 }
 
+export function plantedDllObservation(frames, accounting, relativePath) {
+  const failure = frames.find(({ event }) => event === "failure");
+  const creationStarted = frames.some(({ event, type }) => event === "owned" || event === "container-pinned"
+    || (event === "lifecycle" && ["creating", "spawning", "native-created"].includes(type)));
+  const containerNotCreated = !creationStarted && plantedDllRejected(failure, relativePath);
+  const completedAt = frames.findIndex(({ event }) => event === "case-complete");
+  const cleanupCompleted = completedAt > frames.indexOf(failure) && frames[completedAt]?.controlsClosed === false
+    && frames.findIndex(({ event }) => event === "cleanup-complete") > completedAt
+    && frames.filter(({ event }) => event === "failure" || event === "cleanup-failure").length === 1;
+  return { failure, containerNotCreated, cleanupCompleted, passed: containerNotCreated && cleanupCompleted && accounting.processDeathVerified
+    && accounting.exit.code === 2 && accounting.exit.signal === null && accounting.exit.transportClean === true };
+}
+
+async function assertOrdinaryEvidenceRoot(root) {
+  const info = await lstat(root);
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Retained evidence root must be an ordinary directory");
+}
+
 export async function retainedTreeSize(root, excludedFile) {
-  return withOrdinaryFilesystem(() => ordinaryTreeSize(root, excludedFile));
+  return withOrdinaryFilesystem(async () => {
+    await assertOrdinaryEvidenceRoot(root);
+    return ordinaryTreeSize(root, excludedFile);
+  });
 }
 
 async function ordinaryTreeSize(root, excludedFile) {
@@ -126,8 +197,8 @@ async function ordinaryTreeSize(root, excludedFile) {
     const file = path.join(root, entry.name);
     if (file === excludedFile) continue;
     const info = await lstat(file);
-    if (info.isSymbolicLink()) throw new Error("Cannot size redirected retained evidence");
-    total += info.isDirectory() ? await ordinaryTreeSize(file, excludedFile) : info.size;
+    // A link counts as itself; its target is never entered.
+    total += info.isDirectory() && !info.isSymbolicLink() ? await ordinaryTreeSize(file, excludedFile) : info.size;
     if (!Number.isSafeInteger(total)) throw new Error("Retained evidence size exceeds integer bound");
   }
   return total;
@@ -144,12 +215,50 @@ export function exactOwnedPath(root, candidate) {
 // fails. A finalization failure can never be converted into a measured verdict.
 // Recursive removal must never traverse a link or junction planted in the run tree: it would delete the target's
 // contents outside the owned directory. Removal runs only after every process is verified dead, so nothing writes meanwhile.
-async function removeOrdinaryTree(root, options) {
+// Links and junctions are removed as links first, so the remaining tree is ordinary before recursive removal.
+export async function removeRetainedTree(root, options) {
+  await assertOrdinaryEvidenceRoot(root);
+  await removeLinks(root);
   await assertOrdinaryTree(root);
   return rm(root, options);
 }
 
-export async function finalizePackagedObservation(result, root, cleanupVerified, io = { remove: removeOrdinaryTree, write: writeFile, measure: retainedTreeSize }) {
+/** Removes a link or junction itself, never its target. */
+export async function removeLink(file) {
+  await unlink(file).catch((error) => {
+    if (error?.code !== "EPERM" && error?.code !== "EISDIR") throw error;
+    return rmdir(file);
+  });
+}
+
+export async function removeExecutableFixtureLinks(link) {
+  const entries = [link, `${link}-original`];
+  await Promise.all(entries.map(async (entry) => {
+    const info = await lstat(entry).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (info?.isSymbolicLink()) await removeLink(entry);
+  }));
+  return (await Promise.all(entries.map((entry) => lstat(entry)
+    .then(() => false, (error) => error.code === "ENOENT")))).every(Boolean);
+}
+
+async function removeLinks(root) {
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    const file = path.join(root, entry.name);
+    const info = await lstat(file);
+    if (info.isSymbolicLink()) await removeLink(file);
+    else if (info.isDirectory()) await removeLinks(file);
+  }
+}
+
+async function writeRetainedObservations(file, content) {
+  await assertOrdinaryEvidenceRoot(path.dirname(file));
+  await writeFile(file, content);
+}
+
+export async function finalizePackagedObservation(result, root, cleanupVerified, io = { remove: removeRetainedTree, write: writeRetainedObservations, measure: retainedTreeSize }) {
   // Missing launch evidence is unknown, never proof that no process existed.
   result.spawned = result.spawned !== false;
   result.retainedTempRemovalSafe = result.spawned === false || (cleanupVerified
@@ -158,7 +267,9 @@ export async function finalizePackagedObservation(result, root, cleanupVerified,
     && Array.isArray(result.unverifiedProcesses) && result.unverifiedProcesses.length === 0);
   result.temp = root;
   result.cleanupVerified = cleanupVerified;
-  result.nativeVerified = result.observations.length === 8 && result.observations.every((row) => row.passed) && cleanupVerified;
+  const named = result.observations.map((row) => row.name);
+  result.nativeVerified = named.length === PACKAGED_OBSERVATIONS.length && PACKAGED_OBSERVATIONS.every((name) => named.includes(name))
+    && result.observations.every((row) => row.passed) && cleanupVerified;
   result.verdict = result.nativeVerified ? "measured" : "inconclusive";
   result.tempRemoved = false;
   const failed = (stage, error) => {
