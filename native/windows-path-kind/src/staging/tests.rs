@@ -235,7 +235,8 @@ fn mutation_worker() {
     println!("symlink-calibration:{}", if symlink.is_some() { "created" } else { "unavailable" });
     let mut targets: Vec<(String, PathBuf)> = chain.iter().enumerate().map(|(index, path)| (format!("edge{index}"), path.clone())).collect();
     targets.push(("witness".into(), witness.clone()));
-    for (name, path) in &targets {
+    // Inside a container some objects are unreadable to the worker: those rows record the refusal instead.
+    for (index, (name, path)) in targets.iter().enumerate() {
         let directory = path != &witness;
         let target = path.with_extension("moved");
         let restore = |label: &str| {
@@ -255,10 +256,14 @@ fn mutation_worker() {
         record(&format!("{name}-delete-on-close"), win32(on_close));
         // Replace the held entry with another object of the same kind.
         let substitute = path.with_extension("substitute");
-        if directory { fs::create_dir(&substitute).unwrap() } else { fs::write(&substitute, []).unwrap() }
-        record(&format!("{name}-replace-rename"), win32(move_file(&substitute, path, MOVEFILE_REPLACE_EXISTING)));
-        let posix_replace = open_delete(&substitute).and_then(|handle| rename_ex(handle.raw(), path, POSIX_SEMANTICS | REPLACE_OR_DELETE));
-        record(&format!("{name}-posix-replace-rename"), win32(posix_replace));
+        let made = if directory { fs::create_dir(&substitute) } else { fs::write(&substitute, []) };
+        if let Err(error) = made {
+            println!("{name}-substitute-unavailable:{}", error.raw_os_error().unwrap_or(-1));
+        } else {
+            record(&format!("{name}-replace-rename"), win32(move_file(&substitute, path, MOVEFILE_REPLACE_EXISTING)));
+            let posix_replace = open_delete(&substitute).and_then(|handle| rename_ex(handle.raw(), path, POSIX_SEMANTICS | REPLACE_OR_DELETE));
+            record(&format!("{name}-posix-replace-rename"), win32(posix_replace));
+        }
         if substitute.exists() {
             if directory { fs::remove_dir(&substitute).unwrap() } else { fs::remove_file(&substitute).unwrap() }
         }
@@ -271,8 +276,14 @@ fn mutation_worker() {
         }
         // In place, not a redirect: no filter owns the tag. A lookup below it must still reach the same object.
         let tag = if directory { THIRD_PARTY_DIRECTORY_TAG } else { THIRD_PARTY_TAG };
-        let below = if directory { fs::read_dir(path).unwrap().next().unwrap().unwrap().path() } else { path.clone() };
-        let original = id_of(&below).unwrap();
+        let below = targets.get(index + 1).map_or(path.clone(), |(_, next)| next.clone());
+        let original = match id_of(&below) {
+            Ok(id) => id,
+            Err(code) => {
+                println!("{name}-lookup-baseline:{code}");
+                FileId::default()
+            }
+        };
         let mut through = None;
         let set = with_third_party_tag(path, tag, || through = Some(id_of(&below)));
         record(&format!("{name}-third-party-tag"), win32(set));
