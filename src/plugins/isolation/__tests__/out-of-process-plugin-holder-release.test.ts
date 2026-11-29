@@ -34,7 +34,8 @@ vi.mock("../../../permissions/asrt-sandbox.js", async (importOriginal) => ({
 
 /** Counts effective releases: production calls `release` on both `exit` and `close`. */
 const grant = vi.hoisted(() => ({ acquired: 0, released: 0 }));
-vi.mock("../../../permissions/windows-acl-grant-holder.js", () => ({
+vi.mock("../../../permissions/windows-acl-grant-holder.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../permissions/windows-acl-grant-holder.js")>()),
   holdWindowsFilesystemGrant: async () => {
     grant.acquired += 1;
     events.push("grant acquired");

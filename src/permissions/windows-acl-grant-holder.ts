@@ -12,6 +12,9 @@ import {
   type WindowsWorkerFilesystemGrant,
 } from "./asrt-sandbox.js";
 
+// Validate a plugin grant before the launcher prepares its roots for the holder.
+export { assertWindowsPluginGrantRequests } from "./asrt-sandbox.js";
+
 function windowsHolderEnv(): NodeJS.ProcessEnv {
   const root = windowsSystemRoot();
   return {

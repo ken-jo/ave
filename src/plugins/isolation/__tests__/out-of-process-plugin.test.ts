@@ -91,6 +91,8 @@ vi.mock("../../../permissions/windows-acl-grant-holder.js", async () => {
   const { createSerialQueue } = await vi.importActual<typeof import("../../../lib/with-file-lock.js")>("../../../lib/with-file-lock.js");
   const turns = createSerialQueue();
   return {
+    // The fake holder uses host fixture directories, which may have POSIX spellings.
+    assertWindowsPluginGrantRequests: () => undefined,
     holdWindowsFilesystemGrant: async (opts: {
       label: string; allowRead: readonly string[]; allowWrite: readonly string[]; assertStillValid?: () => void;
     }) => {
@@ -2191,6 +2193,26 @@ describe("on Windows a confined child holds a grant on its own directories for e
         info.mockRestore();
       }
     }, { sandboxActive: false });
+  });
+
+  it("uses the simulated grant boundary for POSIX fixture spellings", async () => {
+    const layout = aveLayout();
+    await asWindows(layout, async () => {
+      const authority = await import("../../../shared/ave-home-authority.js");
+      const reachedAdmission = new Error("Reached home admission");
+      const admit = vi.spyOn(authority, "bindAveHomeAuthority").mockImplementation(() => { throw reachedAdmission; });
+      try {
+        await expect(spawnConfinedPluginChild({
+          pluginId: PLUGIN_ID,
+          envelope: { read: ["/tmp/plugin-fixture/g1"], write: ["/tmp/plugin-fixture/data"] },
+          socketDir: join(layout.own, "sockets"),
+          launch: { kind: "entry", childEntryPath: join(layout.home, "entry.mjs") },
+        })).rejects.toBe(reachedAdmission);
+        expect(windowsGrant.calls).toHaveLength(0);
+      } finally {
+        admit.mockRestore();
+      }
+    });
   });
 
   it("grants the envelope and the throwaway HOME before the spawn, and releases it when the child exits", async () => {

@@ -30,7 +30,6 @@ import {
   cleanupAsrtSandboxAfterCommand,
   isPluginWorkerConfinementActive,
   assertExtensionStartAllowed,
-  assertWindowsPluginGrantRequests,
   outermostContainingRoots,
   pluginGrantPathsBeyondOwnRoots,
   appOwnedSandboxPrivateRoots,
@@ -41,7 +40,7 @@ import {
   userDenyInsidePierceNotices,
 } from "../../permissions/asrt-sandbox.js";
 import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
-import { holdWindowsFilesystemGrant, type HeldWindowsGrant } from "../../permissions/windows-acl-grant-holder.js";
+import { assertWindowsPluginGrantRequests, holdWindowsFilesystemGrant, type HeldWindowsGrant } from "../../permissions/windows-acl-grant-holder.js";
 import { assertWriteGrantsOutsideConfinementState, ConfinementStateWriteGrantError, declaredConfinementStatePaths } from "../../permissions/confinement-state-paths.js";
 import {
   resolvePluginSocketDir,
@@ -489,7 +488,8 @@ export async function spawnConfinedPluginChild(
   const processLaunch = launch.kind === "process";
   if (processLaunch && processLaunchRefusedOnThisPlatform()) throw new ProcessEntryUnconfinedError();
   spec.assertStillValid?.();
-  if (process.platform === "win32" && isPluginWorkerConfinementActive()) {
+  const usesWindowsGrant = process.platform === "win32" && isPluginWorkerConfinementActive();
+  if (usesWindowsGrant) {
     assertWindowsPluginGrantRequests(spec.envelope.read, spec.envelope.write);
   }
   const admitStart = bindAveHomeAuthority();
@@ -537,7 +537,7 @@ export async function spawnConfinedPluginChild(
     }
     // Windows: the wrap takes denies only, so the child's own directories are granted to the shared `srt-sandbox` account for exactly the child's lifetime, against a holder the host owns; the model a delegated worker already uses (`worker-spawn.ts`). Without it the child reaches only
     // what the directories' existing ACLs admit, which under the default `<AVE_HOME>` in the user profile is nothing: not its entry, not its data. The grant is held to the plugin's own roots, because Windows has no `denyPluginsRoot` to stop an inheriting grant from covering a neighbour.
-    if (process.platform === "win32" && isPluginWorkerConfinementActive()) {
+    if (usesWindowsGrant) {
       // Each grant names the outermost envelope root only: `srt-win` stamps the ACE on what a path resolves to, and a root nested in another; `data/` under a runtime root that holds it, one chosen directory inside another; is a path the
       // inheriting grant on the outer root already covers, and naming it again would hand `srt-win` a spelling to resolve (`outermostContainingRoots`, decision 66). A chosen directory inside `data/` never gets here: derivation folds it into `data/`.
       const { allowRead, allowWrite } = withLocalityDecision(() => {
