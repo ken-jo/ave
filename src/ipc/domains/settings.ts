@@ -741,7 +741,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     if (
       marketplacePatch
       && typeof marketplacePatch === "object"
-      && ["installedThemeBundleIds", "installedLanguagePacks"].some((field) => Object.prototype.hasOwnProperty.call(marketplacePatch, field))
+      && ["installedThemeBundleIds", "installedLanguagePacks", "contentSelections", "contentProviderKeyRevisions"].some((field) => Object.prototype.hasOwnProperty.call(marketplacePatch, field))
     ) {
       return { ok: false, error: "legacy-marketplace-lists-main-owned" };
     }

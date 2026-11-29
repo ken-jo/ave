@@ -4603,6 +4603,7 @@ with its own owner rule:
   root takes the inspection-only path. Trusted writes recheck the boot object's
   strict root grant shape and refuse if the evidence changed or is unavailable.
   An external DACL restamp can still occur within one admitted syscall or synchronous commit turn, and the next turn checks the root again.
+  Windows marketplace content prepares immutable payloads before selection. The ledger selects passive and agent content with its prepared projections. The saved settings file selects provider and messaging revisions together with their declarations and provider key references. Recovery preserves payloads with unavailable or unmatched selection evidence.
   The existing configuration and manifest checks still decide which files are
   trusted.
   Each boundary's parent is opened without creating it or accepting a reparse

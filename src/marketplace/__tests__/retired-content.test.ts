@@ -2,11 +2,12 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ContentLedger, contentLedgerOrigins } from "../content/ledger.js";
+import { ContentLedger, contentLedgerOrigins, readPendingSettingsContent } from "../content/ledger.js";
 import { AppliedDefaults } from "../boot-installs/applied.js";
 import { updateHistoryStore } from "../updates/history.js";
 import { assertRetiredThemeConsent, parseConsentFingerprint } from "../updates/consent-record.js";
 import { validateCachedSnapshotText, validateIndexText } from "../catalog/validate.js";
+import { treeDigest } from "../resolve/tree-digest.js";
 
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock("../log.js", () => ({ createMarketplaceLogger: () => log }));
@@ -19,7 +20,8 @@ const retiredConsent = { kind: "theme", fields: { minAppVersion: "0.12.0" }, unk
 const retiredEntry = {
   kind: "theme", name: "harbor-theme", version: "1.0.0",
   origin: { sourceId: "ave", sourceOrigin: "official", commit: COMMIT, packagePath: "themes/harbor-theme", version: "1.0.0",
-    contentSha256: "b".repeat(64), installedAt: AT, installId: INSTALL_ID, payloadDir: `theme/harbor-theme/.installs/${INSTALL_ID}`, consent: retiredConsent },
+    contentSha256: treeDigest([{ path: "theme.json", data: Buffer.from("{}"), executable: false }]),
+    installedAt: AT, installId: INSTALL_ID, payloadDir: `theme/harbor-theme/.installs/${INSTALL_ID}`, consent: retiredConsent },
 };
 const survivingEntries = ["language", "font", "skill", "agent", "agent-plugin"].map((kind) => ({
   kind, name: `harbor-${kind}`, version: "1.0.0", origin: { ...retiredEntry.origin, packagePath: `${kind}/harbor-${kind}`,
@@ -38,6 +40,35 @@ function write(path: string, value: unknown): string {
 }
 
 describe("retired installed content migration", () => {
+  it.runIf(process.platform === "win32")("keeps a retired theme whose bytes do not match the ledger", async () => {
+    const path = join(root, "packages", "ledger.json");
+    const payload = join(dirname(path), retiredEntry.origin.payloadDir, "theme.json");
+    const original = write(path, { version: 1, packages: [retiredEntry] });
+    const replacement = write(payload, { unrecorded: true });
+    await expect(ContentLedger.open(path)).rejects.toThrow("does not match its ledger digest");
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(readFileSync(payload, "utf8")).toBe(replacement);
+  });
+
+  it.runIf(process.platform === "win32")("includes withheld revisions in snapshot retention without selecting them", async () => {
+    const path = join(root, "packages", "ledger.json");
+    const revision = {
+      kind: "provider", name: "harbor", version: "1.0.0",
+      origin: { ...retiredEntry.origin, payloadDir: `provider/harbor/.installs/${INSTALL_ID}`, consent: undefined },
+    };
+    write(path, { version: 1, packages: [], settingsRevisions: [revision] });
+    const selection = () => ({ status: "unavailable" } as const);
+    expect(await contentLedgerOrigins(path, selection)()).toEqual([]);
+    expect(await contentLedgerOrigins(path, selection, "retained")()).toEqual([{ kind: "provider", name: "harbor", sourceId: "ave", commit: COMMIT }]);
+  });
+
+  it.runIf(process.platform === "win32")("withholds settings content when a payload outlives its missing ledger", async () => {
+    const path = join(root, "packages", "ledger.json");
+    expect(await readPendingSettingsContent(path)).toBeUndefined();
+    write(join(dirname(path), "provider", "harbor", "1.0.0", "provider.json"), { providerId: "harbor" });
+    expect(await readPendingSettingsContent(path)).toEqual({ kind: "unavailable" });
+  });
+
   it("removes only released theme entries and payloads, preserving all other kinds and origin reads", async () => {
     const path = join(root, "packages", "ledger.json");
     const retired = join(dirname(path), retiredEntry.origin.payloadDir);
@@ -94,6 +125,7 @@ describe("retired installed content migration", () => {
     const kept = join(storeRoot, survivingEntries[0]!.origin.payloadDir);
     mkdirSync(payload, { recursive: true });
     mkdirSync(kept, { recursive: true });
+    writeFileSync(join(payload, "theme.json"), "{}");
     writeFileSync(join(kept, "keep"), "keep");
     write(path, { version: 1, packages: [retiredEntry, ...survivingEntries] });
     expect((await ContentLedger.open(path)).list()).toEqual(survivingEntries);
@@ -140,6 +172,7 @@ describe("retired installed content migration", () => {
     const orphan = join(dirname(payload), "unrecorded-install");
     mkdirSync(payload, { recursive: true });
     mkdirSync(orphan);
+    writeFileSync(join(payload, "theme.json"), "{}");
     writeFileSync(join(orphan, "keep"), "keep");
     write(path, { version: 1, packages: [retiredEntry] });
     await ContentLedger.open(path);
@@ -154,6 +187,7 @@ describe("retired installed content migration", () => {
     const payload = join(dirname(path), retiredEntry.origin.payloadDir);
     const packageRoot = dirname(dirname(payload));
     mkdirSync(payload, { recursive: true });
+    writeFileSync(join(payload, "theme.json"), "{}");
     writeFileSync(join(packageRoot, "keep"), "keep");
     write(path, { version: 1, packages: [retiredEntry] });
     await ContentLedger.open(path);

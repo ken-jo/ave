@@ -22,6 +22,13 @@ function service(items: LoadedContent[], broken: BrokenContent[] = [], revoked: 
   return new InstalledContentService({ load: async () => ({ loaded: items, broken }) } as unknown as ContentStore, TOKEN, revoked);
 }
 
+async function reload(service: InstalledContentService) {
+  const prepared = await service.prepareReload();
+  prepared.validate();
+  prepared.publish();
+  return service.installed();
+}
+
 describe("InstalledContentService", () => {
   it("publishes verified routine template fields and removes them on reload", async () => {
     const bytes = Buffer.from(JSON.stringify({ version: 1, templates: [{ id: "daily", title: "Daily draft", description: "Write it",
@@ -30,9 +37,9 @@ describe("InstalledContentService", () => {
     let items = [loaded("agent-plugin", "writer-plugin", { kind: "agent-plugin", files: [{ path: "ai.agent-connector.ave/routines.json", data: bytes }],
       components: { skills: [], mcpServers: {}, prompts: [], agents: [], routineTemplates: [{ id: "daily", title: "Daily draft", trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", digest: "a".repeat(64) }], hooks: [] } })];
     const svc = new InstalledContentService({ load: async () => ({ loaded: items, broken: [] }) } as unknown as ContentStore, TOKEN, () => null);
-    expect((await svc.reload()).routineTemplates).toMatchObject([{ packageName: "writer-plugin", version: "1.0.0", id: "daily", prePrompt: "Write the full draft", suggestedScope: { pluginIds: ["writer-extension"] } }]);
+    expect((await reload(svc)).routineTemplates).toMatchObject([{ packageName: "writer-plugin", version: "1.0.0", id: "daily", prePrompt: "Write the full draft", suggestedScope: { pluginIds: ["writer-extension"] } }]);
     items = [];
-    expect((await svc.reload()).routineTemplates).toEqual([]);
+    expect((await reload(svc)).routineTemplates).toEqual([]);
   });
 
   it("builds the picker view and the files the asset scheme may serve", async () => {
@@ -40,7 +47,7 @@ describe("InstalledContentService", () => {
       loaded("font", "harbor-sans", { kind: "font", family: "Harbor Sans", faces: [{ file: "files/Harbor Sans.woff2", format: "woff2", weight: "400", style: "normal" }] }),
       loaded("provider", "harbor-llm", { kind: "provider", preset: { providerId: "harbor-llm", label: "H", baseUrl: "https://h.example/v1", defaultModel: "m", modelOptions: ["m"], requiresApiKey: true } }),
     ], [{ entry: entry("font", "tampered"), problem: "the installed files changed after install" }]);
-    const view = await svc.reload();
+    const view = await reload(svc);
     expect(view.fonts[0]).toMatchObject({ family: "Harbor Sans", faces: [{ url: `ave-content://${TOKEN}/font/harbor-sans/files/Harbor%20Sans.woff2`, format: "woff2" }] });
     expect(view.fonts[0]).toMatchObject({ family: "Harbor Sans" });
     expect(view.fonts[0]!.stack.startsWith('"ave-font-harbor-sans", ')).toBe(true);
@@ -52,7 +59,7 @@ describe("InstalledContentService", () => {
 
   it("applies the first package that claims a font family and lists the second as broken", async () => {
     const font = (name: string): LoadedContent => loaded("font", name, { kind: "font", family: "Harbor Sans", faces: [] });
-    const view = await service([font("harbor-sans"), font("harbor-sans-2")]).reload();
+    const view = await reload(service([font("harbor-sans"), font("harbor-sans-2")]));
     expect(view.fonts.map((f) => f.name)).toEqual(["harbor-sans"]);
     expect(view.broken).toEqual([
       { kind: "font", name: "harbor-sans-2", problem: "harbor-sans already provides the Harbor Sans family" },
@@ -66,7 +73,7 @@ describe("InstalledContentService", () => {
       asked.push(`${kind}:${name}@${version}`);
       return name === "pdf-tools" ? "revoked by acme: leaks prompts" : null;
     });
-    const view = await svc.reload();
+    const view = await reload(svc);
     expect(asked).toEqual(["skill:pdf-tools@1.0.0"]);
     expect(view.broken).toEqual([{ kind: "skill", name: "pdf-tools", problem: "revoked by acme: leaks prompts" }]);
     expect(svc.installedInstructions()).toEqual([]);

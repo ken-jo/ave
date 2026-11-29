@@ -310,7 +310,9 @@ describe("content package store", () => {
     await expect(store.install(await stage(syncer, (await rows(syncer))[0]!))).rejects.toThrow("settings write failed");
     expect(store.list()).toEqual([]);
     expect(installs("skill", "harbor")).toEqual([]);
-    expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [] });
+    const path = join(root, "packages", "ledger.json");
+    if (process.platform === "win32") expect(existsSync(path)).toBe(false);
+    else expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, packages: [] });
   });
 
   it("puts the live directory back when reinstalling the same version fails to activate", async () => {
@@ -353,9 +355,7 @@ describe("content package store", () => {
     const staged = await stage(syncer, (await rows(syncer))[0]!);
     const put = ContentLedger.prototype.put;
     let calls = 0;
-    if (process.platform === "win32") {
-      vi.spyOn(ContentLedger.prototype, "recoverPendingInstall").mockRejectedValueOnce(new Error("disk full"));
-    } else {
+    if (process.platform !== "win32") {
       vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
         calls += 1;
         return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
@@ -368,12 +368,10 @@ describe("content package store", () => {
       vi.restoreAllMocks();
     }
     if (process.platform === "win32") {
-      expect(installs("skill", "harbor")).toHaveLength(2);
-      const ledgerPath = join(root, "packages", "ledger.json");
-      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).pendingInstall).toMatchObject({ previous: first.entry });
+      expect(installs("skill", "harbor")).toHaveLength(1);
       const reopened = await openStore();
       expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([first.entry]);
-      expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toEqual({ version: 1, packages: [first.entry] });
+      expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [first.entry] });
       await reopened.sweep();
     } else {
       expect(calls).toBe(2);

@@ -79,6 +79,7 @@ import {
 } from "../shared/processing-display-level.js";
 import {
   isMarketplaceProviderPresetId,
+  marketplaceProviderPresetIdFromSecretKey,
   marketplaceProviderPresetSecretKey,
   normalizeMarketplaceProviderPreset,
   type MarketplaceInstalledMessagingConnection,
@@ -741,9 +742,18 @@ export interface MarketplaceSettings {
   /** Messaging connections the owner installed, as the catalog declared them. Declarations only; the
    * credentials each one names are held by the connection itself in the encrypted secret store, never here. */
   installedMessagingConnections: MarketplaceInstalledMessagingConnection[];
+  /** Windows main-owned selectors for settings-activated content. A null value retires a legacy ledger entry. */
+  contentSelections?: Record<string, string | null>;
+  /** A new address must never inherit the previous address's key, even across restart. */
+  contentProviderKeyRevisions?: Record<string, string>;
 }
 
+type MarketplaceContentRecovery = import("../marketplace/content/ledger.js").MarketplaceContentRecovery;
+type MarketplaceContentSelection = import("../marketplace/content/ledger.js").MarketplaceContentSelection;
+type StageMarketplaceContent = (snapshot: AppSettings) => void;
+
 export interface SettingsServiceOptions {
+  pendingMarketplaceContent?: MarketplaceContentRecovery;
   userDataPath: string;
   encryption: SecretEncryption;
   /** Host-owned policy, never inferred from NODE_ENV. */
@@ -900,6 +910,8 @@ export class SettingsService {
     for (const key of changed) this.secretGenerations.set(key, (this.secretGenerations.get(key) ?? 0) + 1);
     this.notifyLeaseState();
   }
+  private readonly pendingMarketplaceContent?: MarketplaceContentRecovery;
+  private readonly marketplaceSelectionAtBoot: MarketplaceContentSelection["status"];
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly secretStore: SecretDocumentStore;
@@ -909,7 +921,12 @@ export class SettingsService {
   /** What the load found of the window layout on disk; later writes do not change it. */
   private readonly mainLayoutAsLoaded: LoadedMainLayout;
   /** Writes whose change is in memory but not yet on disk (see `commit`). */
-  private unsaved: Array<{ resolve: () => void; reject: (err: unknown) => void; staged?: StagedSettingsWrite }> = [];
+  private unsaved: Array<{
+    resolve: () => void;
+    reject: (err: unknown) => void;
+    staged?: StagedSettingsWrite;
+    marketplaceContent?: StageMarketplaceContent;
+  }> = [];
   private saving = false;
   /** Provider-preset keys left next to an address they were not entered for: their deletion failed and so did the
    * save that put their old address back. This process never hands them out, and deletes them once a save lands again. */
@@ -924,6 +941,7 @@ export class SettingsService {
   private readonly writtenReentries = new Set<string>();
 
   constructor(options: SettingsServiceOptions) {
+    if (process.platform === "win32") this.pendingMarketplaceContent = options.pendingMarketplaceContent;
     const dir = resolve(options.userDataPath);
     prepareAppSettingsDirectory(dir);
     this.settingsPath = settingsFilePath(options.userDataPath);
@@ -946,9 +964,10 @@ export class SettingsService {
         this.secretStatesChanged(changed);
       },
     });
-    const { settings: loaded, writeBack: needsWriteBack, mainLayout } = this.loadSettings(options.appVersion, options.systemLocale);
+    const { settings: loaded, writeBack: needsWriteBack, mainLayout, marketplaceSelection } = this.loadSettings(options.appVersion, options.systemLocale);
     this.settings = loaded;
     this.saved = structuredClone(loaded);
+    this.marketplaceSelectionAtBoot = marketplaceSelection;
     this.mainLayoutAsLoaded = structuredClone(mainLayout);
     // Migration write-back (appearance schema, one-time markers): persist so the next load is clean.
     if (needsWriteBack) {
@@ -978,7 +997,49 @@ export class SettingsService {
   }
 
   getAll(): AppSettings {
-    return structuredClone(this.settings);
+    const settings = structuredClone(this.settings);
+    settings.marketplace = this.visibleMarketplace(settings.marketplace);
+    return settings;
+  }
+
+  private visibleMarketplace(marketplace: MarketplaceSettings): MarketplaceSettings {
+    const pending = this.pendingMarketplaceContent;
+    if (this.isMarketplaceSelectionUnavailable() || pending?.kind === "unavailable") return {
+      ...marketplace,
+      installedProviderIds: [],
+      installedProviderPresets: [],
+      installedMessagingConnections: [],
+    };
+    if (pending?.kind === "provider") return {
+      ...marketplace,
+      installedProviderIds: marketplace.installedProviderIds.filter((id) => id !== pending.name),
+      installedProviderPresets: marketplace.installedProviderPresets.filter(({ providerId }) => providerId !== pending.name),
+    };
+    if (pending?.kind === "messaging-connection") return {
+      ...marketplace,
+      installedMessagingConnections: marketplace.installedMessagingConnections.filter(({ connectionId }) => connectionId !== pending.name),
+    };
+    return marketplace;
+  }
+
+  /** Preserve settings evidence even if an editor submitted only the visible marketplace entries. */
+  private preservePendingMarketplaceContent(next: MarketplaceSettings, prior = this.settings.marketplace): void {
+    const pending = this.pendingMarketplaceContent;
+    if (pending?.kind === "unavailable") {
+      next.installedProviderIds = prior.installedProviderIds;
+      next.installedProviderPresets = prior.installedProviderPresets;
+      next.installedMessagingConnections = prior.installedMessagingConnections;
+    }
+    if (pending?.kind === "provider") {
+      next.installedProviderIds = next.installedProviderIds.filter((id) => id !== pending.name)
+        .concat(prior.installedProviderIds.filter((id) => id === pending.name));
+      next.installedProviderPresets = next.installedProviderPresets.filter(({ providerId }) => providerId !== pending.name)
+        .concat(prior.installedProviderPresets.filter(({ providerId }) => providerId === pending.name));
+    }
+    if (pending?.kind === "messaging-connection") {
+      next.installedMessagingConnections = next.installedMessagingConnections.filter(({ connectionId }) => connectionId !== pending.name)
+        .concat(prior.installedMessagingConnections.filter(({ connectionId }) => connectionId === pending.name));
+    }
   }
 
   /** The window layout as the settings file held it when this run loaded it ({@link LoadedMainLayout}), whatever has been written since. */
@@ -986,8 +1047,43 @@ export class SettingsService {
     return structuredClone(this.mainLayoutAsLoaded);
   }
 
+  private isMarketplaceSelectionUnavailable(): boolean {
+    return process.platform === "win32" && this.marketplaceSelectionAtBoot === "unavailable";
+  }
+
+  private assertSavedSettingsReadable(): void {
+    if (this.isMarketplaceSelectionUnavailable()) {
+      throw new Error("Marketplace content recovery must finish before saving settings");
+    }
+  }
+
+  private assertMarketplaceContentRecovered(selections?: NonNullable<MarketplaceSettings["contentSelections"]>): void {
+    this.assertSavedSettingsReadable();
+    const pending = this.pendingMarketplaceContent;
+    if (pending && (pending.kind === "unavailable" || selections === undefined
+      || Object.hasOwn(selections, `${pending.kind}:${pending.name}`))) {
+      throw new Error("Marketplace content recovery must finish before changing its selection");
+    }
+  }
+
+  assertMarketplaceContentSelectionChange(kind: "provider" | "messaging-connection", name: string): void {
+    this.assertMarketplaceContentRecovered({ [`${kind}:${name}`]: null });
+  }
+
+  getSavedMarketplaceContentSelection(): MarketplaceContentSelection {
+    const pending = this.pendingMarketplaceContent;
+    if (this.marketplaceSelectionAtBoot === "unavailable" || pending?.kind === "unavailable") return { status: "unavailable" };
+    const selections = this.saved.marketplace.contentSelections;
+    if (!selections && this.marketplaceSelectionAtBoot === "missing") return { status: "missing" };
+    return {
+      status: "verified",
+      selections: structuredClone(selections ?? {}),
+      withheld: pending ? `${pending.kind}:${pending.name}` : undefined,
+    };
+  }
+
   get<K extends keyof AppSettings>(key: K): AppSettings[K] {
-    return structuredClone(this.settings[key]);
+    return structuredClone(key === "marketplace" ? this.visibleMarketplace(this.settings.marketplace) as AppSettings[K] : this.settings[key]);
   }
 
   getSaved<K extends keyof AppSettings>(key: K): AppSettings[K] {
@@ -1000,6 +1096,7 @@ export class SettingsService {
 
   async set<K extends keyof AppSettings>(key: K, value: AppSettings[K], admission?: SettingsWriteAdmission): Promise<void> {
     const persist = async () => {
+      if (key === "marketplace") this.assertMarketplaceContentRecovered();
       let refused = false;
       if (admission) {
         if (key !== admission.field[0] || !value || typeof value !== "object") throw new SettingsWriteRefusedError();
@@ -1045,7 +1142,7 @@ export class SettingsService {
       // and demanding the whole block would make every such write a read-modify-write the caller could get wrong.
       telemetry?: Partial<TelemetrySettings>;
     },
-    options: { admission?: SettingsWriteAdmission; notifyLlmListeners?: boolean } = {},
+    options: { admission?: SettingsWriteAdmission; notifyLlmListeners?: boolean; validateMarketplaceContent?: () => void } = {},
   ): Promise<AppSettings> {
     return partial.marketplace
       ? withInstalledStateMutation(() => this.patchSettings(partial, options))
@@ -1054,7 +1151,7 @@ export class SettingsService {
 
   private async patchSettings(
     partial: Parameters<SettingsService["patch"]>[0],
-    { admission, notifyLlmListeners = false }: NonNullable<Parameters<SettingsService["patch"]>[1]>,
+    { admission, notifyLlmListeners = false, validateMarketplaceContent }: NonNullable<Parameters<SettingsService["patch"]>[1]>,
   ): Promise<AppSettings> {
     if (partial.chat?.subAgentMaxRounds !== undefined && !isSubAgentMaxRounds(partial.chat.subAgentMaxRounds)) throw new Error("Invalid sub-agent round budget");
     if (partial.telemetry?.level !== undefined && !isTelemetryLevel(partial.telemetry.level)) throw new Error("Invalid telemetry level");
@@ -1083,20 +1180,26 @@ export class SettingsService {
     const nextShortcutBindings = partial.shortcuts?.bindings === undefined
       ? undefined
       : applyShortcutBindingsPatch(this.settings.shortcuts, partial.shortcuts.bindings, shortcutPlatformOf(process.platform));
-    const previousSettings = this.getAll();
-    const nextMarketplace = partial.marketplace
+    const previousSettings = structuredClone(this.settings);
+    const contentPatch = process.platform === "win32" && partial.marketplace?.contentSelections !== undefined
+      ? partial.marketplace : undefined;
+    if (partial.marketplace?.contentProviderKeyRevisions !== undefined) this.assertMarketplaceContentRecovered();
+    if (contentPatch) this.assertMarketplaceContentRecovered(contentPatch.contentSelections);
+    const marketplacePatch = contentPatch ? undefined : partial.marketplace;
+    const nextMarketplace = marketplacePatch
       ? normalizeMarketplace({
           ...this.settings.marketplace,
-          ...partial.marketplace,
+          ...marketplacePatch,
         })
       : this.settings.marketplace;
-    if (partial.marketplace) {
+    if (marketplacePatch) {
+      this.preservePendingMarketplaceContent(nextMarketplace);
       nextMarketplace.installedProviderPresets = preserveInstalledProviderPresetMetadata(
         this.settings.marketplace.installedProviderPresets,
         nextMarketplace.installedProviderPresets,
       );
     }
-    const providerPresetSecretInvalidationIds = partial.marketplace
+    const providerPresetSecretInvalidationIds = marketplacePatch
       ? marketplaceProviderPresetSecretInvalidationIds(
           this.settings.marketplace.installedProviderPresets,
           nextMarketplace.installedProviderPresets,
@@ -1124,7 +1227,7 @@ export class SettingsService {
     if (partial.chat) this.settings.chat = normalizeChat({ ...this.settings.chat, ...partial.chat });
     if (partial.a2aRemote) this.settings.a2aRemote = normalizeA2ARemote({ ...this.settings.a2aRemote, ...partial.a2aRemote });
     if (partial.webSearch) this.settings.webSearch = normalizeWebSearch(partial.webSearch, this.settings.webSearch, PATCHED_FIELD);
-    if (partial.marketplace) {
+    if (marketplacePatch) {
       this.settings.marketplace = nextMarketplace;
       const normalizedLlm = mergeLlmPatch(
         this.settings.llm,
@@ -1138,9 +1241,9 @@ export class SettingsService {
         this.settings.appliedMigrations ??= [],
       );
     }
-    if (partial.llm || partial.marketplace) {
+    if (partial.llm || marketplacePatch) {
       this.settings.llm = reconcileLlmModelRetirement(this.settings.llm, nextMarketplace.installedProviderPresets);
-      if (partial.marketplace
+      if (marketplacePatch
         || Object.keys(partial.llm ?? {}).some((key) => key !== "dismissedModelDeprecations")
         || !isDeepStrictEqual(previousSettings.llm.retiredProvider, this.settings.llm.retiredProvider)) {
         this.providerConfigChanged();
@@ -1403,7 +1506,20 @@ export class SettingsService {
         ...features,
       };
     }
-    await this.commitPresetKeyInvalidation(previousSettings, providerPresetSecretInvalidationIds, staged);
+    if (contentPatch) {
+      await this.commit(staged, (snapshot) => {
+        validateMarketplaceContent?.();
+        const marketplace = normalizeMarketplace({
+          ...snapshot.marketplace,
+          ...contentPatch,
+          contentSelections: { ...snapshot.marketplace.contentSelections, ...contentPatch.contentSelections },
+        });
+        this.preservePendingMarketplaceContent(marketplace, snapshot.marketplace);
+        applyMarketplacePresets(snapshot, marketplace);
+      });
+    } else {
+      await this.commitPresetKeyInvalidation(previousSettings, providerPresetSecretInvalidationIds, staged);
+    }
     for (const key of ["llm", "permissions", "appearance", "shortcuts", "telemetry"] as const) {
       if (!partial[key]) continue;
       // Interactive settings writers already publish their own guarded updates.
@@ -1418,56 +1534,72 @@ export class SettingsService {
 
   async installMarketplaceProviderPreset(
     preset: MarketplaceInstalledProviderPreset,
+    contentSelections?: MarketplaceSettings["contentSelections"],
+    validateMarketplaceContent?: () => void,
   ): Promise<AppSettings> {
     const normalized = normalizeMarketplaceProviderPreset(preset);
     if (!normalized) {
       throw new Error("Invalid marketplace provider preset.");
     }
-    const current = this.settings.marketplace.installedProviderPresets;
-    return this.replaceMarketplaceProviderPresets([
+    return this.replaceMarketplaceProviderPresets((current) => [
       ...current.filter((item) => item.providerId !== normalized.providerId),
       normalized,
-    ]);
+    ], contentSelections, validateMarketplaceContent);
   }
 
-  async uninstallMarketplaceProviderPreset(providerId: string): Promise<AppSettings> {
+  async uninstallMarketplaceProviderPreset(providerId: string, contentSelections?: MarketplaceSettings["contentSelections"]): Promise<AppSettings> {
     if (!isMarketplaceProviderPresetId(providerId)) {
       throw new Error("Invalid marketplace provider preset id.");
     }
-    const current = this.settings.marketplace.installedProviderPresets;
     return this.replaceMarketplaceProviderPresets(
-      current.filter((item) => item.providerId !== providerId),
+      (current) => current.filter((item) => item.providerId !== providerId), contentSelections,
     );
   }
 
   private async replaceMarketplaceProviderPresets(
-    installedProviderPresets: readonly MarketplaceInstalledProviderPreset[],
+    replace: (current: readonly MarketplaceInstalledProviderPreset[]) => MarketplaceInstalledProviderPreset[],
+    contentSelections?: MarketplaceSettings["contentSelections"],
+    validateMarketplaceContent?: () => void,
   ): Promise<AppSettings> {
     return withInstalledStateMutation(async () => {
-      const previousSettings = this.getAll();
-      const nextMarketplace = normalizeMarketplace({
-        ...this.settings.marketplace,
-        installedProviderPresets,
-      });
-      const providerPresetSecretInvalidationIds = marketplaceProviderPresetSecretInvalidationIds(
-        this.settings.marketplace.installedProviderPresets,
-        nextMarketplace.installedProviderPresets,
-      );
-      this.settings.marketplace = nextMarketplace;
-      const normalizedLlm = mergeLlmPatch(
-        this.settings.llm,
-        {},
-        nextMarketplace.installedProviderPresets,
-      );
-      this.settings.llm = normalizedLlm;
-      this.settings.llm = withoutMarketplaceDefaultModels(
-        this.settings.llm,
-        nextMarketplace.installedProviderPresets,
-        this.settings.appliedMigrations ??= [],
-      );
-      this.settings.llm = reconcileLlmModelRetirement(this.settings.llm, nextMarketplace.installedProviderPresets);
-      this.providerConfigChanged();
-      await this.commitPresetKeyInvalidation(previousSettings, providerPresetSecretInvalidationIds);
+      if (process.platform === "win32" && contentSelections) this.assertMarketplaceContentRecovered(contentSelections);
+      const prepare = (previous: MarketplaceSettings) => {
+        const marketplace = normalizeMarketplace({
+          ...previous,
+          installedProviderPresets: replace(previous.installedProviderPresets),
+          ...(contentSelections ? { contentSelections: { ...previous.contentSelections, ...contentSelections } } : {}),
+        });
+        this.preservePendingMarketplaceContent(marketplace, previous);
+        const invalidated = marketplaceProviderPresetSecretInvalidationIds(
+          previous.installedProviderPresets, marketplace.installedProviderPresets,
+        );
+        return { marketplace, invalidated };
+      };
+      if (process.platform === "win32" && contentSelections) {
+        let retiredKeys: string[] = [];
+        await this.commit(undefined, (snapshot) => {
+          validateMarketplaceContent?.();
+          const { marketplace, invalidated } = prepare(snapshot.marketplace);
+          retiredKeys = invalidated.map((id) => this.providerContentCredentialKey(marketplaceProviderPresetSecretKey(id), snapshot.marketplace));
+          if (invalidated.length > 0) {
+            marketplace.contentProviderKeyRevisions = {
+              ...marketplace.contentProviderKeyRevisions,
+              ...Object.fromEntries(invalidated.map((id) => [id, randomUUID()])),
+            };
+          }
+          applyMarketplacePresets(snapshot, marketplace);
+        });
+        if (retiredKeys.length > 0) {
+          await this.secretStore.deleteMany(retiredKeys).catch((error: unknown) =>
+            log.warn({ err: error }, "Selected provider content; retired credentials await cleanup"));
+        }
+      } else {
+        const previousSettings = structuredClone(this.settings);
+        const { marketplace, invalidated } = prepare(this.settings.marketplace);
+        applyMarketplacePresets(this.settings, marketplace);
+        this.providerConfigChanged();
+        await this.commitPresetKeyInvalidation(previousSettings, invalidated);
+      }
       return this.getAll();
     });
   }
@@ -1483,7 +1615,7 @@ export class SettingsService {
       await this.commit(staged);
       return;
     }
-    const appliedSettings = this.getAll();
+    const appliedSettings = structuredClone(this.settings);
     const keys = providerIds.map(marketplaceProviderPresetSecretKey);
     for (const key of keys) this.invalidatingSecretKeys.set(key, (this.invalidatingSecretKeys.get(key) ?? 0) + 1);
     this.secretStatesChanged(keys);
@@ -1585,7 +1717,7 @@ export class SettingsService {
     // A key entered again next to the preset this change applied is that preset's; one entered next to another preset is not spared.
     const keys = providerIds
       .filter((providerId) => !this.enteredForApplied(providerId, appliedSettings))
-      .map(marketplaceProviderPresetSecretKey);
+      .map((id) => this.providerContentCredentialKey(marketplaceProviderPresetSecretKey(id)));
     if (keys.length === 0) return;
     await this.secretStore.deleteMany(keys);
     this.secretStatesChanged(keys);
@@ -1641,7 +1773,7 @@ export class SettingsService {
       this.secretStateChanged(key);
     }
     try {
-      await this.secretStore.set(key, value, options);
+      await this.secretStore.set(this.providerContentCredentialKey(key), value, options);
     } catch (err) {
       if (invalidating) {
         // The invalidation may have kept its preset, or skipped the old key, for this entry: whatever
@@ -1662,9 +1794,10 @@ export class SettingsService {
   async getSecret(key: string): Promise<string | null> {
     if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;
     try {
-      const value = await this.secretStore.get(key);
+      const credentialKey = this.providerContentCredentialKey(key);
+      const value = await this.secretStore.get(credentialKey);
       // Readability may change while decryption is pending; re-check so a withheld key is never handed out.
-      return this.isRetiredLlmCredential(key) || !this.secretReadable(key) ? null : value;
+      return this.isRetiredLlmCredential(key) || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
     } catch (err) {
       log.warn("secret read failed: %s", (err as Error).message);
       throw err;
@@ -1674,17 +1807,19 @@ export class SettingsService {
   /** Security-sensitive consumers that must reject legacy `plain:` secret entries. */
   async getEncryptedSecret(key: string): Promise<string | null> {
     if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;
-    const value = await this.secretStore.getEncrypted(key);
-    return this.isRetiredLlmCredential(key) || !this.secretReadable(key) ? null : value;
+    const credentialKey = this.providerContentCredentialKey(key);
+    const value = await this.secretStore.getEncrypted(credentialKey);
+    return this.isRetiredLlmCredential(key) || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
   }
 
   /** Settings may offer a saved credential for an explicit provider choice without retrieving it. */
   async hasStoredSecret(key: string): Promise<boolean> {
-    return this.secretReadable(key) && await this.secretStore.has(key) && this.secretReadable(key);
+    const credentialKey = this.providerContentCredentialKey(key);
+    return this.secretReadable(key) && await this.secretStore.has(credentialKey) && this.secretReadable(key) && credentialKey === this.providerContentCredentialKey(key);
   }
 
   async deleteSecret(key: string): Promise<void> {
-    await this.secretStore.delete(key);
+    await this.secretStore.delete(this.providerContentCredentialKey(key));
     this.withheldSecretKeys.delete(key);
     this.secretStateChanged(key);
   }
@@ -1695,9 +1830,20 @@ export class SettingsService {
       && (key.startsWith("llm.apiKey.") || key.startsWith("llm.marketplaceProvider."));
   }
 
+  private providerContentCredentialKey(key: string, marketplace = this.saved.marketplace): string {
+    if (process.platform !== "win32") return key;
+    const id = marketplaceProviderPresetIdFromSecretKey(key);
+    const revision = id ? marketplace.contentProviderKeyRevisions?.[id] : undefined;
+    return typeof revision === "string" ? `${key}.${revision}` : key;
+  }
+
   /** Whether a stored key may be handed out. A preset key being invalidated may be the old address's; only a
    * value entered again, written, and next to the preset it was entered for is read until the invalidation settles. */
   private secretReadable(key: string): boolean {
+    const pending = this.pendingMarketplaceContent;
+    const providerId = marketplaceProviderPresetIdFromSecretKey(key);
+    if (providerId && (this.isMarketplaceSelectionUnavailable() || pending?.kind === "unavailable"
+      || (pending?.kind === "provider" && pending.name === providerId))) return false;
     if (this.withheldSecretKeys.has(key) || this.restoringSecretKeys.has(key)) return false;
     if (!this.invalidatingSecretKeys.has(key)) return true;
     return this.writtenReentries.has(key) && isDeepStrictEqual(
@@ -1712,7 +1858,7 @@ export class SettingsService {
   private async deleteWithheldSecrets(): Promise<void> {
     const keys = [...this.withheldSecretKeys];
     try {
-      await this.secretStore.deleteMany(keys);
+      await this.secretStore.deleteMany(keys.map((key) => this.providerContentCredentialKey(key)));
       for (const key of keys) {
         this.withheldSecretKeys.delete(key);
       }
@@ -1746,16 +1892,19 @@ export class SettingsService {
   private loadSettings(
     appVersion: string | undefined,
     systemLocale: string | undefined,
-  ): { settings: AppSettings; writeBack: boolean; mainLayout: LoadedMainLayout } {
-    if (!existsSync(this.settingsPath)) {
+  ): { settings: AppSettings; writeBack: boolean; mainLayout: LoadedMainLayout; marketplaceSelection: MarketplaceContentSelection["status"] } {
+    const missing = () => {
       const defaults = structuredClone(DEFAULT_SETTINGS);
       const locale = normalizeLocale(systemLocale);
       defaults.appearance.language = isDefaultVisibleLocale(locale) ? locale : DEFAULT_LOCALE;
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
-      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "no-file" } };
-    }
+      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: "missing" } as const;
+    };
+    if (process.platform !== "win32" && !existsSync(this.settingsPath)) return missing();
+    let read = false;
     try {
       const raw = readFileSync(this.settingsPath, "utf-8");
+      read = true;
       const rawParsed = JSON.parse(raw) as unknown;
       const holdsSettings = rawParsed !== null && typeof rawParsed === "object" && !Array.isArray(rawParsed);
       const stored = holdsSettings
@@ -1912,24 +2061,30 @@ export class SettingsService {
         this.savedSkillMemoryGeneration = typeof generation === "string" && UUID_PATTERN.test(generation)
           ? generation : randomUUID();
       }
+      const marketplaceSelection = process.platform === "win32" && (!holdsSettings
+        || (Object.hasOwn(marketplaceParsed, "contentSelections")
+          && !isDeepStrictEqual(marketplaceParsed.contentSelections, result.marketplace.contentSelections)))
+        ? "unavailable" : "verified";
       return {
         settings: result,
-        writeBack: needsAppearanceWriteBack || migrationWriteBack,
+        writeBack: marketplaceSelection === "verified" && (needsAppearanceWriteBack || migrationWriteBack),
         mainLayout: mainLayoutAsStored(holdsSettings, parsed.system, result.system.mainLayout),
+        marketplaceSelection,
       };
     } catch (error) {
       if (error instanceof LlmProviderSettingsError) throw error;
+      if (process.platform === "win32" && !read && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
       const defaults = structuredClone(DEFAULT_SETTINGS);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
-      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" } };
+      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "unreadable" }, marketplaceSelection: "unavailable" };
     }
   }
 
   /** Save the change the caller just made in memory. A change applies to memory when the call is made, so a read and the write built from it stay atomic. Saves run one at a time, each writing memory as it is when the save starts; changes made while one waits on the file lock go
    * in the next. When a save fails, memory returns to what is on disk and every write not on disk fails with it; the failed save's and the ones made on top of it; so the process never runs on settings that are not on disk, and no write reports success for a change that is gone. */
-  private commit(staged?: StagedSettingsWrite): Promise<void> {
+  private commit(staged?: StagedSettingsWrite, marketplaceContent?: StageMarketplaceContent): Promise<void> {
     const done = new Promise<void>((resolve, reject) => {
-      this.unsaved.push({ resolve, reject, staged });
+      this.unsaved.push({ resolve, reject, staged, marketplaceContent });
     });
     void this.drain();
     return done;
@@ -1942,13 +2097,26 @@ export class SettingsService {
       while (this.unsaved.length > 0) {
         const batch = this.unsaved.splice(0);
         // No yield from here to the file write below: an admission is checked in the step that saves its change.
-        const snapshot = this.getAll();
+        const snapshot = structuredClone(this.settings);
         try {
           const admitted = this.applyAdmittedWrites(batch, snapshot);
-          await this.saveSettings(snapshot);
-          for (const write of admitted) write.apply(this.settings);
+          const contentWrites = batch.flatMap(({ marketplaceContent }) => marketplaceContent ? [marketplaceContent] : []);
+          for (const stage of contentWrites) stage(snapshot);
+          const content = contentWrites.length > 0 ? structuredClone({
+            marketplace: snapshot.marketplace, llm: snapshot.llm, appliedMigrations: snapshot.appliedMigrations,
+          }) : undefined;
           const featuresChanged = !isDeepStrictEqual(this.saved.features, snapshot.features);
-          this.saved = snapshot;
+          const publish = () => {
+            for (const write of admitted) write.apply(this.settings);
+            if (content) Object.assign(this.settings, content);
+            this.saved = snapshot;
+            if (content) this.providerConfigChanged();
+          };
+          if (content) await this.saveSettings(snapshot, publish);
+          else {
+            await this.saveSettings(snapshot);
+            publish();
+          }
           if (featuresChanged) this.notifyFeaturesSaved();
           if (this.withheldSecretKeys.size > 0) void this.deleteWithheldSecrets();
           for (const write of batch) write.resolve();
@@ -1997,7 +2165,8 @@ export class SettingsService {
     return admitted;
   }
 
-  private async saveSettings(settings: AppSettings): Promise<void> {
+  private async saveSettings(settings: AppSettings, publish?: () => void): Promise<void> {
+    this.assertSavedSettingsReadable();
     const wasOff = this.saved.features?.automaticSkillMemory === false;
     const isOff = settings.features?.automaticSkillMemory === false;
     // Fence old evidence at the settings commit, even if journal cleanup fails or the host exits.
@@ -2006,8 +2175,18 @@ export class SettingsService {
       : this.savedSkillMemoryGeneration ?? (wasOff || isOff ? randomUUID() : undefined);
     writeAveHomeAuthorityFile(this.settingsPath, JSON.stringify({ ...settings, skillMemoryGeneration }, null, 2));
     this.savedSkillMemoryGeneration = skillMemoryGeneration;
+    publish?.();
   }
 
+}
+
+function applyMarketplacePresets(settings: AppSettings, marketplace: MarketplaceSettings): void {
+  settings.marketplace = marketplace;
+  const normalizedLlm = mergeLlmPatch(settings.llm, {}, marketplace.installedProviderPresets);
+  settings.llm = reconcileLlmModelRetirement(
+    withoutMarketplaceDefaultModels(normalizedLlm, marketplace.installedProviderPresets, settings.appliedMigrations ??= []),
+    marketplace.installedProviderPresets,
+  );
 }
 
 /** Merge a partial LLM patch onto a base settings block. Per-vendor entries inside `partial.vendors` are deep-merged with the corresponding existing block, materializing only the providers touched by the user or selected as active. The long-tail provider

@@ -36,6 +36,7 @@ interface ParentDirectorySyncRuntime {
   fsync(fd: number): void;
   close(fd: number): void;
   rename?(from: string, to: string): void;
+  withRenameAdmission?(rename: () => void): void;
   wait?(milliseconds: number): void;
 }
 
@@ -128,10 +129,11 @@ export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Arr
 export function replaceStagedFile(
   from: string,
   to: string,
-  runtime: ParentDirectorySyncRuntime = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
+  runtime: Pick<ParentDirectorySyncRuntime, "platform" | "rename" | "wait" | "withRenameAdmission"> = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
   beforeRename?: () => void,
 ): void {
   const rename = runtime.rename ?? renameSync;
+  const withRenameAdmission = runtime.withRenameAdmission ?? ((write) => guardAtomicWritePhase(to, write));
   const wait = runtime.wait ?? ((milliseconds: number) => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
   });
@@ -139,12 +141,16 @@ export function replaceStagedFile(
   // disagreed 60ms vs 1750ms. The SYNC budget is the small one on purpose: this blocks the caller, and for the settings/secret/ session writers that caller is the Electron main thread.
   for (let attempt = 1; ; attempt += 1) {
     beforeRename?.();
+    let renameFailed = false;
     try {
-      observeDirectoryMutation(dirname(to), () => guardAtomicWritePhase(to, () => rename(from, to)));
+      observeDirectoryMutation(dirname(to), () => withRenameAdmission(() => {
+        try { rename(from, to); }
+        catch (error) { renameFailed = true; throw error; }
+      }));
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      const retryable = runtime.platform === "win32"
+      const retryable = renameFailed && runtime.platform === "win32"
         && code !== undefined
         && RENAME_FILE_LOCK_CODES.has(code)
         && attempt < SYNC_UI_BLOCKING_ATTEMPTS;

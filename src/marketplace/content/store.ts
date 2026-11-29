@@ -2,6 +2,7 @@
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { isMissingPathError } from "../../lib/atomic-file.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
@@ -18,7 +19,9 @@ import { treeDigest } from "../resolve/plugin-ladder.js";
 import { deriveAgentPluginComponents } from "./agent-plugin-components.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
-import { ContentLedger, installPayloadDir, type LedgerEntry } from "./ledger.js";
+import { readInstalledFiles } from "./installed-files.js";
+import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
+import { ContentLedger, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -122,18 +125,23 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
-  /** Complete validation, then await beforePublish when supplied before changing active state. */
-  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], beforePublish?: () => Promise<void>): Promise<{ retired: Promise<void> }>;
+  assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
+  /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
+  activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null): Promise<{ retired: Promise<void> }>;
   /** Before the ledger drops the package; a throw leaves it installed. `content` is null when its files no longer parse. */
-  deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string): Promise<void>;
+  deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string, select?: ContentSelection | null): Promise<void | { retired: Promise<void> }>;
   /** Publish approvals only after the store validates their binding to the installed generation. */
   approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]): Promise<void>;
 }
+
+export type ContentSelection = ContentProjectionCommit;
 
 export interface ContentStoreOptions {
   root: string;
   activation: ContentActivation;
   now?: () => Date;
+  settingsSelections?: () => MarketplaceContentSelection;
+  prepareProjection?: (content: { loaded: LoadedContent[]; broken: BrokenContent[] }) => PreparedContentProjection;
 }
 
 export interface LoadedContent {
@@ -168,23 +176,6 @@ async function undo(steps: ReadonlyArray<readonly [string, () => Promise<unknown
   return held;
 }
 
-async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
-  const files: ContentFile[] = [];
-  const walk = async (current: string, prefix: string): Promise<void> => {
-    const entries = await readdir(current, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-      const full = join(current, entry.name);
-      if (entry.isDirectory()) await walk(full, path);
-      else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: ((await lstat(full)).mode & 0o111) !== 0 });
-      else throw new Error(`${path} is not a regular file`);
-    }
-  };
-  await walk(dir, "");
-  return files;
-}
-
 export class ContentStore {
   private queue: Promise<unknown> = Promise.resolve();
   readonly #files: ReturnType<typeof bindAveHomeFiles>;
@@ -198,8 +189,14 @@ export class ContentStore {
 
   /** Reads the ledger only; nothing is created until the first install. */
   static async open(options: ContentStoreOptions): Promise<ContentStore> {
-    const ledger = await ContentLedger.open(join(options.root, "ledger.json"));
-    if (process.platform === "win32") await ledger.recoverPendingInstall();
+    const ledger = await ContentLedger.open(join(options.root, "ledger.json"), options.settingsSelections);
+    if (process.platform === "win32") {
+      try { await ledger.recoverPendingInstall(); }
+      catch (error) {
+        if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
+        log.warn("Content ledger recovery is waiting for verified home permissions");
+      }
+    }
     return new ContentStore(options, ledger);
   }
 
@@ -214,8 +211,28 @@ export class ContentStore {
     return withInstalledStateMutation(() => this.serialize(work));
   }
 
+  private async assertSettingsSelectionAvailable(kind: ContentKind, name: string): Promise<void> {
+    if (process.platform !== "win32" || !this.options.settingsSelections || !isSettingsOwnedContent(kind)) return;
+    this.options.activation.assertSettingsSelectionChange?.(kind, name);
+    const snapshot = this.options.settingsSelections();
+    const unavailable = () => new Error("Marketplace content recovery must finish before changing its selection");
+    if (snapshot.status === "unavailable") throw unavailable();
+    if (snapshot.status === "verified" && !this.ledger.missing) return;
+    try {
+      await lstat(join(this.options.root, kind, name));
+    } catch (error) {
+      if (isMissingPathError(error)) return;
+      throw error;
+    }
+    throw unavailable();
+  }
+
   list(): LedgerEntry[] {
     return this.ledger.list();
+  }
+
+  hasVerifiedInventory(): boolean {
+    return process.platform !== "win32" || !(this.ledger.missing || this.ledger.pendingReview || this.ledger.hasPendingInstall);
   }
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
@@ -241,6 +258,8 @@ export class ContentStore {
     assertAveHomeAcceptsInstalls();
     return this.mutate(async () => {
       const { plan } = staged;
+      this.ledger.assertNoPendingInstall(plan.kind, plan.name);
+      await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
       const consent = stagedConsent(staged);
@@ -272,33 +291,39 @@ export class ContentStore {
           await this.#files.mkdir(dirname(target), { recursive: true });
           await this.#files.write(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
         }
-        await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
+        if (process.platform === "win32") {
+          const settingsOwned = this.options.settingsSelections && isSettingsOwnedContent(entry.kind);
+          if (settingsOwned) await this.ledger.stageSettingsRevision(entry);
+          const select: ContentSelection | null = settingsOwned ? null : async (publication) => {
+            const passive = await this.prepareProjection(entry, { entry, content: staged.content, dir });
+            await this.ledger.put(entry, {
+              validate: () => { passive?.validate(); publication?.validate(); },
+              publish: () => { publication?.publish(); passive?.publish(); },
+            });
+          };
+          assertAveHomeAcceptsInstalls();
+          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents, select);
+          if (this.ledger.get(entry.kind, entry.name)?.origin.installId !== installId) {
+            if (settingsOwned) throw new Error("Settings did not select the prepared content");
+            await select?.();
+          }
+          if (previous) this.removeWhenRetired(previous, activated.retired);
+          return { action, entry };
+        }
+        await this.ledger.put(entry);
         try {
-          const args = [staged.content, entry, previous, options.adopt === true, dir, options.componentConsents] as const;
-          if (process.platform === "win32") {
-            assertAveHomeAcceptsInstalls();
-            activated = await this.options.activation.activate(...args, () => this.ledger.finishPendingInstall());
-            if (this.ledger.hasPendingInstall) throw new Error("Content activation did not commit the pending install");
-          } else {
-            activated = await this.options.activation.activate(...args);
-          }
+          assertAveHomeAcceptsInstalls();
+          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents);
         } catch (error) {
-          if (this.ledger.hasPendingInstall) {
-            try { await this.ledger.recoverPendingInstall(); }
-            catch (rollbackError) {
-              log.warn({ err: errorMessage(rollbackError) }, "content install will recover its predecessor on restart");
-              if (rollbackError instanceof WindowsAveHomeDaclRefusedError) throw rollbackError;
-            }
-          } else {
-            await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
-          }
+          await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
           throw error;
         }
         if (previous) this.removeWhenRetired(previous, activated.retired);
         return { action, entry };
       } catch (error) {
-        if (process.platform !== "win32" || !this.ledger.hasRecordedInstall(entry.kind, entry.name, installId)) {
+        const selected = this.ledger.get(entry.kind, entry.name);
+        if (process.platform !== "win32" || selected?.origin.installId !== installId) {
           await undo([["remove the new files", () => this.#files.remove(dir, { recursive: true, force: true })]]);
         }
         throw error;
@@ -306,11 +331,28 @@ export class ContentStore {
     });
   }
 
+  private async prepareProjection(entry: LedgerEntry, candidate?: LoadedContent): Promise<PreparedContentProjection | undefined> {
+    if (!this.options.prepareProjection) return;
+    const loaded: LoadedContent[] = [];
+    const broken: BrokenContent[] = [];
+    for (const prior of this.ledger.list()) {
+      if (prior.kind === "language" || (prior.kind === entry.kind && prior.name === entry.name)) continue;
+      const item = await this.loadOne(prior);
+      if ("content" in item) loaded.push(item);
+      else broken.push(item);
+    }
+    if (candidate) loaded.push(candidate);
+    return this.options.prepareProjection({ loaded, broken });
+  }
+
   /** Remove replaced files only after retirement, outside serialization; boot sweeps abandoned directories. */
   private removeWhenRetired(previous: LedgerEntry, retired: Promise<void>): void {
     const dir = this.packageDir(previous);
     void retired
       .then(() => withInstalledStateMutation(async () => {
+        const settings = this.options.settingsSelections?.();
+        if (settings && isSettingsOwnedContent(previous.kind)
+          && (settings.status !== "verified" || settings.withheld === `${previous.kind}:${previous.name}`)) return;
         // A same-version legacy reinstall leaves nothing to remove twice; a directory a live entry names is never removed.
         const current = this.ledger.get(previous.kind, previous.name);
         if (current && this.packageDir(current) === dir) return;
@@ -328,8 +370,13 @@ export class ContentStore {
         log.warn("installed content sweep skipped: the installed content ledger is awaiting review or recovery");
         return [];
       }
+      const settings = this.options.settingsSelections?.();
+      if (settings && (settings.status !== "verified" || this.ledger.missing)) return [];
+      const selected = this.ledger.list(undefined, settings);
+      if (process.platform === "win32") await this.ledger.sweepSettingsRevisions(settings);
       const removed: string[] = [];
-      const named = new Set(this.ledger.list().map((entry) => this.packageDir(entry)));
+      const named = new Set(selected.map((entry) => this.packageDir(entry)));
+      const resolved = new Set(selected.map((entry) => `${entry.kind}:${entry.name}`));
       const entries = async (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return [];
         throw error;
@@ -340,6 +387,11 @@ export class ContentStore {
         if (!kind.isDirectory() || !(CONTENT_KINDS as readonly string[]).includes(kind.name)) continue;
         for (const name of await entries(join(this.options.root, kind.name))) {
           if (!name.isDirectory()) continue;
+          if (settings?.status === "verified" && isSettingsOwnedContent(kind.name)) {
+            const key = `${kind.name}:${name.name}`;
+            const selection = settings.selections[key];
+            if (key === settings.withheld || (selection !== null && !resolved.has(key)) || selection === undefined) continue;
+          }
           const packageRoot = join(this.options.root, kind.name, name.name);
           for (const child of await entries(packageRoot)) {
             if (!child.isDirectory()) continue;
@@ -374,11 +426,34 @@ export class ContentStore {
   /** Policy-locked source bindings cannot be removed; absent packages return null. */
   async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy): Promise<LedgerEntry | null> {
     return this.mutate(async () => {
+      await this.assertSettingsSelectionAvailable(kind, name);
       const entry = this.ledger.get(kind, name);
       if (!entry) return null;
       assertNotRequiredByPolicy(policy, kind, name, entry.origin.sourceId, "uninstall");
-      this.ledger.assertNoPendingInstall();
+      this.ledger.assertNoPendingInstall(kind, name);
       const loaded = await this.loadOne(entry);
+      if (process.platform === "win32") {
+        const settingsOwned = this.options.settingsSelections && isSettingsOwnedContent(kind);
+        const select: ContentSelection | null = settingsOwned ? null : async (publication) => {
+          const passive = await this.prepareProjection(entry);
+          await this.ledger.remove(kind, name, {
+            validate: () => { passive?.validate(); publication?.validate(); },
+            publish: () => { publication?.publish(); passive?.publish(); },
+          });
+        };
+        const activation = await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry), select);
+        if (this.ledger.get(kind, name)) {
+          if (settingsOwned) throw new Error("Settings did not remove the selected content");
+          await select?.();
+        }
+        if (activation) this.removeWhenRetired(entry, activation.retired);
+        else {
+          const target = settingsOwned ? this.packageDir(entry) : join(this.options.root, kind, name);
+          try { await this.#files.remove(target, { recursive: true, force: true }); }
+          catch (error) { log.warn({ err: errorMessage(error) }, "Removed content payload stays until the next sweep"); }
+        }
+        return entry;
+      }
       await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
       const target = join(this.options.root, kind, name);

@@ -680,6 +680,18 @@ export function normalizeMarketplace(input: unknown): MarketplaceSettings {
   merged.installedMessagingConnections = uniqueValidMessagingConnections(
     raw.installedMessagingConnections,
   );
+  if (process.platform === "win32") {
+    const installId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+    if (isRecord(raw.contentSelections)) {
+      merged.contentSelections = Object.fromEntries(Object.entries(raw.contentSelections).filter(([key, value]) =>
+        /^(?:provider|messaging-connection):[a-z0-9][a-z0-9-]*$/u.test(key)
+        && (value === null || typeof value === "string" && installId.test(value))));
+    } else delete merged.contentSelections;
+    if (isRecord(raw.contentProviderKeyRevisions)) {
+      merged.contentProviderKeyRevisions = Object.fromEntries(Object.entries(raw.contentProviderKeyRevisions).filter(([key, value]) =>
+        isMarketplaceProviderPresetId(key) && typeof value === "string" && installId.test(value)));
+    } else delete merged.contentProviderKeyRevisions;
+  }
   merged.installedLanguagePacks = uniqueValidList(
     raw.installedLanguagePacks,
     isOfficialPackageLocale,

@@ -12,7 +12,7 @@ import {
 import type { ContentKind } from "./rules.js";
 import type { ParsedContent } from "./kinds.js";
 import type { LedgerEntry } from "./ledger.js";
-import type { ContentStore, LoadedContent } from "./store.js";
+import type { BrokenContent, ContentStore, LoadedContent } from "./store.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
@@ -74,8 +74,11 @@ export class InstalledContentService {
   }
 
   async prepareReload() {
+    return this.prepare(await this.store.load());
+  }
+
+  prepare({ loaded, broken }: { loaded: LoadedContent[]; broken: BrokenContent[] }) {
     const predecessor = this.view;
-    const { loaded, broken } = await this.store.load();
     const fonts: InstalledFontView[] = [];
     const routineTemplates: AgentPluginRoutineTemplate[] = [];
     const brokenViews: BrokenContentView[] = broken.map(({ entry, problem }) => ({ kind: entry.kind, name: entry.name, problem }));

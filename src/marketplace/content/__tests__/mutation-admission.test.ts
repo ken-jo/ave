@@ -4,7 +4,7 @@ useConfigurationOwner();
 
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
-import { chmodSync, existsSync, promises as fs, readFileSync } from "node:fs";
+import { chmodSync, existsSync, promises as fs, readFileSync, renameSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
@@ -19,31 +19,41 @@ import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
+import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as aveHome from "../../../shared/ave-home.js";
-
-import { loadInstalledContent } from "../../../ipc/domains/marketplace-content.js";
-import { McpManager } from "../../../mcp/mcp-manager.js";
-import { McpGovernance } from "../../../mcp/mcp-governance.js";
-import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
-import { ToolRegistry } from "../../../tools/registry.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../../shared/ave-home-authority.js";
+import { createContentActivation, loadInstalledContent } from "../../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../../ipc/types.js";
+import { treeDigest } from "../../resolve/plugin-ladder.js";
+import { writeAuthorityFileAtomicAtPath, writeFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
+import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
+import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { McpManager } from "../../../mcp/mcp-manager.js";
+import { ToolRegistry } from "../../../tools/registry.js";
+import { AgentPluginHookRuntime } from "../agent-plugin-hook-runtime.js";
+import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
+import { InstalledContentService } from "../service.js";
+import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
+
+import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:fs", { spy: true });
 
 function members(type: { prototype: object }, instance: object): string[] {
   return [...Object.getOwnPropertyNames(type), ...Object.getOwnPropertyNames(type.prototype), ...Object.getOwnPropertyNames(instance)]
     .filter((name) => !["length", "name", "prototype", "constructor"].includes(name)).sort();
 }
 
-const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "entriesAfterRecovery"];
+const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "assertSettingsSelectionAvailable"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "selections", "settingsRevisions", "missing"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
-  "loadedMainLayout", "getSettingsFilePath"];
+  "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange"];
 const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
 const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "notifyFeaturesSaved", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
@@ -52,7 +62,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "no
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded"];
+  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelectionAtBoot"];
 
 const PROVIDER_PRESET = {
   providerId: "fixture-router", label: "Fixture Router", baseUrl: "https://router.example.test/v1",
@@ -70,6 +80,14 @@ function settingsMutators(service: SettingsService): Record<string, () => Promis
 }
 
 describe("installed content mutation admission", () => {
+  it("requires selector and projection methods on present content dependencies", () => {
+    const git = readFileSync(new URL("../../../ipc/domains/git-marketplace.ts", import.meta.url), "utf8");
+    const content = readFileSync(new URL("../../../ipc/domains/marketplace-content.ts", import.meta.url), "utf8");
+    expect(git).toContain("getSavedMarketplaceContentSelection()");
+    expect(content).toContain("getSavedMarketplaceContentSelection()");
+    expect(git).not.toMatch(/getSaved\?\./);
+    expect(content).not.toMatch(/(?:getSaved|prepareInstalledAgentPlugins)\?\./);
+  });
   let root: string;
   let fixtureRoot: string;
   let store: storeModule.ContentStore;
@@ -193,6 +211,42 @@ describe("installed content mutation admission", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("checks authority once per attempted content commit turn", async () => {
+    await bootFixture();
+    const target = join(root, "packages", "ledger.json");
+    const admission = vi.spyOn(aveHome, "assertAveHomeAuthorityEffect");
+    const realRename = (await vi.importActual<typeof import("node:fs")>("node:fs")).renameSync;
+    const turnCounts: number[] = [];
+    const nestedChecks: number[] = [];
+    const rename = vi.mocked(renameSync).mockImplementation((from, to) => {
+      if (to === target) {
+        turnCounts.push(admission.mock.calls.length);
+        if (turnCounts.length === 1) throw Object.assign(new Error("fixture lock"), { code: "EBUSY" });
+      }
+      return realRename(from, to);
+    });
+    const publish = vi.fn();
+    try {
+      await writeAuthorityFileAtomicAtPath(target, JSON.stringify({ version: 1, packages: [] }), {
+        validate: () => {
+          const before = admission.mock.calls.length;
+          publishAveHomeAuthority(bindAveHomeAuthority(target), () => undefined);
+          nestedChecks.push(admission.mock.calls.length - before);
+        },
+        publish,
+      });
+      expect(turnCounts).toHaveLength(2);
+      const [first, second] = turnCounts;
+      if (first === undefined || second === undefined) throw new Error("Expected two rename attempts");
+      expect(second - first).toBe(1);
+      expect(nestedChecks).toEqual([0, 0]);
+      expect(publish).toHaveBeenCalledOnce();
+    } finally {
+      rename.mockRestore();
+      admission.mockRestore();
+    }
+  });
+
   it.runIf(process.platform === "win32")("refuses ledger staging after the writer finishes directory preparation", async () => {
     await bootFixture();
     const packages = join(root, "packages");
@@ -206,10 +260,69 @@ describe("installed content mutation admission", () => {
       expect(prepare.mock.calls.some(([path]) => path === packages)).toBe(true);
       expect(open.mock.calls.some(([path]) => String(path).includes("ledger.json."))).toBe(false);
       expect(existsSync(join(packages, "ledger.json"))).toBe(false);
-      expect(activation.activate).not.toHaveBeenCalled();
+      expect(store.list()).toEqual([]);
     } finally {
       prepare.mockRestore();
       open.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("retains every installed content view when reload admission is refused", async () => {
+    await bootFixture();
+    const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
+    const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
+    const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settingsService);
+    const credentials = vi.spyOn(mcpManager, "registerBundledCredentialSource");
+    const setInstalledAgentPlugins = vi.fn();
+    const skillStore = {
+      setInstalledPackages: vi.fn(), setInstalledAgentPlugins,
+      prepareInstalledAgentPlugins: (items: unknown) => () => setInstalledAgentPlugins(items),
+    };
+    const deps = { settingsService, mcpManager, skillStore, getMainWindow: () => null } as unknown as IpcDeps;
+    const snapshots = (version: string, label: string): { loaded: storeModule.LoadedContent[]; broken: [] } => {
+      const dir = join(root, "packages", version);
+      const origin = { sourceId: "fixture", sourceOrigin: "custom" as const, commit: "a".repeat(40),
+        packagePath: "content/fixture", version, contentSha256: "a".repeat(64), installedAt: "2026-09-24T00:00:00.000Z" };
+      const routines = Buffer.from(JSON.stringify({ version: 1, templates: [{ id: "daily", title: label, description: "Draft",
+        trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", prePrompt: "Write" }] }));
+      return { broken: [], loaded: [{
+        entry: { kind: "font", name: "fixture-font", version, origin }, dir,
+        content: { kind: "font", family: "Fixture Sans", faces: [{ file: "files/fixture.woff2", format: "woff2", weight: "400", style: "normal" }] },
+      }, {
+        entry: { kind: "agent-plugin", name: "team-kit", version, origin }, dir,
+        content: { kind: "agent-plugin", files: [{ path: "ai.agent-connector.ave/routines.json", data: routines }],
+          components: { skills: [], agents: [], prompts: [], hooks: [],
+            routineTemplates: [{ id: "daily", title: label, trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", digest: "a".repeat(64) }],
+            mcpServers: { notes: { transport: "http", url: "https://notes.example.test/mcp", auth: "api-key", apiKeyHeader: `X-${label}`, digest: "a".repeat(64) } },
+          } },
+      }] };
+    };
+    const load = vi.spyOn(ContentStore.prototype, "load").mockResolvedValueOnce(snapshots("1.0.0", "Old"));
+    const runtime = await loadInstalledContent(deps, "fixture-token", join(root, "packages"));
+    const priorAsset = runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2");
+    const priorView = runtime.service.installed();
+    const source = credentials.mock.calls[0]?.[1];
+    expect(priorView.routineTemplates).toMatchObject([{ title: "Old" }]);
+    expect(priorAsset?.path).toContain("1.0.0");
+    expect(source?.list()).toMatchObject([{ apiKeyHeader: "X-Old" }]);
+    setInstalledAgentPlugins.mockClear();
+    const prepare = InstalledContentService.prototype.prepare;
+    const afterPreparation = vi.spyOn(InstalledContentService.prototype, "prepare").mockImplementationOnce(function (this: InstalledContentService, ...args) {
+      const prepared = prepare.apply(this, args);
+      restamp();
+      return prepared;
+    });
+    try {
+      load.mockResolvedValueOnce(snapshots("2.0.0", "New"));
+      await expect(runtime.reload()).rejects.toMatchObject({ reason: "permissions" });
+      expect(runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2")).toEqual(priorAsset);
+      expect(runtime.service.installed()).toEqual(priorView);
+      expect(source?.list()).toMatchObject([{ apiKeyHeader: "X-Old" }]);
+      expect(setInstalledAgentPlugins).not.toHaveBeenCalled();
+    } finally {
+      afterPreparation.mockRestore();
+      load.mockRestore();
+      credentials.mockRestore();
     }
   });
 
@@ -230,12 +343,10 @@ describe("installed content mutation admission", () => {
     expect(existsSync(store.packageDir(failedEntry))).toBe(true);
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
     const path = join(root, "packages", "ledger.json");
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
-      version: 1,
-      packages: [failedEntry],
-      pendingInstall: { installId: failedEntry.origin.installId, previous: prior ?? null },
-    });
     expect((await ContentLedger.open(path)).get(candidate.plan.kind, candidate.plan.name)).toEqual(prior);
+    expect(store.list()).toEqual(prior ? [prior] : []);
+    expect((await store.load()).loaded.map(({ entry }) => entry)).toEqual(prior ? [prior] : []);
+    expect((await ContentStore.open({ root: join(root, "packages"), activation })).list()).toEqual(prior ? [prior] : []);
     aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
     const reopened = await ContentStore.open({ root: join(root, "packages"), activation });
     expect(reopened.list()).toEqual(prior ? [prior] : []);
@@ -245,16 +356,325 @@ describe("installed content mutation admission", () => {
     if (prior) expect(existsSync(store.packageDir(prior))).toBe(true);
   });
 
+  it.runIf(process.platform === "win32")("reads the predecessor while an older pending ledger awaits recovery", async () => {
+    await bootFixture();
+    const installed = (await store.install(staged())).entry;
+    if (!installed.origin.installId) throw new Error("Expected a new install identity");
+    const prior: ledgerModule.LedgerEntry = {
+      ...installed, kind: "skill",
+      origin: { ...installed.origin, sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), consent: undefined,
+        payloadDir: ledgerModule.installPayloadDir("skill", installed.name, installed.origin.installId) },
+    };
+    const installId = "10000000-1000-4000-8000-100000000000";
+    const candidate = { ...prior, origin: { ...prior.origin, installId, payloadDir: ledgerModule.installPayloadDir(prior.kind, prior.name, installId) } };
+    const path = join(root, "packages", "ledger.json");
+    await writeFileAtomicAtPath(path, JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId, previous: prior } }));
+    restamp();
+    const open = () => ContentStore.open({ root: join(root, "packages"), activation });
+    expect((await open()).list()).toEqual([prior]);
+    aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
+    expect((await open()).list()).toEqual([prior]);
+    expect(readFileSync(path, "utf8")).not.toContain("pendingInstall");
+  });
+
+  it.runIf(process.platform === "win32").each(["permissions", "recovery"] as const)("preserves the selected messaging revision through %s refusal", async (reason) => {
+    await bootFixture();
+    const makeSettings = () => new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    const makeStore = (settingsService: SettingsService) => ContentStore.open({
+      root: join(root, "packages"),
+      activation: createContentActivation({ settingsService } as IpcDeps),
+      settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
+    });
+    const stage = (version: string, commit: string, connectionId = "fixture-chat"): storeModule.StagedContent => {
+      const connection = { connectionId, label: `Fixture ${version}`, summary: "Messaging fixture", pairing: "one-time-code" as const,
+        credentials: [{ key: "token", label: "Token", secret: true }] };
+      const files = [{ path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false }];
+      return {
+        plan: { kind: "messaging-connection", name: connection.connectionId, version, sourceId: "fixture", sourceOrigin: "custom",
+          snapshotCommit: commit.repeat(40), packagePath: "messaging/fixture-chat" } as storeModule.StagedContent["plan"],
+        content: { kind: "messaging-connection", connection }, files, contentSha256: treeDigest(files), minAppVersion: null, hostProtocol: null,
+      };
+    };
+    const settings = makeSettings();
+    const selected = await makeStore(settings);
+    const first = (await selected.install(stage("1.0.0", "a"))).entry;
+    if (reason === "permissions") {
+      const original = settings.patch.bind(settings);
+      const patch = vi.spyOn(settings, "patch").mockImplementationOnce((...args) => { restamp(); return original(...args); });
+      try {
+        await expect(selected.install(stage("2.0.0", "b"))).rejects.toMatchObject({ reason });
+      } finally { patch.mockRestore(); }
+    } else {
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" as const };
+      const ledgerPath = join(root, "packages", "ledger.json");
+      const savedLedger = readFileSync(ledgerPath, "utf8");
+      await writeFileAtomicAtPath(ledgerPath, "unreadable ledger");
+      const recovering = new SettingsService({ ...options, pendingMarketplaceContent: await ledgerModule.readPendingSettingsContent(ledgerPath) });
+      expect(recovering.get("marketplace").installedMessagingConnections).toEqual([]);
+      await writeFileAtomicAtPath(ledgerPath, savedLedger);
+      const reopenedInSession = await makeStore(recovering);
+      const write = vi.spyOn(fsPromises, "writeFile").mockClear();
+      const mkdir = vi.spyOn(fsPromises, "mkdir").mockClear();
+      await expect(reopenedInSession.install(stage("2.0.0", "b"))).rejects.toThrow("recovery");
+      await expect(reopenedInSession.install(stage("1.0.0", "c", "first-install"))).rejects.toThrow("recovery");
+      await expect(reopenedInSession.uninstall("messaging-connection", "fixture-chat", EMPTY_MARKETPLACE_POLICY)).rejects.toThrow("recovery");
+      expect(write).not.toHaveBeenCalled();
+      expect(mkdir).not.toHaveBeenCalled();
+      expect(readFileSync(ledgerPath, "utf8")).toBe(savedLedger);
+    }
+    const reopenedSettings = makeSettings();
+    const reopened = await makeStore(reopenedSettings);
+    expect(reopened.list()).toEqual([first]);
+    expect(reopenedSettings.get("marketplace").installedMessagingConnections.map(({ label }) => label)).toEqual(["Fixture 1.0.0"]);
+    aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
+    await reopened.sweep();
+    expect(existsSync(reopened.packageDir(first))).toBe(true);
+    await reopened.uninstall("messaging-connection", "fixture-chat", EMPTY_MARKETPLACE_POLICY);
+    expect((await makeStore(makeSettings())).list()).toEqual([]);
+    expect(makeSettings().get("marketplace").installedMessagingConnections).toEqual([]);
+  });
+
+  it.runIf(process.platform === "win32").each(["missing", "unreadable", "unmatched", "malformed"] as const)(
+    "retains a provider payload and credential through two boots with %s settings",
+    async (failure) => {
+      await bootFixture();
+      const makeSettings = () => new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+      const packageRoot = join(root, "packages");
+      const makeRuntime = (settingsService: SettingsService) => loadInstalledContent({
+        settingsService,
+        mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+        getMainWindow: () => null,
+      } as unknown as IpcDeps, "token", packageRoot);
+      const settings = makeSettings();
+      const runtime = await makeRuntime(settings);
+      const files = [{ path: "provider.json", data: Buffer.from(JSON.stringify(PROVIDER_PRESET)), executable: false }];
+      const { entry } = await runtime.store.install({
+        plan: { kind: "provider", name: PROVIDER_PRESET.providerId, version: "1.0.0", sourceId: "fixture", sourceOrigin: "custom",
+          snapshotCommit: "a".repeat(40), packagePath: "providers/fixture-router" } as storeModule.StagedContent["plan"],
+        content: { kind: "provider", preset: PROVIDER_PRESET }, files, contentSha256: treeDigest(files), minAppVersion: null, hostProtocol: null,
+      });
+      const credential = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+      await settings.setSecret(credential, "fixture-selected-key");
+      const settingsPath = settingsFilePath(root);
+      const savedSettings = readFileSync(settingsPath, "utf8");
+      const ledgerPath = join(packageRoot, "ledger.json");
+      const savedLedger = readFileSync(ledgerPath, "utf8");
+      if (failure === "missing") await fs.unlink(settingsPath);
+      else if (failure === "unreadable") await fs.writeFile(settingsPath, "unreadable settings");
+      else if (failure === "malformed") {
+        const invalid = JSON.parse(savedSettings) as { marketplace: { contentSelections: unknown } };
+        invalid.marketplace.contentSelections = { [`provider:${PROVIDER_PRESET.providerId}`]: true };
+        await fs.writeFile(settingsPath, JSON.stringify(invalid));
+      } else {
+        const unmatched = JSON.parse(savedSettings) as AppSettings;
+        unmatched.marketplace.contentSelections = { [`provider:${PROVIDER_PRESET.providerId}`]: "00000000-0000-4000-8000-000000000099" };
+        await fs.writeFile(settingsPath, JSON.stringify(unmatched));
+      }
+
+      for (let boot = 0; boot < 2; boot++) {
+        const settingsAtBoot = makeSettings();
+        const withheld = await makeRuntime(settingsAtBoot);
+        expect(withheld.store.list()).toEqual([]);
+        if (failure === "malformed") {
+          expect(settingsAtBoot.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
+          expect(settingsAtBoot.get("marketplace").installedProviderPresets).toEqual([]);
+          expect(await settingsAtBoot.getSecret(credential)).toBeNull();
+        }
+        expect(readFileSync(ledgerPath, "utf8")).toBe(savedLedger);
+        expect(existsSync(runtime.store.packageDir(entry))).toBe(true);
+      }
+      await fs.writeFile(settingsPath, savedSettings);
+      const restored = makeSettings();
+      expect((await makeRuntime(restored)).store.list()).toEqual([entry]);
+      expect(restored.get("marketplace").installedProviderPresets).toMatchObject([PROVIDER_PRESET]);
+      expect(await restored.getSecret(credential)).toBe("fixture-selected-key");
+    },
+  );
+
+  it.runIf(process.platform === "win32")("preserves unavailable settings evidence through an unrelated save", async () => {
+    await bootFixture();
+    const path = settingsFilePath(root);
+    const original = "unreadable settings with selector evidence";
+    await fs.writeFile(path, original);
+    const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    await expect(settings.set("features", { ...settings.get("features"), automaticSkillMemory: false })).rejects.toThrow("Marketplace content recovery");
+    expect(readFileSync(path, "utf8")).toBe(original);
+  });
+
+  it.runIf(process.platform === "win32")("withholds queued settings candidates through a refused save", async () => {
+    await bootFixture();
+    const makeSettings = () => new SettingsService({
+      userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+    });
+    const settings = makeSettings();
+    await settings.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    const live = settings.getAll();
+    const revision = settings.getProviderConfigRevision();
+    const writer = settings as unknown as { saveSettings(settings: AppSettings): Promise<void> };
+    const save = writer.saveSettings.bind(settings);
+    const hold = deferred<void>();
+    const spy = vi.spyOn(writer, "saveSettings").mockImplementationOnce(async (snapshot) => {
+      await hold.promise;
+      await save(snapshot);
+    }).mockRejectedValueOnce(new Error("fixture save refused"));
+    const unrelated = settings.set("appearance", live.appearance);
+    const provider = settings.installMarketplaceProviderPreset({ ...PROVIDER_PRESET, baseUrl: "https://new-router.example.test/v1" }, {
+      "provider:fixture-router": "20000000-1000-4000-8000-100000000000",
+    });
+    const messaging = settings.patch({ marketplace: {
+      contentSelections: { "messaging-connection:fixture-chat": "30000000-1000-4000-8000-100000000000" },
+      installedMessagingConnections: [{
+        connectionId: "fixture-chat", label: "Candidate", summary: "Fixture", pairing: "one-time-code",
+        credentials: [{ key: "token", label: "Token", secret: true }],
+      }],
+    } });
+    const results = Promise.allSettled([unrelated, provider, messaging]);
+    try {
+      expect(settings.getAll().marketplace).toEqual(live.marketplace);
+      expect(settings.get("marketplace")).toEqual(settings.getSaved("marketplace"));
+      expect(settings.get("llm")).toEqual(live.llm);
+      expect(settings.getProviderConfigRevision()).toBe(revision);
+    } finally {
+      hold.resolve();
+      await results;
+      spy.mockRestore();
+    }
+    expect((await results).map(({ status }) => status)).toEqual(["fulfilled", "rejected", "rejected"]);
+    expect(makeSettings().get("marketplace")).toEqual(live.marketplace);
+  });
+
+  it.runIf(process.platform === "win32")("withholds legacy settings activation when recovery evidence is unreadable", async () => {
+    await bootFixture();
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" as const };
+    const original = new SettingsService(options);
+    await original.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    await original.setSecret(marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId), "fixture-secret");
+    const ledgerPath = join(root, "packages", "ledger.json");
+    await fs.mkdir(join(root, "packages"), { recursive: true });
+    await writeFileAtomicAtPath(ledgerPath, "unreadable ledger");
+    const settings = new SettingsService({ ...options, pendingMarketplaceContent: await ledgerModule.readPendingSettingsContent(ledgerPath) });
+    expect(settings.getAll().marketplace.installedProviderPresets).toEqual([]);
+    expect(await settings.getSecret(marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId))).toBeNull();
+    await settings.patch({ marketplace: { updateCheckIntervalMs: 0 } });
+    await writeFileAtomicAtPath(ledgerPath, JSON.stringify({ version: 1, packages: [] }));
+    const selector = `provider:${PROVIDER_PRESET.providerId}`;
+    await expect(settings.installMarketplaceProviderPreset({ ...PROVIDER_PRESET, baseUrl: "https://new.example.test/v1" }, {
+      [selector]: "10000000-1000-4000-8000-100000000000",
+    })).rejects.toThrow("recovery");
+    await expect(settings.uninstallMarketplaceProviderPreset(PROVIDER_PRESET.providerId, { [selector]: null })).rejects.toThrow("recovery");
+    const restarted = new SettingsService({ ...options, pendingMarketplaceContent: await ledgerModule.readPendingSettingsContent(ledgerPath) });
+    expect(restarted.get("marketplace").installedProviderPresets).toMatchObject([PROVIDER_PRESET]);
+    expect(restarted.get("marketplace").contentSelections).toBeUndefined();
+    expect(await restarted.getSecret(marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId))).toBe("fixture-secret");
+  });
+
+  it.runIf(process.platform === "win32")("withholds ambiguous legacy settings activation and preserves both payloads", async () => {
+    await bootFixture();
+    const original = (await store.install(staged())).entry;
+    if (!original.origin.installId) throw new Error("Expected a new install identity");
+    const prior: ledgerModule.LedgerEntry = {
+      ...original, kind: "messaging-connection",
+      origin: { ...original.origin, sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), consent: undefined,
+        payloadDir: ledgerModule.installPayloadDir("messaging-connection", original.name, original.origin.installId) },
+    };
+    const installId = "20000000-1000-4000-8000-100000000000";
+    const candidate = { ...prior, origin: { ...prior.origin, installId, payloadDir: ledgerModule.installPayloadDir(prior.kind, prior.name, installId) } };
+    for (const entry of [prior, candidate]) await fs.mkdir(store.packageDir(entry), { recursive: true });
+    const ledgerPath = join(root, "packages", "ledger.json");
+    await writeFileAtomicAtPath(ledgerPath, JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId, previous: prior } }));
+    const makeSettings = () => new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    await makeSettings().patch({ marketplace: { installedMessagingConnections: [{
+      connectionId: prior.name, label: "Unverified candidate", summary: "Fixture", pairing: "one-time-code",
+      credentials: [{ key: "token", label: "Token", secret: true }],
+    }] } });
+    const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+      pendingMarketplaceContent: await ledgerModule.readPendingSettingsContent(ledgerPath) });
+    expect(settings.getAll().marketplace.installedMessagingConnections).toEqual([]);
+    expect(settings.get("marketplace").installedMessagingConnections).toEqual([]);
+    const reopened = await ContentStore.open({ root: join(root, "packages"), activation });
+    expect(reopened.list()).toEqual([]);
+    expect(await reopened.sweep()).toEqual([]);
+    for (const entry of [prior, candidate]) expect(existsSync(store.packageDir(entry))).toBe(true);
+    await settings.patch({ marketplace: { installedMessagingConnections: [] } });
+    expect(makeSettings().get("marketplace").installedMessagingConnections).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === "win32")("retains the live hook and encrypted predecessor key through a refused agent plugin selection", async () => {
+    await bootFixture();
+    const encryption = {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => "gnome_libsecret" as const,
+      encryptStringAsync: async (value: string) => Buffer.from(value, "utf8"),
+      decryptStringAsync: async (bytes: Buffer) => ({ result: bytes.toString("utf8"), shouldReEncrypt: false }),
+    };
+    const makeSettings = () => new SettingsService({ userDataPath: root, encryption });
+    const settings = makeSettings();
+    const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
+    const manager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settings);
+    const hooks = new ScriptHookManager();
+    const hookRuntime = new AgentPluginHookRuntime(hooks);
+    const mcpRuntime = new AgentPluginMcpRuntime(manager);
+    const activation = createContentActivation({ settingsService: settings } as IpcDeps, mcpRuntime, hookRuntime);
+    const options = { root: join(root, "packages"), activation };
+    const installed = await ContentStore.open(options);
+    const fixture = (version: string, token: string) => stageLocalAgentPlugin([
+      { path: "plugin.json", data: Buffer.from(JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "team-kit", version, description: "Team tools", extensions: { "ai.agent-connector.ave": { mcpAuth: { notes: { auth: "api-key", apiKeyHeader: token } } } } })) },
+      { path: "ai.agent-connector.ave/hooks.json", data: Buffer.from(JSON.stringify({ version: 1, hooks: { PreToolUse: [{ hooks: [
+        { type: "command", command: ["node", "$" + "{PLUGIN_ROOT}/server/hook.js", version] },
+      ] }] } })) },
+      { path: "server/hook.js", data: Buffer.from("process.stdout.write('{}')") },
+      { path: "mcp.json", data: Buffer.from(JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        mcpServers: { notes: { type: "streamable-http", url: "https://notes.example.test/mcp" } },
+      })) },
+    ]);
+    const first = fixture("1.0.0", "X-Old-Key");
+    if (first.content.kind !== "agent-plugin") throw new Error("Expected an agent plugin");
+    const hook = first.content.components.hooks[0];
+    const server = first.content.components.mcpServers.notes;
+    if (!hook || !server) throw new Error("Expected hook and MCP fixtures");
+    const prior = (await installed.install(first, { componentConsents: [
+      { kind: "hook", index: 0, digest: hook.digest },
+      { name: "notes", digest: server.digest },
+    ] })).entry;
+    await mcpRuntime.sync([{ name: prior.name, version: prior.version, generationId: prior.origin.contentSha256, dir: installed.packageDir(prior), content: first.content }]);
+    const priorHooks = hooks.hooksOfType("pre");
+    expect(priorHooks).toHaveLength(1);
+    const key = bundledCredentialKey({ kind: "agent-plugin", name: "team-kit" }, "notes");
+    const declaration = bundledCredentialDeclaration({ transport: "http", auth: "api-key", apiKeyHeader: "X-Old-Key" });
+    const previous = boundBundledCredential(declaration, "prior-test-value");
+    await settings.setSecret(key, previous, { requireEncrypted: true });
+    const secretPath = join(root, "config", "ave-secrets.json");
+    const encrypted = readFileSync(secretPath);
+    const prepare = manager.prepareBundledGeneration.bind(manager);
+    const select = vi.spyOn(manager, "prepareBundledGeneration").mockImplementationOnce(async (...args) => {
+      const prepared = await prepare(...args);
+      restamp();
+      return prepared;
+    });
+    try {
+      await expect(installed.install(fixture("2.0.0", "X-New-Key"), { adopt: true })).rejects.toMatchObject({ reason: "permissions" });
+      expect(hooks.hooksOfType("pre")).toEqual(priorHooks);
+      expect(readFileSync(secretPath)).toEqual(encrypted);
+      expect((await ContentStore.open(options)).list()).toEqual([prior]);
+      aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(root));
+      expect(await makeSettings().getEncryptedSecret(key)).toBe(previous);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      select.mockRestore();
+      await manager.disconnectAll();
+    }
+  });
+
   it("classifies every exported store and ledger member", async () => {
-    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load"];
+    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "hasRecordedInstall", "hasPendingInstall", "assertNoPendingInstall"];
-    const ledgerWrites = ["put", "remove", "finishPendingInstall", "recoverPendingInstall"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall"];
+    const ledgerWrites = ["put", "remove", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall"];
     const ledger = await ContentLedger.open(join(root, "packages", "ledger.json"));
     expect(members(ContentStore, store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
-    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "installPayloadDir"].sort());
+    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent"].sort());
   });
 
   it("classifies every settings member including installed package writers", async () => {
@@ -311,6 +731,37 @@ describe("installed content mutation admission", () => {
     expect(hasMarketplaceInstallInFlight()).toBe(false);
   });
 
+  it.runIf(process.platform === "win32")("isolates selected provider credentials when retirement fails", async () => {
+    await bootFixture();
+    const makeSettings = () => new SettingsService({
+      userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+    });
+    const settings = makeSettings();
+    const key = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+    await settings.installMarketplaceProviderPreset(PROVIDER_PRESET, {
+      "provider:fixture-router": "10000000-1000-4000-8000-100000000000",
+    });
+    await settings.setSecret(key, "fixture-prior-key");
+    const { secretStore } = settings as unknown as {
+      secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
+    };
+    const cleanup = vi.spyOn(secretStore, "deleteMany").mockRejectedValueOnce(new Error("fixture cleanup refused"));
+    const moved = { ...PROVIDER_PRESET, baseUrl: "https://new-router.example.test/v1" };
+    await settings.installMarketplaceProviderPreset(moved, {
+      "provider:fixture-router": "20000000-1000-4000-8000-100000000000",
+    });
+    expect(cleanup).toHaveBeenCalledWith([key]);
+    cleanup.mockRestore();
+
+    const reopened = makeSettings();
+    expect(reopened.get("marketplace").installedProviderPresets).toMatchObject([moved]);
+    expect(await reopened.getSecret(key)).toBeNull();
+    expect(await reopened.hasStoredSecret(key)).toBe(false);
+    await reopened.setSecret(key, "fixture-new-key");
+    expect(await makeSettings().getSecret(key)).toBe("fixture-new-key");
+    expect(readFileSync(join(root, "config", "ave-secrets.json"), "utf8")).toContain(`"${key}"`);
+  });
+
   it("keeps settings admission through rollback after preset secret deletion fails", async () => {
     const service = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await service.installMarketplaceProviderPreset(PROVIDER_PRESET);
@@ -350,13 +801,15 @@ describe("installed content mutation admission", () => {
     const files = await readdir(join(root, "packages"), { recursive: true });
     vi.clearAllMocks();
     setAppRelaunchRequested(true);
+    const { installId } = entry.origin;
+    if (!installId) throw new Error("Expected a new install identity");
     const mutators: Record<string, () => Promise<unknown>> = {
       install: () => store.install(staged()),
       uninstall: () => store.uninstall("agent-plugin", "team-kit", EMPTY_MARKETPLACE_POLICY),
       sweep: () => store.sweep(),
-      approveComponents: () => store.approveComponents("team-kit", entry.origin.installId!, []),
+      approveComponents: () => store.approveComponents("team-kit", installId, []),
     };
-    const reads = ["open", "list", "installed", "packageDir", "installedConsent", "load"];
+    const reads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory"];
     expect(members(ContentStore, store)).toEqual([...reads, ...Object.keys(mutators), ...STORE_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
@@ -379,7 +832,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasRecordedInstall", "hasPendingInstall", "assertNoPendingInstall", "finishPendingInstall", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);
@@ -433,20 +886,19 @@ describe("installed content mutation admission", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("refuses activation when home permissions drift after the ledger is written", async () => {
-    const check = vi.spyOn(aveHome, "assertAveHomeAcceptsInstalls");
+  it.runIf(process.platform === "win32")("refuses content selection after drift at the ledger commit", async () => {
+    await bootFixture();
     const put = ContentLedger.prototype.put;
-    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry, previous) {
-      await put.call(this, entry, previous);
-      check.mockImplementation(() => { throw new Error("home permissions drifted"); });
+    const save = vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ledgerModule.ContentLedger, entry, selection) {
+      restamp();
+      await put.call(this, entry, selection);
     });
     try {
-      await expect(store.install(staged())).rejects.toThrow("home permissions drifted");
-      expect(activation.activate).not.toHaveBeenCalled();
+      await expect(store.install(staged())).rejects.toMatchObject({ reason: "permissions" });
+      expect(activation.activate).toHaveBeenCalledOnce();
       expect(store.list()).toEqual([]);
     } finally {
       save.mockRestore();
-      check.mockRestore();
     }
   });
 });

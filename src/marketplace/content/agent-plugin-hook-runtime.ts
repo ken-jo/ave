@@ -228,8 +228,12 @@ export class AgentPluginHookRuntime {
     return { rollback: async () => undefined, retired: old ? this.waitForDrain(old) : Promise.resolve() };
   }
 
-  async deactivate(name: string): Promise<void> {
-    await this.serialize(() => this.removeOne(name));
+  async deactivate(name: string, commit?: ContentProjectionCommit): Promise<HookActivation | undefined> {
+    return this.serialize(async () => {
+      if (commit) return this.prepareRemoval(name, commit);
+      await this.removeOne(name);
+      return undefined;
+    });
   }
 
   async sync(packages: readonly InstalledAgentPluginRuntime[], commit?: ContentProjectionCommit): Promise<void> {

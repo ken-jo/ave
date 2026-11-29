@@ -151,6 +151,7 @@ async function setup(overrides: Record<string, unknown> = {}, window: unknown = 
   const marketplace: Record<string, unknown> = { updateCheckIntervalMs: 0 };
   const settings = {
     get: () => marketplace,
+    getSaved: () => marketplace,
     patch: vi.fn(async (partial: { marketplace?: Record<string, unknown> }) => {
       Object.assign(marketplace, partial.marketplace ?? {});
     }),
@@ -1428,7 +1429,7 @@ describe("a package installed from a source stored under a credential-shaped id 
       handlers.clear();
       const { registerGitMarketplaceHandlers } = await import("../git-marketplace.js");
       registerGitMarketplaceHandlers(
-        { getMainWindow: () => null, settingsService: { get: () => ({}) } } as never,
+        { getMainWindow: () => null, settingsService: { get: () => ({}), getSaved: () => ({}) } } as never,
         async () => null,
         async () => ({ service: harness.service as never, close: async () => {} }),
         async () => {},
@@ -1500,7 +1501,7 @@ describe("folder dialogs (§18.9)", () => {
       handlers.clear();
       const { registerGitMarketplaceHandlers } = await import("../git-marketplace.js");
       registerGitMarketplaceHandlers(
-        { getMainWindow: () => null, settingsService: { get: () => ({}) } } as never,
+        { getMainWindow: () => null, settingsService: { get: () => ({}), getSaved: () => ({}) } } as never,
         async () => null,
         async () => ({ service: built.service as never, close: async () => {} }),
         async () => {},
@@ -1605,7 +1606,7 @@ describe("folder dialogs (§18.9)", () => {
       handlers.clear();
       const { registerGitMarketplaceHandlers } = await import("../git-marketplace.js");
       registerGitMarketplaceHandlers(
-        { getMainWindow: () => null, settingsService: { get: () => ({}) } } as never,
+        { getMainWindow: () => null, settingsService: { get: () => ({}), getSaved: () => ({}) } } as never,
         async () => null,
         async () => ({ service: harness.service as never, close: async () => {} }),
         async () => {},
@@ -1644,7 +1645,7 @@ describe("folder dialogs (§18.9)", () => {
       handlers.clear();
       const { registerGitMarketplaceHandlers } = await import("../git-marketplace.js");
       registerGitMarketplaceHandlers(
-        { getMainWindow: () => null, settingsService: { get: () => ({}) } } as never,
+        { getMainWindow: () => null, settingsService: { get: () => ({}), getSaved: () => ({}) } } as never,
         async () => null,
         async () => ({ service: harness.service as never, close: async () => {} }),
         async () => {},
