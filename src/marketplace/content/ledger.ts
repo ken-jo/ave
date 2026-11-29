@@ -372,6 +372,8 @@ async function retiredPathExists(root: string, relative: string): Promise<boolea
   return true;
 }
 
+class RetiredPayloadDigestMismatchError extends Error {}
+
 /** Validate every target before deleting payloads; prune only empty package-owned parent directories. */
 async function removeRetiredPayloads(root: string, payloads: readonly RetiredPayload[]): Promise<string[]> {
   const files = bindAveHomeFiles(root);
@@ -383,7 +385,7 @@ async function removeRetiredPayloads(root: string, payloads: readonly RetiredPay
       if (process.platform === "win32") {
         const installed = await readInstalledFiles(path);
         if (treeDigest(installed.map((file) => ({ ...file, executable: file.executable === true }))) !== digest) {
-          throw new Error(`Retired package payload does not match its ledger digest: ${relative}`);
+          throw new RetiredPayloadDigestMismatchError(`Retired package payload does not match its ledger digest: ${relative}`);
         }
       }
       existing.push(path);
@@ -527,26 +529,38 @@ export class ContentLedger {
     settings: Extract<MarketplaceContentSelection, { status: "verified" }>,
     verifiedPayloads: ReadonlySet<string>,
   ): Promise<string[]> {
-    const retired = new Set<LedgerEntry>();
+    const collected = new Set<LedgerEntry>();
+    const removed: string[] = [];
     for (const [key, selection] of Object.entries(settings.selections)) {
       if (key === settings.withheld || selection === null) continue;
       const selected = findSettingsRevision(this.settingsRevisions, key, selection);
       if (!selected || (!selected.settingsBinding?.removed && !verifiedPayloads.has(key))) continue;
       const seen = new Set([selection]);
+      const predecessors: LedgerEntry[] = [];
       let predecessor = selected.settingsBinding?.predecessor;
       while (predecessor && !seen.has(predecessor)) {
         const entry = findSettingsRevision(this.settingsRevisions, key, predecessor);
         if (!entry) break;
-        retired.add(entry);
+        predecessors.push(entry);
         seen.add(predecessor);
         predecessor = entry.settingsBinding?.predecessor;
       }
+      if (predecessors.length === 0) continue;
+      const payloads = predecessors.flatMap(({ settingsBinding, origin }) => settingsBinding?.removed || !origin.payloadDir ? []
+        : [{ relative: origin.payloadDir, digest: origin.contentSha256 }]);
+      try {
+        removed.push(...await removeRetiredPayloads(dirname(this.path), payloads));
+      } catch (error) {
+        if (!(error instanceof RetiredPayloadDigestMismatchError)) throw error;
+        // Keep the predecessor chain intact so a later sweep can verify it again.
+        log.warn({ key, err: error }, "Retaining retired package payloads and revisions");
+        continue;
+      }
+      for (const entry of predecessors) collected.add(entry);
     }
-    if (retired.size === 0) return [];
-    const payloads = [...retired].flatMap(({ settingsBinding, origin }) => settingsBinding?.removed || !origin.payloadDir ? []
-      : [{ relative: origin.payloadDir, digest: origin.contentSha256 }]);
-    const removed = await removeRetiredPayloads(dirname(this.path), payloads);
-    await this.write(this.entries, undefined, this.settingsRevisions.filter((entry) => !retired.has(entry)));
+    if (collected.size > 0) {
+      await this.write(this.entries, undefined, this.settingsRevisions.filter((entry) => !collected.has(entry)));
+    }
     return removed;
   }
 

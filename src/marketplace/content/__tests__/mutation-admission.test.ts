@@ -698,6 +698,55 @@ describe("installed content mutation admission", () => {
     },
   );
 
+  it.runIf(process.platform === "win32")("loads selected content while retaining a damaged retired payload", async () => {
+    await bootFixture();
+    const packageRoot = join(root, "packages");
+    const makeSettings = () => new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
+    const settings = makeSettings();
+    const contentActivation = createContentActivation({ settingsService: settings } as IpcDeps);
+    const active = await ContentStore.open({
+      root: packageRoot,
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+      activation: {
+        ...contentActivation,
+        async activate(...args) {
+          const result = await contentActivation.activate(...args);
+          // Leave replaced generations on disk for the next boot to collect.
+          return args[2] ? { retired: new Promise<void>(() => {}) } : result;
+        },
+      },
+    });
+    const { entry: retired } = await active.install(stagedProvider());
+    const { entry: provider } = await active.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"));
+    const { entry: retiredMessaging } = await active.install(stagedMessaging());
+    const { entry: messaging } = await active.install(stagedMessaging("2.0.0", "b"));
+    const retiredFile = join(active.packageDir(retired), "provider.json");
+    const original = readFileSync(retiredFile);
+    const damaged = Buffer.from("damaged retired provider");
+    await fs.writeFile(retiredFile, damaged);
+
+    const boot = () => loadInstalledContent({
+      settingsService: makeSettings(),
+      mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+      getMainWindow: () => null,
+    } as unknown as IpcDeps, "token", packageRoot);
+    const revisions = () => JSON.parse(readFileSync(join(packageRoot, "ledger.json"), "utf8")).settingsRevisions;
+    for (let i = 0; i < 2; i++) {
+      const { store: reopened } = await boot();
+      const { loaded, broken } = await reopened.load();
+      expect(loaded.map(({ entry }) => entry)).toEqual([provider, messaging]);
+      expect(broken).toEqual([]);
+      expect(readFileSync(retiredFile)).toEqual(damaged);
+      expect(existsSync(active.packageDir(retiredMessaging))).toBe(false);
+      expect(revisions()).toEqual([retired, provider, messaging]);
+    }
+
+    await fs.writeFile(retiredFile, original);
+    await boot();
+    expect(existsSync(active.packageDir(retired))).toBe(false);
+    expect(revisions()).toEqual([provider, messaging]);
+  });
+
   it.runIf(process.platform === "win32").each(["pending review", "unmatched selector", "authority lost during install preparation"] as const)(
     "refuses %s before writing any marketplace payload or ledger bytes",
     async (failure) => {
