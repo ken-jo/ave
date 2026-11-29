@@ -3,7 +3,6 @@ import type { BootHost } from "./host-runtime.js";
 import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
 
-import { readPendingSettingsContent } from "../marketplace/content/ledger.js";
 import { SettingsService } from "../data/settings-store.js";
 import { initPiiRedactionPolicy } from "../audit/dlp-filter.js";
 import { getIsPackaged } from "./dev-flags.js";
@@ -114,8 +113,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   // Seed fresh installs from supported OS language preferences; query only after app readiness.
   const settingsService = new SettingsService({
     userDataPath: host.userDataPath,
-    pendingMarketplaceContent: process.platform === "win32"
-      ? await readPendingSettingsContent(join(aveHome(), "packages", "ledger.json")) : undefined,
+    sealLegacyMarketplace: process.platform === "win32",
     systemLocale: host.systemLocale,
     secretPolicy: host.isPackaged ? "packaged" : "development",
     encryption: host.encryption,

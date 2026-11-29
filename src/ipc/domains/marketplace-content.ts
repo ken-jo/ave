@@ -66,10 +66,9 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
   };
   const connectionsWithout = (connectionId: string) =>
     settings.get("marketplace").installedMessagingConnections.filter((entry) => entry.connectionId !== connectionId);
-  const selectedSettings = (entry: LedgerEntry, remove = false) => {
-    const installId = remove ? null : entry.origin.installId;
-    if (installId === undefined) throw new Error("Marketplace content has no install identity");
-    return { [`${entry.kind}:${entry.name}`]: installId };
+  const selectedSettings = (entry: LedgerEntry | undefined) => {
+    if (!entry?.origin.installId) throw new Error("Marketplace content has no install identity");
+    return { [`${entry.kind}:${entry.name}`]: entry.origin.installId };
   };
   const heldBySettings = (content: ParsedContent): boolean => {
     const marketplace = settings.get("marketplace");
@@ -135,6 +134,9 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     assertSettingsSelectionChange(kind, name) {
       settings.assertMarketplaceContentSelectionChange(kind, name);
     },
+    providerCredentialRevision(preset, installId) {
+      return settings.marketplaceProviderCredentialRevision(preset, installId);
+    },
     async approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]) {
       await activation.activate(content, entry, null, false, dir, consents);
     },
@@ -148,7 +150,14 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
         if (adopt) {
-          if (select === null) await settings.patch({ marketplace: { contentSelections: selectedSettings(entry) } }, { validateMarketplaceContent });
+          if (select === null) {
+            const marketplace = settings.get("marketplace");
+            if ((content.kind === "provider" && "preset" in content && !marketplace.installedProviderPresets.some((preset) => isDeepStrictEqual(preset, content.preset)))
+              || (content.kind === "messaging-connection" && !marketplace.installedMessagingConnections.some((connection) => isDeepStrictEqual(connection, content.connection)))) {
+              throw new MarketplaceError("PACKAGE_ID_CONFLICT", "The existing declaration does not match the package");
+            }
+            await settings.patch({ marketplace: { contentSelections: selectedSettings(entry) } }, { validateMarketplaceContent });
+          }
           return { retired: Promise.resolve() };
         }
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
@@ -163,7 +172,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
         if (select === null) await settings.patch({ marketplace: { contentSelections: selectedSettings(entry) } }, { validateMarketplaceContent });
       } else if (content.kind === "provider") {
         const { finishError } = await mutateMarketplaceProviderPresets(deps, () => select === null
-          ? settings.installMarketplaceProviderPreset(content.preset, selectedSettings(entry), validateMarketplaceContent)
+          ? settings.installMarketplaceProviderPreset(content.preset, selectedSettings(entry), validateMarketplaceContent, entry.settingsBinding?.credentialRevision)
           : settings.installMarketplaceProviderPreset(content.preset));
         await afterPersist(`activating ${entry.name}`, finishError);
       } else if (content.kind === "messaging-connection") {
@@ -177,7 +186,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       // Reload passive content before retiring the replaced install's files.
       return { retired: Promise.resolve() };
     },
-    async deactivate(entry: LedgerEntry, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void) {
+    async deactivate(entry: LedgerEntry, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void, removal?: LedgerEntry) {
       if (entry.kind === "agent-plugin") {
         if (!mcpRuntime) throw new Error("agent plugin MCP deactivation requires its runtime");
         if (select) {
@@ -201,7 +210,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       const what = `deactivating ${entry.name}`;
       const validation = { validateMarketplaceContent: validateSettingsSelection };
       if (entry.kind === "provider") {
-        const contentSelections = select === null ? selectedSettings(entry, true) : undefined;
+        const contentSelections = select === null ? selectedSettings(removal) : undefined;
         const uninstallVendor = () => {
           const installedProviderIds = settings.get("marketplace").installedProviderIds.filter((id) => id !== entry.name);
           return contentSelections
@@ -221,7 +230,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       if (entry.kind === "messaging-connection") {
         const installedMessagingConnections = connectionsWithout(entry.name);
         if (select === null) {
-          await settings.patch({ marketplace: { installedMessagingConnections, contentSelections: selectedSettings(entry, true) } }, validation);
+          await settings.patch({ marketplace: { installedMessagingConnections, contentSelections: selectedSettings(removal) } }, validation);
         } else await settings.patch({ marketplace: { installedMessagingConnections } });
       } else if (entry.kind === "font" && appearance.font?.family === installedFontStack(entry.name)) {
         await select?.();
@@ -422,3 +431,4 @@ export function registerMarketplaceContentHandlers(
 
   return loaded;
 }
+import { isDeepStrictEqual } from "node:util";

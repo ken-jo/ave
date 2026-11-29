@@ -64,9 +64,9 @@ describe("retired installed content migration", () => {
 
   it.runIf(process.platform === "win32")("withholds settings content when a payload outlives its missing ledger", async () => {
     const path = join(root, "packages", "ledger.json");
-    expect(await readPendingSettingsContent(path)).toBeUndefined();
+    expect(readPendingSettingsContent(path)).toBeUndefined();
     write(join(dirname(path), "provider", "harbor", "1.0.0", "provider.json"), { providerId: "harbor" });
-    expect(await readPendingSettingsContent(path)).toEqual({ kind: "unavailable" });
+    expect(readPendingSettingsContent(path)).toEqual({ kind: "unavailable" });
   });
 
   it("removes only released theme entries and payloads, preserving all other kinds and origin reads", async () => {

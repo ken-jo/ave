@@ -19,6 +19,7 @@ import { treeDigest } from "../resolve/plugin-ladder.js";
 import { deriveAgentPluginComponents } from "./agent-plugin-components.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
+import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { readInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
 import { ContentLedger, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
@@ -126,10 +127,11 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
   assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
+  providerCredentialRevision?(preset: MarketplaceInstalledProviderPreset, installId: string): string | null;
   /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
   activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<{ retired: Promise<void> }>;
   /** Before the ledger drops the package; a throw leaves it installed. `content` is null when its files no longer parse. */
-  deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<void | { retired: Promise<void> }>;
+  deactivate(entry: LedgerEntry, content: ParsedContent | null, dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void, removal?: LedgerEntry): Promise<void | { retired: Promise<void> }>;
   /** Publish approvals only after the store validates their binding to the installed generation. */
   approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]): Promise<void>;
 }
@@ -291,6 +293,15 @@ export class ContentStore {
           consent,
         },
       };
+      if (validateSettingsSelection) {
+        const content = staged.content;
+        const credentialRevision = content.kind === "provider" && "preset" in content
+          ? this.options.activation.providerCredentialRevision?.(content.preset, installId) : undefined;
+        entry.settingsBinding = {
+          ...(credentialRevision !== undefined ? { credentialRevision } : {}),
+          ...(previous?.origin.installId ? { predecessor: previous.origin.installId } : {}),
+        };
+      }
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
       validateSettingsSelection?.();
@@ -382,19 +393,21 @@ export class ContentStore {
       const settings = this.options.settingsSelections?.();
       if (settings && (settings.status !== "verified" || this.ledger.missing)) return [];
       const selected = this.ledger.list(undefined, settings);
-      const named = new Set(selected.map((entry) => this.packageDir(entry)));
-      const verifiedPayloads = new Set(selected.map((entry) => `${entry.kind}:${entry.name}`));
+      const removed: string[] = [];
       if (process.platform === "win32" && settings?.status === "verified") {
+        const verifiedPayloads = new Set<string>();
         for (const entry of selected) {
           if (!isSettingsOwnedContent(entry.kind)) continue;
           const key = `${entry.kind}:${entry.name}`;
-          if (typeof settings.selections[key] !== "string") continue;
+          if (settings.selections[key] !== entry.origin.installId) continue;
           const payload = await this.loadOne(entry);
-          if (!("content" in payload)) verifiedPayloads.delete(key);
+          if ("content" in payload) verifiedPayloads.add(key);
         }
-        await this.ledger.sweepSettingsRevisions(settings, verifiedPayloads);
+        removed.push(...await this.ledger.sweepSettingsRevisions(settings, verifiedPayloads));
       }
-      const removed: string[] = [];
+      // Unknown directories carry no Windows retirement evidence.
+      if (process.platform === "win32") return removed;
+      const named = new Set(selected.map((entry) => this.packageDir(entry)));
       const entries = async (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return [];
         throw error;
@@ -405,11 +418,6 @@ export class ContentStore {
         if (!kind.isDirectory() || !(CONTENT_KINDS as readonly string[]).includes(kind.name)) continue;
         for (const name of await entries(join(this.options.root, kind.name))) {
           if (!name.isDirectory()) continue;
-          if (settings?.status === "verified" && isSettingsOwnedContent(kind.name)) {
-            const key = `${kind.name}:${name.name}`;
-            const selection = settings.selections[key];
-            if (key === settings.withheld || (selection !== null && !verifiedPayloads.has(key)) || selection === undefined) continue;
-          }
           const packageRoot = join(this.options.root, kind.name, name.name);
           for (const child of await entries(packageRoot)) {
             if (!child.isDirectory()) continue;
@@ -458,8 +466,17 @@ export class ContentStore {
             publish: () => { publication?.publish(); passive?.publish(); },
           });
         };
+        let removal: LedgerEntry | undefined;
+        if (validateSettingsSelection) {
+          const installId = randomUUID();
+          removal = {
+            ...entry, settingsBinding: { removed: true, ...(entry.origin.installId ? { predecessor: entry.origin.installId } : {}) },
+            origin: { ...entry.origin, installId, payloadDir: installPayloadDir(kind, name, installId) },
+          };
+          await this.ledger.stageSettingsRevision(removal, validateSettingsSelection);
+        }
         const activation = await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry), select,
-          validateSettingsSelection);
+          removal ? () => validateSettingsSelection?.(removal) : validateSettingsSelection, removal);
         if (this.ledger.get(kind, name)) {
           if (validateSettingsSelection) throw new Error("Settings did not remove the selected content");
           await select?.();
