@@ -500,8 +500,7 @@ describe("installed content mutation admission", () => {
     const ledgerPath = join(packageRoot, "ledger.json");
     const stagedLedger = readFileSync(ledgerPath);
     const revisions = JSON.parse(stagedLedger.toString("utf8")).settingsRevisions as storeModule.LoadedContent["entry"][];
-    expect(revisions).toHaveLength(1);
-    expect(existsSync(active.packageDir(revisions[0]!))).toBe(false);
+    expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual([false]);
 
     const restarted = bootSettings();
     expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
