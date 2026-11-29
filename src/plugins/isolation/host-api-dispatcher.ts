@@ -8,6 +8,7 @@ import { HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram } from "../../shared/
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute } from "node:path";
 import { createLogger } from "../../lib/logger.js";
+import { createPermissionCorrelationId } from "../../lib/permission-log.js";
 import { describeNonJson } from "../../shared/json-representable.js";
 import { INVOCATION_META } from "../../mcp/protocol-constants.js";
 import {
@@ -1520,7 +1521,7 @@ export class HostApiDispatcher {
     for (const candidate of candidates) {
       candidate(currentEffectLedger)?.markObservationIncomplete();
     }
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger(createPermissionCorrelationId());
     try {
       return await runWithEffectLedger(ledger, invoke);
     } finally {

@@ -1,6 +1,5 @@
 // Only host-mediated effects classify read/write; plugin risk hints are untrusted. Async-local, per-invocation ledgers prevent concurrent/nested leaks; these records only feed a non-HMAC shadow sink and never decide permission.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createPermissionCorrelationId } from "../lib/permission-log.js";
 import {
   CHOKEPOINT_EFFECT,
   type ChokepointKind,
@@ -38,12 +37,14 @@ export interface EffectLedger {
 }
 
 // Invocations supply their existing ID. Standalone observations mint their own.
-export function createEffectLedger(correlationId?: string, parent?: EffectLedger): EffectLedger {
-  const id = correlationId ?? createPermissionCorrelationId();
+export function createEffectLedger(correlationId: string, parent?: EffectLedger): EffectLedger {
+  if (typeof correlationId !== "string" || correlationId.trim().length === 0) {
+    throw new Error("Effect ledger requires a non-empty correlation ID");
+  }
   const effects: EffectEntry[] = [];
   let observationIncomplete = false;
   return {
-    correlationId: id,
+    correlationId,
     record(entry: EffectEntry): void {
       effects.push(entry);
     },
@@ -54,7 +55,7 @@ export function createEffectLedger(correlationId?: string, parent?: EffectLedger
     },
     summary(): EffectSummary {
       return {
-        correlationId: id,
+        correlationId,
         hasMutatingEffect: effects.some((e) => e.effect === "write"),
         effects: effects.slice(),
         ...(observationIncomplete ? { observationIncomplete: true } : {}),
