@@ -2542,6 +2542,12 @@ describe("installed content mutation admission", () => {
         comparison.mockRestore();
         normalization.mockRestore();
       });
+      const { settingsSource, settingsRecovery } = boot.settings as unknown as {
+        settingsSource?: unknown;
+        settingsRecovery?: unknown;
+      };
+      expect(settingsSource).toBeUndefined();
+      expect(settingsRecovery).toBeUndefined();
       expect(trace).toEqual([
         "protected readback: original", "source comparison: true", "winner published",
         "appearance normalization completed", "protected readback: winner", "source comparison: false",
@@ -2750,7 +2756,8 @@ describe("installed content mutation admission", () => {
       const trace: string[] = [];
       const failure = Object.assign(new Error("Settings rename failed"), { code: "EIO" });
       let stage: { path: string; fd: number } | undefined;
-      const { openSync: open, fsyncSync: sync, renameSync: rename } = await vi.importActual<typeof filesystem>("node:fs");
+      let checkingSource = false;
+      const { openSync: open, fsyncSync: sync, renameSync: rename, lstatSync: lstat } = await vi.importActual<typeof filesystem>("node:fs");
       const openStage = vi.spyOn(filesystem, "openSync").mockImplementation((file, flags, mode) => {
         const fd = open(file, flags, mode);
         if (typeof file === "string" && file.startsWith(join(root, `.${basename(path)}.`)) && flags === "wx") {
@@ -2762,14 +2769,35 @@ describe("installed content mutation admission", () => {
         sync(fd);
         if (fd === stage?.fd) trace.push("settings stage fsync succeeded");
       });
+      const readInput = homeTrust.readAveHomeInputSync;
+      const readSource = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementation((file, options) => {
+        const input = readInput(file, options);
+        if (ordinary && checkingSource && file === path && options?.requireRegularFile
+          && input.status === "trusted" && raw?.equals(input.bytes)) {
+          trace.push("settings source bytes read");
+        }
+        return input;
+      });
+      const probeSource = vi.spyOn(filesystem, "lstatSync").mockImplementation((file, options) => {
+        const entry = lstat(file, options);
+        if (!ordinary && checkingSource && file === path && options?.throwIfNoEntry === false && entry === undefined) {
+          trace.push("settings source absence probed");
+        }
+        return entry;
+      });
       const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
       const guarded = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation(
         (destination, body, precondition, ...rest) => {
           if (destination !== path) return replace(destination, body, precondition, ...rest);
           return replace(destination, body, () => {
-            const matches = precondition();
-            trace.push(`settings source precondition: ${matches}`);
-            return matches;
+            checkingSource = true;
+            try {
+              const matches = precondition();
+              trace.push(`settings source precondition: ${matches}`);
+              return matches;
+            } finally {
+              checkingSource = false;
+            }
           }, ...rest);
         },
       );
@@ -2800,7 +2828,12 @@ describe("installed content mutation admission", () => {
           expect(commit).toHaveBeenCalledTimes(1);
           await expect(commit.mock.results[0]?.value).rejects.toThrow(failure);
         }
-        expect(trace).toEqual(["settings stage fsync succeeded", "settings source precondition: true", "settings rename injected EIO"]);
+        expect(trace).toEqual([
+          "settings stage fsync succeeded",
+          ordinary ? "settings source bytes read" : "settings source absence probed",
+          "settings source precondition: true",
+          "settings rename injected EIO",
+        ]);
         expect(stage).toBeDefined();
         if (stage) expect(existsSync(stage.path)).toBe(false);
         if (ordinary) {
@@ -2818,6 +2851,8 @@ describe("installed content mutation admission", () => {
         commit.mockRestore();
         renameStage.mockRestore();
         guarded.mockRestore();
+        probeSource.mockRestore();
+        readSource.mockRestore();
         syncStage.mockRestore();
         openStage.mockRestore();
       }
