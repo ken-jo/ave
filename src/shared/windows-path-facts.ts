@@ -15,7 +15,7 @@ export function windowsPathKey(path: string): string {
   return win32.normalize(ordinary).replace(/[\\/]+$/, "").toLowerCase();
 }
 
-interface WindowsPathComponentFacts {
+export interface WindowsPathComponentFacts {
   readonly exists: boolean | null;
   readonly canonical: string | null;
   readonly volumeSerial: string | null;
@@ -88,7 +88,7 @@ function isUint(value: unknown, maximum = 0xffffffff): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maximum;
 }
 
-function isComponent(value: unknown): value is WindowsPathComponentFacts {
+export function isWindowsPathComponentFacts(value: unknown): value is WindowsPathComponentFacts {
   if (value === null || typeof value !== "object") return false;
   const row = value as WindowsPathComponentFacts;
   if (row.fileSystemName !== undefined && row.fileSystemName !== null
@@ -108,7 +108,7 @@ function isComponent(value: unknown): value is WindowsPathComponentFacts {
     && typeof row.fileIndex === "string" && HEX_64_PATTERN.test(row.fileIndex);
 }
 
-function isDescriptor(value: unknown): value is WindowsDacl {
+export function isWindowsDacl(value: unknown): value is WindowsDacl {
   if (value === null || typeof value !== "object") return false;
   const row = value as WindowsDacl;
   return typeof row.owner === "string" && SID_PATTERN.test(row.owner) && (row.group === undefined || (typeof row.group === "string" && SID_PATTERN.test(row.group)))
@@ -252,18 +252,18 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
     } };
   });
   for (const row of rows as WindowsDaclFacts[]) {
-    if (!isComponent(row) || !Array.isArray(row.ancestors) || !row.ancestors.every(isComponent)) throw new Error("Invalid Windows path pin");
+    if (!isWindowsPathComponentFacts(row) || !Array.isArray(row.ancestors) || !row.ancestors.every(isWindowsPathComponentFacts)) throw new Error("Invalid Windows path pin");
     if (mode !== "--dacl") continue;
     if (typeof row.currentUserSid !== "string" || !SID_PATTERN.test(row.currentUserSid) || typeof row.elevated !== "boolean"
       || row.principals === null || typeof row.principals !== "object" || Array.isArray(row.principals)
       || Object.entries(row.principals).some(([sid, name]) => !SID_PATTERN.test(sid) || !["srt-sandbox", "sandbox-runtime-users"].includes(name))) {
       throw new Error("Invalid Windows DACL identity");
     }
-    if (row.exists === true ? !isDescriptor(row.dacl) : row.dacl !== null) throw new Error("Invalid Windows DACL descriptor");
+    if (row.exists === true ? !isWindowsDacl(row.dacl) : row.dacl !== null) throw new Error("Invalid Windows DACL descriptor");
     if (row.dacl !== null && (row.dacl.identity.volumeSerial !== row.volumeSerial || row.dacl.identity.fileId !== row.fileId)) throw new Error("Windows DACL identity mismatch");
     if (flags.includes("--parent")) {
       const parent = row.ancestors.at(-1);
-      if (parent?.exists === true ? !isDescriptor(row.parent) : row.parent !== null) throw new Error("Invalid Windows parent DACL");
+      if (parent?.exists === true ? !isWindowsDacl(row.parent) : row.parent !== null) throw new Error("Invalid Windows parent DACL");
       if (row.parent && (row.parent.identity.volumeSerial !== parent?.volumeSerial || row.parent.identity.fileId !== parent.fileId)) throw new Error("Windows parent DACL identity mismatch");
     }
     if (flags.includes("--access") && [row.dacl, row.parent].some(descriptor => descriptor && !isAccessSacl(descriptor.sacl))) {

@@ -5,6 +5,7 @@ mod facts;
 #[cfg(feature = "fixture")]
 mod faults;
 mod hold;
+mod held_read;
 mod pin;
 mod policy;
 mod security;
@@ -48,6 +49,21 @@ impl Drop for KnownFolder {
     }
 }
 
+fn known_folder(id: &Guid) -> Option<Vec<u16>> {
+    if unsafe { CoInitializeEx(null_mut(), 2) } < 0 {
+        return None;
+    }
+    let _apartment = Apartment;
+    let mut folder = KnownFolder(null_mut());
+    if unsafe { SHGetKnownFolderPath(id, 0x4000, null_mut(), &mut folder.0) } != 0
+        || folder.0.is_null()
+    {
+        return None;
+    }
+    let text = unsafe { wide_z(folder.0) };
+    (!text.is_empty()).then_some(text)
+}
+
 fn print_documents() -> u8 {
     const DOCUMENTS: Guid = Guid(
         0xfdd39ad0,
@@ -55,20 +71,7 @@ fn print_documents() -> u8 {
         0x46af,
         [0xad, 0xb4, 0x6c, 0x85, 0x48, 0x03, 0x69, 0xc7],
     );
-    if unsafe { CoInitializeEx(null_mut(), 2) } < 0 {
-        return 4;
-    }
-    let _apartment = Apartment;
-    let mut folder = KnownFolder(null_mut());
-    if unsafe { SHGetKnownFolderPath(&DOCUMENTS, 0x4000, null_mut(), &mut folder.0) } < 0
-        || folder.0.is_null()
-    {
-        return 4;
-    }
-    let text = unsafe { wide_z(folder.0) };
-    if text.is_empty() {
-        return 4;
-    }
+    let Some(text) = known_folder(&DOCUMENTS) else { return 4 };
     if emit(&String::from_utf16_lossy(&text)).is_ok() {
         0
     } else {
@@ -138,6 +141,7 @@ fn dispatch(args: &[Vec<u16>]) -> u8 {
         Ok("--dacl") => facts::run(rest, true),
         Ok("--hold") => hold::run(rest, hold::Options::default()),
         Ok("--hold-for-supervisor") => hold::run_for_supervisor(rest),
+        Ok("--hold-read-v1") if rest.is_empty() => held_read::run(),
         Ok("--deny-acls") => facts::deny(rest),
         Ok(mode) if mode.starts_with("--dir-") => directory::run(mode, rest),
         _ if verb.starts_with(&[45, 45, 100, 105, 114, 45]) => directory::run("", rest),

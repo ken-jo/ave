@@ -228,12 +228,16 @@ pub(super) fn run_for_supervisor(args: &[Vec<u16>]) -> u8 {
     run_hold(args, Options::default(), true)
 }
 
-fn supervisor_reply(pinned: &PinnedPath, output: &mut String, limit: usize) -> Option<()> {
+pub(crate) fn process_creation_time() -> Option<u64> {
     let (mut creation, mut exit, mut kernel, mut user) = ([0; 2], [0; 2], [0; 2], [0; 2]);
     check(unsafe {
         GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user)
     }).ok()?;
-    let creation = u64::from(creation[0]) | (u64::from(creation[1]) << 32);
+    Some(u64::from(creation[0]) | (u64::from(creation[1]) << 32))
+}
+
+fn supervisor_reply(pinned: &PinnedPath, output: &mut String, limit: usize) -> Option<()> {
+    let creation = process_creation_time()?;
     let handles = pinned.handles.iter().map(|h| format!("\"{}\"", h.raw() as usize))
         .collect::<Vec<_>>().join(",");
     output.truncate(output.len().checked_sub(3)?);

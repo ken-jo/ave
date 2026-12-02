@@ -241,6 +241,124 @@ pub fn pin_local(input: &[u16], content: bool) -> Option<PinnedPath> {
     pin_local_with(input, content, dos_device_mapping, open_volume_root)
 }
 
+pub struct HeldReadPath {
+    pub pinned: PinnedPath,
+    pub names: Vec<Vec<u16>>,
+    pub device: Vec<u16>,
+    pub volume: Vec<u16>,
+    content: bool,
+}
+
+fn exact_dos_components(input: &[u16]) -> Option<Vec<Vec<u16>>> {
+    if !matches!(input, [65..=90 | 97..=122, 58, SEPARATOR, ..])
+        || input.len() >= 32768
+    {
+        return None;
+    }
+    if input.len() > 3 && input[3..].split(|unit| *unit == SEPARATOR).any(|name| {
+        name.is_empty()
+            || matches!(name.last(), Some(32 | 46))
+            || name.iter().any(|unit| matches!(unit, 0..=31 | 34 | 42 | 47 | 58 | 60 | 62 | 63 | 124))
+    }) {
+        return None;
+    }
+    let names = components(input)?;
+    ordinal_path_eq(names.last()?, input).then_some(names)
+}
+
+fn hold_read_components(
+    names: &[Vec<u16>],
+    device: &[u16],
+    volume: &[u16],
+    content: bool,
+) -> Option<PinnedPath> {
+    let root = names.first()?;
+    let drive = &root[..2];
+    // The caller's drive and the system drive must refer to the same volume root.
+    let system_root = [ascii(r"\\?\GLOBALROOT\GLOBAL??\"), root.clone()].concat();
+    let system = open_volume_root(&system_root, READ_ATTRIBUTES, SHARE_ALL).ok()?;
+    let system_id = file_id(system.raw()).ok()?;
+    if !volume_root_matches(system.raw(), device) {
+        return None;
+    }
+    let caller = open_root(root, READ_ATTRIBUTES, SHARE_ALL).ok()?;
+    if file_id(caller.raw()).ok()? != system_id || !volume_root_matches(caller.raw(), device) {
+        return None;
+    }
+    let pinned = pin_components(names, content, false, |_, access, share| {
+        let handle = open_volume_root(volume, access, share)?;
+        if file_id(handle.raw())? != system_id || !volume_root_matches(handle.raw(), device) {
+            return Err(21);
+        }
+        Ok(handle)
+    })?;
+    if dos_device_mapping(drive).ok()? != device || !verify_held_read_names(&pinned, names, device, volume) {
+        return None;
+    }
+    let leaf = pinned.facts.last()?;
+    if content && (leaf.exists != Some(true) || leaf.tag.attributes & DIRECTORY != 0) {
+        return None;
+    }
+    Some(pinned)
+}
+
+fn verify_held_read_names(
+    pinned: &PinnedPath,
+    names: &[Vec<u16>],
+    device: &[u16],
+    volume: &[u16],
+) -> bool {
+    // A non-redirection reparse tag is insufficient for a reviewed launch too.
+    let Some(root) = pinned.facts.first() else {
+        return false;
+    };
+    pinned.facts.len() == names.len()
+        && !root.id.bytes.iter().all(|byte| *byte == 0)
+        && pinned.handles.iter().zip(&pinned.facts).zip(names).all(|((handle, issued), name)| {
+            let suffix = &name[3..];
+            let expected_guid = [volume, suffix].concat();
+            let expected_native = [device, &[SEPARATOR], suffix].concat();
+            tag(handle.raw()) == Ok(issued.tag)
+                && file_id(handle.raw()) == Ok(issued.id)
+                && issued.tag.attributes & REPARSE == 0
+                && issued.id.volume == root.id.volume
+                && issued.id.bytes.iter().any(|byte| *byte != 0)
+                && final_path(handle.raw(), 1).is_some_and(|path| ordinal_path_eq(&path, &expected_guid))
+                && final_path(handle.raw(), 2).is_some_and(|path| ordinal_path_eq(&path, &expected_native))
+        })
+        && pinned.facts[pinned.handles.len()..].iter().all(|fact| fact.exists == Some(false))
+}
+
+impl HeldReadPath {
+    pub fn recheck(&self) -> bool {
+        verify_held_read_names(&self.pinned, &self.names, &self.device, &self.volume)
+            && hold_read_components(&self.names, &self.device, &self.volume, self.content)
+                .is_some_and(|fresh| {
+                    self.pinned.facts.iter().zip(fresh.facts).all(|(before, after)| {
+                        before.id == after.id && before.exists == after.exists && before.tag == after.tag
+                    })
+                })
+    }
+}
+
+/// Open a fixed-volume spelling with anchored, read-shared handles. A vacant suffix
+/// is an observation only. The caller still needs to prove its namespace cannot change.
+pub fn hold_read_path(input: &[u16], content: bool) -> Option<HeldReadPath> {
+    let names = exact_dos_components(input)?;
+    let root = names.first()?;
+    if unsafe { GetDriveTypeW(c_wide(root).as_ptr()) } != 3 {
+        return None;
+    }
+    let device = dos_device_mapping(&root[..2]).ok()?;
+    let suffix = device.strip_prefix(ascii(r"\Device\HarddiskVolume").as_slice())?;
+    if suffix.is_empty() || !suffix.iter().all(|unit| matches!(unit, 48..=57)) {
+        return None;
+    }
+    let volume = volume_guid(&device)?;
+    let pinned = hold_read_components(&names, &device, &volume, content)?;
+    Some(HeldReadPath { pinned, names, device, volume, content })
+}
+
 fn pin_local_with(
     input: &[u16],
     content: bool,
@@ -373,6 +491,37 @@ fn pin_components(
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn held_read_keeps_the_file_and_records_a_vacant_suffix() {
+        let base = std::env::temp_dir().join(format!("ave-held-read-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let image = base.join("reviewed.exe");
+        std::fs::write(&image, b"reviewed bytes").unwrap();
+        let wide = |path: &std::path::Path| path.as_os_str().encode_wide().collect::<Vec<_>>();
+        let file = hold_read_path(&wide(&image), true).unwrap();
+        assert!(file.recheck());
+        let handle = file.pinned.handles.last().unwrap().raw();
+        let mut bytes = [0; 14];
+        read_exact(handle, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"reviewed bytes");
+        assert!(std::fs::write(&image, b"changed bytes").is_err());
+        assert!(std::fs::rename(&image, base.join("replaced.exe")).is_err());
+
+        let vacant = base.join("missing").join("reviewed.exe");
+        let absent = hold_read_path(&wide(&vacant), false).unwrap();
+        assert_eq!(absent.pinned.facts.last().unwrap().exists, Some(false));
+        assert_eq!(absent.pinned.facts.len() - absent.pinned.handles.len(), 2);
+        assert!(absent.recheck());
+        assert!(hold_read_path(&wide(&vacant), true).is_none());
+        std::fs::create_dir(base.join("missing")).unwrap();
+        assert!(!absent.recheck());
+        drop(absent);
+        drop(file);
+        std::fs::remove_dir(base.join("missing")).unwrap();
+        std::fs::remove_file(image).unwrap();
+        std::fs::remove_dir(base).unwrap();
+    }
 
     fn current_path_and_device() -> (Vec<u16>, Vec<u16>) {
         let path: Vec<_> = std::env::current_dir().unwrap().as_os_str().encode_wide().collect();

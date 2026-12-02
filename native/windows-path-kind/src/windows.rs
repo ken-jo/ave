@@ -112,6 +112,15 @@ unsafe extern "system" {
     fn FindFirstVolumeW(name: *mut u16, len: u32) -> Raw;
     fn FindNextVolumeW(search: Raw, name: *mut u16, len: u32) -> i32;
     fn FindVolumeClose(search: Raw) -> i32;
+    pub fn GetDriveTypeW(root: *const u16) -> u32;
+    pub fn GetSystemWindowsDirectoryW(text: *mut u16, len: u32) -> u32;
+    fn CompareStringOrdinal(
+        left: *const u16,
+        left_len: i32,
+        right: *const u16,
+        right_len: i32,
+        ignore_case: i32,
+    ) -> i32;
     pub fn GetSystemDirectoryW(text: *mut u16, len: u32) -> u32;
     pub fn GetFullPathNameW(path: *const u16, len: u32, out: *mut u16, part: *mut *mut u16) -> u32;
     pub fn GetFinalPathNameByHandleW(handle: Raw, out: *mut u16, len: u32, flags: u32) -> u32;
@@ -487,6 +496,34 @@ pub fn volume_root_matches(handle: Raw, device: &[u16]) -> bool {
     written == device.len() + 1
         && &name[..device.len()] == device
         && name[device.len()] == 92
+}
+
+pub fn ordinal_path_eq(left: &[u16], right: &[u16]) -> bool {
+    unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        ) == 2
+    }
+}
+
+pub fn final_path(handle: Raw, volume_name: u32) -> Option<Vec<u16>> {
+    let size = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, volume_name) };
+    if !(1..=32768).contains(&size) {
+        return None;
+    }
+    let mut result = vec![0; size as usize];
+    let count = unsafe {
+        GetFinalPathNameByHandleW(handle, result.as_mut_ptr(), size, volume_name)
+    };
+    if count == 0 || count >= size {
+        return None;
+    }
+    result.truncate(count as usize);
+    Some(result)
 }
 
 pub fn open_volume_root(root: &[u16], access: u32, share: u32) -> Result<Handle, u32> {
