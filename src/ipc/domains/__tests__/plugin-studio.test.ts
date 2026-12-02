@@ -287,6 +287,51 @@ describe("plugin Studio IPC", () => {
     expect(dialog.showSaveDialog).not.toHaveBeenCalled();
   });
 
+  it.each([32, 33])("applies the same entry depth limit to draft import and ZIP preview (%i segments)", async (depth) => {
+    const channels = CHANNELS.pluginStudio;
+    const event = hostFrameEvent();
+    const source = join(root, "source");
+    const archive = join(root, "package.zip");
+    const skillDir = "skills/notes";
+    const path = `${skillDir}/references/${"x/".repeat(depth - 4)}notes.md`;
+    const files = [
+      { path: "plugin.json", text: JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit",
+        version: "1.0.0", description: "A team plugin" }) },
+      { path: `${skillDir}/SKILL.md`, text: "---\nname: notes\ndescription: Read the notes\n---\n# Notes\n" },
+      { path, text: "Reference notes\n" },
+    ];
+    for (const file of files) {
+      await mkdir(join(source, file.path, ".."), { recursive: true });
+      await writeFile(join(source, file.path), file.text);
+    }
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [source] });
+    const imported = await invoke(channels.importPackage, event);
+    if (depth === 33) {
+      const zip = new AdmZip();
+      for (const file of files) zip.addFile(file.path, Buffer.from(file.text));
+      await writeFile(archive, zip.toBuffer());
+      const refusal = { ok: false, code: "invalid-request", message: "Archive exceeds entry depth limit" };
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [archive] });
+      await expect(invoke(channels.previewInstallFromFile, event)).resolves.toEqual(refusal);
+      expect(imported).toEqual(refusal);
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [archive] });
+      await expect(invoke(channels.importPackage, event)).resolves.toEqual(refusal);
+      await expect(invoke(channels.listDrafts, event)).resolves.toEqual({ ok: true, value: [] });
+      return;
+    }
+    expect(imported).toMatchObject({ ok: true, value: { errors: [], treeDigest: expect.any(String) } });
+    const { value: { treeDigest } } = imported as { value: { treeDigest: string } };
+    await expect(invoke(channels.reviewDraft, event, "team-kit", treeDigest))
+      .resolves.toMatchObject({ ok: true, value: { reviewStatus: "reviewed" } });
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: archive });
+    await expect(invoke(channels.exportDraft, event, "team-kit", false)).resolves.toEqual({ ok: true, value: archive });
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [archive] });
+    await expect(invoke(channels.previewInstallFromFile, event)).resolves.toMatchObject({ ok: true, value: {
+      treeDigest, files: expect.arrayContaining([{ path, text: "Reference notes\n" }]),
+      components: { skills: [expect.objectContaining({ name: "notes" })] },
+    } });
+  });
+
   it("passes only exact reviewed hook consent into a source-free install", async () => {
     const source = join(root, "legacy-hooks");
     await mkdir(join(source, ".claude-plugin"), { recursive: true });

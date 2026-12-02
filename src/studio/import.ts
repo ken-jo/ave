@@ -1,10 +1,10 @@
 import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
-import AdmZip from "adm-zip";
 import { tmpdir } from "node:os";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../plugins/public-contract.js";
 import { openStudioFolder } from "./package.js";
+import { readStudioArchiveEntries } from "./archive.js";
 import type { FolderTree } from "../marketplace/sources/folder-tree.js";
 import { parseAgentPluginManifest, readManifestDocument } from "../plugins/agent-plugin-manifest.js";
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
@@ -340,8 +340,7 @@ export async function importStudioArchive(path: string): Promise<ImportedStudioP
   if (!stat.isFile() || stat.isSymbolicLink() || !path.toLowerCase().endsWith(".zip")) throw new Error("Select a plugin folder or zip file");
   const bytes = await readFile(path);
   if (bytes.length > MAX_BYTES) throw new Error("Plugin archive exceeds the byte limit");
-  const zip = new AdmZip(bytes);
-  const entries = zip.getEntries();
+  const entries = readStudioArchiveEntries(bytes);
   const rootManifest = entries.find((entry) => entry.entryName === "plugin.json" && !entry.isDirectory);
   const portable = rootManifest && rootManifest.header.size < 256 * 1024
     && object(readManifestDocument(rootManifest.getData()), "plugin.json").$schema === AGENT_PLUGINS_SCHEMA_URL;

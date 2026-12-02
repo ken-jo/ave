@@ -23,12 +23,10 @@ import { parseHookConfig } from "#hooks/hook-config";
 import { exportLegacyHooks, exportPlaceholder } from "../hooks/hook-import-export.js";
 import type { StudioDiagnostic } from "../shared/plugin-studio.js";
 import { containsStoredCredential } from "../mcp/studio-credential-guard.js";
+import { checkStudioEntryPathLimits, readStudioArchiveEntries } from "./archive.js";
 
 const MAX_FILES = 257;
 const MAX_BYTES = 8 * 1024 * 1024 + 256 * 1024;
-const MAX_ARCHIVE_ENTRIES = 4 * MAX_FILES;
-const MAX_ARCHIVE_PATH_BYTES = 1024;
-const MAX_ARCHIVE_DEPTH = 32;
 
 export function studioFileText(data: Buffer): string | null {
   try {
@@ -139,13 +137,17 @@ export function studioExportFiles(files: readonly AgentPluginFile[], legacyProje
   const descriptor = studioDescriptor(files);
   const output = [...files, { path: MARKETPLACE_DESCRIPTOR_FILE, data: pretty(descriptor) }];
   const exported = legacyProjection ? [...output, ...projection(files)] : output;
+  for (const file of exported) checkStudioEntryPathLimits(file.path);
   assertNoStoredCredentials(exported, storedCredentials);
   return exported;
 }
 
 export function studioZip(files: readonly AgentPluginFile[]): Buffer {
   const zip = new AdmZip();
-  for (const file of files) zip.addFile(safePath(file.path), file.data, "", file.executable === true ? 0o755 : 0o644);
+  for (const file of files) {
+    const path = safePath(checkStudioEntryPathLimits(file.path));
+    zip.addFile(path, file.data, "", file.executable === true ? 0o755 : 0o644);
+  }
   return zip.toBuffer();
 }
 
@@ -167,22 +169,7 @@ async function readStudioArchive(path: string, selected: { dev: bigint; ino: big
   const parent = dirname(path);
   const folder = await openStudioFolder(parent, await lstat(parent, { bigint: true }));
   const bytes = await folder.readSelectedFile(basename(path), selected, MAX_BYTES);
-  const zip = new AdmZip(bytes, {
-    decoder: {
-      encode: (name: string) => Buffer.from(name, "utf8"),
-      decode: (raw: Buffer) => {
-        // The archive reader can build inferred directories during enumeration.
-        // Bound every decoded name before it reaches that prefix expansion.
-        if (raw.length > MAX_ARCHIVE_PATH_BYTES) throw new Error("Archive exceeds entry path length limit");
-        const name = raw.toString("utf8");
-        const path = name.endsWith("/") ? name.slice(0, -1) : name;
-        if (path.split("/").length > MAX_ARCHIVE_DEPTH) throw new Error("Archive exceeds entry depth limit");
-        return name;
-      },
-    },
-  });
-  if (zip.getEntryCount() > MAX_ARCHIVE_ENTRIES) throw new Error("Archive exceeds entry count limit");
-  const entries = zip.getEntries();
+  const entries = readStudioArchiveEntries(bytes);
   const index = new PackageEntryIndex();
   const files: AgentPluginFile[] = [];
   const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };

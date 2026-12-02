@@ -215,6 +215,22 @@ describe("Studio drafts and package projections", () => {
     }
   });
 
+  it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const prefix = `server/${`${"é".repeat(100)}/`.repeat(5)}`;
+    const path = `${prefix}${"x".repeat(1024 - Buffer.byteLength(prefix))}`;
+    const file = { path, data: Buffer.from("notes") };
+    const archive = join(root, "package.zip");
+    await writeFile(archive, studioZip(studioExportFiles([...files, file], false, [])));
+    expect((await readLocalAgentPlugin(archive)).files).toContainEqual(file);
+    expect(() => studioExportFiles([...files, { ...file, path: `${path}x` }], false, []))
+      .toThrow("Archive exceeds entry path length limit");
+    expect(() => studioExportFiles([...files, { ...file, path: `server/${"x/".repeat(31)}notes` }], false, []))
+      .toThrow("Archive exceeds entry depth limit");
+  });
+
   it("rejects nested machine-local fields in imported provenance", async () => {
     const source = join(root, "private-provenance");
     await put(source, "plugin.json", JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
