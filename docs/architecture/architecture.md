@@ -3374,6 +3374,23 @@ paths. Host Git, project commands, project hooks and stage-folder seeding
 share `isHostWorkspaceConsumable`. An unverifiable location or failed move
 makes the gate refuse the affected operations.
 
+**Trusted Windows host launch** (owner decision 2026-12-03, pending
+implementation). When the verified MXC staging or protected-name limitation
+is the sole blocker for an otherwise admitted independent Windows plugin
+entry child, local stdio MCP server or plugin command hook, the present local
+desktop owner may approve that start or trust the exact launch definition.
+Every spawn rechecks eligibility, the definition including physical cwd,
+authority, admission and deny rules and consumes a fresh start authorization.
+Revocation or a definition change requires a new decision for an otherwise
+eligible start. Required isolation, workers, confined descendants, headless,
+scheduled and remote starts are ineligible. Use MXC whenever confinement is
+proven. The host route uses the desktop user's OS permissions and requires
+neither holder staging nor a vacant `.ave`. It supplies no protected-name
+guarantee, and UI and audit identify it as unconfined. The confined deny,
+watched-name and quarantine checks and the host workspace consumption gate
+remain in force under their existing rules. See the
+[trusted host launch contract](../design/windows-extension-policy-contract.md#trusted-windows-host-launch).
+
 A shell result can include the notice when its job exits before the result
 is returned. Receipts from holder release, host consumer checks and shell
 jobs whose results have already returned can be delivered in a later
