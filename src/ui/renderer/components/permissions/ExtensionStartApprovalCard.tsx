@@ -21,6 +21,7 @@ const CAUSE_KEYS: Readonly<Record<ExtensionStartApprovalRow["cause"], string>> =
   "no-backend": "extensionStartCard.causeNoBackend",
   "readiness-deadline": "extensionStartCard.causeReadinessDeadline",
   "home-privacy-unverified": "extensionStartCard.causeHomePrivacy",
+  "writable-deny-ancestor": "extensionStartCard.causeWritableDenyAncestor",
 };
 
 export function ExtensionStartApprovalCard({ request, conversationLabel, interactionLocked = false, onDecide }: {
@@ -31,6 +32,8 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
 }) {
   const { t } = useTranslation();
   const rows = extensionStartApprovalRows(request.args);
+  const hasFolderConflict = rows?.some(row => row.cause === "writable-deny-ancestor") === true;
+  const title = t(hasFolderConflict ? "extensionStartCard.titleWritableDenyAncestor" : "extensionStartCard.title");
   const sent = useRef(false);
   const [submitted, setSubmitted] = useState(false);
   const [picked, setPicked] = useState<Readonly<Record<string, ExtensionStartChoice>>>({});
@@ -60,21 +63,26 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
     send(Object.values(answers).includes("yes") ? "allow-once" : "deny-once", { extensionStartChoices: answers });
   };
   return (
-    <section role="dialog" tabIndex={-1} aria-label={t("extensionStartCard.title")} data-testid="tool-approval-panel"
+    <section role="dialog" tabIndex={-1} aria-label={title} data-testid="tool-approval-panel"
       data-approval-request-id={request.id} data-approval-tool-name={request.toolName} className="flex min-h-0 flex-col gap-3 overflow-auto p-3"
       onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(); } }}>
       <div data-testid="extension-start-approval-card" className="contents">
         <p className="break-words text-xs text-muted-foreground" data-testid="approval-conversation">{conversationLabel}</p>
-        <h3 className="text-sm font-semibold">{t("extensionStartCard.title")}</h3>
+        <h3 className="text-sm font-semibold">{title}</h3>
         {rows === undefined ? (
           // A request of this kind always lists its starts; one that does not can only be refused.
           <p className="text-xs text-destructive" role="alert">{t("extensionStartCard.invalid")}</p>
         ) : (
           <>
-            <p className="min-w-0 break-words text-xs text-muted-foreground">{t("extensionStartCard.body")}</p>
+            <p className="min-w-0 break-words text-xs text-muted-foreground">
+              {t(hasFolderConflict ? "extensionStartCard.consequenceWritableDenyAncestor" : "extensionStartCard.body")}
+            </p>
+            {hasFolderConflict && <p className="text-xs text-muted-foreground">{t("extensionStartCard.avePermissionsStillApply")}</p>}
             <ul className="flex min-w-0 flex-col gap-2" data-testid="extension-start-rows">
               {rows.map((row) => {
                 const label = revealHiddenCharacters(row.label, { lineBreaks: true });
+                const { conflict } = row;
+                const hook = row.kind === "plugin-hook";
                 return (
                   <li key={row.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border p-2"
                     data-testid="extension-start-row" data-extension-start-kind={row.kind} data-extension-start-choice={choices[row.id] ?? "none"}
@@ -82,6 +90,11 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                     <div className="min-w-0 space-y-0.5">
                       <p className="min-w-0 break-all font-mono text-xs font-semibold" data-testid="extension-start-label">{label}</p>
                       <p className="min-w-0 break-words text-xs text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(CAUSE_KEYS[row.cause])}</p>
+                      {conflict && <div className="break-all text-xs text-muted-foreground">
+                        <p>{t("extensionStartCard.deniedPath", { denied: revealHiddenCharacters(conflict.denied, { lineBreaks: true }) })}</p>
+                        <p>{t("extensionStartCard.writableFolder", { grant: revealHiddenCharacters(conflict.grant, { lineBreaks: true }) })}</p>
+                        {conflict.additional > 0 && <p>{t("extensionStartCard.additionalConflicts", { count: conflict.additional })}</p>}
+                      </div>}
                     </div>
                     {Object.hasOwn(answered, row.id) ? (
                       <p className="shrink-0 text-xs font-medium text-muted-foreground" data-testid="extension-start-answered">
@@ -92,11 +105,11 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                       <legend className="sr-only">{label}</legend>
                       <Button size="sm" variant={choices[row.id] === "yes" ? "default" : "outline"} aria-pressed={choices[row.id] === "yes"} disabled={locked}
                         data-testid="extension-start-allow" onClick={() => setPicked((current) => ({ ...current, [row.id]: "yes" }))}>
-                        {t("extensionStartCard.allow")}
+                        {t(conflict === undefined ? "extensionStartCard.allow" : hook ? "extensionStartCard.runWithoutIsolation" : "extensionStartCard.startWithoutIsolation")}
                       </Button>
                       <Button size="sm" variant={choices[row.id] === "no" ? "default" : "outline"} aria-pressed={choices[row.id] === "no"} disabled={locked}
                         data-testid="extension-start-deny" onClick={() => setPicked((current) => ({ ...current, [row.id]: "no" }))}>
-                        {t("extensionStartCard.deny")}
+                        {t(conflict === undefined ? "extensionStartCard.deny" : hook ? "extensionStartCard.dontRun" : "extensionStartCard.dontStart")}
                       </Button>
                     </fieldset>
                     )}

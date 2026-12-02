@@ -11,8 +11,9 @@ import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.j
 import { ApprovalGate, isHostApprovalRejectedDecision, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import {
-  __resetExtensionStartsForTest, deferExtensionStart, listPendingExtensionStarts, presentExtensionStartConsent, setExtensionStartAsker,
-  settlePendingExtensionStarts, takeExtensionStartGrant, type PendingExtensionStart,
+  __resetExtensionStartsForTest, createMxcExtensionStartAttempt, deferExtensionStart, desktopExtensionStartSession,
+  listPendingExtensionStarts, presentExtensionStartConsent, runWithMxcExtensionStartConsent, setExtensionStartAsker,
+  settlePendingExtensionStarts, spendMxcExtensionStartConsent, takeExtensionStartGrant, type PendingExtensionStart,
 } from "../extension-start-consent.js";
 
 const SESSION = { sessionId: "session-1", attended: true };
@@ -60,6 +61,31 @@ afterEach(() => {
 });
 
 describe("the shared extension-start card", () => {
+  it("requires a signed local row answer for the folder conflict", async () => {
+    const { wc, gate } = makeGate();
+    const onPending = vi.fn();
+    gate.observePendingApprovals({ onPending });
+    setExtensionStartAsker(createExtensionStartAsker({ approvalGate: gate, reason: () => "Start once?", notify: vi.fn() }));
+    const attempt = createMxcExtensionStartAttempt({
+      key: KEYS[0], kind: "plugin-child", label: "a",
+      conflict: { denied: "D:\\work\\nested\\private", grant: "D:\\work", additional: 1 },
+      recheck: () => ({ content: "fixture content", intent: "fixture intent", footprint: "fixture footprint" }),
+    });
+    const session = desktopExtensionStartSession(SESSION.sessionId, new AbortController().signal);
+    const run = runWithMxcExtensionStartConsent(attempt, session, authority => spendMxcExtensionStartConsent(attempt, authority));
+    const card = await cardSent(wc);
+    const [row] = rowsOf(card);
+    expect(row).toMatchObject({ cause: "writable-deny-ancestor", conflict: attempt.conflict });
+    expect(onPending).not.toHaveBeenCalled();
+    const approval = { requestId: card.id, choice: "allow-once" as const, nonce: card.nonce, hmac: card.hmac };
+    const withRows = { ...approval, extensionStartChoices: answers(card, ["yes"]) };
+    expect(gate.resolve(card.id, { ...approval, extensionStartRow: row?.id }, "platform-bridge")).toBeNull();
+    expect(gate.resolve(card.id, withRows, "platform-bridge")).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, approval, wc as never)).toBeNull();
+    expect(gate.resolveFromDesktopRenderer(card.id, withRows, wc as never)).toMatchObject({ choice: "allow-once" });
+    await expect(run).resolves.toBe(true);
+  });
+
   it("shows three waiting starts as one card and starts exactly the two answered yes", async () => {
     const { wc, gate, spawned, notify } = waitingStarts();
     const settling = settlePendingExtensionStarts(SESSION);

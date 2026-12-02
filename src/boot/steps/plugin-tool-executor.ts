@@ -66,6 +66,7 @@ const EXTENSION_START_NOTICE_KEYS = {
   "no-backend": { declined: "extensionStart.declinedNoBackend", unattended: "extensionStart.notStartedNoBackend" },
   "readiness-deadline": { declined: "extensionStart.declinedReadinessDeadline", unattended: "extensionStart.notStartedReadinessDeadline" },
   "home-privacy-unverified": { declined: "extensionStart.declinedHomePrivacy", unattended: "extensionStart.notStartedHomePrivacy" },
+  "writable-deny-ancestor": { declined: "extensionStart.declinedWritableDenyAncestor", unattended: "extensionStart.notStartedWritableDenyAncestor" },
 } as const satisfies Record<PendingExtensionStart["cause"], Record<"declined" | "unattended", string>>;
 
 /** The card, the notice and the audit rows of an extension start that nothing confines. */
@@ -75,6 +76,7 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
     approvalGate,
     reason: (starts) => {
       const [only] = starts;
+      if (only?.cause === "writable-deny-ancestor") return t("extensionStartCard.causeWritableDenyAncestor");
       // Several starts: each row of the card names its own cause, the expired container check among them.
       if (only === undefined || starts.length !== 1) return t("extensionStart.cardBatch", { count: starts.length, names: starts.map((start) => start.label).join(", ") });
       const question = t(EXTENSION_START_CARD_KEYS[only.kind], { name: only.label });
@@ -84,7 +86,10 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
       const body = EXTENSION_START_NOTICE_KEYS[start.cause][why];
       ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
     },
-    record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
+    record: (outcome, start) => logPermissionEvent(outcome === "spent" ? "extension_start_spent" : "extension_start_decision", {
+      kind: start.kind, outcome,
+      ...(start.mxc === undefined ? {} : { cause: start.cause, attemptId: permissionLogId(start.mxc.id), subjectId: permissionLogId(start.key), authoritySource: "desktop" }),
+    }),
   });
 }
 

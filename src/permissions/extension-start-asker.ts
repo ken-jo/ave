@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionStartApprovalRow, ExtensionStartChoice } from "../shared/permissions-events.js";
 import { admitApprovalAnswer, approvalFailureKind, type AnsweredRecord, type ApprovalGate } from "./approval-gate.js";
+import { boundedPathDisplay } from "./bounded-path-display.js";
 import type { ExtensionStartAsker, PendingExtensionStart } from "./extension-start-consent.js";
 
 export function createExtensionStartAsker(deps: {
@@ -16,7 +17,17 @@ export function createExtensionStartAsker(deps: {
       if (session.abortSignal?.aborted) return "cancelled";
       if (starts.length === 0) return "unavailable";
       // A row id names one start on this card only. What it stands for stays here, so an answer can only name a start that was shown.
-      const shown = starts.map((start) => ({ start, row: { id: randomUUID(), label: start.label, kind: start.kind, cause: start.cause } satisfies ExtensionStartApprovalRow }));
+      const shown = starts.map((start) => {
+        const conflict = start.mxc?.conflict;
+        const row: ExtensionStartApprovalRow = { id: randomUUID(), label: start.label, kind: start.kind, cause: start.cause,
+          ...(conflict === undefined ? {} : { conflict: {
+            denied: boundedPathDisplay(conflict.denied, 120),
+            grant: boundedPathDisplay(conflict.grant, 120),
+            additional: conflict.additional,
+          } }),
+        };
+        return { start, row };
+      });
       const requestId = randomUUID();
       const decision = await deps.approvalGate.requestAndWait({
         id: requestId,
@@ -51,7 +62,7 @@ export function createExtensionStartAsker(deps: {
           if (choice === "yes" || choice === "no") answers.set(start.key, choice);
         } else if (admitted.decision === "deny") answers.set(start.key, "no");
         // An allow that names no start speaks for a start only when it was the only one on the card.
-        else if (shown.length === 1) answers.set(start.key, "yes");
+        else if (shown.length === 1 && start.cause !== "writable-deny-ancestor") answers.set(start.key, "yes");
       }
       return answers;
     },

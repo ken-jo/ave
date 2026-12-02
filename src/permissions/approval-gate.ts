@@ -854,6 +854,7 @@ interface PendingEntry {
   };
   // The row ids an `extension-start` ask offered, kept host-side for the answer check.
   extensionStartIds?: readonly string[];
+  extensionStartDesktopOnly?: true;
   // Rows a one-start-at-a-time surface has already answered. The first answer a row gets stands.
   extensionStartRowAnswers?: Map<string, ExtensionStartChoice>;
   // The scopes an `egress-host` ask offered, kept host-side for the answer check.
@@ -2045,6 +2046,8 @@ export class ApprovalGate {
         abortSignal.addEventListener("abort", onAbort, { once: true });
       }
 
+      const extensionRows = fullReq.kind === "extension-start" ? extensionStartApprovalRows(fullReq.args) : undefined;
+      const extensionStartDesktopOnly = extensionRows?.some(row => row.cause === "writable-deny-ancestor");
       this.pending.set(fullReq.id, {
         ...(outputEntry === undefined ? {} : { requestedOutput: outputEntry }),
         ...(defersAllowSaves ? { defersAllowSaves: true as const } : {}),
@@ -2079,8 +2082,8 @@ export class ApprovalGate {
                 suggestedParent: fullReq.outOfAllowedDir.suggestedParent,
               },
             }),
-        ...(fullReq.kind === "extension-start"
-          ? { extensionStartIds: (extensionStartApprovalRows(fullReq.args) ?? []).map((row) => row.id) }
+        ...(extensionRows !== undefined
+          ? { extensionStartIds: extensionRows.map(row => row.id), ...(extensionStartDesktopOnly ? { extensionStartDesktopOnly: true } : {}) }
           : {}),
         ...(fullReq.egressHost === undefined
           ? {}
@@ -2128,14 +2131,14 @@ export class ApprovalGate {
 
       // Announce the parked request to host-internal observers. Positioned after `pending.set` so an observer's answer through `resolve` finds the entry, and below every host-only short circuit above (which all returned before a pending entry existed).
       // Desktop-only requests are never announced to host-internal observers (Telegram and other remote surfaces answer through them).
-      if (requestedOutput === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" && hostTerminal === undefined) this.notifyPendingParked({
+      if (!extensionStartDesktopOnly && requestedOutput === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" && hostTerminal === undefined) this.notifyPendingParked({
         requestId: fullReq.id,
         toolName: fullReq.toolName,
         ...(req.invocationToolUseId === undefined ? {} : { toolUseId: req.invocationToolUseId }),
         ...(fullReq.source === undefined ? {} : { source: fullReq.source }),
         category: fullReq.category,
         ...(fullReq.kind === undefined ? {} : { kind: fullReq.kind }),
-        ...(fullReq.kind === "extension-start" ? { extensionStartRows: (extensionStartApprovalRows(fullReq.args) ?? []).map((row) => row.id) } : {}),
+        ...(extensionRows === undefined ? {} : { extensionStartRows: extensionRows.map((row) => row.id) }),
         ...(fullReq.allowedChoices === undefined
           ? {}
           : { allowedChoices: fullReq.allowedChoices }),
@@ -2510,6 +2513,14 @@ export class ApprovalGate {
     }
     // One start's answer from a surface that shows one start at a time. An answer that is not for an open row of this card is
     // refused on its own: the card and the rows already answered stay as they are.
+    if (entry.extensionStartDesktopOnly && (!nativeRenderer || decision.extensionStartRow !== undefined
+      || (decision.choice === "allow-once" && decision.extensionStartChoices === undefined))) {
+      logPermissionEvent("approval_native_desktop_required", {
+        requestId: permissionLogId(requestId),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+      });
+      return null;
+    }
     if (entry.kind === "extension-start" && decision.extensionStartRow !== undefined) {
       const offered = entry.extensionStartIds ?? [];
       const answered = entry.extensionStartRowAnswers ?? new Map<string, ExtensionStartChoice>();
