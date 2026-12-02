@@ -41,7 +41,8 @@ export interface ExtensionStartApprovalRow {
   readonly id: string;
   readonly label: string;
   readonly kind: "plugin-child" | "mcp-stdio" | "worker" | "plugin-hook";
-  readonly cause: "no-backend" | "readiness-deadline" | "home-privacy-unverified";
+  readonly cause: "no-backend" | "readiness-deadline" | "home-privacy-unverified" | "writable-deny-ancestor";
+  readonly conflict?: { readonly denied: string; readonly grant: string; readonly additional: number };
 }
 
 const EXTENSION_START_ROW_KINDS: readonly string[] = ["plugin-child", "mcp-stdio", "worker", "plugin-hook"];
@@ -53,10 +54,19 @@ export function extensionStartApprovalRows(args: unknown): readonly ExtensionSta
   const rows: ExtensionStartApprovalRow[] = [];
   for (const start of starts as unknown[]) {
     if (typeof start !== "object" || start === null) return undefined;
-    const { id, label, kind, cause } = start as Record<string, unknown>;
+    const { id, label, kind, cause, conflict } = start as Record<string, unknown>;
     if (typeof id !== "string" || id.length === 0 || typeof label !== "string" || typeof kind !== "string" || !EXTENSION_START_ROW_KINDS.includes(kind)
-      || (cause !== "no-backend" && cause !== "readiness-deadline" && cause !== "home-privacy-unverified")) return undefined;
-    rows.push({ id, label, kind: kind as ExtensionStartApprovalRow["kind"], cause });
+      || (cause !== "no-backend" && cause !== "readiness-deadline" && cause !== "home-privacy-unverified" && cause !== "writable-deny-ancestor")) return undefined;
+    if (cause === "writable-deny-ancestor") {
+      if (kind === "worker" || conflict === null || typeof conflict !== "object") return undefined;
+      const { denied, grant, additional } = conflict as Record<string, unknown>;
+      if (typeof denied !== "string" || typeof grant !== "string" || typeof additional !== "number"
+        || !Number.isSafeInteger(additional) || additional < 0) return undefined;
+      rows.push({ id, label, kind: kind as ExtensionStartApprovalRow["kind"], cause, conflict: { denied, grant, additional } });
+    } else {
+      if (conflict !== undefined) return undefined;
+      rows.push({ id, label, kind: kind as ExtensionStartApprovalRow["kind"], cause });
+    }
   }
   return new Set(rows.map((row) => row.id)).size === rows.length ? rows : undefined;
 }

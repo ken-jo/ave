@@ -9,7 +9,7 @@ import { liveEgressInvocationCount } from "../egress-invocations.js";
 import { MxcCapabilityUnavailableError, MxcNativeEntryRequiredError, MxcProcessCleanupError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
 import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
-import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
+import { assertMxcNoWritableDenyAncestorExposure, mxcWritableDenyAncestorConflicts } from "../mxc-ranked-holder-filesystem.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
@@ -339,6 +339,21 @@ describe("native confined holder admission", () => {
     expect(state.lease).toHaveBeenCalledOnce();
     expect(state.spawn).not.toHaveBeenCalled();
     expect(state.close).toHaveBeenCalledOnce();
+  });
+
+  it("measures every ranked conflict with object or anchor evidence", () => {
+    const first = "D:\\work\\nested\\private";
+    const second = "D:\\work\\nested\\other";
+    const outer = "D:\\work";
+    const inner = "D:\\work\\nested";
+    state.missing.add(second);
+    expect([...mxcWritableDenyAncestorConflicts({ readwrite: [outer, inner], denied: [first, second] })])
+      .toMatchObject([
+        { denied: first, grant: outer, deny: { target: first, identity: expect.any(Object) } },
+        { denied: first, grant: inner },
+        { denied: second, grant: outer, deny: { target: second, anchor: expect.any(Object) } },
+        { denied: second, grant: inner },
+      ]);
   });
 
   it("names the denied path and its covering write grant in the refusal", async () => {

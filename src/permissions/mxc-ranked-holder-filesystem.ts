@@ -10,26 +10,47 @@ import { isWindowsPathAtOrUnder, strictlyUnder, type MxcFilesystemGrants } from 
  */
 export function assertMxcNoWritableDenyAncestorExposure(
   grants: Pick<MxcFilesystemGrants, "readwrite" | "denied">,
-  admitted: ReadonlyMap<string, AdmittedObligation> = admitWindowsLookupPaths([...grants.readwrite, ...grants.denied], "mxc-launch"),
+  admitted?: ReadonlyMap<string, AdmittedObligation>,
 ): void {
+  for (const { denied, grant } of mxcWritableDenyAncestorConflicts(grants, admitted)) {
+    throw new MxcWritableDenyAncestorError(denied, grant);
+  }
+}
+
+export interface MxcWritableDenyAncestorConflict {
+  readonly denied: string;
+  readonly grant: string;
+  readonly deny: AdmittedObligation;
+  readonly write: AdmittedObligation;
+}
+
+export function* mxcWritableDenyAncestorConflicts(
+  grants: Pick<MxcFilesystemGrants, "readwrite" | "denied">,
+  admitted: ReadonlyMap<string, AdmittedObligation> = admitWindowsLookupPaths([...grants.readwrite, ...grants.denied], "mxc-launch"),
+): Iterable<MxcWritableDenyAncestorConflict> {
   const observed = (path: string): AdmittedObligation => {
     const entry = admitted.get(path);
     if (entry === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
     return entry;
   };
-  const writes = grants.readwrite.map(write => ({ write, forms: [write, observed(write).target] }));
+  const writes = grants.readwrite.map(path => {
+    const entry = observed(path);
+    return { path, entry, forms: [path, entry.target] };
+  });
   const coveringWrite = (path: string) => writes.find(write => write.forms.some(form => strictlyUnder(path, form)));
   const samePath = (left: string, right: string): boolean => isWindowsPathAtOrUnder(left, right) && isWindowsPathAtOrUnder(right, left);
-  for (const deny of grants.denied) {
-    const { kind, target, anchorTarget } = observed(deny);
-    const coveringGrants = writes.filter(write => write.forms.some(form => strictlyUnder(deny, form) || strictlyUnder(target, form)));
-    const [grant] = coveringGrants;
-    if (grant === undefined) continue;
+  for (const denied of grants.denied) {
+    const deny = observed(denied);
+    const { kind, target, anchorTarget } = deny;
+    const coveringGrants = writes.filter(write => write.forms.some(form => strictlyUnder(denied, form) || strictlyUnder(target, form)));
+    if (coveringGrants.length === 0) continue;
     const targetParent = win32.dirname(target);
     const directRootChild = (kind !== "missing" || samePath(anchorTarget, targetParent))
-      && coveringWrite(win32.dirname(win32.normalize(deny))) === undefined
+      && coveringWrite(win32.dirname(win32.normalize(denied))) === undefined
       && coveringWrite(targetParent) === undefined
       && coveringGrants.every(write => write.forms.every(form => coveringWrite(form) === undefined));
-    if (!directRootChild) throw new MxcWritableDenyAncestorError(deny, grant.write);
+    if (!directRootChild) {
+      for (const { path, entry } of coveringGrants) yield { denied, grant: path, deny, write: entry };
+    }
   }
 }

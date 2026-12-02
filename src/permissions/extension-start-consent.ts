@@ -1,9 +1,10 @@
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
-import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
+import type { ExtensionStartApprovalRow } from "../shared/permissions-events.js";
+import { sessionAuthorityWithheld, turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
 
 const log = createLogger("extension-start-consent");
@@ -11,7 +12,7 @@ const log = createLogger("extension-start-consent");
 export const EXTENSION_START_CONSENT_REQUIRED_CODE = "extension-start-consent-required";
 
 /** Why the start would run without OS isolation. "readiness-deadline" is the no-backend case whose backend check ran out of time. */
-export type ExtensionStartUnconfinedCause = "no-backend" | "readiness-deadline" | "home-privacy-unverified";
+export type ExtensionStartUnconfinedCause = ExtensionStartApprovalRow["cause"];
 
 /** One start as its spawn site names it: the key says which extension, the identity says exactly what would run. */
 export interface ExtensionStartIdentity { readonly key: string; readonly identity: string }
@@ -39,12 +40,22 @@ declare const EXTENSION_START_CONSENT: unique symbol;
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }
 export interface ExtensionStartAuthority extends ExtensionStartIdentity { readonly consent: ExtensionStartConsent }
 
-const liveConsents = new WeakMap<ExtensionStartConsent, ExtensionStartIdentity>();
+const liveConsents = new WeakMap<ExtensionStartConsent, ExtensionStartIdentity & {
+  readonly mxc?: {
+    readonly attempt: MxcExtensionStartAttempt;
+    readonly session: ExtensionStartSession;
+    readonly removal: number | undefined;
+    readonly expiresAt: number;
+  };
+}>();
 
-function mintAuthority(start: ExtensionStartIdentity): ExtensionStartAuthority {
+function mintAuthority(start: PendingExtensionStart, session: ExtensionStartSession, removal: number | undefined): ExtensionStartAuthority {
   const consent = Object.freeze({}) as ExtensionStartConsent;
   const bound = Object.freeze({ key: start.key, identity: start.identity });
-  liveConsents.set(consent, bound);
+  liveConsents.set(consent, start.mxc === undefined ? bound : {
+    ...bound,
+    mxc: { attempt: start.mxc, session, removal, expiresAt: Date.now() + EXTENSION_START_GRANT_TTL_MS },
+  });
   return Object.freeze({ ...bound, consent });
 }
 
@@ -66,7 +77,7 @@ function isConsentObject(authority: ExtensionStartAuthority | undefined): author
 export function presentExtensionStartConsent(start: ExtensionStartPresentation | undefined): boolean {
   if (start === undefined || !isConsentObject(start.authority)) return false;
   const bound = liveConsents.get(start.authority.consent);
-  const live = typeof start.identity === "string" && start.identity.length > 0 && bound !== undefined
+  const live = typeof start.identity === "string" && start.identity.length > 0 && bound !== undefined && bound.mxc === undefined
     && bound.key === start.key && bound.identity === start.identity
     && start.authority.key === start.key && start.authority.identity === start.identity;
   if (start.spend === true) liveConsents.delete(start.authority.consent);
@@ -77,10 +88,72 @@ function burnExtensionStartConsent(authority: ExtensionStartAuthority): void {
   liveConsents.delete(authority.consent);
 }
 
-type PendingExtensionStartKind = "plugin-child" | "mcp-stdio" | "worker" | "plugin-hook";
+type PendingExtensionStartKind = ExtensionStartApprovalRow["kind"];
 
 /** What the gate says about a waiting start now: a backend confines it, it still needs a person, or it is refused outright. */
 export type ExtensionStartRecheck = "confined" | "refused" | ExtensionStartUnconfinedCause;
+
+export interface MxcExtensionStartBinding {
+  readonly content: string;
+  readonly intent: string;
+  readonly footprint: string;
+}
+
+export interface MxcExtensionStartAttempt {
+  readonly id: string;
+  readonly key: string;
+  readonly kind: Exclude<PendingExtensionStartKind, "worker">;
+  readonly label: string;
+  readonly conflict: NonNullable<ExtensionStartApprovalRow["conflict"]>;
+}
+
+const mxcStartEvidence = new WeakMap<MxcExtensionStartAttempt, {
+  readonly binding: string;
+  readonly recheck: () => MxcExtensionStartBinding | undefined;
+}>();
+const notifiedMxcAttempts = new WeakSet<MxcExtensionStartAttempt>();
+
+export function createMxcExtensionStartAttempt(input: Omit<MxcExtensionStartAttempt, "id"> & {
+  readonly recheck: () => MxcExtensionStartBinding | undefined;
+}): MxcExtensionStartAttempt {
+  const { recheck, ...display } = input;
+  const binding = recheck();
+  if (binding === undefined) throw new Error("Extension start evidence is unavailable");
+  const attempt = Object.freeze({ ...display, id: randomUUID(), conflict: Object.freeze({ ...display.conflict }) });
+  mxcStartEvidence.set(attempt, { binding: extensionStartIdentity(binding), recheck });
+  return attempt;
+}
+
+function currentMxcAttempt(attempt: MxcExtensionStartAttempt): boolean {
+  const evidence = mxcStartEvidence.get(attempt);
+  try {
+    const now = evidence?.recheck();
+    return now !== undefined && extensionStartIdentity(now) === evidence?.binding;
+  } catch {
+    return false;
+  }
+}
+
+function mxcPending(attempt: MxcExtensionStartAttempt): PendingExtensionStart {
+  return { key: attempt.key, identity: attempt.id, kind: attempt.kind, label: attempt.label, cause: "writable-deny-ancestor", mxc: attempt };
+}
+
+export function spendMxcExtensionStartConsent(
+  attempt: MxcExtensionStartAttempt, authority: ExtensionStartAuthority, currentAttempt = attempt,
+): boolean {
+  if (!isConsentObject(authority)) return false;
+  const binding = liveConsents.get(authority.consent)?.mxc;
+  burnExtensionStartConsent(authority);
+  if (binding?.attempt !== attempt || Date.now() >= binding.expiresAt || authority.key !== attempt.key || authority.identity !== attempt.id
+    || !isDesktopStartSession(binding.session) || removals.get(attempt.key) !== binding.removal
+    || currentAttempt.key !== attempt.key || currentAttempt.kind !== attempt.kind
+    || mxcStartEvidence.get(attempt)?.binding !== mxcStartEvidence.get(currentAttempt)?.binding || !currentMxcAttempt(currentAttempt)) {
+    if (binding !== undefined) record("stale", mxcPending(binding.attempt));
+    return false;
+  }
+  record("spent", mxcPending(attempt));
+  return true;
+}
 
 export interface PendingExtensionStart {
   /** Which extension starts; one waiting start per key. */
@@ -91,6 +164,7 @@ export interface PendingExtensionStart {
   /** Shown on the card and the notice. */
   readonly label: string;
   readonly cause: ExtensionStartUnconfinedCause;
+  readonly mxc?: MxcExtensionStartAttempt;
   /** Re-runs the start after a yes; it picks the parked consent up by key. Absent: the owner's next start does. */
   readonly retry?: () => Promise<void>;
   /** Asked again before any card: the backend may have become ready since the start was refused. */
@@ -120,6 +194,22 @@ export interface ExtensionStartSession {
   readonly abortSignal?: AbortSignal;
 }
 
+const desktopSessions = new WeakSet<ExtensionStartSession>();
+
+/** Called by the host after authenticating local keyboard provenance for this turn. */
+export function desktopExtensionStartSession(sessionId: string, abortSignal: AbortSignal): ExtensionStartSession {
+  const session = Object.freeze({ sessionId, attended: true, abortSignal });
+  desktopSessions.add(session);
+  return session;
+}
+
+function isDesktopStartSession(session: ExtensionStartSession): boolean {
+  const turn = turnExtensionPolicyContext.getStore();
+  return desktopSessions.has(session) && !session.abortSignal?.aborted && !sessionAuthorityWithheld(session.sessionId)
+    && !unattendedApprovalDenial() && turn?.headless !== true && turn?.ownerUnattended !== true
+    && turn?.remoteControllerAuthority === undefined && turn?.approvalSurface !== "unavailable" && turn?.floor === undefined;
+}
+
 /** The session of the turn this call runs in. Outside a turn, or in one no person watches, it is unattended. */
 export function turnExtensionStartSession(sessionId: string): ExtensionStartSession {
   const turn = turnExtensionPolicyContext.getStore();
@@ -145,7 +235,7 @@ export interface ExtensionStartAsker {
   /** One install-hint notice per start and reason. */
   notify(start: PendingExtensionStart, why: ExtensionStartNotice): void;
   /** Audit row for a start that did not run, or that ran confined after waiting. */
-  record?(event: "waiting" | "confined" | ExtensionStartNotice | ApprovalFailureKind, start: PendingExtensionStart): void;
+  record?(event: "waiting" | "confined" | "approved" | "spent" | "stale" | ExtensionStartNotice | ApprovalFailureKind, start: PendingExtensionStart): void;
 }
 
 type Entry = PendingExtensionStart & { state: "pending" | "asking" | "declined" };
@@ -196,7 +286,7 @@ export function listPendingExtensionStarts(): readonly (PendingExtensionStart & 
  * another identity under the same key is another start, so no earlier answer, open card or waiting consent covers it.
  */
 export function deferExtensionStart(start: PendingExtensionStart): void {
-  if (unattendedApprovalDenial()) return;
+  if (unattendedApprovalDenial() || start.cause === "writable-deny-ancestor") return;
   if (differentStartWaits(start)) dropExtensionStart(start.key);
   const existing = entries.get(start.key);
   // A start being asked about, or already declined, keeps its entry.
@@ -246,6 +336,15 @@ export function dropPluginExtensionStarts(pluginId: string, scope: "plugin" | "g
 }
 
 function notifyOnce(start: PendingExtensionStart, why: ExtensionStartNotice, approvalOutcome?: ApprovalFailureKind): void {
+  if (start.mxc !== undefined) {
+    record(approvalOutcome ?? why, start);
+    if (notifiedMxcAttempts.has(start.mxc)) return;
+    notifiedMxcAttempts.add(start.mxc);
+    try { asker?.notify(start, why); } catch (error) {
+      log.warn(`extension start notice failed (${start.kind}): %s`, errorMessage(error));
+    }
+    return;
+  }
   if (approvalOutcome !== undefined) record(approvalOutcome, start);
   if (noticed.has(`${why}:${start.key}`)) return;
   noticed.add(`${why}:${start.key}`);
@@ -290,11 +389,18 @@ function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | Approval
   entry.state = "pending";
   // Removed or replaced while it waited: the answer is for something that is no longer there.
   if (removals.get(entry.key) !== asked.removal) {
+    if (entry.mxc !== undefined) record("stale", entry);
     asked.resolve(undefined);
   } else if (outcome === "confined") {
     asked.resolve("confined");
   } else if (outcome === "yes") {
-    const authority = mintAuthority(entry);
+    if (entry.mxc !== undefined && (!isDesktopStartSession(asked.session) || !currentMxcAttempt(entry.mxc))) {
+      record("stale", entry);
+      asked.resolve("rejected");
+      return;
+    }
+    const authority = mintAuthority(entry, asked.session, asked.removal);
+    if (entry.mxc !== undefined) record("approved", entry);
     if (asked.waiting) {
       forget(entry.key);
       parked.set(entry.key, { authority, expiresAt: Date.now() + EXTENSION_START_GRANT_TTL_MS });
@@ -317,13 +423,23 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
   await Promise.resolve();
   try {
     for (;;) {
-      const queued = waitingForCard.splice(0);
-      if (queued.length === 0) return;
+      const first = waitingForCard[0];
+      if (first === undefined) return;
+      const desktopOnly = first.entry.mxc !== undefined;
+      const queued: Asked[] = [];
+      for (const row of waitingForCard.splice(0)) {
+        ((row.entry.mxc !== undefined) === desktopOnly ? queued : waitingForCard).push(row);
+      }
       const batch: Asked[] = [];
       for (const asked of queued) {
         // What changed while this start waited behind an open card is read again before it is shown.
         if (removals.get(asked.entry.key) !== asked.removal || asked.session.abortSignal?.aborted) settleAsked(asked, "cancelled");
         else if (asker === undefined) settleAsked(asked, "unavailable");
+        else if (asked.entry.mxc !== undefined && (!isDesktopStartSession(asked.session) || !currentMxcAttempt(asked.entry.mxc))) {
+          asking.delete(asked.entry.key);
+          record("stale", asked.entry);
+          asked.resolve("rejected");
+        }
         else {
           const now = asked.waiting ? asked.entry.recheck?.() : undefined;
           if (now === "confined") settleAsked(asked, "confined");
@@ -354,6 +470,11 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
 function answer(entry: Entry, session: ExtensionStartSession): Promise<AskOutcome> {
   // One question per start at a time, whichever site asks.
   if (entry.state !== "pending" || asking.has(entry.key)) return Promise.resolve(undefined);
+  if (entry.cause === "writable-deny-ancestor" && (entry.mxc === undefined || entry.mxc.id !== entry.identity
+    || entry.mxc.key !== entry.key || entry.mxc.kind !== entry.kind || !isDesktopStartSession(session))) {
+    notifyOnce(entry, "unattended");
+    return Promise.resolve("unavailable");
+  }
   const unattended = unattendedApprovalDenial();
   if (unattended) {
     log.info("Extension start denied (%s): %s", entry.kind, unattended);
@@ -449,6 +570,21 @@ export async function requestExtensionStartConsent(
 ): Promise<ExtensionStartAuthority | ApprovalFailureKind | undefined> {
   const outcome = await answer({ ...start, state: "pending" }, session);
   return typeof outcome === "object" ? outcome.authority : outcome === "confined" ? undefined : outcome;
+}
+
+/** Hold the answer only in the continuation for this attempt, even if the continuation fails before spawn. */
+export async function runWithMxcExtensionStartConsent<T>(
+  attempt: MxcExtensionStartAttempt,
+  session: ExtensionStartSession,
+  run: (authority: ExtensionStartAuthority) => T | Promise<T>,
+): Promise<T | undefined> {
+  const authority = await requestExtensionStartConsent(mxcPending(attempt), session);
+  if (authority === undefined || typeof authority === "string") return undefined;
+  try {
+    return await run(authority);
+  } finally {
+    burnExtensionStartConsent(authority);
+  }
 }
 
 /**

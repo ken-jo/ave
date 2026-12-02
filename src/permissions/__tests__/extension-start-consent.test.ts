@@ -4,7 +4,9 @@ import { answerEachStart, FIXTURE_START_IDENTITY as ID } from "../../__tests__/s
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { planWindowsSandbox, windowsSubstrateFor } from "../../boot/steps/windows-sandbox-plan.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
+import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import * as aveHome from "../../shared/ave-home.js";
+import * as consent from "../extension-start-consent.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { MXC_RELEASE_GATE_EVIDENCE } from "../../__tests__/support/mxc-supervisor.js";
 import { assertExtensionStartAllowed, probeExtensionStart } from "../asrt-sandbox.js";
@@ -114,6 +116,67 @@ describe("Windows starts without an install record", () => {
       unregister();
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("Windows writable deny ancestor approval", () => {
+  const makeAttempt = (recheck: () => consent.MxcExtensionStartBinding = () => ({ content: "a", intent: "b", footprint: "c" })) =>
+    consent.createMxcExtensionStartAttempt({
+      key: "plugin-child:a", kind: "plugin-child", label: "a",
+      conflict: { denied: "D:\\work\\nested\\private", grant: "D:\\work", additional: 0 },
+      recheck,
+    });
+
+  it.each(["content", "intent", "footprint"])("burns an answer after %s drift", async (changed) => {
+    const asker = fakeAsker(["yes"]);
+    setExtensionStartAsker(asker);
+    const binding = { content: "content", intent: "intent", footprint: "footprint" };
+    let current = binding;
+    const attempt = makeAttempt(() => current);
+    const session = consent.desktopExtensionStartSession("s1", new AbortController().signal);
+    await consent.runWithMxcExtensionStartConsent(attempt, session, (authority) => {
+      current = { ...binding, [changed]: "changed" };
+      expect(consent.spendMxcExtensionStartConsent(attempt, authority)).toBe(false);
+      current = binding;
+      expect(consent.spendMxcExtensionStartConsent(attempt, authority)).toBe(false);
+    });
+    expect(asker.ask).toHaveBeenCalledOnce();
+  });
+
+  it("audits each approval and spends only once per answer", async () => {
+    const asker = { ...fakeAsker(["yes", "yes", "no"]), record: vi.fn() };
+    setExtensionStartAsker(asker);
+    const session = consent.desktopExtensionStartSession("s1", new AbortController().signal);
+    const spawn = vi.fn();
+    for (let i = 0; i < 3; i += 1) {
+      const attempt = makeAttempt();
+      await consent.runWithMxcExtensionStartConsent(attempt, session, (authority) => {
+        if (consent.spendMxcExtensionStartConsent(attempt, authority)) spawn();
+        if (consent.spendMxcExtensionStartConsent(attempt, authority)) spawn();
+      });
+    }
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(asker.ask).toHaveBeenCalledTimes(3);
+    expect(asker.record.mock.calls.map(([event]) => event)).toEqual(["approved", "spent", "approved", "spent", "declined"]);
+  });
+
+  it.each([
+    { headless: true },
+    { withholdSessionAuthority: true },
+    { ownerUnattended: true },
+    { unattendedStage: true },
+    { remoteControllerAuthority: {} as TurnExtensionPolicy["remoteControllerAuthority"] },
+  ] satisfies Partial<TurnExtensionPolicy>[])("refuses unattended origin %o before asking", async (origin) => {
+    const asker = fakeAsker(["yes"]);
+    setExtensionStartAsker(asker);
+    const attempt = makeAttempt();
+    const session = consent.desktopExtensionStartSession("s1", new AbortController().signal);
+    const spawn = vi.fn();
+    await turnExtensionPolicyContext.run({ allowExternalHooks: true, ...origin }, async () => {
+      await consent.runWithMxcExtensionStartConsent(attempt, session, spawn);
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(asker.ask).not.toHaveBeenCalled();
   });
 });
 
