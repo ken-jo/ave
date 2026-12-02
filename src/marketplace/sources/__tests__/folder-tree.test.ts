@@ -278,6 +278,86 @@ describe("local agent plugin folder evidence", () => {
     expect(volume.paths("open").sort()).toEqual(["/m/plugin.json", "/m/skills/z/SKILL.md"]);
   });
 
+  it.each([
+    ["/m/skills", "/m/skills/late/SKILL.md"],
+    ["/m/skills/empty", "/m/skills/empty/.DS_Store"],
+  ])("refuses a child added after listing %s", async (parent, child) => {
+    const volume = new FakeVolume("linux").file("/m/plugin.json", "{}").dir("/m/skills/empty");
+    const tree = await localTree(volume, "/m");
+    const list = volume.readdir.bind(volume);
+    let changed = false;
+    volume.readdir = async (path) => {
+      const names = await list(path);
+      if (path === parent && !changed) {
+        volume.dir(child);
+        changed = true;
+      }
+      return names;
+    };
+    await expect(tree.readLocalAgentPluginFiles()).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" },
+    });
+    expect(changed).toBe(true);
+  });
+
+  it("refuses a replacement directory with the same child names", async () => {
+    const volume = new FakeVolume("linux").file("/m/plugin.json", "{}").dir("/m/examples");
+    const tree = await localTree(volume, "/m");
+    const list = volume.readdir.bind(volume);
+    let changed = false;
+    volume.readdir = async (path) => {
+      const names = await list(path);
+      if (path === "/m/examples" && !changed) {
+        volume.remove(path).dir(path);
+        changed = true;
+      }
+      return names;
+    };
+    await expect(tree.readLocalAgentPluginFiles()).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" },
+    });
+    expect(changed).toBe(true);
+  });
+
+  it.each(["file", "directory"] as const)("refuses a retained file replaced by a %s before verification", async (kind) => {
+    const skill = "/m/skills/a/SKILL.md";
+    const volume = new FakeVolume("linux").file("/m/plugin.json", "{}").file(skill, "skill").dir("/m/skills/z");
+    const tree = await localTree(volume, "/m");
+    const list = volume.readdir.bind(volume);
+    let changed = false;
+    volume.readdir = async (path) => {
+      const names = await list(path);
+      if (path === "/m/skills/z" && !changed) {
+        volume.remove(skill);
+        if (kind === "file") volume.file(skill, "skill");
+        else volume.dir(skill);
+        changed = true;
+      }
+      return names;
+    };
+    await expect(tree.readLocalAgentPluginFiles()).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" },
+    });
+    expect(changed).toBe(true);
+  });
+
+  it("refuses a child added just after the second enumeration snapshots its names", async () => {
+    const parent = "/m/skills";
+    const volume = new FakeVolume("linux").file("/m/plugin.json", "{}").dir(parent);
+    const tree = await localTree(volume, "/m");
+    const list = volume.readdir.bind(volume);
+    let rounds = 0;
+    volume.readdir = async (path) => {
+      const names = await list(path);
+      if (path === parent && ++rounds === 2) volume.dir(`${parent}/late/SKILL.md`);
+      return names;
+    };
+    await expect(tree.readLocalAgentPluginFiles()).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" },
+    });
+    expect(rounds).toBeGreaterThan(2);
+  });
+
   it("records both fixed locations on the Windows folder-kind seam", async () => {
     const volume = new FakeVolume("win32", { drives: { "C:": "\\Device\\HarddiskVolume3" } })
       .file("C:\\m\\plugin.json", "{}")

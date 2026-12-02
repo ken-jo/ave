@@ -2,13 +2,14 @@
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { assertNotRequiredByPolicy } from "../boot-installs/run.js";
@@ -166,6 +167,8 @@ export interface BrokenContent {
 }
 
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
+const WINDOWS_JUNCTION_TAG = 0xa0000003;
+const WINDOWS_SYMLINK_TAG = 0xa000000c;
 
 function claimOf(content: ParsedContent): string | null {
   if (content.kind === "font") return `the ${content.family} font family`;
@@ -186,21 +189,70 @@ async function undo(steps: ReadonlyArray<readonly [string, () => Promise<unknown
   return held;
 }
 
-async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
-  if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
+function assertInstalledDirectoryLayout(files: readonly ContentFile[], directories: ReadonlySet<string>): void {
+  // The writer creates only file parents. The verified file paths therefore
+  // define the layout even when the receipt predates folder evidence.
+  const expected = new Set<string>();
+  for (const { path } of files) {
+    for (let slash = path.lastIndexOf("/"); slash > 0; slash = path.lastIndexOf("/", slash - 1)) {
+      const parent = path.slice(0, slash);
+      if (expected.has(parent)) break;
+      expected.add(parent);
+    }
+  }
+  for (const path of directories) {
+    if (!expected.delete(path)) throw new Error(`Unexpected installed directory: ${path}`);
+  }
+  for (const path of expected) throw new Error(`Missing installed directory: ${path}`);
+}
+
+function installedExecutable(mode: number): boolean {
+  return process.platform !== "win32" && (mode & 0o111) !== 0;
+}
+
+function installFileMode(file: ContentFile): number {
+  return file.executable === true ? 0o700 : 0o600;
+}
+
+async function assertInstalledDirectory(dir: string): Promise<void> {
+  if (process.platform !== "win32") {
+    if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
+    return;
+  }
+  const [facts] = pinWindowsPaths([resolve(dir)]);
+  if (facts?.exists === true && (!facts.directory || facts.reparseTag === WINDOWS_JUNCTION_TAG || facts.reparseTag === WINDOWS_SYMLINK_TAG)) {
+    throw new Error("Installed package root is not a directory");
+  }
+  if (facts?.exists !== true || facts.volumeSerialNumber === null || facts.fileIndex === null
+    || admitWindowsReparse(facts) !== true) {
+    throw new Error("Installed package root failed Windows path evidence");
+  }
+  const stat = await lstat(dir, { bigint: true });
+  if (!stat.isDirectory() || stat.dev !== BigInt(facts.volumeSerialNumber) || stat.ino !== BigInt(facts.fileIndex)) {
+    throw new Error("Installed package root changed after Windows path evidence");
+  }
+}
+
+async function readInstalledFiles(dir: string, expectedDigest: string): Promise<ContentFile[]> {
+  await assertInstalledDirectory(dir);
   const files: ContentFile[] = [];
+  const directories = new Set<string>();
   const walk = async (current: string, prefix: string): Promise<void> => {
     const entries = await readdir(current, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = join(current, entry.name);
-      if (entry.isDirectory()) await walk(full, path);
-      else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: ((await lstat(full)).mode & 0o111) !== 0 });
+      if (entry.isDirectory()) {
+        directories.add(path);
+        await walk(full, path);
+      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: installedExecutable((await lstat(full)).mode) });
       else throw new Error(`${path} is not a regular file`);
     }
   };
   await walk(dir, "");
+  if (digestOf(files) !== expectedDigest) throw new Error("the installed files changed after install");
+  assertInstalledDirectoryLayout(files, directories);
   return files;
 }
 
@@ -259,13 +311,18 @@ export class ContentStore {
     }
     assertAveHomeAcceptsInstalls();
     return this.mutate(async () => {
-      const { plan } = staged;
+      const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
       const consent = stagedConsent(staged);
       options.assertConsent?.(consent);
       await this.assertClaimFree(staged);
+      if (digestOf(files) !== contentSha256) throw new Error("the staged files do not match the package digest");
+      // Project executable mode from the verified staged tree for install readback.
+      const readbackDigest = process.platform === "win32"
+        ? digestOf(files.map((file) => ({ ...file, executable: installedExecutable(installFileMode(file)) })))
+        : contentSha256;
       const installId = randomUUID();
       const entry: LedgerEntry = {
         kind: plan.kind,
@@ -278,7 +335,7 @@ export class ContentStore {
           packagePath: plan.packagePath,
           version: plan.version,
           ...(plan.authoredVersion !== undefined ? { authoredVersion: plan.authoredVersion } : {}),
-          contentSha256: staged.contentSha256,
+          contentSha256,
           installedAt: (this.options.now?.() ?? new Date()).toISOString(),
           installId,
           payloadDir: installPayloadDir(plan.kind, plan.name, installId),
@@ -288,11 +345,12 @@ export class ContentStore {
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
       try {
-        for (const file of staged.files) {
+        for (const file of files) {
           const target = join(dir, ...file.path.split("/"));
           await this.#files.mkdir(dirname(target), { recursive: true });
-          await this.#files.write(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
+          await this.#files.write(target, file.data, { mode: installFileMode(file) });
         }
+        await readInstalledFiles(dir, readbackDigest);
         await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
         try {
@@ -420,7 +478,7 @@ export class ContentStore {
     if (entry.origin.consent) return entry.origin.consent;
     const loaded = await this.serialize(() => this.loadOne(entry));
     if (!("content" in loaded)) return unknownConsent(kind);
-    const files = await readInstalledFiles(loaded.dir);
+    const files = await readInstalledFiles(loaded.dir, entry.origin.contentSha256);
     const fields = await descriptor(entry);
     if (loaded.content.kind === "agent-plugin") {
       const consent = agentPluginConsent({ minAppVersion: fields?.minAppVersion ?? null, hostProtocol: fields?.hostProtocol ?? null, components: loaded.content.components, files });
@@ -438,7 +496,7 @@ export class ContentStore {
       if (!entry || entry.origin.installId !== installId) throw stale();
       const loaded = await this.loadOne(entry);
       if (!("content" in loaded) || loaded.content.kind !== "agent-plugin") throw stale();
-      const digests = agentPluginComponentDigests(loaded.content.components, await readInstalledFiles(loaded.dir));
+      const digests = agentPluginComponentDigests(loaded.content.components, loaded.content.files);
       for (const consent of consents) {
         const actual = "kind" in consent ? digests.hooks[consent.index] : Object.hasOwn(digests.mcpServers, consent.name) ? digests.mcpServers[consent.name] : undefined;
         if (actual === undefined || actual !== consent.approvalDigest) throw stale();
@@ -470,9 +528,8 @@ export class ContentStore {
     if (!isDataContentKind(entry.kind)) return { entry, problem: `${entry.kind} packages are not applied by this build` };
     try {
       const dir = this.packageDir(entry);
-      const files = await readInstalledFiles(dir);
+      const files = await readInstalledFiles(dir, entry.origin.contentSha256);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
-      if (digestOf(files) !== entry.origin.contentSha256) throw new Error("the installed files changed after install");
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
       const local = entry.origin.sourceId === null
         || (entry.origin.sourceOrigin === "direct" && entry.origin.commit !== null && isFolderRevision(entry.origin.commit));

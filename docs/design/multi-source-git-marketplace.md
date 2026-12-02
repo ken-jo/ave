@@ -1476,6 +1476,29 @@ two names equal after NFC or ignoring case are `case-collision`; a device, socke
 the executable bit is kept. No git command ever runs against a folder, and
 git's `file` transport stays `never`.
 
+**Studio folder capture.** The final verification pass checks every
+traversed directory against its original identity and compares the exact
+child names from the walk. It also compares each retained entry's original
+kind and identity, then lists the directory once more to detect additions
+or removals during those checks. The name check includes empty directories
+and skipped names. A mismatch fails the capture with
+`SOURCE_LOCAL_UNREADABLE` and `changed-during-read`. A concurrent writer
+running as the same user can still race this pass. A change restored
+between observations or made after the last check of an entry can go
+unseen. Installation uses the retained preview bytes.
+
+**Installed content layout.** Content generations contain regular files
+and the directories those files require. The store checks this layout
+before publishing an install and when reopening it. It derives the
+expected directory paths from the verified file paths, including for older
+receipts. On Windows, native path evidence must admit the generation root
+and its ancestors before traversal. The store verifies the staged files
+against their original digest before writing, then compares the installed
+files against that verified tree with executable mode as the platform
+persists it. Receipts still identify the staged tree,
+so a Windows receipt with an executable-marked archive member can fail
+digest verification on reload.
+
 **Revision and sync.** A folder's pin is its revision: `local-` and the
 sha256 over the files the snapshot read and one tree digest (§6.4) per
 package, so editing any file a package installs changes it. The snapshot is
