@@ -82,6 +82,7 @@ describe("wake refusal audit", () => {
     await bus.deliverToParent(DELIVERY);
     expect(capture.events).toContainEqual({
       event: "subagent_message_delivery", sessionId: "parent-session", childSessionId: "sub-child",
+      messageId: "m-1",
       operation: "wake", outcome: "refused", reasonCode: "session-mismatch:handler-unregistered",
     });
   });
