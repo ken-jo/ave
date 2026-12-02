@@ -8,7 +8,6 @@ import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
-import { isStableAgentPluginVersion } from "../../plugins/agent-plugin-manifest.js";
 import { classifyInstall } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
@@ -86,7 +85,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const expires = Date.now() + PREVIEW_LIFETIME_MS;
     pending.set(previewId, { files, digest: staged.contentSha256, expires, minAppVersion });
     return { previewId, name: staged.plan.name, authoredVersion: staged.authoredVersion,
-      generatedReceipt: isStableAgentPluginVersion(staged.authoredVersion ?? undefined) ? null : staged.plan.version,
+      generatedReceipt: staged.plan.authoredVersion === undefined ? null : staged.plan.version,
       diagnostics, incompatible, description: manifest.description ?? "",
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: deriveAgentPluginComponents(files),

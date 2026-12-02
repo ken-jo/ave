@@ -2,7 +2,7 @@
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
-import { localAgentPluginVersion, parseAgentPluginManifest } from "../../plugins/agent-plugin-manifest.js";
+import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
@@ -32,7 +32,7 @@ interface DataContentPlan extends PackagePlan {
   kind: DataContentKind;
 }
 
-interface LocalContentPlan {
+interface LocalContentPlan extends AgentPluginReceiptProvenance {
   kind: "agent-plugin";
   name: string;
   version: string;
@@ -70,7 +70,8 @@ export function stageLocalAgentPlugin(files: readonly ContentFile[], descriptorM
   const content: ParsedContent = { kind: "agent-plugin", components, files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })) };
   return {
     plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
-      sourceOrigin: null, snapshotCommit: null, packagePath: "" },
+      sourceOrigin: null, snapshotCommit: null, packagePath: "",
+      ...(!isStableAgentPluginVersion(parsed.version) ? { authoredVersion: parsed.version ?? null } : {}) },
     files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })),
     contentSha256, content, authoredVersion: parsed.version ?? null,
     minAppVersion: descriptorMinimum ?? parsed.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null, hostProtocol: null,
@@ -230,7 +231,7 @@ export class ContentStore {
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
     const entry = this.ledger.get(kind, name);
-    return entry ? { kind, name, version: entry.version, sourceId: entry.origin.sourceId } : null;
+    return entry ? { kind, name, version: entry.version, sourceId: entry.origin.sourceId, authoredVersion: entry.origin.authoredVersion } : null;
   }
 
   /** Legacy installs use version directories; current installs have unique install directories. */
@@ -267,6 +268,7 @@ export class ContentStore {
           commit: plan.snapshotCommit,
           packagePath: plan.packagePath,
           version: plan.version,
+          ...(plan.authoredVersion !== undefined ? { authoredVersion: plan.authoredVersion } : {}),
           contentSha256: staged.contentSha256,
           installedAt: (this.options.now?.() ?? new Date()).toISOString(),
           installId,
@@ -469,7 +471,7 @@ export class ContentStore {
         name: entry.name,
         version: entry.version,
         ...(local ? { requirePublishedMetadata: false } : {}),
-        ...(local && entry.version === localAgentPluginVersion(undefined, entry.origin.contentSha256)
+        ...(entry.origin.authoredVersion !== undefined
           ? { localTreeSha256: entry.origin.contentSha256 } : {}),
         payload: null,
         sourceOrigin: entry.origin.sourceOrigin === null ? "direct" : entry.origin.sourceOrigin,

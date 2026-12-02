@@ -11,6 +11,7 @@ import type {
   Revocation,
 } from "../catalog/types.js";
 import { MARKETPLACE_INDEX_FILE as INDEX_PATH, MARKETPLACE_DESCRIPTOR_FILE, type ConditionalRevocation } from "../catalog/types.js";
+import type { AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { validateConditionalRevocationsText, validateDescriptorText, validateIndexText, validateRevocationsText, type CatalogDiagnostic } from "../catalog/validate.js";
 import { isMarketplaceError, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { descriptorDiffersFromIndex } from "../resolve/descriptor.js";
@@ -19,7 +20,7 @@ import { FolderTree } from "./folder-tree.js";
 import type { SourceOrigin } from "./registry.js";
 import { folderRevision, type GitTree, type SourceTree } from "./source-tree.js";
 
-export interface CatalogPackage {
+export interface CatalogPackage extends AgentPluginReceiptProvenance {
   kind: PackageKind;
   name: string;
   path: string;
@@ -32,8 +33,6 @@ export interface CatalogPackage {
   versions: IndexVersion[];
   /** Folder plans must capture bytes matching this payload digest. */
   treeSha256?: string;
-  /** Declared metadata for a single folder version identified by a generated receipt. */
-  authoredVersion?: string | null;
 }
 
 export interface SourceSnapshot {

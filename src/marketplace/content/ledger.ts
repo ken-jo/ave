@@ -13,13 +13,13 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
-import { agentPluginStorageName, isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
+import { agentPluginStorageName, isPortablePluginName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { CONTENT_KINDS, type ContentKind } from "./rules.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
 
-interface ContentOrigin {
+interface ContentOrigin extends AgentPluginReceiptProvenance {
   sourceId: string | null;
   sourceOrigin: SourceOrigin | null;
   /** The snapshot commit the install plan was bound to (kept by snapshot pruning). */
@@ -58,7 +58,7 @@ const log = createMarketplaceLogger("content-ledger");
 
 const SOURCE_ORIGINS = new Set<SourceOrigin>(["official", "managed", "custom", "direct"]);
 const ENTRY_KEYS = new Set(["kind", "name", "version", "origin"]);
-const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "installedAt", "installId", "payloadDir", "consent"]);
+const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "installedAt", "installId", "payloadDir", "consent", "authoredVersion"]);
 const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SAFE_LEGACY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
 
@@ -109,6 +109,10 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
     }
     const localAgentPlugin = entry.kind === "agent-plugin" && (origin.sourceId === null
       || (origin.sourceOrigin === "direct" && typeof origin.commit === "string" && isFolderRevision(origin.commit)));
+    if (origin.authoredVersion !== undefined && (!localAgentPlugin
+      || (origin.authoredVersion !== null && typeof origin.authoredVersion !== "string"))) {
+      fail(`${at}.origin.authoredVersion is invalid receipt provenance`);
+    }
     if (!(isPackageName(entry.name) || (localAgentPlugin && origin.installId !== undefined && isPortablePluginName(entry.name)))) {
       fail(`${at}.name is not a package name`);
     }

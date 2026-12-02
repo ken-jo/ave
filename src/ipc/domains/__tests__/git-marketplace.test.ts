@@ -1414,6 +1414,7 @@ describe("portable agent plugin lifecycle", () => {
       const marker = join(dataDir, "marker");
       writeFileSync(marker, "installed data");
       const receipt = (await ContentLedger.open(join(packages, "ledger.json"))).get("agent-plugin", name);
+      expect(receipt?.origin.authoredVersion).toBe("winter edition");
       expect(receipt?.origin.payloadDir?.split("/").slice(0, 3)).toEqual(["agent-plugin", segment, ".installs"]);
 
       handlers.clear();

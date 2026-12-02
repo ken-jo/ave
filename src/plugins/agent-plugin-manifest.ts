@@ -24,6 +24,11 @@ export function agentPluginStorageName(name: string): string {
   return process.platform === "win32" && WINDOWS_DEVICE_NAME.test(name) ? `_${name}` : name;
 }
 
+/** Present only when the host generated a local tree receipt. Null records an omitted version. */
+export interface AgentPluginReceiptProvenance {
+  authoredVersion?: string | null;
+}
+
 export function isStableAgentPluginVersion(version: string | undefined): version is string {
   return version !== undefined && version.length <= 128 && STABLE_VERSION.test(version);
 }

@@ -184,7 +184,7 @@ describe("portable manifest folder admission", () => {
       const changed = await service.planInstall(key);
       expect(changed.action).toEqual({ action: "replace", direction: "changed", from: "1.0.0" });
       await service.executeInstall(changed.planId);
-      installed[0] = { ...original, version: changed.version, originCommit: changed.versionCommit, digest: content[1]?.contentSha256 ?? null };
+      installed[0] = { ...original, version: changed.version, authoredVersion: content[1]?.plan.authoredVersion, originCommit: changed.versionCommit, digest: content[1]?.contentSha256 ?? null };
       expect(await service.updates()).toEqual([]);
       writeFolderFiles(folder, versions("1.0.0"));
       await service.refresh(key.sourceId);
@@ -203,6 +203,35 @@ describe("portable manifest folder admission", () => {
       "dist/index.js": "export default {};\n",
     });
     await expect(previewOf(folder)).resolves.toMatchObject({ type: "package", kind: "plugin", name: "alpha" });
+  });
+
+  it("installs a folder extension with inert root and foreign namespace keys", async () => {
+    const folder = join(scratch, "package");
+    const key = { sourceId: "portable", kind: "plugin" as const, name: "alpha" };
+    const manifest = JSON.stringify({
+      $schema: schema, name: key.name, version: "1.0.0", description: "Alpha",
+      ["__proto__"]: { entry: "ignored.js" },
+      extensions: {
+        "ai.agent-connector.ave": { displayName: "Alpha", entry: "dist/index.js", tools: [], ...AUTHORITY },
+        "org.example": { ["__proto__"]: { process: null } },
+      },
+    });
+    writeFolderFiles(folder, { "plugin.json": manifest, "dist/index.js": "export default {};\n" });
+    const root = join(scratch, "state");
+    mkdirSync(root);
+    const { service, plugins } = await folderService({ root, folders: recorded() });
+    try {
+      const preview = await service.previewSource({ input: folder, auth: "none" });
+      expect(preview).toMatchObject({ type: "package", kind: key.kind, name: key.name });
+      if (preview.type !== "package") throw new Error("Expected a package preview");
+      await service.addSource({ previewId: preview.previewId, id: key.sourceId });
+      const plan = await service.planInstall(key);
+      await expect(service.executeInstall(plan.planId)).resolves.toMatchObject({ version: "1.0.0" });
+      expect(JSON.stringify(plugins[0]?.manifestDocument)).toBe(manifest);
+      expect(Object.getPrototypeOf(plugins[0]?.manifestDocument)).toBeNull();
+    } finally {
+      await service.close();
+    }
   });
 
   it.each([null, false, { command: 123 }])("refuses a malformed Ave process marker (%j)", async (process) => {

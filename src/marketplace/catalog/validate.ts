@@ -604,6 +604,10 @@ export function validateCachedSnapshotText(text: string): Validation<SourceSnaps
     && !(entry.kind === "agent-plugin" && isFolderRevision(snapshot.commit) && isPortablePluginName(entry.name)))) {
     return { ok: false, error: "snapshot: invalid package name for the source kind" };
   }
+  if (snapshot.packages.some((entry) => entry.authoredVersion !== undefined
+    && (entry.kind !== "agent-plugin" || !isFolderRevision(snapshot.commit) || entry.versions.length !== 1 || entry.treeSha256 === undefined))) {
+    return { ok: false, error: "snapshot: invalid receipt provenance" };
+  }
   const plain = validateRevocationsText(JSON.stringify({ schemaVersion: 1, revocations: snapshot.revocations }));
   if (!plain.ok) return plain;
   const conditional = validateConditionalRevocationsText(JSON.stringify({ schemaVersion: 1, revocations: snapshot.conditionalRevocations }));

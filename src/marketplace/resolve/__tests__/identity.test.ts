@@ -44,6 +44,19 @@ describe("classifyInstall", () => {
     expect(classifyInstall(plan(), installed({ version: null }))).toEqual({ action: "replace", direction: "repair", from: null });
   });
 
+  it("compares tree receipts by identity and authored releases by semver", () => {
+    const kind = "agent-plugin";
+    const version = `0.0.0+t${"a".repeat(64)}`;
+    const release = plan({ kind, version });
+    const receipt = { ...release, authoredVersion: null };
+    const published = installed({ kind, version });
+    expect(classifyInstall(release, installed({ kind, version: "1.0.0" }))).toMatchObject({ direction: "downgrade" });
+    expect(classifyInstall(receipt, published)).toMatchObject({ direction: "changed" });
+    expect(classifyInstall(receipt, { ...published, authoredVersion: null })).toMatchObject({ direction: "reinstall" });
+    expect(classifyInstall(receipt, { ...published, authoredVersion: null, version: `0.0.0+t${"b".repeat(64)}` }))
+      .toMatchObject({ direction: "changed" });
+  });
+
   it("treats the same name from another source, or an unbound install, as PACKAGE_ID_CONFLICT unless switching", () => {
     expect(() => classifyInstall(plan(), installed({ sourceId: "ave" }))).toThrow(expect.objectContaining({ code: "PACKAGE_ID_CONFLICT" }));
     expect(() => classifyInstall(plan(), installed({ sourceId: null }))).toThrow("installed without a source");

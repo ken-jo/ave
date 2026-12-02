@@ -195,6 +195,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
         version: entry.version,
         sourceId: entry.origin.sourceId,
         originCommit: entry.origin.commit,
+        authoredVersion: entry.origin.authoredVersion,
         digest: entry.origin.contentSha256,
       })),
     baseline: async (kind, name, descriptor) => {

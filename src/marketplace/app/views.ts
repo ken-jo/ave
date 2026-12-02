@@ -11,7 +11,7 @@ import { versionExclusions, type CatalogRow, type VersionChoiceContext } from ".
 import { hasVersionTree, type AgentPluginComponents, type PackageKind, type PluginArtifactPins, type PluginAuthority, type Revocation } from "../catalog/types.js";
 import { parseMarketplaceErrorDetail, scrubMarketplaceErrorDetail, type MarketplaceError } from "../errors.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
-import { isAgentPluginTreeReceipt, updateFor, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
+import { updateFor, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
 import type { RungOutcome } from "../../plugins/plugin-install-receipt.js";
 import type { NormalizedSourceUrl } from "../net/source-url.js";
 import type { SourceState } from "../sources/registry.js";
@@ -162,15 +162,14 @@ export function versionViews(row: CatalogRow, revocations: readonly Revocation[]
   const candidate = row.choice.state === "candidate" ? row.choice.version.version : null;
   return row.package.versions.map((version) => ({
     version: version.version,
-    ...(row.package.treeSha256 !== undefined && isAgentPluginTreeReceipt(row.kind, version.version)
-      && version.version.endsWith(row.package.treeSha256)
-      ? { authoredVersion: row.package.authoredVersion ?? null, generatedReceipt: version.version }
+    ...(row.package.authoredVersion !== undefined
+      ? { authoredVersion: row.package.authoredVersion, generatedReceipt: version.version }
       : {}),
     commit: hasVersionTree(version) ? version.commit : null,
     legacyPin: !hasVersionTree(version),
     publishedAt: version.publishedAt,
     minAppVersion: version.minAppVersion,
-    excluded: versionExclusions(row.sourceId, row.kind, row.name, version, revocations, context),
+    excluded: versionExclusions(row.sourceId, row.kind, row.name, version, revocations, context, row.package.authoredVersion),
     yankedReason: version.yanked?.reason ?? null,
     rolloutPercent: version.rollout?.percent ?? null,
     installed: installedVersion === version.version,
