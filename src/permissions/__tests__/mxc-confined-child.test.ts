@@ -368,6 +368,27 @@ describe("native confined holder admission", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
+  it.each(["plugin-child", "mcp-server", "hook"] as const)(
+    "validates the exact %s request on a ranked conflict before allocating launch resources",
+    async (role) => {
+      const input = spec();
+      const veto = new Error("request veto");
+      const assertRequest = vi.fn(() => { throw veto; });
+      state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+        allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+        denyRead: ["D:\\work\\nested\\private"], denyWrite: [], protectedFloor: [],
+      }), assertStillValid: state.validate });
+      const before = liveEgressInvocationCount();
+      await expect(spawnMxcConfinedChild({
+        ...input, workerTransport: undefined, egressOwner: { ...input.egressOwner, role }, assertRequest,
+      })).rejects.toBe(veto);
+      expect(assertRequest).toHaveBeenCalledOnce();
+      expect(state.lease).not.toHaveBeenCalled();
+      expect(state.spawn).not.toHaveBeenCalled();
+      expect(liveEgressInvocationCount()).toBe(before);
+    },
+  );
+
   it("starts with a vacant protected name directly under a write root still denied", async () => {
     const deny = "D:\\work\\.agents";
     state.missing.add(deny);

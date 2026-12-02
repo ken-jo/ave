@@ -1,3 +1,4 @@
+import { ok } from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { buildMxcConfinedChildRequest, prepareMxcConfinedChildRequest, type MxcConfinedChildRequestInput } from "../mxc-confined-child-request.js";
 
@@ -15,15 +16,18 @@ describe("per-holder native request", () => {
   it("uses the same request at preflight and creation except for the proxy slot", () => {
     const spec = input();
     const assertRequest = vi.fn((request: ReturnType<typeof buildMxcConfinedChildRequest>, _cwd: string) => {
-      request.environment!.HOME = "ignored";
+      ok(request.environment);
+      request.environment.HOME = "ignored";
     });
     const preflight = prepareMxcConfinedChildRequest({ ...spec, proxyUrl: "http://127.0.0.1:1" }, assertRequest);
     const ordinary = prepareMxcConfinedChildRequest(spec, assertRequest);
     expect(assertRequest).toHaveBeenCalledTimes(2);
     expect(assertRequest.mock.calls.map(call => call[1])).toEqual([spec.cwd, spec.cwd]);
     expect(preflight.environment?.HOME).toBe(spec.home);
-    expect(preflight.network?.runtimeConfig?.networkProxy).toBe("http://127.0.0.1:1");
-    preflight.network!.runtimeConfig!.networkProxy = spec.proxyUrl;
+    const network = preflight.network?.runtimeConfig;
+    ok(network);
+    expect(network.networkProxy).toBe("http://127.0.0.1:1");
+    network.networkProxy = spec.proxyUrl;
     expect(preflight).toEqual(ordinary);
     expect(() => prepareMxcConfinedChildRequest(spec, () => { throw new Error("caller veto"); })).toThrow("caller veto");
   });

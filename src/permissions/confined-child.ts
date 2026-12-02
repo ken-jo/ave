@@ -47,12 +47,13 @@ import { prepareMxcConfinedChildRequest } from "./mxc-confined-child-request.js"
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
-import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
+import { assertMxcNoWritableDenyAncestorExposure, mxcWritableDenyAncestorConflicts, type MxcWritableDenyAncestorConflict } from "./mxc-ranked-holder-filesystem.js";
 import {
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
   MxcProcessContractError,
+  MxcWritableDenyAncestorError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
@@ -88,6 +89,7 @@ import {
 } from "../plugins/isolation/child-loopback-link.js";
 
 const log = createLogger("confined-child");
+const MXC_VALIDATION_PROXY_URL = "http://127.0.0.1:1";
 
 // Where the confined child runtime's entry lives: the reference runtime a plugin child runs, and the stdio relay a Windows sandboxed process runs through. Resolved from `mainDir`, NOT from this module's own `import.meta.url`: the main process is an esbuild bundle with code splitting, so this file executes from `main.js` or from a hashed `chunks/*.js` and has no fixed relationship to any emitted sibling. `main-paths.ts` is the one place that answers "where are the runtime assets", and `plugin-child-main` is registered as its own esbuild entry point so an actual file exists there to run.
 export function resolvePluginChildEntryPath(): string {
@@ -481,9 +483,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
-  const { admitted, grants, ownRoots, footprintPaths } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
+  const { admitted, grants, ownRoots, footprintPaths, assertWindowsFilesystem, windowsConflicts } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
+    let assertWindowsFilesystem: (() => MxcFilesystemGrants) | undefined;
     if (seatbeltFloors !== undefined && labels !== undefined) {
       // The same rows the launch renders; the proxy port does not change them.
       const composed = composeSeatbeltHolderLaunch(seatbeltInput("offline", labels), seatbeltFloors).grants;
@@ -518,6 +521,10 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
       }, spec.filesystemOwnership, spec.stagingRoot);
       grants = rankMxcFilesystem(windows.model);
+      assertWindowsFilesystem = () => {
+        windows.assertStillValid();
+        return rankMxcFilesystem(windows.model);
+      };
       const ranked = grants;
       admitted = { assertStillValid: () => {
         windows.assertStillValid();
@@ -538,12 +545,17 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       spec.cwd, ...(cwdIdentity === undefined ? [] : [cwdIdentity.realpath]), spec.home, spec.temp, spec.command,
     ];
     let footprintPaths: ReadonlyMap<string, string | undefined>;
+    let windowsConflicts: MxcWritableDenyAncestorConflict[] = [];
     if (cwdIdentity === undefined) footprintPaths = paths.targets(footprintList);
     else {
       // Windows: the footprint and the cwd identity are read in one observation.
       const lookup = admitWindowsLookupPaths(footprintList, "mxc-launch");
       assertCwd(lookup);
-      assertMxcNoWritableDenyAncestorExposure(grants, lookup);
+      if (userHookOwner || spec.parent !== undefined || spec.egressOwner.role === "worker") {
+        assertMxcNoWritableDenyAncestorExposure(grants, lookup);
+      } else {
+        windowsConflicts = [...mxcWritableDenyAncestorConflicts(grants, lookup)];
+      }
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {
@@ -557,7 +569,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       privateDirectories: forms([spec.home, spec.temp]),
       command: forms([spec.command]),
     });
-    return { admitted, grants, ownRoots, footprintPaths };
+    return { admitted, grants, ownRoots, footprintPaths, assertWindowsFilesystem, windowsConflicts };
   })));
   const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
   // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
@@ -569,6 +581,28 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   assertNesting();
   if (!spec.holder || typeof spec.holder !== "object" || admittedNativeHolderIdentities.has(spec.holder)) {
     throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
+  }
+  const prepareWindowsRequest = (ranked: MxcFilesystemGrants, proxyUrl: string): ContainerRequest =>
+    prepareMxcConfinedChildRequest({ ...spec, cwd: windowsCwd().realpath, grants: ranked, proxyUrl }, spec.assertRequest);
+  if (windowsConflicts.length > 0) {
+    if (assertWindowsFilesystem === undefined) throw new MxcProcessContractError("Windows holder filesystem evidence is missing");
+    boundary.run(() => withLocalityDecision(() => {
+      spec.signal?.throwIfAborted();
+      spec.assertStillValid?.();
+      assertManagedChildProcessAdmissionOpen(spec.label);
+      if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
+      assertMxcReleaseGateEvidence();
+      assertHomeOutsideState();
+      const ranked = assertWindowsFilesystem();
+      assertWritesInsideEnvelope(ranked, spec.filesystemOwnership);
+      const lookup = admitWindowsLookupPaths([...footprintPaths.keys(), ...ranked.readwrite, ...ranked.denied], "mxc-launch");
+      assertCwd(lookup);
+      assertNesting();
+      const [conflict] = [...mxcWritableDenyAncestorConflicts(ranked, lookup)];
+      if (conflict === undefined) throw new MxcProcessContractError("Container filesystem changed after admission");
+      prepareWindowsRequest(ranked, MXC_VALIDATION_PROXY_URL);
+      throw new MxcWritableDenyAncestorError(conflict.denied, conflict.grant);
+    }));
   }
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
@@ -731,7 +765,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       const { request, admissionInput, admission } = withLocalityDecision(() => {
         assertHolder();
         assertNesting();
-        const request = prepareMxcConfinedChildRequest({ ...spec, cwd: windowsCwd().realpath, grants: grants as MxcFilesystemGrants, proxyUrl }, spec.assertRequest);
+        const request = prepareWindowsRequest(grants, proxyUrl);
         const admissionInput = { request, holder: spec.holder, executableIdentity: measureIdentity(spec.command), bootPlan: windowsPlan };
         return { request, admissionInput, admission: createMxcExtensionAdmission(admissionInput) };
       });
