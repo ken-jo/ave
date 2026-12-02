@@ -4,6 +4,8 @@ import {
   CORP_CA_G2_PEM,
   CORP_CA_PEM,
 } from "../../__tests__/support/corp-ca-fixtures.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { loadMainStartupDependencies } from "../startup-dependencies.js";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -236,5 +238,107 @@ describe("ensureCorporateCa", () => {
 
     expect(result.pem).toBeNull();
     expect(result.source).toBe("none");
+  });
+
+  describe("ensureCorporateCaInjected", () => {
+    afterEach(() => {
+      vi.doUnmock("undici");
+      vi.doUnmock("node:https");
+    });
+
+    it("clears stale child trust without loading the dispatcher when no certificate is found", async () => {
+      const loadDispatcher = vi.fn(() => { throw new Error("dispatcher unavailable"); });
+      vi.doMock("undici", loadDispatcher);
+
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      await ensureCorporateCaInjected();
+
+      expect(vi.mocked(fspMock.rm)).toHaveBeenCalledWith(
+        expect.stringMatching(/corp-ca\.pem$/),
+        { force: true },
+      );
+      expect(loadDispatcher).not.toHaveBeenCalled();
+    });
+
+    it("propagates dispatcher load failure when a certificate is available", async () => {
+      const failure = new Error("dispatcher unavailable");
+      vi.doMock("undici", () => { throw failure; });
+      mockExecFileStdout(SAMPLE_PEM);
+      mockCacheWriter();
+
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      // The module mock loader retains the original error as its cause.
+      await expect(ensureCorporateCaInjected()).rejects.toHaveProperty("cause", failure);
+    });
+
+    it("installs the same trust roots on both HTTP clients using the emitted chunk's default export", async () => {
+      const httpsOptions = {};
+      vi.doMock("node:https", () => ({ globalAgent: { options: httpsOptions } }));
+      const setGlobalDispatcher = vi.fn();
+      class Agent {
+        constructor(readonly options: unknown) {}
+      }
+      vi.doMock("undici", () => ({ default: { Agent, setGlobalDispatcher } }));
+      mockExecFileStdout(SAMPLE_PEM);
+      mockCacheWriter();
+
+      const { rootCertificates } = await import("node:tls");
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      await ensureCorporateCaInjected();
+
+      const ca = [...rootCertificates, SAMPLE_PEM];
+      expect(setGlobalDispatcher).toHaveBeenCalledWith(new Agent({ connect: { ca } }));
+      expect(httpsOptions).toEqual({ ca });
+    });
+
+    it("holds the resolved boot module and bootstrap until the dispatcher is installed", async () => {
+      const httpsOptions = {};
+      vi.doMock("node:https", () => ({ globalAgent: { options: httpsOptions } }));
+      const setGlobalDispatcher = vi.fn();
+      class Agent {}
+      const dispatcherExports = { default: { Agent, setGlobalDispatcher } };
+      const dispatcherRequested = deferred<void>();
+      const dispatcherImport = deferred<typeof dispatcherExports>();
+      vi.doMock("undici", () => {
+        dispatcherRequested.resolve();
+        return dispatcherImport.promise;
+      });
+      mockExecFileStdout(SAMPLE_PEM);
+      mockCacheWriter();
+
+      const { ensureCorporateCaInjected } = await import("../corp-ca-runtime.js");
+      const bootstrap = vi.fn();
+      const bootModule = { bootstrap };
+      const bootImport = Promise.resolve(bootModule);
+      const prepareCorporateCa = vi.fn(() => ensureCorporateCaInjected());
+      const onCorporateCaReady = vi.fn();
+      const receiveBootModule = vi.fn((loaded: typeof bootModule) => loaded.bootstrap());
+      const startup = loadMainStartupDependencies(
+        () => bootImport,
+        prepareCorporateCa,
+        onCorporateCaReady,
+      ).then(receiveBootModule);
+
+      try {
+        await Promise.race([dispatcherRequested.promise, startup]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(receiveBootModule).not.toHaveBeenCalled();
+        expect(bootstrap).not.toHaveBeenCalled();
+        expect(setGlobalDispatcher).not.toHaveBeenCalled();
+        expect(onCorporateCaReady).not.toHaveBeenCalled();
+      } finally {
+        dispatcherImport.resolve(dispatcherExports);
+        await Promise.all([startup, prepareCorporateCa.mock.results[0]?.value]);
+      }
+
+      expect(setGlobalDispatcher).toHaveBeenCalledExactlyOnceWith(expect.any(Agent));
+      expect(onCorporateCaReady).toHaveBeenCalledOnce();
+      expect(receiveBootModule).toHaveBeenCalledExactlyOnceWith(bootModule);
+      expect(bootstrap).toHaveBeenCalledOnce();
+      expect(setGlobalDispatcher).toHaveBeenCalledBefore(onCorporateCaReady);
+      expect(onCorporateCaReady).toHaveBeenCalledBefore(receiveBootModule);
+      expect(setGlobalDispatcher).toHaveBeenCalledBefore(bootstrap);
+    });
   });
 });
