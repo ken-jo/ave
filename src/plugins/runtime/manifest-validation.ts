@@ -575,8 +575,14 @@ export async function parsePluginJson(
         `"tools":[{"name":"sample_ping","inputSchema":{"type":"object","properties":{}}}]}}}`,
     );
   }
-  const projected = projectManifestDocument(doc);
-  validateManifestCore(projected);
+  let projected: Record<string, unknown>;
+  try {
+    projected = projectManifestDocument(doc);
+    validateManifestCore(projected);
+  } catch (err) {
+    // Boot classifies schema failures separately from failures to read the manifest.
+    throw new Error(`Plugin manifest schema validation failed (${path}): ${errorMessage(err)}`, { cause: err });
+  }
   const parsed = flattenAgentPluginsManifest(projected);
   const pid =
     typeof parsed?.id === "string" && parsed.id.length > 0
