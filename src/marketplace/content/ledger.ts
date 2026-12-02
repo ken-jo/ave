@@ -9,10 +9,10 @@ import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
+import { AVE_HOME_INPUT_MAX_BYTES, readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeFiles, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { CONTENT_INSTALL_ID as INSTALL_ID, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
@@ -340,7 +340,7 @@ export function recordLegacySettingsSupersession(
 /** Return the package keys without exact selection evidence, or null when the entire ledger view is unavailable. */
 export function settingsSelectionsResolve(
   path: string, settingsPath: string, marketplace: MarketplaceSettings, raw: Record<string, unknown>, sealLegacy: boolean,
-  withheld: readonly string[] = [],
+  withheld: readonly string[] = [], recordKeys: Iterable<string> = [],
 ): Set<string> | null {
   const selectors = marketplace.contentSelections ?? {};
   const references = marketplace.contentProviderKeyRevisions ?? {};
@@ -412,6 +412,9 @@ export function settingsSelectionsResolve(
       const entry = findSettingsRevision(settingsRevisions, key, installId);
       if (key !== pendingKey) verify(key, entry, true);
     }
+    for (const key of recordKeys) {
+      if (key === pendingKey || !Object.hasOwn(selectors, key)) invalid.add(key);
+    }
     for (const entry of entries) {
       const key = ledgerKey(entry.kind, entry.name);
       if (!isSettingsOwnedContent(entry.kind) || key === pendingKey || Object.hasOwn(selectors, key)) continue;
@@ -453,16 +456,66 @@ export function settingsSelectionsResolve(
   }
 }
 
+function readRecoveryIdentities(path: string) {
+  const input = readAveHomeInputSync(path, { requireRegularFile: true });
+  if (input.status === "absent" && !lstatSync(path, { throwIfNoEntry: false })) {
+    return { keys: new Set<string>(), bytes: undefined };
+  }
+  if (input.status === "trusted" && input.bytes.length <= AVE_HOME_INPUT_MAX_BYTES) {
+    const record: unknown = parseStrictJson(input.bytes.toString("utf8"));
+    if (isRecord(record) && Object.keys(record).length === 2 && record.version === 1
+      && Array.isArray(record.keys) && record.keys.every(isSettingsContentKey)) {
+      const keys = new Set<string>(record.keys);
+      if (keys.size === record.keys.length) return { keys, bytes: input.bytes };
+    }
+  }
+  throw new Error("Invalid recovery identities");
+}
+
+/** Read or update the protected management identities. A failed read or update returns undefined. */
+export function updateRecoveryIdentities(
+  ledgerPath: string, change?: { add: Iterable<string> } | { clear: Iterable<string> },
+): ReadonlySet<string> | undefined {
+  const path = join(dirname(ledgerPath), "recovery-identities.json");
+  try {
+    const { bytes, keys } = readRecoveryIdentities(path);
+    if (!change) return keys;
+    const previous = [...keys].sort();
+    if ("add" in change) {
+      for (const key of change.add) if (isSettingsContentKey(key)) keys.add(key);
+    } else {
+      for (const key of change.clear) keys.delete(key);
+    }
+    const sorted = [...keys].sort();
+    if (isDeepStrictEqual(previous, sorted)) return keys;
+    const body = JSON.stringify({ version: 1, keys: sorted });
+    if (Buffer.byteLength(body) > AVE_HOME_INPUT_MAX_BYTES) throw new Error("Recovery identities exceed the size limit");
+    const replaced = replaceAveHomeAuthorityFileIf(path, body, () => {
+      const current = readAveHomeInputSync(path, { requireRegularFile: true });
+      return bytes === undefined ? current.status === "absent" && !lstatSync(path, { throwIfNoEntry: false })
+        : current.status === "trusted" && current.bytes.equals(bytes);
+    });
+    if (replaced) return keys;
+    throw new Error("Recovery identities changed during publication");
+  } catch (error) {
+    log.warn({ err: error }, "Recovery identities unavailable");
+  }
+}
+
 export function collectRecoveryIdentities(
-  root: string,
+  ledgerPath: string,
   previous: ReadonlyMap<string, string | null>,
+  inventory: boolean,
   ...marketplaces: readonly MarketplaceSettings[]
-): Map<string, string | null> {
+): { repair: Map<string, string | null>; record: ReadonlySet<string> | undefined } {
+  const root = dirname(ledgerPath);
+  const record = updateRecoveryIdentities(ledgerPath);
   const repair = new Map<string, string | null>();
   const add = (key: string, value: string | null = null) => {
     if (isSettingsContentKey(key) && !repair.has(key)) repair.set(key, value);
   };
   for (const [key, value] of previous) add(key, value);
+  for (const key of record ?? []) add(key);
   for (const marketplace of marketplaces) {
     for (const key of Object.keys(marketplace.contentSelections ?? {})) add(key);
     for (const id of marketplace.installedProviderIds) add(ledgerKey("provider", id));
@@ -475,10 +528,12 @@ export function collectRecoveryIdentities(
     } catch { /* An unreadable subtree cannot supply an identity. */ }
     return [];
   };
+  const collected = { repair, record };
+  if (!inventory) return collected;
   try {
-    if (!lstatSync(root).isDirectory()) return repair;
+    if (!lstatSync(root).isDirectory()) return collected;
   } catch {
-    return repair;
+    return collected;
   }
   for (const kind of CONTENT_KINDS) {
     if (!isSettingsOwnedContent(kind)) continue;
@@ -491,7 +546,7 @@ export function collectRecoveryIdentities(
         || entry.name === ".installs" && directories(join(dir, entry.name)).some((install) => INSTALL_ID.test(install.name)))) add(key);
     }
   }
-  return repair;
+  return collected;
 }
 
 export function hasContentPayloadSync(root: string, kinds: readonly ContentKind[] = CONTENT_KINDS.filter(isSettingsOwnedContent)): boolean {

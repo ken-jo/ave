@@ -127,7 +127,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
   assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
-  prepareHeldSettingsRepair?(): Promise<void>;
+  prepareHeldSettingsRepair?(key: string): Promise<void>;
   providerCredentialRevision?(preset: MarketplaceInstalledProviderPreset, installId: string): string | null;
   /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
   activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<{ retired: Promise<void> }>;
@@ -225,10 +225,10 @@ export class ContentStore {
       // A first ledger makes boot and sync treat its package inventory as complete.
       if (hasContentPayloadSync(this.options.root, CONTENT_KINDS) || await this.options.hasRetainedInventory?.()) throw unavailable();
     };
-    if (this.ledger.missing && snapshot.status === "unavailable" && snapshot.retainedPayload && snapshot.repair?.has(key)) {
-      await assertNoRetainedInventory();
+    if (snapshot.status === "unavailable" && snapshot.repair?.has(key)) {
+      if (this.ledger.missing) await assertNoRetainedInventory();
       if (!this.options.activation.prepareHeldSettingsRepair) throw unavailable();
-      await this.options.activation.prepareHeldSettingsRepair();
+      await this.options.activation.prepareHeldSettingsRepair(key);
       snapshot = settingsSelections();
       if (snapshot.status !== "verified" || !snapshot.repair?.has(key)) throw unavailable();
     }
