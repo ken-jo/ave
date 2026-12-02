@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-const BAD_DIGEST = "66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454";
+const BAD_DIGEST = "de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988";
 
 function downloadWithMirrors(...digests: string[]) {
   const result = spawnSync("bash", ["-euc", `

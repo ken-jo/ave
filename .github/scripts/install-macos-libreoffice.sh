@@ -2,7 +2,7 @@
 
 readonly LIBREOFFICE_VERSION=26.8.3
 readonly LIBREOFFICE_URL="https://downloadarchive.documentfoundation.org/libreoffice/old/${LIBREOFFICE_VERSION}.1/mac/aarch64/LibreOffice_${LIBREOFFICE_VERSION}.1_MacOS_aarch64.dmg"
-readonly LIBREOFFICE_SHA256=de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988
+readonly LIBREOFFICE_SHA256=66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454
 readonly DOWNLOAD_ATTEMPTS=5
 
 download_verified_dmg() {
