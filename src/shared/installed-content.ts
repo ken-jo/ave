@@ -77,6 +77,7 @@ export type InstalledContentResult =
 /** `window.aveApi.installedContent` (host renderer only). */
 export interface InstalledContentApi {
   installed(): Promise<InstalledContentResult>;
+  onChanged(listener: () => void): () => void;
 }
 
 /** Malformed IPC projections return null. */

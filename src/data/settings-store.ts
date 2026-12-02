@@ -901,7 +901,7 @@ export class SettingsWriteRefusedError extends Error {
 }
 
 export class SettingsService {
-  private readonly changeListeners = new Map<keyof AppSettings, Set<() => void>>();
+  private readonly changeListeners = new Map<keyof AppSettings | "marketplaceContentRecoveryRequired", Set<() => void>>();
   private savedSkillMemoryGeneration: string | undefined;
   private providerConfigRevision = 0;
   private readonly secretGenerations = new Map<string, number>();
@@ -1185,7 +1185,7 @@ export class SettingsService {
   }
 
   /** Observes writes after they reach disk. Callbacks must not block the writer. */
-  onChanged(key: keyof AppSettings, listener: () => void): () => void {
+  onChanged(key: keyof AppSettings | "marketplaceContentRecoveryRequired", listener: () => void): () => void {
     let listeners = this.changeListeners.get(key);
     if (!listeners) this.changeListeners.set(key, (listeners = new Set()));
     listeners.add(listener);
@@ -2012,7 +2012,7 @@ export class SettingsService {
         settingsSelectionsResolve(marketplaceLedgerPath(), this.settingsPath, defaults.marketplace, {}, true);
       }
       if (retained) recoverRetained();
-      return { settings: defaults, writeBack: false, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: retained ? "unavailable" : "missing" } as const;
+      return { settings: defaults, writeBack: !!retained, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: retained ? "unavailable" : "missing" } as const;
     };
     if (!windows && !existsSync(this.settingsPath)) return missing();
     let raw: string | Buffer | undefined;
@@ -2342,6 +2342,11 @@ export class SettingsService {
             marketplace: snapshot.marketplace, llm: snapshot.llm, appliedMigrations: snapshot.appliedMigrations,
           }) : undefined;
           const featuresChanged = !isDeepStrictEqual(this.saved.features, snapshot.features);
+          const recoveryChanged = isWindows() && !content && this.changeListeners.has("marketplaceContentRecoveryRequired")
+            && !isDeepStrictEqual(
+              recoveryMarker(this.contentRepair, !!this.settingsRecovery?.absentLedger),
+              recoveryMarker(repair, !!hold),
+            );
           const startsHold = hold && !recovery?.absentLedger;
           const publish = () => {
             for (const write of admitted) write.apply(this.settings);
@@ -2360,8 +2365,9 @@ export class SettingsService {
             await this.saveSettings(snapshot, recovery, repair, hold);
             publish();
           }
+          if (recoveryChanged) this.notifySavedChange("marketplaceContentRecoveryRequired");
           if (profile) await profile.release();
-          if (featuresChanged) this.notifyFeaturesSaved();
+          if (featuresChanged) this.notifySavedChange("features");
           if (this.withheldSecretKeys.size > 0) void this.deleteWithheldSecrets();
           for (const write of batch) write.resolve();
         } catch (err) {
@@ -2376,8 +2382,8 @@ export class SettingsService {
     }
   }
 
-  private notifyFeaturesSaved(): void {
-    for (const listener of this.changeListeners.get("features") ?? []) {
+  private notifySavedChange(key: "features" | "marketplaceContentRecoveryRequired"): void {
+    for (const listener of this.changeListeners.get(key) ?? []) {
       try {
         void Promise.resolve(listener()).catch(error => log.warn({ error }, "settings change listener failed"));
       } catch (error) { log.warn({ error }, "settings change listener failed"); }

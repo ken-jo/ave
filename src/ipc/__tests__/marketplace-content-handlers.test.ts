@@ -74,7 +74,7 @@ const runtime = (service: typeof port) => ({
 });
 const installedDeps = (templates: unknown[] = [], selection: MarketplaceContentSelection = { status: "verified", selections: {} }) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },
-  settingsService: { getSavedMarketplaceContentSelection: () => selection },
+  settingsService: { getSavedMarketplaceContentSelection: () => selection, onChanged: () => () => {} },
 } as unknown as IpcDeps);
 
 type SchemeHandler = (request: { url: string; headers: Headers; referrer: string }) => Promise<Response>;
@@ -162,7 +162,7 @@ describe("registerMarketplaceContentHandlers", () => {
   });
 
   it("answers unavailable when the store cannot be loaded", async () => {
-    registerMarketplaceContentHandlers({} as IpcDeps, TOKEN, async () => {
+    registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => {
       throw new Error("ledger unreadable");
     });
     await expect(electron.handlers.get(CHANNELS.marketplaceContent.installed)!({})).resolves.toEqual({ ok: false, error: "installed-content-unavailable" });

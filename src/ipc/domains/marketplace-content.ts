@@ -26,6 +26,7 @@ import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } fro
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { broadcastToAppWindows } from "../window-fanout.js";
 import { agentPluginDataRoot, assertAgentPluginPackageName } from "../../marketplace/content/agent-plugin-data.js";
 import { removePluginTreeNowOrAtBoot } from "../../plugins/installed-entry-fs.js";
 import { bundledCredentialKey } from "../../mcp/bundled-credential.js";
@@ -424,6 +425,11 @@ export function registerMarketplaceContentHandlers(
       return null;
     }));
   installContentAssetProtocolHandler(protocol, assetToken, async (kind, name, path) => (await loaded())?.service.servedFile(kind, name, path) ?? null);
+  if (process.platform === "win32") {
+    deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => {
+      broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
+    });
+  }
 
   ipcMain.handle(CHANNELS.marketplaceContent.installed, async (event): Promise<InstalledContentResult | typeof UNAUTHORIZED_FRAME> => {
     if (!validateHostRendererSender(event)) {

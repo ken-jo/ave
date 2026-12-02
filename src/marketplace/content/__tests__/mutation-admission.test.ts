@@ -7,6 +7,8 @@ import * as fsPromises from "node:fs/promises";
 import { chmodSync, existsSync, promises as fs, readFileSync, renameSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { createElement } from "react";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { migrateAveHomeConfiguration } from "../../../shared/ave-home-configuration.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../shared/ave-home-trust.js";
@@ -32,6 +34,7 @@ import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers } from "../../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 import { buildInstalledContentApiSurface } from "../../../preload/installed-content-api-surface.js";
+import { ensureInstalledContent, resetInstalledContentForTests, useInstalledContent } from "../../../ui/renderer/installed-content.js";
 import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { writeAuthorityFileAtomicAtPath, writeFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
@@ -53,12 +56,29 @@ const { ContentLedger } = ledgerModule;
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("node:fs", { spy: true });
 const ipc = vi.hoisted(() => new Map<string, (event: unknown) => unknown>());
+const rendererEvents = vi.hoisted(() => new Map<string, Set<(event: unknown, payload: unknown) => void>>());
 vi.mock("electron", async (importOriginal) => ({
   ...await importOriginal<typeof import("electron")>(),
   ipcMain: { handle: (channel: string, handler: (event: unknown) => unknown) => ipc.set(channel, handler) },
-  ipcRenderer: { invoke: async (channel: string) => ipc.get(channel)?.({ senderFrame: { url: "file:///fixture.html" } }) },
+  ipcRenderer: {
+    invoke: async (channel: string) => ipc.get(channel)?.({ senderFrame: { url: "file:///fixture.html" } }),
+    on(channel: string, listener: (event: unknown, payload: unknown) => void) {
+      let listeners = rendererEvents.get(channel);
+      if (!listeners) {
+        listeners = new Set();
+        rendererEvents.set(channel, listeners);
+      }
+      listeners.add(listener);
+    },
+    removeListener: (channel: string, listener: (event: unknown, payload: unknown) => void) =>
+      rendererEvents.get(channel)?.delete(listener),
+  },
   protocol: { handle: vi.fn() },
 }));
+
+function RecoveryPackages() {
+  return createElement("output", null, JSON.stringify(useInstalledContent().marketplaceRecoveryPackages));
+}
 
 function members(type: { prototype: object }, instance: object): string[] {
   return [...Object.getOwnPropertyNames(type), ...Object.getOwnPropertyNames(type.prototype), ...Object.getOwnPropertyNames(instance)]
@@ -72,7 +92,7 @@ const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGen
   "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
 const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
-const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "notifyFeaturesSaved", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
+const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
   "observedSecretMutation", "secretMutationRegressed", "leaseStateListeners", "readSecretFingerprint", "identityFingerprint",
   "notifyLeaseState", "providerConfigChanged", "secretStateChanged", "secretStatesChanged", "settingsPath", "secretsPath",
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
@@ -1362,7 +1382,8 @@ describe("installed content mutation admission", () => {
       }),
     ),
   );
-  const recoverySteps = ["boot", "save", "clear payload + restart", "remove", "reinstall"] as const;
+  const bootOnlyRestart = "clear payload + restart without an intervening save";
+  const recoverySteps = ["boot", "save", "clear payload + restart", "remove", "reinstall", bootOnlyRestart] as const;
 
   async function reopenRecovery(options: ConstructorParameters<typeof SettingsService>[0], packageRoot: string, sealLegacyMarketplace = true) {
     return recoveryRuntime(new SettingsService({ ...options, sealLegacyMarketplace }), packageRoot);
@@ -1389,6 +1410,7 @@ describe("installed content mutation admission", () => {
     step: typeof recoverySteps[number],
     sameBoot = false,
     legacy = false,
+    missingFileAction?: "remove" | "reinstall",
   ) {
     await bootFixture();
     const packageRoot = join(root, "packages");
@@ -1445,6 +1467,7 @@ describe("installed content mutation admission", () => {
       marketplaceContentRecoveryRequired: marker === "keys" ? priorMarker : marker === "true" ? true : undefined,
     }));
     await fs.writeFile(path, original);
+    if (missingFileAction) await rm(path);
     if (!selections) expect(JSON.parse(original.toString()).marketplace).not.toHaveProperty("contentSelections");
 
     const payloadPackage = matchingPayload ? selectorPackage : provider;
@@ -1501,7 +1524,56 @@ describe("installed content mutation admission", () => {
     };
 
     expect(homeTrust.readAveHomeInputSync(ledgerPath, { requireRegularFile: true }).status).toBe("absent");
-    const first = await reopenRecovery(options, packageRoot);
+    const bootWrites = missingFileAction ? vi.spyOn(windowsPathFacts, "holdWindowsDirectory") : undefined;
+    let bootWriteStarted = false;
+    const first = await reopenRecovery(options, packageRoot).finally(() => {
+      bootWriteStarted = bootWrites?.mock.calls.some(([dir]) => dir === root) ?? false;
+      bootWrites?.mockRestore();
+    });
+    const retained = join(root, "retained-evidence");
+    if (step === bootOnlyRestart) {
+      await observe(first, held);
+      // Wait for the automatic write when one was scheduled. The missing-file regression reaches the restart even if none ran.
+      if (held && (!missingFileAction || bootWriteStarted)) {
+        await expect.poll(() => existsSync(path) && JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired,
+          { timeout: 15_000 }).toEqual(expectedMarker);
+      }
+      if (held) {
+        expect(readFileSync(join(packageDir, evidenceFile))).toEqual(file.data);
+        await fs.rename(packageDir, retained);
+      }
+      const restarted = await reopenRecovery(options, packageRoot);
+      await observe(restarted, false);
+      expect(restarted.settings.getSaved("features")?.onboardingCompleted).not.toBe(true);
+      expect(readFileSync(secrets)).toEqual(secretBytes);
+      if (held) expect(readFileSync(join(retained, evidenceFile))).toEqual(file.data);
+      if (missingFileAction) {
+        expect((await readdir(root)).filter((name) => name.endsWith(".bak"))).toEqual([]);
+        expect(existsSync(ledgerPath)).toBe(false);
+        const probe = vi.spyOn(ledgerModule, "hasContentPayloadSync");
+        try {
+          const { kind, name } = provider.plan;
+          if (missingFileAction === "remove") {
+            await restarted.content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY);
+          } else {
+            await expect(restarted.content.install(provider)).rejects.toThrow("switches its source");
+            probe.mockClear();
+            const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(provider)));
+            await restarted.content.install(provider, { switchSource: true, assertConsent: consent });
+            expect(consent).toHaveBeenCalled();
+          }
+          expect(probe.mock.calls.filter(([dir, kinds]) => dir === packageRoot && kinds !== undefined)).toHaveLength(1);
+          const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+          expect(ledger.settingsRevisions).toHaveLength(1);
+          expect(ledger.settingsRevisions[0].settingsBinding).not.toHaveProperty("predecessor");
+          expect(ledger.settingsRevisions[0].settingsBinding.removed).toBe(missingFileAction === "remove" ? true : undefined);
+          expect(readFileSync(join(retained, evidenceFile))).toEqual(file.data);
+        } finally {
+          probe.mockRestore();
+        }
+      }
+      return;
+    }
     if (step === "boot") {
       await observe(first, held);
       if (held || marker !== "absent") {
@@ -1566,7 +1638,6 @@ describe("installed content mutation admission", () => {
         expect(first.settings.getSavedMarketplaceContentSelection()).toEqual(envelope);
         expect(existsSync(ledgerPath)).toBe(false);
       }
-      const retained = join(root, "retained-evidence");
       if (held) await fs.rename(packageDir, retained);
       if (step === "clear payload + restart" || !keys.length) {
         await observe(await reopenRecovery(options, packageRoot), false);
@@ -1616,6 +1687,13 @@ describe("installed content mutation admission", () => {
       it.runIf(process.platform === "win32")(recoveryInvariant, () => checkRecoveryMatrix(seed, step), 60_000);
     },
   );
+  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
+    "settings file absent, selector absent, valid provider payload, clear payload + boot-only restart: %s",
+    (action) => checkRecoveryMatrix(
+      { marker: "absent", selector: "absent", payload: "valid name", review: "review13 P1-a" },
+      bootOnlyRestart, false, false, action,
+    ), 60_000,
+  );
 
   describe.each(recoverySeeds.filter(({ review }) => review !== "matrix").flatMap((seed) =>
     (["remove", "reinstall"] as const).map((step) => ({ ...seed, step }))))(
@@ -1633,6 +1711,48 @@ describe("installed content mutation admission", () => {
     await fs.mkdir(join(evidence, ".."), { recursive: true });
     await fs.writeFile(evidence, "retained evidence");
   }
+  it.runIf(process.platform === "win32")("refreshes an open renderer after an ordinary settings save discovers a recovery key", async () => {
+    // Resolve the server entry directly because the test config aliases the client package.
+    const { renderToString } = createRequire(import.meta.url)("react-dom/server") as typeof import("react-dom/server");
+    await bootFixture();
+    const packages = join(root, "packages");
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+    const seeded = new SettingsService(options);
+    await seeded.patch({});
+    const path = settingsFilePath(root);
+    const document = JSON.parse(readFileSync(path, "utf8"));
+    expect(document.marketplace).not.toHaveProperty("contentSelections");
+    await fs.writeFile(path, JSON.stringify({ ...document, marketplaceContentRecoveryRequired: true }));
+    await retainProvider(packages, "Invalid Name");
+    const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
+    const send = vi.fn((channel: string, payload: unknown) => {
+      for (const listener of rendererEvents.get(channel) ?? []) listener({}, payload);
+    });
+    const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+      getMainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } }),
+      pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
+    const token = `t${"a".repeat(32)}`;
+    registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packages));
+    const installedContent = buildInstalledContentApiSurface();
+    const cached = () => renderToString(createElement(RecoveryPackages));
+    try {
+      await ensureInstalledContent({ installedContent });
+      expect(cached()).toBe("<output>[]</output>");
+      send.mockClear();
+      await retainProvider(packages, PROVIDER_PRESET.providerId);
+      await settings.patch({ features: { onboardingCompleted: true } });
+      expect((await installedContent.installed())).toMatchObject({ ok: true, content: { marketplaceRecoveryPackages: ["provider:fixture-router"] } });
+      await expect.poll(cached).toContain("provider:fixture-router");
+      expect(send.mock.calls.map(([channel]) => channel)).not.toContain(CHANNELS.gitMarketplace.catalogChanged);
+      expect(send.mock.calls.map(([channel]) => channel)).not.toContain(CHANNELS.prompts.updated);
+      const restarted = await reopenRecovery(options, packages);
+      expect(restarted.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
+    } finally {
+      resetInstalledContentForTests();
+      ipc.delete(CHANNELS.marketplaceContent.installed);
+      rendererEvents.clear();
+    }
+  });
 
   it.runIf(process.platform === "win32")("discovers late payload and expands both boolean and keyed markers on the same settings instance", async () => {
     await bootFixture();
@@ -1828,13 +1948,31 @@ describe("installed content mutation admission", () => {
       const options = { userDataPath: root, encryption: unavailableSecretEncryption };
       if (source === "corrupt") await fs.writeFile(path, original);
       await retainProvider(packages, PROVIDER_PRESET.providerId);
-      const boot = await reopenRecovery(options, packages);
-      expect(boot.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
+      const appeared = deferred<void>();
+      const holdDirectory = windowsPathFacts.holdWindowsDirectory;
+      const bootWrite = source === "appeared after load" ? vi.spyOn(windowsPathFacts, "holdWindowsDirectory")
+        .mockImplementationOnce(async (dir) => {
+          await appeared.promise;
+          return holdDirectory(dir);
+        }) : undefined;
+      const boot = await reopenRecovery(options, packages).catch((error: unknown) => {
+        appeared.resolve();
+        bootWrite?.mockRestore();
+        throw error;
+      });
       if (source === "appeared after load") {
-        await fs.writeFile(path, original);
+        try {
+          expect(boot.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
+          expect(bootWrite).toHaveBeenCalledWith(root);
+          await fs.writeFile(path, original);
+        } finally {
+          appeared.resolve();
+          bootWrite?.mockRestore();
+        }
         await expect(boot.settings.patch({})).rejects.toThrow("Settings changed during recovery");
         expect(readFileSync(path)).toEqual(original);
       } else {
+        expect(boot.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
         await boot.settings.patch({ features: { onboardingCompleted: true } });
         const persisted = JSON.parse(readFileSync(path, "utf8"));
         expect(persisted.marketplaceContentRecoveryRequired).toEqual({ "provider:fixture-router": null });

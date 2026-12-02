@@ -15,6 +15,7 @@ const FONT_STYLE_ID = "ave-installed-fonts";
 
 let current: InstalledContentView = EMPTY;
 let pending: Promise<void> | null = null;
+let offInstalledContentChanged: (() => void) | null = null;
 let offCatalogChanged: (() => void) | null = null;
 let offPromptsUpdated: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -68,6 +69,7 @@ export function ensureInstalledContent(
       if (result?.ok) applyInstalledContent(result.content);
     });
   pending = read();
+  offInstalledContentChanged = bridge.onChanged(() => void read());
   // A package installed or removed in the marketplace changes what this window lists.
   offCatalogChanged = api?.gitMarketplace?.onCatalogChanged(() => void read()) ?? null;
   offPromptsUpdated = api?.onPersonaPromptsUpdated?.(() => void read()) ?? null;
@@ -92,6 +94,8 @@ export function useMarketplaceContentRecoveryRequired(): boolean {
 export function resetInstalledContentForTests(): void {
   current = EMPTY;
   pending = null;
+  offInstalledContentChanged?.();
+  offInstalledContentChanged = null;
   offCatalogChanged?.();
   offCatalogChanged = null;
   offPromptsUpdated?.();

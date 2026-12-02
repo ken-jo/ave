@@ -16,6 +16,7 @@ const view = (patch: Partial<InstalledContentView> = {}): InstalledContentView =
 function bridge(content: InstalledContentView): InstalledContentApi {
   return {
     installed: vi.fn(async () => ({ ok: true as const, content })),
+    onChanged: () => () => {},
   };
 }
 
