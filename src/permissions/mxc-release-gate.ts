@@ -1,12 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
+import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 
 export interface MxcReleaseProof { readonly path: string; readonly digest: string }
 const digest = (contents: string): string => createHash("sha256").update(contents).digest("hex");
+
+export function mxcReleasePaths(request: ContainerRequest, holderPaths: readonly string[] = []): string[] {
+  const filesystem = request.filesystem;
+  const paths = [request.workingDirectory, ...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? []),
+    ...(filesystem?.deniedPaths ?? []), ...holderPaths];
+  for (const [key, value] of Object.entries(request.environment ?? {})) {
+    if (/^(?:HOME|TEMP|TMP|LOCALAPPDATA|USERPROFILE)$/iu.test(key)) paths.push(value);
+  }
+  return paths.filter(path => path !== undefined);
+}
 
 function filesystemIdentity(paths: readonly string[]): string {
   const measured = new Set<string>();
@@ -23,11 +34,16 @@ function filesystemIdentity(paths: readonly string[]): string {
   return hash.digest("hex");
 }
 
+/** Measure the exact path set used by a holder's release proof without issuing a marker. */
+export function measureMxcReleaseFootprint(root: string, paths: readonly string[]): { paths: string[]; identity: string } {
+  const pinnedPaths = [...new Set([root, ...paths])];
+  return { paths: pinnedPaths, identity: filesystemIdentity(pinnedPaths) };
+}
+
 /** A one-use marker in the already-proved host-only runtime root. */
 export function createMxcReleaseGate(root: string, paths?: readonly string[], cwdHold?: WindowsDirectoryHandleSource): MxcReleaseProof & { revoke(): void } {
   const path = join(root, `release-${randomUUID()}`);
-  const pinnedPaths = paths && [...new Set([root, ...paths])];
-  const contents = pinnedPaths === undefined ? "" : JSON.stringify({ paths: pinnedPaths, identity: filesystemIdentity(pinnedPaths),
+  const contents = paths === undefined ? "" : JSON.stringify({ ...measureMxcReleaseFootprint(root, paths),
     deadline: Date.now() + TOOL_TIMEOUT_POLICY.mxcExtensionReadinessMs, cwdHold });
   writeFileSync(path, contents, { flag: "wx", mode: 0o600 });
   return { path, digest: digest(contents), revoke() {

@@ -36,6 +36,36 @@ import * as releaseGate from "../mxc-release-gate.js";
 vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 
+it("measures the release footprint before writing a release marker", () => {
+  const root = mkdtempSync(join(tmpdir(), "mxc-release-footprint-"));
+  try {
+    const image = join(root, "image.exe");
+    writeFileSync(image, "image");
+    expect(new Set(releaseGate.mxcReleasePaths({
+      ...createMxcExtensionRequest(),
+      workingDirectory: "cwd",
+      filesystem: { readwritePaths: ["write"], readonlyPaths: ["read"], deniedPaths: ["deny"] },
+      environment: { Home: "home", TEMP: "temp", Tmp: "tmp", localappdata: "app", UserProfile: "profile", PATH: "ignored" },
+    }, ["lexical", "canonical"]))).toEqual(new Set([
+      "cwd", "write", "read", "deny", "lexical", "canonical", "home", "temp", "tmp", "app", "profile",
+    ]));
+    const footprint = releaseGate.measureMxcReleaseFootprint(root, [image, root, image]);
+    expect(footprint.paths).toEqual([root, image]);
+    expect(footprint.identity).toMatch(/^[a-f0-9]{64}$/u);
+    const marker = createMxcReleaseGate(root, [image, root, image]);
+    try {
+      expect(JSON.parse(readFileSync(marker.path, "utf8"))).toMatchObject(footprint);
+      writeFileSync(image, "replacement");
+      expect(releaseGate.measureMxcReleaseFootprint(root, [image]).identity).not.toBe(footprint.identity);
+      expect(() => releaseGate.assertMxcReleaseGate(marker)).toThrow(MxcProcessContractError);
+    } finally {
+      marker.revoke();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?: (complete: () => void) => void) {
   const fixture = createMxcNativeProcess();
   const probe = vi.fn(() => ({ tier: "base-container", needsDaclAugmentation: false, probes: { baseContainerSupportsEnumeratePaths: true } } as ProbeOutput));

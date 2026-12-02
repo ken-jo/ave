@@ -43,7 +43,7 @@ import { isContainerHolderRouteEnabled } from "../shared/container-platform.js";
 import { openMxcEgressLease, openMxcEgressSocketLease } from "./egress-host-listener.js";
 import type { LinuxHolderRows, LinuxHolderStaging } from "./holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
-import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
+import { prepareMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
@@ -730,10 +730,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (windowsPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
       const { request, admissionInput, admission } = withLocalityDecision(() => {
         assertHolder();
-        const request = buildMxcConfinedChildRequest({ ...spec, cwd: windowsCwd().realpath, grants: grants as MxcFilesystemGrants, proxyUrl });
         assertNesting();
+        const request = prepareMxcConfinedChildRequest({ ...spec, cwd: windowsCwd().realpath, grants: grants as MxcFilesystemGrants, proxyUrl }, spec.assertRequest);
         const admissionInput = { request, holder: spec.holder, executableIdentity: measureIdentity(spec.command), bootPlan: windowsPlan };
-        spec.assertRequest?.(structuredClone(request), windowsCwd().realpath);
         return { request, admissionInput, admission: createMxcExtensionAdmission(admissionInput) };
       });
       const currentIdentity = () => ({ ...admissionInput, executableIdentity: measureIdentity(spec.command) });

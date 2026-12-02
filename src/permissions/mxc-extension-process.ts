@@ -17,7 +17,7 @@ import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
-import { createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
+import { createMxcReleaseGate, mxcReleasePaths, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -398,12 +398,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     assertDirectoryHold();
     holder?.beforeSupervisor();
   };
-  const paths = [request.workingDirectory, ...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? []),
-    ...(filesystem?.deniedPaths ?? []), ...(holder?.paths ?? [])];
-  for (const [key, value] of Object.entries(request.environment ?? {})) {
-    if (/^(?:HOME|TEMP|TMP|LOCALAPPDATA|USERPROFILE)$/iu.test(key)) paths.push(value);
-  }
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths.filter((path) => path !== undefined), cwdSource));
+  const paths = mxcReleasePaths(request, holder?.paths);
+  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

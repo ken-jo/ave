@@ -22,6 +22,13 @@ export interface MxcConfinedChildRequestInput {
   readonly proxyUrl: string;
 }
 
+export function prepareMxcConfinedChildRequest(input: MxcConfinedChildRequestInput,
+  assertRequest?: (request: ContainerRequest, admittedCwd: string) => void): ContainerRequest {
+  const request = buildMxcConfinedChildRequest(input);
+  assertRequest?.(structuredClone(request), input.cwd);
+  return request;
+}
+
 /** Build only the SDK public contract; no shell, account mutation or compatibility retry. */
 export function buildMxcConfinedChildRequest(input: MxcConfinedChildRequestInput): ContainerRequest {
   if (!/^[a-z]:\\.*\.exe$/i.test(input.command) || /[\0\r\n]/.test(input.command)) {
