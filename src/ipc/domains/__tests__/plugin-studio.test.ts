@@ -12,7 +12,7 @@ import AdmZip from "adm-zip";
 import { dialog } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
-import { ContentStore, type ContentActivation } from "../../../marketplace/content/store.js";
+import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
 import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
@@ -456,6 +456,18 @@ it.each([false, true])("refuses extra installed directories on reload (legacy la
   expect(after.broken).toEqual([expect.objectContaining({ problem: expect.stringContaining("skills/late") })]);
 });
 
+it.each(["darwin", "win32"] as const)("rejects staged files with a mismatched package digest on %s", async (platform) => {
+  const staged = stageLocalAgentPlugin([{
+    path: "plugin.json",
+    data: Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" })),
+  }]);
+  setProcessPlatform(platform);
+  await expect(content.install({ ...staged, contentSha256: "0".repeat(64) }))
+    .rejects.toThrow(/staged files do not match the package digest|installed files changed after install/);
+  expect(content.list()).toEqual([]);
+  expect(activate).not.toHaveBeenCalled();
+});
+
 it.each([false, true])("checks Windows install readback for an executable ZIP member (layout drift: %s)", async (drift) => {
   const path = join(root, "package.zip");
   const zip = new AdmZip();
@@ -499,7 +511,11 @@ it.each([false, true])("checks Windows install readback for an executable ZIP me
   }
 });
 
-it.each(["root", "ancestor"] as const)("refuses Windows reparse evidence on an installed generation's %s before traversal", async (at) => {
+it.each([
+  { at: "root", reparseTag: 0x80000017, problem: "Installed package root failed Windows path evidence" },
+  { at: "ancestor", reparseTag: 0x80000017, problem: "Installed package root failed Windows path evidence" },
+  { at: "root junction", reparseTag: 0xa0000003, problem: "Installed package root is not a directory" },
+])("refuses Windows reparse evidence on an installed generation's $at before traversal", async ({ at, reparseTag, problem }) => {
   const path = join(root, "package.zip");
   const zip = new AdmZip();
   zip.addFile("plugin.json", Buffer.from(JSON.stringify({
@@ -517,15 +533,15 @@ it.each(["root", "ancestor"] as const)("refuses Windows reparse evidence on an i
 
   setProcessPlatform("win32");
   const pin = windowsPathFacts.pinWindowsPaths;
-  const tag = { attributes: 0x410, reparseTag: 0x80000017 };
+  const tag = { attributes: 0x410, reparseTag };
   const probe = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths) =>
-    pin(paths).map((row, index) => paths[index] !== installed.dir ? row : at === "root"
-      ? { ...row, ...tag } : { ...row, ancestors: [...row.ancestors.slice(0, -1), { ...row, ...tag }] }));
+    pin(paths).map((row, index) => paths[index] !== installed.dir ? row : at === "ancestor"
+      ? { ...row, ancestors: [...row.ancestors.slice(0, -1), { ...row, ...tag }] } : { ...row, ...tag }));
   vi.mocked(fs.readdir).mockClear();
   try {
     const result = await content.load();
     expect(result.loaded).toEqual([]);
-    expect(result.broken).toEqual([expect.objectContaining({ problem: expect.stringContaining("Windows path evidence") })]);
+    expect(result.broken).toEqual([expect.objectContaining({ problem })]);
     expect(fs.readdir).not.toHaveBeenCalled();
   } finally {
     probe.mockRestore();

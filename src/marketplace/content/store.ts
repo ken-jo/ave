@@ -167,6 +167,8 @@ export interface BrokenContent {
 }
 
 const SAFE_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
+const WINDOWS_JUNCTION_TAG = 0xa0000003;
+const WINDOWS_SYMLINK_TAG = 0xa000000c;
 
 function claimOf(content: ParsedContent): string | null {
   if (content.kind === "font") return `the ${content.family} font family`;
@@ -218,7 +220,10 @@ async function assertInstalledDirectory(dir: string): Promise<void> {
     return;
   }
   const [facts] = pinWindowsPaths([resolve(dir)]);
-  if (facts?.exists !== true || !facts.directory || facts.volumeSerialNumber === null || facts.fileIndex === null
+  if (facts?.exists === true && (!facts.directory || facts.reparseTag === WINDOWS_JUNCTION_TAG || facts.reparseTag === WINDOWS_SYMLINK_TAG)) {
+    throw new Error("Installed package root is not a directory");
+  }
+  if (facts?.exists !== true || facts.volumeSerialNumber === null || facts.fileIndex === null
     || admitWindowsReparse(facts) !== true) {
     throw new Error("Installed package root failed Windows path evidence");
   }
@@ -306,13 +311,18 @@ export class ContentStore {
     }
     assertAveHomeAcceptsInstalls();
     return this.mutate(async () => {
-      const { plan } = staged;
+      const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
       const consent = stagedConsent(staged);
       options.assertConsent?.(consent);
       await this.assertClaimFree(staged);
+      if (digestOf(files) !== contentSha256) throw new Error("the staged files do not match the package digest");
+      // Project executable mode from the verified staged tree for install readback.
+      const readbackDigest = process.platform === "win32"
+        ? digestOf(files.map((file) => ({ ...file, executable: installedExecutable(installFileMode(file)) })))
+        : contentSha256;
       const installId = randomUUID();
       const entry: LedgerEntry = {
         kind: plan.kind,
@@ -325,7 +335,7 @@ export class ContentStore {
           packagePath: plan.packagePath,
           version: plan.version,
           ...(plan.authoredVersion !== undefined ? { authoredVersion: plan.authoredVersion } : {}),
-          contentSha256: staged.contentSha256,
+          contentSha256,
           installedAt: (this.options.now?.() ?? new Date()).toISOString(),
           installId,
           payloadDir: installPayloadDir(plan.kind, plan.name, installId),
@@ -334,13 +344,8 @@ export class ContentStore {
       };
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
-      // The receipt identifies the staged tree. The install readback compares
-      // the file attributes that can survive the write on this platform.
-      const readbackDigest = process.platform === "win32"
-        ? digestOf(staged.files.map((file) => ({ ...file, executable: installedExecutable(installFileMode(file)) })))
-        : entry.origin.contentSha256;
       try {
-        for (const file of staged.files) {
+        for (const file of files) {
           const target = join(dir, ...file.path.split("/"));
           await this.#files.mkdir(dirname(target), { recursive: true });
           await this.#files.write(target, file.data, { mode: installFileMode(file) });

@@ -1492,8 +1492,10 @@ and the directories those files require. The store checks this layout
 before publishing an install and when reopening it. It derives the
 expected directory paths from the verified file paths, including for older
 receipts. On Windows, native path evidence must admit the generation root
-and its ancestors before traversal. Install readback compares executable
-mode as the platform persists it. Receipts still identify the staged tree,
+and its ancestors before traversal. The store verifies the staged files
+against their original digest before writing, then compares the installed
+files against that verified tree with executable mode as the platform
+persists it. Receipts still identify the staged tree,
 so a Windows receipt with an executable-marked archive member can fail
 digest verification on reload.
 
