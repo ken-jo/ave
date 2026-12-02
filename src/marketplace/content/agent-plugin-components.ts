@@ -6,6 +6,7 @@ import { canonicalStringify } from "../../shared/canonical-json.js";
 import { isPortableSkillName } from "../../shared/plugin-skill-selector.js";
 import { isAgentPluginComponentLocation, type AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "./package-entry-index.js";
+import { isStraySkillFile } from "./rules.js";
 import type { AgentPluginComponents } from "../catalog/types.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { MarketplaceError } from "../errors.js";
@@ -237,6 +238,7 @@ const COMPONENT_MESSAGES = {
   "wrong-kind": "Component location has the wrong kind",
   "excluded-link": "Component link was excluded",
   "excluded-special": "Component entry is not materializable",
+  "stray-skill-file": "File is directly under skills/ and was ignored during discovery",
   "invalid-skill-format": "invalid SKILL.md encoding or YAML",
   "invalid-skill-frontmatter": "invalid SKILL.md frontmatter",
   "invalid-skill-body": "invalid SKILL.md body",
@@ -340,6 +342,9 @@ export function discoverAgentPluginComponents(
   }
   if (map.has("skills")) report("skills", "wrong-kind");
   const skills = discoverSkills(files, map, evidence, report);
+  for (const [index, path] of files.map((file) => file.path).filter(isStraySkillFile).sort().entries()) {
+    report(path.length <= 128 ? path : `skills/#${index + 1}`, "stray-skill-file");
+  }
   if (evidence?.directories.includes("mcp.json") || files.some(({ path }) => path.startsWith("mcp.json/"))) {
     report("mcp.json", "wrong-kind");
   }

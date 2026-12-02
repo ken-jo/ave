@@ -80,6 +80,21 @@ describe("swaps during a read (§18.4.5)", () => {
     expect(await failure(tree.readFile("marketplace.json", 1024))).toMatchObject({ code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" } });
   });
 
+  it("rechecks the named file after reading the matching handle", async () => {
+    const path = "/m/plugin.json";
+    const volume = new FakeVolume("linux").file(path, "{}");
+    const tree = await treeOf(volume, "/m");
+    const read = volume.read.bind(volume);
+    volume.read = async (handle, maxBytes) => {
+      const bytes = await read(handle, maxBytes);
+      volume.remove(path).file(path, "replacement");
+      return bytes;
+    };
+    expect(await failure(tree.readFile("plugin.json", 1024))).toMatchObject({
+      detail: { reason: "changed-during-read" },
+    });
+  });
+
   it("catches an ancestor swap still in place after the read, and no byte of the outside file reaches the package", async () => {
     const volume = new FakeVolume("linux")
       .file("/m/skills/note/SKILL.md", "inside skill\n")
@@ -100,7 +115,7 @@ describe("swaps during a read (§18.4.5)", () => {
     expect(JSON.stringify(error)).not.toContain("OUTSIDE SECRET");
   });
 
-  it("records the residual: the same swap restored before the recheck lets the read complete (§18.4.5, stated, not defended)", async () => {
+  it("refuses a distinct file when the original ancestor is restored before the recheck", async () => {
     const volume = new FakeVolume("linux")
       .file("/m/skills/note/SKILL.md", "inside skill\n")
       .file("/outside/note/SKILL.md", "OUTSIDE\n");
@@ -116,10 +131,8 @@ describe("swaps during a read (§18.4.5)", () => {
       }
     };
     volume.alias("/m/.restore", "/m/skills/note");
-    const pkg = await tree.packageAt("skills/note", "skill");
+    expect(await failure(tree.packageAt("skills/note", "skill"))).toMatchObject({ detail: { reason: "changed-during-read" } });
     expect(phase).toBe("restored");
-    // A concurrent local writer that restores the original identity can redirect one read undetected.
-    expect(text(pkg.files)["SKILL.md"]).toBe("OUTSIDE\n");
   });
 });
 

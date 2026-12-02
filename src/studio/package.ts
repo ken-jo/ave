@@ -26,6 +26,9 @@ import { containsStoredCredential } from "../mcp/studio-credential-guard.js";
 
 const MAX_FILES = 257;
 const MAX_BYTES = 8 * 1024 * 1024 + 256 * 1024;
+const MAX_ARCHIVE_ENTRIES = 4 * MAX_FILES;
+const MAX_ARCHIVE_PATH_BYTES = 1024;
+const MAX_ARCHIVE_DEPTH = 32;
 
 export function studioFileText(data: Buffer): string | null {
   try {
@@ -163,17 +166,28 @@ async function readStudioArchive(path: string, selected: { dev: bigint; ino: big
   if (selected.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
   const parent = dirname(path);
   const folder = await openStudioFolder(parent, await lstat(parent, { bigint: true }));
-  const bytes = await folder.readFile(basename(path), MAX_BYTES, false);
-  const after = await lstat(path, { bigint: true });
-  if (!bytes || !after.isFile() || after.dev !== selected.dev || after.ino !== selected.ino) {
-    throw new Error("Selected archive changed before it was read");
-  }
-  const zip = new AdmZip(bytes);
+  const bytes = await folder.readSelectedFile(basename(path), selected, MAX_BYTES);
+  const zip = new AdmZip(bytes, {
+    decoder: {
+      encode: (name: string) => Buffer.from(name, "utf8"),
+      decode: (raw: Buffer) => {
+        // The archive reader can build inferred directories during enumeration.
+        // Bound every decoded name before it reaches that prefix expansion.
+        if (raw.length > MAX_ARCHIVE_PATH_BYTES) throw new Error("Archive exceeds entry path length limit");
+        const name = raw.toString("utf8");
+        const path = name.endsWith("/") ? name.slice(0, -1) : name;
+        if (path.split("/").length > MAX_ARCHIVE_DEPTH) throw new Error("Archive exceeds entry depth limit");
+        return name;
+      },
+    },
+  });
+  if (zip.getEntryCount() > MAX_ARCHIVE_ENTRIES) throw new Error("Archive exceeds entry count limit");
+  const entries = zip.getEntries();
   const index = new PackageEntryIndex();
   const files: AgentPluginFile[] = [];
   const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
   let size = 0;
-  for (const entry of zip.getEntries()) {
+  for (const entry of entries) {
     const entryPath = sanitizeZipEntryPath("package", entry.entryName);
     if (!entryPath) throw new Error("Invalid package archive entry");
     const unixType = entry.attr >>> 16 & 0o170000;

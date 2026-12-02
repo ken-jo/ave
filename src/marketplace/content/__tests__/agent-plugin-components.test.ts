@@ -146,13 +146,14 @@ describe("portable skill discovery", () => {
       data("skills/z-valid/references/guide.md", "healthy"),
     ];
     const result = discoverAgentPluginComponents(files);
-    expect(result.components.skills).toEqual(deriveAgentPluginComponents(files.filter((file) => !/^skills\/[d-g]\//u.test(file.path))).skills);
+    expect(result.components.skills).toEqual(deriveAgentPluginComponents(files.filter((file) => !/^skills\/(?:[d-g]\/|notes\.md$)/u.test(file.path))).skills);
     expect(result.components.skills.map((skill) => skill.name)).toEqual(["z-valid"]);
     expect(result.diagnostics.map(({ subject, reason }) => [subject, reason])).toEqual([
       ["skills/d/SKILL.md", "invalid-skill-format"],
       ["skills/e/SKILL.md", "invalid-skill-frontmatter"],
       ["skills/f/SKILL.md", "invalid-skill-frontmatter"],
       ["skills/g/SKILL.md", "invalid-skill-body"],
+      ["skills/notes.md", "stray-skill-file"],
     ]);
     expect(() => deriveAgentPluginComponents(files)).toThrow("invalid SKILL.md");
   });

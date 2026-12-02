@@ -44,7 +44,7 @@ withSourceHostResources();
 beforeEach(async () => {
   handlers.clear();
   vi.clearAllMocks();
-  root = await mkdtemp(join(tmpdir(), "ave-studio-ipc-"));
+  root = await fs.realpath(await mkdtemp(join(tmpdir(), "ave-studio-ipc-")));
   process.env.AVE_HOME = join(root, "home");
   reload = vi.fn(async () => undefined);
   activate = vi.fn<ContentActivation["activate"]>(async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
@@ -133,21 +133,26 @@ describe("plugin Studio IPC", () => {
   });
 
   it("rejects a selected file replaced between inspection and open", async () => {
-    const open = fs.open;
-    const { open: original } = await vi.importActual<typeof fs>("node:fs/promises");
+    const { lstat } = await vi.importActual<typeof fs>("node:fs/promises");
     const file = join(root, "selected", "plugin.json");
     const replacement = join(root, "replacement.json");
     await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
-    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
-      if (path === file) await fs.rename(replacement, file);
-      return original(path, flags, mode);
-    });
+    let replaced = false;
+    const lookup = async (...args: Parameters<typeof lstat>) => {
+      const observed = await lstat(...args);
+      if (args[0] === file && !replaced) {
+        replaced = true;
+        await fs.rename(replacement, file);
+      }
+      return observed;
+    };
+    vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
         ok: false, message: expect.stringContaining("is not the file the walk saw"),
       });
     } finally {
-      vi.mocked(open).mockReset();
+      vi.mocked(fs.lstat).mockReset();
     }
   });
 
@@ -319,16 +324,22 @@ describe("plugin Studio IPC", () => {
   });
 });
 
-it.runIf(process.platform !== "win32")("installs and reloads the healthy skill from a folder with refused entries", async () => {
+it("installs and reloads the healthy skill from a folder with refused entries", async () => {
   const path = join(root, "mixed");
-  const sentinel = join(root, "sentinel.md");
   await mkdir(join(path, "skills", "a", "SKILL.md"), { recursive: true });
   await mkdir(join(path, "skills", "b"));
   await mkdir(join(path, "skills", "z-valid", "references"), { recursive: true });
+  const windows = process.platform === "win32";
+  const outside = join(root, "outside");
+  if (windows) await mkdir(outside);
+  const sentinel = join(windows ? outside : root, "sentinel.md");
   await writeFile(sentinel, "outside sentinel");
-  await fs.symlink(sentinel, join(path, "skills", "b", "SKILL.md"));
-  await fs.symlink(sentinel, join(path, "skills", "z-valid", "references", "refused.md"));
-  await fs.symlink(join(root, "absent"), join(path, "skills", "dangling"));
+  const target = windows ? outside : sentinel;
+  const linkType = windows ? "junction" : "file";
+  await fs.symlink(target, join(path, "skills", "b", "SKILL.md"), linkType);
+  await fs.symlink(target, join(path, "skills", "z-valid", "references", "refused.md"), linkType);
+  await fs.symlink(join(root, "absent"), join(path, "skills", "dangling"), linkType);
+  await writeFile(join(path, "skills", "README"), "inert notes");
   await mkdir(join(path, "mcp.json"));
   const bad = "---\nname: other\ndescription: Notes\n---\nBody";
   await mkdir(join(path, "skills", "c"));
@@ -342,7 +353,7 @@ it.runIf(process.platform !== "win32")("installs and reloads the healthy skill f
   };
   expect(preview).toMatchObject({ ok: true, value: { components: { skills: [{ name: "z-valid" }] } } });
   expect(preview.value.diagnostics.map((item) => item.path).sort()).toEqual([
-    "mcp.json", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid",
+    "mcp.json", "skills/README", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid",
   ]);
   expect(JSON.stringify(preview)).not.toContain("outside sentinel");
   expect(vi.mocked(fs.open).mock.calls.map(([file]) => file)).not.toContain(sentinel);
@@ -355,6 +366,7 @@ it.runIf(process.platform !== "win32")("installs and reloads the healthy skill f
     entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
     content: { components: { skills: [{ name: "z-valid" }] }, files: expect.arrayContaining([
       expect.objectContaining({ path: "skills/c/SKILL.md", data: Buffer.from(bad) }),
+      expect.objectContaining({ path: "skills/README", data: Buffer.from("inert notes") }),
     ]) },
   });
 });
@@ -425,4 +437,45 @@ it("rejects traversal in archive directory records before considering components
   await writeFile(path, bytes);
   vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
+});
+
+it("refuses ZIP bytes when the selection and opened identities differ", async () => {
+  const path = join(root, "package.zip");
+  const other = join(root, "other.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  await writeFile(path, zip.toBuffer());
+  await writeFile(other, zip.toBuffer());
+  const { lstat } = await vi.importActual<typeof fs>("node:fs/promises");
+  const selected = await lstat(other, { bigint: true });
+  let archiveLookups = 0;
+  const lookup = async (...args: Parameters<typeof lstat>) => {
+    if (args[0] === path && ++archiveLookups !== 2) return selected;
+    return lstat(...args);
+  };
+  vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+  try {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
+      ok: false, message: expect.stringContaining("is not the file the walk saw"),
+    });
+  } finally {
+    vi.mocked(fs.lstat).mockReset();
+  }
+});
+
+it.each([
+  ["depth", ["x/".repeat(33)]],
+  ["path length", [`${"x".repeat(1024)}/`]],
+  ["entry count", Array.from({ length: 1028 }, (_, index) => `notes-${index}/`)],
+] as const)("refuses archives over the directory %s limit", async (_limit, directories) => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  for (const path of directories) zip.addFile(path, Buffer.alloc(0));
+  const path = join(root, "package.zip");
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
+    ok: false, message: expect.stringMatching(/Archive exceeds.*limit/u),
+  });
 });

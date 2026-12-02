@@ -195,11 +195,11 @@ describe("content package store", () => {
     expect(server.seen.some((request) => request.path.startsWith(`/${name}/`))).toBe(false);
   });
 
-  it.runIf(process.platform !== "win32")("retains damaged skill bytes and mode while refusing installed link drift", async () => {
+  it("retains damaged skill bytes and mode while refusing installed link drift", async () => {
     const damaged = Buffer.from("---\nname: a\ndescription: Notes\ncompatibility: [invalid]\n---\nBody");
     const files = [
       { path: "plugin.json", data: Buffer.from(text({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "team-kit" })) },
-      { path: "skills/a/SKILL.md", data: damaged, executable: true },
+      { path: "skills/a/SKILL.md", data: damaged, executable: process.platform !== "win32" },
       { path: "skills/b/SKILL.md", data: Buffer.from("---\nname: b\ndescription: Notes\n---\nBody") },
     ];
     const store = await openStore();
@@ -207,14 +207,14 @@ describe("content package store", () => {
     const { entry } = await store.install(staged);
     const target = join(store.packageDir(entry), "skills", "a", "SKILL.md");
     expect(readFileSync(target)).toEqual(damaged);
-    expect(statSync(target).mode & 0o111).not.toBe(0);
+    if (process.platform !== "win32") expect(statSync(target).mode & 0o111).not.toBe(0);
     expect(entry.origin).toMatchObject({ authoredVersion: null, contentSha256: staged.contentSha256 });
     expect(await store.load()).toMatchObject({
       broken: [], loaded: [{ content: { components: { skills: [{ name: "b" }] } } }],
     });
     const moved = join(root, "previous-payload");
     renameSync(store.packageDir(entry), moved);
-    symlinkSync(moved, store.packageDir(entry), "dir");
+    symlinkSync(moved, store.packageDir(entry), process.platform === "win32" ? "junction" : "dir");
     expect(await store.load()).toMatchObject({ loaded: [], broken: [{ problem: "Installed package root is not a directory" }] });
   });
 

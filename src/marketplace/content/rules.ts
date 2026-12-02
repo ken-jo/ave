@@ -107,9 +107,14 @@ export function contentFileProblem(kind: ContentKind, path: string): string | nu
   return null;
 }
 
+export function isStraySkillFile(path: string): boolean {
+  return /^skills\/[^/]+$/u.test(path);
+}
+
 function isLocalComponentEvidence(path: string): boolean {
   if (path === "skills") return true;
-  if (/^skills\/[^/]+$/u.test(path) || path.startsWith("mcp.json/")) return /\.(?:md|json|txt)$/iu.test(path);
+  if (isStraySkillFile(path)) return !path.slice("skills/".length).includes(".") || /\.(?:md|json|txt)$/iu.test(path);
+  if (path.startsWith("mcp.json/")) return /\.(?:md|json|txt)$/iu.test(path);
   const relative = /^skills\/[^/]+\/(.+)$/u.exec(path)?.[1];
   if (!relative) return false;
   return contentFileProblem("skill", relative) === null
