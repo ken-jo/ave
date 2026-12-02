@@ -257,7 +257,7 @@ a nested grant root whose parent is writable), and then read the object under
 the new name. In the native holder integration tests, renaming the standalone
 staging root to a sibling was refused.
 
-Windows extension admission refuses every emitted deny strictly beneath a
+MXC extension admission refuses every emitted deny strictly beneath a
 ranked write grant, in either the emitted or the admitted spelling, with
 `MxcWritableDenyAncestorError` (`writable-deny-ancestor`), except one shape:
 a direct child of a write root with no covering grant above that root in either
@@ -268,16 +268,76 @@ directory, including a nested write root. A vacant deny with a missing parent
 also stays refused. The same rule runs at admission, in the validity recheck,
 and at the shared native launch boundary.
 
-Holder staging on Windows therefore gets no `.ave` carrier. The staging deny
+MXC holder staging therefore gets no `.ave` carrier. The staging deny
 list names the absent `<staging>\.ave`, which covers `.ave\commands` and
 `.ave\hooks`. Every floor entry under a fresh staging root or MCP sandbox is
 then a vacant name directly under that root, and those holders start with
 the floor in place. Still refused: a grant nested inside another write grant,
 and an existing `.ave` with an absent protected child under any write root
 (a project, plugin data, or an MCP sandbox where the server created `.ave`
-earlier). The
-durable route for those cases is a lifetime object-bound deny in the MXC SDK
-alongside the name-based deny. No upstream request has been posted.
+earlier). Supporting those cases under MXC requires a lifetime object-bound
+deny alongside the name-based deny. No upstream request has been posted.
+
+### Trusted Windows host launch
+
+Owner decision 2026-12-03, pending implementation. The
+[permission decision tree](../architecture/permission-decision-tree.md)
+governs this separate launch plan. Prefer MXC when confined admission succeeds.
+Only an independent Windows plugin entry child, local stdio MCP server or
+plugin command hook blocked solely by the verified and typed MXC staging or
+protected-name limitation is eligible, after all other admission checks pass.
+Required isolation, a confined ancestor, a worker, a process-kind manifest,
+remote origin, headless operation and unattended automation are ineligible.
+An applicable deny, a generic filesystem or native error, an unreadable
+policy, a helper failure, a changed object, broken release evidence, an
+unexplained cwd failure or a launch failure supplies no authority for this plan.
+Classify the limitation before allocating a supervisor, an egress lease or a
+process. Retire any attempted staging before making the offer.
+
+Offer the present local desktop owner **Run with your Windows permissions**,
+including by visible takeover of a pending eligible start. The card offers
+**Run once**, **Trust this definition** and **Deny**. It shows the component
+source, command and argv, resolved cwd and the change in OS access. Save only
+an explicit trust choice in the owning approval store, keyed by owner, project
+when applicable, component and source, installed generation or content digest,
+executable or interpreter and reviewed script identity, argv, environment
+configuration fingerprint, physical cwd identity, admitted reason and scope,
+and host route. Keep raw secrets out of the card, trust store and audit.
+Revocation or a definition change requires a fresh decision for an otherwise
+eligible start, including a hook whose launch varies. Enablement, general allow
+rules, tool grants and reviewer decisions cannot supply this approval.
+
+Before each spawn, recheck eligibility, the exact definition, origin, current
+owner and session authority, identity, admission, deny rules and cancellation.
+Refuse a stale or indeterminate judgment. Use the ordinary MXC plan if its
+admission now succeeds. Each host spawn spends a new one-use authorization,
+including a start based on exact trust.
+
+The host process runs unconfined with the desktop account's OS permissions.
+Use the immutable admitted generation root for a plugin entry child, the
+configured admitted local directory or existing per-server root or a dedicated
+host-managed server data directory for MCP, and the existing resolved config
+directory for a command hook, with the approved workspace context kept
+separately. Each cwd is explicit. The inherited host cwd, Ave config or home
+root, and MXC staging are excluded as defaults. Use a minimal environment,
+trusted executable resolution, explicit argv and stdio, handle discipline,
+controlled process lifetime and cancellation. Reuse existing supervision where
+it meets that lifecycle. A Job Object may manage cleanup, subject to
+verification under the owner token and across parent shutdown.
+
+This plan uses no container request, provisioned account, new ACL stamp or
+holder staging. It needs no vacant `.ave` or placeholder there and supplies
+no equivalent project protected-name guarantee. Confined launches retain
+their named deny, watched-name and quarantine checks and no-widening rules.
+Host trust checks on executable inputs and plugin provenance and checks on
+protected project-config consumers still apply. UI and audit identify the
+launch as unconfined. Ave's mediated tool and effect checks still apply to
+brokered requests. Native file, network and process access has the desktop
+user's reach and supplies no sandbox evidence. Same-user mutation after the
+last check remains possible for operands the OS cannot bind through use,
+including interpreted scripts.
+
+### Packaged release evidence
 
 `scripts/write-mxc-release-gate-record.mjs --arch <arch>
 --probe-output <file> --package <resources>` measures that package itself and
