@@ -1,12 +1,16 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <aclapi.h>
+#include <winternl.h>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
 #include <vector>
 #include <string>
+
+#pragma comment(lib, "advapi32.lib")
 
 [[noreturn]] static void endHeld(const char* record, DWORD code, HANDLE jobToClose = nullptr);
 static const char kLost[] = "AVJ1 lost\n";
@@ -261,7 +265,10 @@ static void measureOtherReaders(const wchar_t* self, STARTUPINFOEXW& startup) {
 }
 #endif
 
+#include "exact-image.h"
+
 int wmain(int argc, wchar_t** argv) {
+  if (argc == 2 && wcscmp(argv[1], L"--hold-exact-image-v1") == 0) return launchExactImage();
 #ifdef AVE_TEST_POLICY_READER
   if (argc == 3 && wcscmp(argv[1], L"--test-policy-reader") == 0) ExitProcess(policyBytes(argv[2]));
 #endif

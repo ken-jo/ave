@@ -32,6 +32,7 @@ unsafe extern "system" {
         descriptor: *mut Raw,
     ) -> u32;
     fn IsValidSecurityDescriptor(descriptor: Raw) -> i32;
+    fn GetSecurityDescriptorLength(descriptor: Raw) -> u32;
     fn GetSecurityDescriptorControl(descriptor: Raw, control: *mut u16, revision: *mut u32) -> i32;
     fn GetSecurityDescriptorSacl(
         descriptor: Raw,
@@ -150,6 +151,17 @@ impl Descriptor {
 
     pub fn null_dacl(&self) -> bool {
         self.acl.is_null()
+    }
+
+    pub fn relative_bytes(&self) -> Option<&[u8]> {
+        if self.control & 0x8000 == 0 {
+            return None;
+        }
+        let size = unsafe { GetSecurityDescriptorLength(self._allocation.0) } as usize;
+        if !(20..=128 * 1024).contains(&size) {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(self._allocation.0.cast(), size) })
     }
 
     pub fn dacl_revision(&self) -> Option<u8> {

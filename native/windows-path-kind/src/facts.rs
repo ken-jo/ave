@@ -122,12 +122,7 @@ fn label_json(label: Option<security::IntegrityLabel>) -> String {
     }
 }
 
-pub(crate) fn descriptor_json(
-    handle: Raw,
-    facts: &Facts,
-    access: bool,
-    account_names: bool,
-) -> Option<String> {
+fn descriptor_json(handle: Raw, facts: &Facts, access: bool) -> Option<String> {
     let (security, sacl) = if access {
         let (descriptor, label, dynamic_access_control) = Descriptor::read_file_access(handle)?;
         let label = label_json(label);
@@ -140,6 +135,17 @@ pub(crate) fn descriptor_json(
     } else {
         (Descriptor::read(handle)?, None)
     };
+    if sacl.is_some() && basic(handle).ok()?.change != facts.change {
+        return None;
+    }
+    encode_descriptor(&security, facts, sacl, true)
+}
+
+pub(crate) fn held_read_descriptor_json(security: &Descriptor, facts: &Facts) -> Option<String> {
+    encode_descriptor(security, facts, None, false)
+}
+
+fn encode_descriptor(security: &Descriptor, facts: &Facts, sacl: Option<String>, account_names: bool) -> Option<String> {
     let owner = json(&security::sid_text(security.owner).ok()?);
     let mut output = format!(r#"{{"identity":{{{}}},"owner":{owner}"#, identity(facts.id));
     if !security.group.is_null() {
@@ -191,9 +197,6 @@ pub(crate) fn descriptor_json(
     }
     output.push(']');
     if let Some(sacl) = sacl {
-        if basic(handle).ok()?.change != facts.change {
-            return None;
-        }
         output.push_str(&sacl);
     }
     output.push('}');
@@ -384,7 +387,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
                     return Err(4);
                 }
                 let file = pinned.handles.last().ok_or(4_u8)?.raw();
-                let descriptor = descriptor_json(file, facts, access, true).ok_or(4_u8)?;
+                let descriptor = descriptor_json(file, facts, access).ok_or(4_u8)?;
                 if content && facts.tag.attributes & REPARSE == 0 {
                     if facts.tag.attributes & DIRECTORY != 0 {
                         return Err(4);
@@ -405,7 +408,6 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
                             pinned.handles[last - 1].raw(),
                             &pinned.facts[last - 1],
                             access,
-                            true,
                         )
                         .ok_or(4_u8)?,
                     );

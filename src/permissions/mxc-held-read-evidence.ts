@@ -24,6 +24,7 @@ interface MxcHeldReadRow {
   readonly dacl: WindowsDacl | null;
   readonly native: string | null;
   readonly guid: string | null;
+  readonly security: string | null;
 }
 
 interface MxcHeldReadPath {
@@ -53,12 +54,13 @@ function requireRow(value: unknown, path: string, seenMissing: boolean): MxcHeld
     || !isWindowsPathComponentFacts(row.facts) || row.facts.reparseTag !== 0
     || (row.facts.attributes & 0x400) !== 0 || row.facts.reparseTarget !== null) throw new MxcImagePathUnverifiedError();
   if (row.facts.exists === false) {
-    if (row.handle !== null || row.dacl !== null || row.native !== null || row.guid !== null) throw new MxcImagePathUnverifiedError();
+    if (row.handle !== null || row.dacl !== null || row.native !== null || row.guid !== null || row.security !== null) throw new MxcImagePathUnverifiedError();
   } else {
     if (seenMissing || row.facts.exists !== true || !isHandle(row.handle) || !isWindowsDacl(row.dacl)
       || windowsObjectKey(row.dacl.identity) !== windowsObjectKey(row.facts)
       || typeof row.native !== "string" || !NATIVE_PATH.test(row.native)
       || typeof row.guid !== "string" || !GUID_PATH.test(row.guid)
+      || typeof row.security !== "string" || !/^(?:[a-f0-9]{2}){20,131072}$/u.test(row.security)
       || row.native.replace(NATIVE_PATH, "").toLowerCase() !== path.slice(3).toLowerCase()
       || row.guid.replace(GUID_PATH, "").toLowerCase() !== path.slice(3).toLowerCase()) throw new MxcImagePathUnverifiedError();
   }

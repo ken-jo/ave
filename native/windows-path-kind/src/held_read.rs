@@ -1,6 +1,7 @@
-use crate::facts::{MAX_REPLY, descriptor_json, facts_json, json};
+use crate::facts::{MAX_REPLY, facts_json, held_read_descriptor_json, json};
 use crate::hold::process_creation_time;
 use crate::pin::{HeldReadPath, hold_read_path, read_facts};
+use crate::security::Descriptor;
 use crate::windows::*;
 use std::fmt::Write;
 use std::ptr::{null, null_mut};
@@ -181,6 +182,12 @@ fn prepare(request: &Request) -> Option<Lease> {
     {
         return None;
     }
+    let lease = hold_request(request, install)?;
+    verify_install_image(&lease)?;
+    Some(lease)
+}
+
+fn hold_request(request: &Request, install: &[u16]) -> Option<Lease> {
     let mut paths = Vec::with_capacity(request.paths.len());
     for operand in &request.paths {
         paths.push((
@@ -246,7 +253,6 @@ fn verify_install_image(lease: &Lease) -> Option<()> {
 }
 
 fn snapshot(nonce: [u8; 16], lease: &Lease) -> Option<String> {
-    verify_install_image(lease)?;
     let mut budget = MAX_FILE_BYTES;
     let mut output = format!(
         r#"{{"nonce":"{}","creationTime":"{}","installRoot":{},"imageToken":{},"paths":["#,
@@ -281,21 +287,23 @@ fn snapshot(nonce: [u8; 16], lease: &Lease) -> Option<String> {
                 if current.id != fact.id || current.tag != fact.tag {
                     return None;
                 }
-                let dacl = descriptor_json(raw, &current, false, false)?;
+                let security = Descriptor::read(raw)?;
+                let dacl = held_read_descriptor_json(&security, &current)?;
                 if basic(raw).ok()?.change != current.change {
                     return None;
                 }
                 format!(
-                    r#"{},"handle":"{}","dacl":{},"native":{},"guid":{}"#,
+                    r#"{},"handle":"{}","dacl":{},"native":{},"guid":{},"security":"{}""#,
                     facts_json(&current),
                     raw as usize,
                     dacl,
                     json(&final_path(raw, 2)?),
-                    json(&final_path(raw, 1)?)
+                    json(&final_path(raw, 1)?),
+                    hex(security.relative_bytes()?.iter().copied())
                 )
             } else {
                 format!(
-                    r#"{},"handle":null,"dacl":null,"native":null,"guid":null"#,
+                    r#"{},"handle":null,"dacl":null,"native":null,"guid":null,"security":null"#,
                     facts_json(fact)
                 )
             };
@@ -313,14 +321,17 @@ fn snapshot(nonce: [u8; 16], lease: &Lease) -> Option<String> {
     Some(output)
 }
 
-fn publish(request: &Request, lease: &Lease) -> Option<()> {
+fn publish(request: &Request, lease: &Lease, verify: bool) -> Option<()> {
+    if verify {
+        verify_install_image(lease)?;
+    }
     let output = snapshot(request.nonce, lease)?;
     let stdout = unsafe { GetStdHandle(STDOUT) };
     write_all(stdout, &(output.len() as u32).to_le_bytes()).ok()?;
     write_all(stdout, output.as_bytes()).ok()
 }
 
-fn run_lease() -> Option<()> {
+fn run_lease(prepare: fn(&Request) -> Option<Lease>, verify: bool) -> Option<()> {
     let control = input();
     let mut header = [0; 8];
     read_exact(control, &mut header).ok()?;
@@ -335,11 +346,11 @@ fn run_lease() -> Option<()> {
     read_exact(control, &mut body).ok()?;
     let request = decode_request(&body)?;
     let lease = prepare(&request)?;
-    publish(&request, &lease)?;
+    publish(&request, &lease, verify)?;
     let mut command = [0];
     while read_exact(control, &mut command).is_ok() {
         match command[0] {
-            b'Q' => publish(&request, &lease)?,
+            b'Q' => publish(&request, &lease, verify)?,
             b'R' => {
                 for (held, _) in lease.paths {
                     for handle in held.pinned.handles.into_iter().rev() {
@@ -355,7 +366,17 @@ fn run_lease() -> Option<()> {
 }
 
 pub(crate) fn run() -> u8 {
-    if run_lease().is_some() { 0 } else { 4 }
+    if run_lease(prepare, true).is_some() { 0 } else { 4 }
+}
+
+#[cfg(feature = "fixture")]
+pub(crate) fn run_fixture() -> u8 {
+    fn prepare_fixture(request: &Request) -> Option<Lease> {
+        let host = &request.paths[0].path;
+        let install = &host[..host.iter().rposition(|unit| *unit == 92)?];
+        hold_request(request, install)
+    }
+    if run_lease(prepare_fixture, false).is_some() { 0 } else { 4 }
 }
 
 #[cfg(test)]

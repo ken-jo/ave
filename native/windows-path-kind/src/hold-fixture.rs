@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod facts;
+mod held_read;
 mod hold;
 mod pin;
 mod security;
@@ -160,6 +161,13 @@ fn main() -> ExitCode {
         .map(|value| value.encode_wide().collect())
         .collect();
     let code = match args.split_first() {
+        Some((verb, [])) if eq(verb, "--hold-read-v1") => held_read::run_fixture(),
+        Some((verb, [])) if eq(verb, "--exact-image-target") => {
+            match std::env::var("AVE_TEST_EXACT_START") {
+                Ok(marker) => if emit(&marker).is_ok() { 0 } else { 3 },
+                Err(_) => 4,
+            }
+        }
         Some((verb, rest)) if eq(verb, "--hold") => hold::run(
             rest,
             Options {
@@ -172,4 +180,8 @@ fn main() -> ExitCode {
         _ => 2,
     };
     code.into()
+}
+
+fn known_folder(_: &Guid) -> Option<Vec<u16>> {
+    None
 }

@@ -43,6 +43,7 @@ function fixture() {
             directory,
           },
           handle: String(value),
+          security: "00".repeat(20),
           native: native(entry),
           guid: `\\\\?\\Volume{01234567-0123-0123-0123-0123456789ab}\\${entry.slice(3)}`,
           dacl: {

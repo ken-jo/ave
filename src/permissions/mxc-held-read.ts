@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { createRequire } from "node:module";
 import type { Readable } from "node:stream";
 import { toUSVString } from "node:util";
@@ -21,7 +21,7 @@ const LABEL = "mxc:held-read";
 const refuse = (): never => { throw new MxcImagePathUnverifiedError(); };
 const unconfirmed = (): Error => new MxcProcessContractError("Windows held-read cleanup was not confirmed");
 
-function inputFrame(operands: readonly MxcHeldReadOperand[], nonce: Buffer): Buffer {
+export function encodeMxcHeldReadRequest(operands: readonly MxcHeldReadOperand[], nonce: Buffer): Buffer {
   if (operands.length < 3 || operands.length > MAX_PATHS) return refuse();
   const header = Buffer.alloc(28);
   header.write("AVR1");
@@ -105,17 +105,59 @@ function authenticate(pid: number) {
   return { isLive, record, release };
 }
 
-async function readExact(stream: Readable, size: number, signal: AbortSignal): Promise<Buffer> {
-  for (;;) {
-    signal.throwIfAborted();
-    const bytes: Buffer | null = stream.read(size);
-    if (bytes !== null) {
-      if (bytes.length !== size) return refuse();
-      return bytes;
+interface ReplyBuffer {
+  readonly changed: EventEmitter;
+  readonly chunks: Buffer[];
+  available: number;
+  ended: boolean;
+  invalid: boolean;
+}
+
+const replyBuffers = new WeakMap<Readable, ReplyBuffer>();
+
+function bufferReplies(stream: Readable): ReplyBuffer {
+  const state = { changed: new EventEmitter(), chunks: [] as Buffer[], available: 0, ended: stream.readableEnded || stream.destroyed, invalid: false };
+  const end = () => {
+    state.ended = true;
+    state.changed.emit("change");
+  };
+  stream.on("end", end);
+  stream.on("close", end);
+  stream.on("error", end);
+  stream.on("data", (chunk: Buffer) => {
+    if (state.invalid) return;
+    state.available += chunk.length;
+    if (state.available > MAX_REPLY) {
+      state.invalid = true;
+      state.chunks.length = 0;
+    } else {
+      state.chunks.push(chunk);
     }
-    if (stream.destroyed || stream.readableEnded || stream.closed) return refuse();
-    await once(stream, "readable", { signal });
+    state.changed.emit("change");
+  });
+  replyBuffers.set(stream, state);
+  return state;
+}
+
+export async function readMxcNativeBytes(stream: Readable, size: number, signal: AbortSignal): Promise<Buffer> {
+  if (!Number.isInteger(size) || size < 1 || size > MAX_REPLY) return refuse();
+  const state = replyBuffers.get(stream) ?? bufferReplies(stream);
+  while (!state.invalid && state.available < size && !state.ended) {
+    await once(state.changed, "change", { signal });
   }
+  signal.throwIfAborted();
+  if (state.invalid || state.available < size) return refuse();
+  const result = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const chunk = state.chunks[0];
+    const count = chunk.copy(result, offset, 0, size - offset);
+    if (count === chunk.length) state.chunks.shift();
+    else state.chunks[0] = chunk.subarray(count);
+    offset += count;
+  }
+  state.available -= size;
+  return result;
 }
 
 export interface MxcHeldRead {
@@ -137,7 +179,7 @@ export async function openMxcHeldRead(
   signal.throwIfAborted();
   const operands = [{ path: process.execPath, content: false }, { path: image, content: true }, { path: cwd, content: false }, ...paths];
   const nonce = randomBytes(16);
-  const frame = inputFrame(operands, nonce);
+  const frame = encodeMxcHeldReadRequest(operands, nonce);
   const child = withWindowsPathKindHelper(helper => spawnManaged(helper, ["--hold-read-v1"], {
     stdio: ["pipe", "pipe", "ignore"],
   }, { label: LABEL })) as ChildProcessWithoutNullStreams;
@@ -157,7 +199,7 @@ export async function openMxcHeldRead(
     try {
       if (graceful && !busy && handles?.isLive()) {
         child.stdin.end("R");
-        const ack = await readExact(child.stdout, 4, deadline);
+        const ack = await readMxcNativeBytes(child.stdout, 4, deadline);
         if (ack.readUInt32LE() !== 0) refuse();
         const exit = child.exitCode ?? (await once(child, "exit", { signal: deadline }))[0];
         confirmed = exit === 0;
@@ -200,10 +242,10 @@ export async function openMxcHeldRead(
     try {
       const deadline = AbortSignal.any([signal, stopped.signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs)]);
       child.stdin.write(message);
-      const header = await readExact(child.stdout, 4, deadline);
+      const header = await readMxcNativeBytes(child.stdout, 4, deadline);
       const size = header.readUInt32LE();
       if (size === 0 || size > MAX_REPLY - 4) return refuse();
-      const body = await readExact(child.stdout, size, deadline);
+      const body = await readMxcNativeBytes(child.stdout, size, deadline);
       const evidence = readMxcHeldReadEvidence(JSON.parse(decodeWindowsNativeReply(body)), nonce.toString("hex"), operands);
       for (let index = 2; index < operands.length; index++) {
         if (index === 2 || operands[index].content) assertMxcHeldReadNamespace(evidence.paths[index]);
