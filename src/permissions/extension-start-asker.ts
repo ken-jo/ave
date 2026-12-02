@@ -11,6 +11,7 @@ export function createExtensionStartAsker(deps: {
   reason: (starts: readonly PendingExtensionStart[]) => string;
   notify: ExtensionStartAsker["notify"];
   record?: ExtensionStartAsker["record"];
+  recordLaunchOutcome?: ExtensionStartAsker["recordLaunchOutcome"];
 }): ExtensionStartAsker {
   return {
     async ask(starts, session) {
@@ -68,5 +69,6 @@ export function createExtensionStartAsker(deps: {
     },
     notify: deps.notify,
     ...(deps.record ? { record: deps.record } : {}),
+    ...(deps.recordLaunchOutcome ? { recordLaunchOutcome: deps.recordLaunchOutcome } : {}),
   };
 }

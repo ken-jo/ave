@@ -1,6 +1,7 @@
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
 import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
+import { runWithAbortableDeadline } from "../shared/abortable-deadline.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExtensionStartApprovalRow } from "../shared/permissions-events.js";
@@ -107,28 +108,39 @@ export interface MxcExtensionStartAttempt {
   readonly conflict: NonNullable<ExtensionStartApprovalRow["conflict"]>;
 }
 
+type MxcStartVerification =
+  | { readonly kind: "same-conflict"; readonly binding: MxcExtensionStartBinding }
+  | { readonly kind: "confined" | "refused" };
+
 const mxcStartEvidence = new WeakMap<MxcExtensionStartAttempt, {
   readonly binding: string;
   readonly recheck: () => MxcExtensionStartBinding | undefined;
+  readonly verify?: (stage: "before-card" | "signed-answer", signal: AbortSignal) => Promise<MxcStartVerification>;
+  readonly expiresAt: number;
 }>();
 const notifiedMxcAttempts = new WeakSet<MxcExtensionStartAttempt>();
+const settledMxcAttempts = new WeakSet<MxcExtensionStartAttempt>();
 
 export function createMxcExtensionStartAttempt(input: Omit<MxcExtensionStartAttempt, "id"> & {
   readonly recheck: () => MxcExtensionStartBinding | undefined;
+  readonly verify?: (stage: "before-card" | "signed-answer", signal: AbortSignal) => Promise<MxcStartVerification>;
 }): MxcExtensionStartAttempt {
-  const { recheck, ...display } = input;
+  const { recheck, verify, ...display } = input;
   const binding = recheck();
   if (binding === undefined) throw new Error("Extension start evidence is unavailable");
   const attempt = Object.freeze({ ...display, id: randomUUID(), conflict: Object.freeze({ ...display.conflict }) });
-  mxcStartEvidence.set(attempt, { binding: extensionStartIdentity(binding), recheck });
+  mxcStartEvidence.set(attempt, {
+    binding: extensionStartIdentity(binding), recheck, verify, expiresAt: Date.now() + EXTENSION_START_GRANT_TTL_MS,
+  });
   return attempt;
 }
 
 function currentMxcAttempt(attempt: MxcExtensionStartAttempt): boolean {
   const evidence = mxcStartEvidence.get(attempt);
+  if (evidence === undefined || Date.now() >= evidence.expiresAt) return false;
   try {
     const now = evidence?.recheck();
-    return now !== undefined && extensionStartIdentity(now) === evidence?.binding;
+    return now !== undefined && extensionStartIdentity(now) === evidence.binding;
   } catch {
     return false;
   }
@@ -236,6 +248,26 @@ export interface ExtensionStartAsker {
   notify(start: PendingExtensionStart, why: ExtensionStartNotice): void;
   /** Audit row for a start that did not run, or that ran confined after waiting. */
   record?(event: "waiting" | "confined" | "approved" | "spent" | "stale" | ExtensionStartNotice | ApprovalFailureKind, start: PendingExtensionStart): void;
+  recordLaunchOutcome?(attempt: MxcExtensionStartAttempt, sessionId: string | undefined, outcome: MxcLaunchOutcome): void;
+}
+
+type MxcLaunchOutcome =
+  | { readonly kind: "started_unconfined" | "started_confined" }
+  | { readonly kind: "spawn_failed"; readonly phase: "create" | "resume"; readonly cleanup: "verified" | "unconfirmed" }
+  | { readonly kind: "not_started"; readonly reason: "refused" | "unattended" | "cancelled" | "declined" | "expired" | "stale" | "competing" };
+
+export function settleMxcExtensionLaunch(
+  attempt: MxcExtensionStartAttempt,
+  session: ExtensionStartSession | undefined,
+  outcome: MxcLaunchOutcome,
+): void {
+  if (!mxcStartEvidence.has(attempt) || settledMxcAttempts.has(attempt)) return;
+  settledMxcAttempts.add(attempt);
+  try {
+    asker?.recordLaunchOutcome?.(attempt, session?.sessionId, outcome);
+  } catch (error) {
+    log.warn(`extension launch audit failed (${attempt.kind}): %s`, errorMessage(error));
+  }
 }
 
 type Entry = PendingExtensionStart & { state: "pending" | "asking" | "declined" };
@@ -418,6 +450,41 @@ function settleAsked(asked: Asked, outcome: "yes" | "no" | "confined" | Approval
   }
 }
 
+async function verifyMxcAsked(
+  asked: Asked,
+  stage: "before-card" | "signed-answer",
+): Promise<"same-conflict" | "confined" | "rejected" | "cancelled"> {
+  const attempt = asked.entry.mxc;
+  const evidence = attempt === undefined ? undefined : mxcStartEvidence.get(attempt);
+  if (attempt === undefined || evidence === undefined) return "rejected";
+  const owned = (): boolean => removals.get(asked.entry.key) === asked.removal && isDesktopStartSession(asked.session);
+  if (!owned()) return "cancelled";
+  if (evidence.verify === undefined) return currentMxcAttempt(attempt) ? "same-conflict" : "rejected";
+  const verify = evidence.verify;
+  const remaining = evidence.expiresAt - Date.now();
+  if (remaining <= 0) return "rejected";
+  const result = await runWithAbortableDeadline(signal => verify(stage, signal), {
+    deadlineMs: remaining, callerAbortSignal: asked.session.abortSignal,
+  });
+  if (!owned()) return "cancelled";
+  if (!result.ok || Date.now() >= evidence.expiresAt) return "rejected";
+  if (result.value.kind === "confined") return "confined";
+  if (result.value.kind === "same-conflict" && extensionStartIdentity(result.value.binding) === evidence.binding
+    && currentMxcAttempt(attempt)) return "same-conflict";
+  return "rejected";
+}
+
+function settleMxcVerificationFailure(asked: Asked, result: "confined" | "rejected" | "cancelled"): void {
+  if (result === "rejected") {
+    asking.delete(asked.entry.key);
+    asked.entry.state = "pending";
+    record("stale", asked.entry);
+    asked.resolve("rejected");
+  } else {
+    settleAsked(asked, result);
+  }
+}
+
 async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<void> {
   // Starts asked in the same tick share the first card.
   await Promise.resolve();
@@ -435,10 +502,10 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
         // What changed while this start waited behind an open card is read again before it is shown.
         if (removals.get(asked.entry.key) !== asked.removal || asked.session.abortSignal?.aborted) settleAsked(asked, "cancelled");
         else if (asker === undefined) settleAsked(asked, "unavailable");
-        else if (asked.entry.mxc !== undefined && (!isDesktopStartSession(asked.session) || !currentMxcAttempt(asked.entry.mxc))) {
-          asking.delete(asked.entry.key);
-          record("stale", asked.entry);
-          asked.resolve("rejected");
+        else if (asked.entry.mxc !== undefined) {
+          const verified = await verifyMxcAsked(asked, "before-card");
+          if (verified === "same-conflict") batch.push(asked);
+          else settleMxcVerificationFailure(asked, verified);
         }
         else {
           const now = asked.waiting ? asked.entry.recheck?.() : undefined;
@@ -459,6 +526,13 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
       for (const asked of batch) {
         const answer = typeof answers === "string" ? answers
           : asked.session.abortSignal?.aborted ? "cancelled" : answers.get(asked.entry.key) ?? "rejected";
+        if (answer === "yes" && asked.entry.mxc !== undefined) {
+          const verified = await verifyMxcAsked(asked, "signed-answer");
+          if (verified !== "same-conflict") {
+            settleMxcVerificationFailure(asked, verified);
+            continue;
+          }
+        }
         settleAsked(asked, answer);
       }
     }
@@ -577,9 +651,12 @@ export async function runWithMxcExtensionStartConsent<T>(
   attempt: MxcExtensionStartAttempt,
   session: ExtensionStartSession,
   run: (authority: ExtensionStartAuthority) => T | Promise<T>,
+  runConfined?: () => T | Promise<T>,
 ): Promise<T | undefined> {
-  const authority = await requestExtensionStartConsent(mxcPending(attempt), session);
-  if (authority === undefined || typeof authority === "string") return undefined;
+  const outcome = await answer({ ...mxcPending(attempt), state: "pending" }, session);
+  if (outcome === "confined") return await runConfined?.();
+  if (outcome === undefined || typeof outcome === "string") return undefined;
+  const { authority } = outcome;
   try {
     return await run(authority);
   } finally {

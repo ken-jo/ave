@@ -90,6 +90,15 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
       kind: start.kind, outcome,
       ...(start.mxc === undefined ? {} : { cause: start.cause, attemptId: permissionLogId(start.mxc.id), subjectId: permissionLogId(start.key), authoritySource: "desktop" }),
     }),
+    recordLaunchOutcome: (attempt, sessionId, outcome) => logPermissionEvent("extension_start_launch_outcome", {
+      kind: attempt.kind, cause: "writable-deny-ancestor", attemptId: permissionLogId(attempt.id),
+      subjectId: permissionLogId(attempt.key), ...(sessionId === undefined ? {} : { sessionId: permissionLogId(sessionId) }),
+      selectedBackend: "mxc", actualRoute: outcome.kind === "started_unconfined" ? "unconfined" : outcome.kind === "started_confined" ? "mxc" : "none",
+      authoritySource: outcome.kind === "started_unconfined" || outcome.kind === "spawn_failed" ? "desktop" : "none",
+      outcome: outcome.kind,
+      ...(outcome.kind === "not_started" ? { reason: outcome.reason } : {}),
+      ...(outcome.kind === "spawn_failed" ? { phase: outcome.phase, cleanup: outcome.cleanup } : {}),
+    }),
   });
 }
 

@@ -120,11 +120,15 @@ describe("Windows starts without an install record", () => {
 });
 
 describe("Windows writable deny ancestor approval", () => {
-  const makeAttempt = (recheck: () => consent.MxcExtensionStartBinding = () => ({ content: "a", intent: "b", footprint: "c" })) =>
+  const makeAttempt = (
+    recheck: () => consent.MxcExtensionStartBinding = () => ({ content: "a", intent: "b", footprint: "c" }),
+    verify?: Parameters<typeof consent.createMxcExtensionStartAttempt>[0]["verify"],
+  ) =>
     consent.createMxcExtensionStartAttempt({
       key: "plugin-child:a", kind: "plugin-child", label: "a",
       conflict: { denied: "D:\\work\\nested\\private", grant: "D:\\work", additional: 0 },
       recheck,
+      verify,
     });
 
   it.each(["content", "intent", "footprint"])("burns an answer after %s drift", async (changed) => {
@@ -158,6 +162,38 @@ describe("Windows writable deny ancestor approval", () => {
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(asker.ask).toHaveBeenCalledTimes(3);
     expect(asker.record.mock.calls.map(([event]) => event)).toEqual(["approved", "spent", "approved", "spent", "declined"]);
+  });
+
+  it.each(["before-card", "signed-answer"] as const)("refuses a fresh evidence mismatch at %s", async (stage) => {
+    const asker = fakeAsker(["yes"]);
+    setExtensionStartAsker(asker);
+    const binding = { content: "a", intent: "b", footprint: "c" };
+    const verify = vi.fn<NonNullable<Parameters<typeof makeAttempt>[1]>>(async point => ({
+      kind: "same-conflict",
+      binding: point === stage ? { ...binding, footprint: "changed" } : binding,
+    }));
+    const session = consent.desktopExtensionStartSession("s1", new AbortController().signal);
+    const run = vi.fn();
+    await consent.runWithMxcExtensionStartConsent(makeAttempt(() => binding, verify), session, run);
+    expect(run).not.toHaveBeenCalled();
+    expect(asker.ask).toHaveBeenCalledTimes(stage === "before-card" ? 0 : 1);
+    expect(verify.mock.calls.at(-1)?.[0]).toBe(stage);
+  });
+
+  it("retires the signed answer after a verified repair and audits one terminal launch outcome", async () => {
+    const asker = { ...fakeAsker(["yes"]), recordLaunchOutcome: vi.fn<NonNullable<ExtensionStartAsker["recordLaunchOutcome"]>>() };
+    setExtensionStartAsker(asker);
+    const binding = { content: "a", intent: "b", footprint: "c" };
+    const attempt = makeAttempt(() => binding, async stage => stage === "before-card"
+      ? { kind: "same-conflict", binding } : { kind: "confined" });
+    const session = consent.desktopExtensionStartSession("s1", new AbortController().signal);
+    const run = vi.fn();
+    const confined = vi.fn(() => consent.settleMxcExtensionLaunch(attempt, session, { kind: "started_confined" }));
+    await consent.runWithMxcExtensionStartConsent(attempt, session, run, confined);
+    consent.settleMxcExtensionLaunch(attempt, session, { kind: "not_started", reason: "cancelled" });
+    expect(run).not.toHaveBeenCalled();
+    expect(confined).toHaveBeenCalledOnce();
+    expect(asker.recordLaunchOutcome.mock.calls).toEqual([[attempt, "s1", { kind: "started_confined" }]]);
   });
 
   it.each([
