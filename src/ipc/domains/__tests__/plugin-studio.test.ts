@@ -1,25 +1,12 @@
 vi.mock("../../../shared/windows-path-facts.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../../shared/windows-configuration-handles.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
-vi.mock("node:fs", async original => {
-  const fs = (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original());
-  return {
-    ...fs,
-    accessSync: (path: Parameters<typeof fs.accessSync>[0], mode?: number) => {
-      // The simulated launcher handles this one binary without a Windows executable on disk.
-      if (SIMULATE_WINDOWS_DRIVE && process.platform === "win32"
-        && path === windowsPathKindHelperIn(resolve("resources"))) return;
-      fs.accessSync(path, mode);
-    },
-  };
-});
+vi.mock("node:fs", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
-import { join, resolve } from "node:path";
-import { execFile, type ChildProcess, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
-import { windowsPathKindHelperIn } from "../../../main/windows-path-kind-launcher.js";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import AdmZip from "adm-zip";
 import { dialog } from "electron";
@@ -36,7 +23,6 @@ import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import { registerAppHandlers } from "../app.js";
 
 vi.mock("node:fs/promises", { spy: true });
-vi.mock("node:child_process", { spy: true });
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>() }));
 vi.mock("electron", () => ({
@@ -47,8 +33,7 @@ vi.mock("electron", () => ({
 import { registerPluginStudioHandlers } from "../plugin-studio.js";
 
 const originalHome = process.env.AVE_HOME;
-const ORIGINAL_PLATFORM = process.platform;
-const SIMULATE_WINDOWS_DRIVE = ORIGINAL_PLATFORM === "darwin" && process.env.STUDIO_SIMULATE_WIN32 === "1";
+const originalPlatform = process.platform;
 let root: string;
 let content: ContentStore;
 let reload: ReturnType<typeof vi.fn>;
@@ -77,7 +62,7 @@ afterEach(async () => {
   setAppRelaunchRequested(false);
   _resetAveHomePrivacyForTest();
   __resetSandboxRequestedAtBootForTest();
-  setProcessPlatform(ORIGINAL_PLATFORM);
+  setProcessPlatform(originalPlatform);
   if (originalHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = originalHome;
   await rm(root, { recursive: true, force: true });
@@ -87,41 +72,6 @@ async function invoke(channel: string, event: unknown, ...args: unknown[]): Prom
   const handler = handlers.get(channel);
   expect(handler).toBeDefined();
   return handler!(event, ...args);
-}
-
-async function withWindowsDrive<T>(path: string, run: (path: string) => Promise<T>): Promise<T> {
-  if (!SIMULATE_WINDOWS_DRIVE) return run(path);
-  const actualFs = await vi.importActual<typeof fs>("node:fs/promises");
-  const actualProcess = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  const helper = windowsPathKindHelperIn(resolve("resources"));
-  const previousOpen = vi.mocked(fs.open).getMockImplementation();
-  const lstat = vi.mocked(fs.lstat);
-  const readdir = vi.mocked(fs.readdir);
-  const open = vi.mocked(fs.open);
-  const launch = vi.mocked(execFile);
-  const fixturePath = (path: unknown): unknown => typeof path === "string" && path.startsWith("C:\\")
-    ? join(root, ...path.slice(3).split(/[\\/]+/u)) : path;
-  lstat.mockImplementation(((path, ...args) => Reflect.apply(actualFs.lstat, undefined, [fixturePath(path), ...args])) as typeof fs.lstat);
-  readdir.mockImplementation(((path, ...args) => Reflect.apply(actualFs.readdir, undefined, [fixturePath(path), ...args])) as typeof fs.readdir);
-  open.mockImplementation(((path, ...args) => Reflect.apply(previousOpen ?? actualFs.open, undefined, [fixturePath(path), ...args])) as typeof fs.open);
-  launch.mockImplementation(((file: string, args: string[], options: ExecFileOptionsWithBufferEncoding,
-    callback: (error: null, stdout: Buffer, stderr: Buffer) => void) => {
-    if (file !== helper) return Reflect.apply(actualProcess.execFile, undefined, [file, args, options, callback]);
-    expect(args).toEqual(["C:"]);
-    callback(null, Buffer.from("\\Device\\HarddiskVolume1\r\n"), Buffer.alloc(0));
-    return {} as ChildProcess;
-  }) as typeof execFile);
-  try {
-    setProcessPlatform("win32");
-    return await run(`C:\\${path.slice(root.length + 1)}`);
-  } finally {
-    setProcessPlatform(ORIGINAL_PLATFORM);
-    lstat.mockReset();
-    readdir.mockReset();
-    open.mockReset();
-    if (previousOpen) open.mockImplementation(previousOpen);
-    launch.mockReset();
-  }
 }
 
 describe("plugin Studio IPC", () => {
@@ -142,11 +92,8 @@ describe("plugin Studio IPC", () => {
       await writeFile(join(path, "plugin.json"), bytes);
       if (withDescriptor) await writeFile(join(path, "ave-package.json"), descriptor);
     }
-    const preview = async (selected: string) => {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [selected] });
-      return invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent()) as Promise<{ ok: boolean; value: { previewId: string } }>;
-    };
-    return archive ? preview(path) : withWindowsDrive(path, preview);
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    return invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent()) as Promise<{ ok: boolean; value: { previewId: string } }>;
   }
 
   it("replaces a stable local release with a reviewed content revision", async () => {
@@ -344,7 +291,7 @@ describe("plugin Studio IPC", () => {
         args: ["./server/hook.js"] }] }] } }));
     await writeFile(join(source, "server", "hook.js"), "process.stdout.write('ready');\n");
     const studio = new PluginStudioStore();
-    await withWindowsDrive(source, path => studio.importPackage(path));
+    await studio.importPackage(source);
     const adapted = await studio.writeDraft({ name: "team-kit", adaptedHooks: [{ index: 0, command: ["node", "./server/hook.js"] }] });
     expect(adapted.errors).toEqual([]);
     await studio.reviewDraft("team-kit", adapted.treeDigest);
