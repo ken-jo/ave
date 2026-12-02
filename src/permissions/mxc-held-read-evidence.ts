@@ -123,7 +123,7 @@ export function assertMxcRankedHeldReadPath(path: MxcHeldReadPath, admitted: Pic
   assertMxcHeldReadNamespace(path);
 }
 
-export function assertMxcHeldReadNamespace(path: MxcHeldReadPath): void {
+function assertMxcHeldReadNamespace(path: MxcHeldReadPath): void {
   const present = path.rows.filter(row => row.facts.exists);
   const vacantUnderRoot = present.length === 1 && path.rows.length > present.length;
   const relevant = vacantUnderRoot ? present : present.slice(1);
