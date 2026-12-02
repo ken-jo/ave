@@ -6,7 +6,7 @@ vi.mock("node:fs", async original => (await import("../../../__tests__/support/s
 /** Service orchestration uses isolated repositories; named boundary cases retain real HTTP transport. */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProvenLinuxHolderRoute } from "../../../permissions/linux-holder-route.js";
 import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
@@ -55,7 +55,7 @@ import { UNREACHABLE_OFFICIAL } from "../../__tests__/fixtures/official.js";
 import mixedHostProtocols from "../../__tests__/fixtures/mixed-host-protocols.json" with { type: "json" };
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError, setAveHomeConfigurationRefusedAtBoot, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
-import { configureHostResources } from "../../../main/host-resources.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 
 vi.mock("../../../lib/admin-policy-file.js", async (importOriginal) => ({
@@ -134,8 +134,9 @@ describe("MarketplaceService", () => {
   let duringContentInstall: (() => Promise<void>) | null;
   let deactivateHold: (() => Promise<void>) | null;
 
+  withSourceHostResources();
+
   beforeAll(async () => {
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     serverRoot = mkdtempSync(join(tmpdir(), "ave-service-served-"));
     emptyRepo = createFixtureRepo(serverRoot, "empty-seed");
     server = await startGitHttpServer({ root: serverRoot });
