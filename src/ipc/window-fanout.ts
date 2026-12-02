@@ -25,7 +25,7 @@ export function fanOutToAllWindows(
     }
   }
   if (options.auditSessionId) {
-    logPermissionEvent("ipc_broadcast", { sessionId: permissionLogId(options.auditSessionId), channel, delivered });
+    logPermissionEvent("ipc_broadcast", { sessionId: permissionLogId(options.auditSessionId, "session"), channel, delivered });
   }
   return delivered;
 }

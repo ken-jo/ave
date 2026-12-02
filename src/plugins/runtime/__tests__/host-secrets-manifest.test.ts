@@ -207,25 +207,10 @@ describe("manifest hostSecrets.read[] validator (#893)", () => {
       );
     });
 
-    // Leading-dot IDs fail in the schema before host cross-field checks.
-    it("rejects ids with leading dots", async () => {
-      const path = await writeManifestWithId(".com.example.foo");
+    it.each([".com.example.foo", "com.example.foo.", "com..example.foo"])("reports a portable name pattern violation for %s", async (name) => {
+      const path = await writeManifestWithId(name);
       await expect(parsePluginJson(path, makeValidator())).rejects.toThrow(
-        /id.*pattern/i,
-      );
-    });
-
-    it("rejects ids with trailing dots (manifest_schema)", async () => {
-      const path = await writeManifestWithId("com.example.foo.");
-      await expect(parsePluginJson(path, makeValidator())).rejects.toThrow(
-        /dotted ids are not allowed.*manifest_schema/,
-      );
-    });
-
-    it("rejects ids with consecutive dots (manifest_schema)", async () => {
-      const path = await writeManifestWithId("com..example.foo");
-      await expect(parsePluginJson(path, makeValidator())).rejects.toThrow(
-        /dotted ids are not allowed.*manifest_schema/,
+        /schema validation failed.*plugin\.json \/name: must match pattern/,
       );
     });
   });

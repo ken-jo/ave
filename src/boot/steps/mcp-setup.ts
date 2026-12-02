@@ -19,7 +19,7 @@ export async function setupMcp(ctx: BootContext): Promise<void> {
   // Route server elicitation through the host approval gate.
   const mcpInputResolverFactory = createElicitationResolverFactory({
     approvalGate,
-    onApprovalFailure: (requestId, outcome) => logPermissionEvent("mcp_elicitation_refused", { sessionId: permissionLogId("mcp-elicitation"), requestId: permissionLogId(requestId), outcome: permissionLogId(outcome) }, "warn"),
+    onApprovalFailure: (requestId, outcome) => logPermissionEvent("mcp_elicitation_refused", { sessionId: permissionLogId("mcp-elicitation"), requestId: permissionLogId(requestId, "uuid"), outcome: permissionLogId(outcome) }, "warn"),
   });
   const mcpManager = new McpManager(
     mcpGovernance,

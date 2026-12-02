@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
-import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
-import { compareSemver } from "../../shared/semver-compare.js";
+import { canonicalStringify } from "../../shared/canonical-json.js";
+import { getAveAppVersion } from "../../shared/app-version.js";
+import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
+import { classifyInstall } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
@@ -19,8 +21,9 @@ import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } fro
 import type { IpcDeps } from "../types.js";
 import type { InstalledContentRuntime } from "./marketplace-content.js";
 
-type Files = Awaited<ReturnType<typeof readLocalAgentPlugin>>["files"];
-interface PendingInstall { files: Files; digest: string; expires: number }
+type LocalPackage = Awaited<ReturnType<typeof readLocalAgentPlugin>>;
+type Files = LocalPackage["files"];
+interface PendingInstall { staged: ReturnType<typeof stageLocalAgentPlugin>; expires: number }
 const PREVIEW_LIFETIME_MS = 5 * 60_000;
 
 function string(value: unknown, label: string): string {
@@ -72,15 +75,25 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       return result(() => run(...args));
     });
   };
-  const preview = (files: Files): StudioLocalPreview => {
-    const staged = stageLocalAgentPlugin(files);
-    const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description: string };
+  const preview = (files: Files, local?: LocalPackage): StudioLocalPreview => {
+    const staged = stageLocalAgentPlugin(files, local?.declaredMinimum, local?.evidence);
+    if (local && (local.descriptor.kind !== "agent-plugin" || local.treeDigest !== staged.contentSha256
+      || canonicalStringify(local.descriptor.payload.components) !== canonicalStringify(staged.content.components))) {
+      throw new Error("Captured package differs from the install preview");
+    }
+    const appVersion = getAveAppVersion();
+    const incompatible = staged.minAppVersion !== null && !appVersionSatisfiesMin(appVersion, staged.minAppVersion)
+      ? { minAppVersion: staged.minAppVersion, appVersion }
+      : null;
+    const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description?: string };
     const previewId = randomUUID();
     const expires = Date.now() + PREVIEW_LIFETIME_MS;
-    pending.set(previewId, { files, digest: staged.contentSha256, expires });
-    return { previewId, name: staged.plan.name, version: staged.plan.version, description: manifest.description,
+    pending.set(previewId, { staged, expires });
+    return { previewId, name: staged.plan.name, authoredVersion: staged.authoredVersion,
+      generatedReceipt: staged.plan.authoredVersion === undefined ? null : staged.plan.version,
+      diagnostics: local?.diagnostics ?? [], incompatible, description: manifest.description ?? "",
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
-      components: deriveAgentPluginComponents(files),
+      components: structuredClone(staged.content.components),
       // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
       // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
       hookConfinement: isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
@@ -172,7 +185,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const selection = await pickNativeFiles({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
     if (selection.canceled || !selection.filePaths[0]) return null;
     const local = await readLocalAgentPlugin(selection.filePaths[0]);
-    return preview(local.files);
+    return preview(local.files, local);
   });
   handle(channels.previewInstallDraft, async (name) => preview(await store.installableFiles(string(name, "name"))));
   handle(channels.installFromFile, async (rawId, rawApprovals) => {
@@ -181,15 +194,19 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     pending.delete(previewId);
     if (!selected || selected.expires < Date.now()) throw new Error("Install preview expired; review the package again");
     if (!Array.isArray(rawApprovals)) throw new Error("Component approvals are invalid");
-    const staged = stageLocalAgentPlugin(selected.files);
-    if (staged.contentSha256 !== selected.digest) throw new Error("Package changed since install preview");
+    const { staged } = selected;
+    if (staged.minAppVersion !== null && !appVersionSatisfiesMin(getAveAppVersion(), staged.minAppVersion)) {
+      throw new Error(`This package needs app version ${staged.minAppVersion} or later`);
+    }
     const runtime = await content();
     if (!runtime) throw new Error("Installed content is unavailable");
     const installed = runtime.store.installed("agent-plugin", staged.plan.name);
-    if (installed?.sourceId === null && installed.version && compareSemver(staged.plan.version, installed.version) <= 0) {
-      throw new Error("A local plugin update needs a higher version");
+    if (installed?.sourceId === null && installed.version !== null) {
+      const action = classifyInstall(staged.plan, installed);
+      if (action.action === "replace" && (action.direction === "downgrade" || action.direction === "reinstall")) {
+        throw new Error("A local plugin update needs a higher version or changed contents");
+      }
     }
-    if (staged.content.kind !== "agent-plugin") throw new Error("Local install is not an agent plugin");
     const components = staged.content.components;
     const seenMcp = new Set<string>();
     const seenHooks = new Set<number>();

@@ -332,8 +332,11 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                   {t("gitMarketplace.direct.detected", { kind: kindLabel(t, preview.kind), file: preview.detectedFrom })} ·{" "}
                   <span className="font-medium">{preview.displayName ?? preview.name}</span>
                 </p>
-                <p className="font-mono text-xs">{preview.version}</p>
-                {preview.versionSynthesized && (
+                {preview.authoredVersion !== null && <p className="font-mono text-xs">{preview.authoredVersion ?? preview.version}</p>}
+                {preview.authoredVersion !== undefined && <p className="break-all text-xs text-muted-foreground">
+                  {t("gitMarketplace.version.generatedReceipt", { receipt: preview.version })}
+                </p>}
+                {preview.versionSynthesized && preview.authoredVersion === undefined && (
                   <p className="text-xs text-muted-foreground">
                     {preview.transport === "folder" ? t("gitMarketplace.direct.synthesizedFolder") : t("gitMarketplace.direct.synthesized")}
                   </p>

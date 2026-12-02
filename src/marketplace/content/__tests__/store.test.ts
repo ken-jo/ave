@@ -10,7 +10,7 @@ vi.mock("../../../shared/ave-home-trust.js", async (original) => {
   return { ...actual, readAveHomeInput };
 });
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,7 +36,7 @@ import { SourceRegistry } from "../../sources/registry.js";
 import { SourceSyncer } from "../../sources/sync.js";
 import type { ParsedContent } from "../kinds.js";
 import { ContentLedger, contentLedgerOrigins, type LedgerEntry } from "../ledger.js";
-import { ContentStore, stageContentPackage, type ContentActivation } from "../store.js";
+import { ContentStore, stageContentPackage, stageLocalAgentPlugin, type ContentActivation } from "../store.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { nodeFolders } from "../../__tests__/fixtures/folder-fs.js";
@@ -188,9 +188,34 @@ describe("content package store", () => {
     const store = await openStore();
     const installed = await store.install(staged);
     expect(installed.entry).toMatchObject({ kind: "agent-plugin", name: "draft-plugin", origin: { contentSha256: staged.contentSha256 } });
+    expect(staged.contentSha256).toBe("d998b4326b90b113ba0a8ba4d3e8bd458396ac37141baf47bc47b257a8326ff7");
+    expect(components.skills[0]?.digest).toBe("71623e6edab2d45987416c8690bcb727b53a7ece169eb5fdc9661c0c803e2794");
     expect((await store.load()).loaded[0]?.content).toMatchObject({ kind: "agent-plugin", components });
     expect(existsSync(join(store.packageDir(installed.entry), "skills", "draft", "SKILL.md"))).toBe(true);
     expect(server.seen.some((request) => request.path.startsWith(`/${name}/`))).toBe(false);
+  });
+
+  it("retains damaged skill bytes and mode while refusing installed link drift", async () => {
+    const damaged = Buffer.from("---\nname: a\ndescription: Notes\ncompatibility: [invalid]\n---\nBody");
+    const files = [
+      { path: "plugin.json", data: Buffer.from(text({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "team-kit" })) },
+      { path: "skills/a/SKILL.md", data: damaged, executable: process.platform !== "win32" },
+      { path: "skills/b/SKILL.md", data: Buffer.from("---\nname: b\ndescription: Notes\n---\nBody") },
+    ];
+    const store = await openStore();
+    const staged = stageLocalAgentPlugin(files);
+    const { entry } = await store.install(staged);
+    const target = join(store.packageDir(entry), "skills", "a", "SKILL.md");
+    expect(readFileSync(target)).toEqual(damaged);
+    if (process.platform !== "win32") expect(statSync(target).mode & 0o111).not.toBe(0);
+    expect(entry.origin).toMatchObject({ authoredVersion: null, contentSha256: staged.contentSha256 });
+    expect(await store.load()).toMatchObject({
+      broken: [], loaded: [{ content: { components: { skills: [{ name: "b" }] } } }],
+    });
+    const moved = join(root, "previous-payload");
+    renameSync(store.packageDir(entry), moved);
+    symlinkSync(moved, store.packageDir(entry), process.platform === "win32" ? "junction" : "dir");
+    expect(await store.load()).toMatchObject({ loaded: [], broken: [{ problem: "Installed package root is not a directory" }] });
   });
 
   it.runIf(process.platform !== "win32")("retains an executable package hook through staging and reload", async () => {

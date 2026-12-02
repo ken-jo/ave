@@ -48,7 +48,12 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
   };
   return <Dialog open={preview !== null} onOpenChange={(open) => !open && onClose()}>
     <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" data-testid="plugin-studio:package-sheet">
-      <DialogHeader><DialogTitle>{preview?.name} {preview?.version}</DialogTitle><DialogDescription>{preview?.description}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{preview?.name} {preview?.authoredVersion}</DialogTitle><DialogDescription>{preview?.description}</DialogDescription></DialogHeader>
+      {preview && <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={preview.diagnostics} />}
+      {preview?.generatedReceipt && <p className="break-all text-xs text-muted-foreground">{t("gitMarketplace.version.generatedReceipt", { receipt: preview.generatedReceipt })}</p>}
+      {preview?.incompatible && <p role="alert" className="text-sm text-destructive">
+        {t("gitMarketplace.detail.incompatible", { version: preview.incompatible.minAppVersion, app: preview.incompatible.appVersion })}
+      </p>}
       {preview && <div className="space-y-3 text-sm">
         <p className="text-xs text-muted-foreground">{t("pluginStudio.installNoSource")}</p>
         <p className="text-xs text-muted-foreground">{t("pluginStudio.provenanceNotice")}</p>
@@ -77,7 +82,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
         </section>}
         {preview.components.routineTemplates.length > 0 && <p className="text-xs text-muted-foreground">{t("pluginStudio.routineNotScheduled")}</p>}
         {failure && <p className="text-destructive" role="alert">{failure}</p>}
-        <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={busy} onClick={() => void install()} data-testid="plugin-studio:install-confirm">{t("pluginStudio.install")}</Button></div>
+        <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={busy || preview.incompatible !== null} onClick={() => void install()} data-testid="plugin-studio:install-confirm">{t("pluginStudio.install")}</Button></div>
       </div>}
     </DialogContent>
   </Dialog>;

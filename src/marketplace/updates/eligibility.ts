@@ -28,7 +28,7 @@ export interface SourceFacts {
   pendingRewrite: boolean;
 }
 
-export type UpdateChange = "upgrade" | "refresh" | "downgrade" | "switch";
+export type UpdateChange = "upgrade" | "refresh" | "changed" | "downgrade" | "switch";
 
 export interface UpdateFacts {
   switchKey: string;
@@ -115,7 +115,7 @@ export function classifyUpdate(
   if (facts.policyBlocked) manual.push("policy-blocked");
   if (!facts.enabled) manual.push("disabled");
   if (!facts.source.shown) manual.push("source-hidden");
-  if (facts.change === "downgrade" || facts.change === "switch") manual.push("not-an-upgrade");
+  if (facts.change === "changed" || facts.change === "downgrade" || facts.change === "switch") manual.push("not-an-upgrade");
   if (facts.source.pendingRewrite) manual.push("history-rewritten");
   if (facts.source.http && !facts.source.acknowledgedUnencryptedUpdates) manual.push("unencrypted-updates");
   // Show required review before other manual reasons.

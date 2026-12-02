@@ -1834,7 +1834,7 @@ export class SubAgentRunner {
   ): void {
     const itemId = parseWorkBoardOriginSessionId(input.originSessionId);
     logPermissionEvent("work_board_steer_delivery", {
-      sessionId: permissionLogId(itemId === null ? input.originSessionId : String(itemId)) ?? "unknown",
+      sessionId: permissionLogId(itemId === null ? input.originSessionId : String(itemId), "session") ?? "unknown",
       disposition: permissionLogReasonCode(disposition),
     }, level);
   }
@@ -1845,7 +1845,7 @@ export class SubAgentRunner {
     disposition: string,
   ): void {
     logPermissionEvent("work_board_steer_response", {
-      sessionId: permissionLogId(isValidSessionId(input.originSessionId) ? input.originSessionId : "unknown"),
+      sessionId: permissionLogId(isValidSessionId(input.originSessionId) ? input.originSessionId : "unknown", "session"),
       disposition: permissionLogReasonCode(disposition),
     }, level);
   }

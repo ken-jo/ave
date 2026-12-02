@@ -1,6 +1,8 @@
 /** Descriptors are excluded from installed payloads and size limits; SVG is active content and forbidden.
  * Export rejects links, special files, submodules and escaping paths. */
 import type { PackageKind } from "../catalog/types.js";
+import { sanitizeZipEntryPath } from "../../plugins/zip-entry-path.js";
+import { isPortableSkillName } from "../../shared/plugin-skill-selector.js";
 import { MarketplaceError } from "../errors.js";
 
 export const CONTENT_KINDS = ["agent-plugin", "skill", "agent", "font", "language", "provider", "messaging-connection"] as const satisfies readonly PackageKind[];
@@ -39,8 +41,8 @@ export const CONTENT_RULES: Readonly<Record<ContentKind, ContentRule>> = Object.
       if (["plugin.json", "mcp.json", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE"].includes(path)) return true;
       if (path.startsWith("server/")) return path.length > "server/".length;
       if (path.startsWith("ai.agent-connector.ave/")) return /\.(?:json|md)$/iu.test(path);
-      const match = /^skills\/([a-z][a-z0-9-]{0,62})\/(.+)$/u.exec(path);
-      return match !== null && contentFileProblem("skill", match[2]!) === null;
+      const [, name, resource] = /^skills\/([^/]+)\/(.+)$/u.exec(path) ?? [];
+      return name !== undefined && resource !== undefined && isPortableSkillName(name) && contentFileProblem("skill", resource) === null;
     },
     describe: "plugin.json, mcp.json, skills/, server/, ai.agent-connector.ave/, and package notes",
   },
@@ -105,14 +107,32 @@ export function contentFileProblem(kind: ContentKind, path: string): string | nu
   return null;
 }
 
+export function isStraySkillFile(path: string): boolean {
+  return /^skills\/[^/]+$/u.test(path);
+}
+
+function isLocalComponentEvidence(path: string): boolean {
+  if (path === "skills") return true;
+  if (isStraySkillFile(path)) return !path.slice("skills/".length).includes(".") || /\.(?:md|json|txt)$/iu.test(path);
+  if (path.startsWith("mcp.json/")) return /\.(?:md|json|txt)$/iu.test(path);
+  const relative = /^skills\/[^/]+\/(.+)$/u.exec(path)?.[1];
+  if (!relative) return false;
+  return contentFileProblem("skill", relative) === null
+    || /(?:^|\/)skill\.md$/iu.test(relative)
+    || relative.startsWith("SKILL.md/") && /\.(?:md|json|txt)$/iu.test(relative);
+}
+
 /** Enforce file count, size and layout after removing the descriptor from the payload. */
-export function checkContentFiles(kind: ContentKind, files: ReadonlyArray<{ path: string; data: Buffer }>): void {
+export function checkContentFiles(kind: ContentKind, files: ReadonlyArray<{ path: string; data: Buffer }>, options?: { localAgentPlugin: boolean }): void {
   const rule = CONTENT_RULES[kind];
   if (files.length > rule.maxFiles) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `a ${kind} package holds at most ${rule.maxFiles} files`);
   const bytes = files.reduce((sum, file) => sum + file.data.length, 0);
   if (bytes > rule.maxBytes) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `a ${kind} package holds at most ${rule.maxBytes} bytes`);
   for (const file of files) {
+    if (kind === "agent-plugin" && options?.localAgentPlugin && sanitizeZipEntryPath("package", file.path) !== file.path) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
+    }
     const problem = contentFileProblem(kind, file.path);
-    if (problem) throw new MarketplaceError("CONTENT_RULE_VIOLATION", problem);
+    if (problem && !(kind === "agent-plugin" && options?.localAgentPlugin && isLocalComponentEvidence(file.path))) throw new MarketplaceError("CONTENT_RULE_VIOLATION", problem);
   }
 }

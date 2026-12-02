@@ -2,7 +2,11 @@ import { resolve } from "node:path";
 import { beforeAll } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 
-/** Windows host shell launches hold their directory through the source-tree native helper. */
+/** Register the source-tree resources used by native helpers. */
+export function registerSourceHostResources(): void {
+  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+}
+
 export function withSourceHostResources(): void {
-  beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+  beforeAll(registerSourceHostResources);
 }

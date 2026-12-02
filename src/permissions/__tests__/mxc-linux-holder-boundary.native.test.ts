@@ -5,11 +5,13 @@ import { createServer as createUnixServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { createLinuxHolderFixtureReader } from "../../__tests__/support/linux-holder-fixture-reader.js";
 import { collectStream as collect } from "../../__tests__/support/collect-stream.js";
 import { tsxChildEnv } from "../../__tests__/support/tsx-child-env.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import seccompPins from "../mxc-linux-seccomp-pins.json" with { type: "json" };
 import { buildBubblewrapHolderRequest, linuxHolderBwrap, requireMxcLinuxShellPrograms } from "../mxc-linux.js";
+import { MxcProcessCleanupError } from "../mxc-extension-errors.js";
 import { posixPolicyLookups, rankPosixContainerRows } from "../mxc-posix.js";
 import { captureLinuxHolderRows } from "../holder-admission-linux.js";
 import { holdMxcLinuxPlaceholders, installMxcLinuxWatchedPlaceholderOccupant } from "../mxc-linux-placeholders.js";
@@ -599,37 +601,18 @@ describe.runIf(NATIVE)("native Linux holder start and stop", () => {
   // through reports the inner bwrap alive after the real one ended; the stop must say "cleanup unverified" and must not
   // run the verified-stop step that releases the holder's placeholders, Git hold and marker.
   it("N4: a resident member it cannot confirm gone makes the stop unverified, and nothing a verified stop releases is released", async () => {
-    const stat = (pid: number): string[] | undefined => {
-      try { return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /su, "").split(" "); } catch { return undefined; }
-    };
-    const seen = new Map<number, string>();
-    let stuck: number | undefined;
-    const reader = {
-      start: (pid: number): string | null => {
-        const fields = stat(pid);
-        if (fields === undefined) return pid === stuck ? seen.get(pid) ?? null : null;
-        const start = `boot:${fields[19]}`;
-        seen.set(pid, start);
-        // The inner bwrap: a bwrap whose parent is the outer bwrap, not this process.
-        const words = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-        if (stuck === undefined && words[0]?.endsWith("bwrap") && Number(fields[1]) !== process.pid) stuck = pid;
-        return start;
-      },
-      parent: (pid: number): number | undefined => { const fields = stat(pid); return fields === undefined ? undefined : Number(fields[1]); },
-      children: (pid: number): readonly number[] | undefined => {
-        try { return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/u).filter(Boolean).map(Number); } catch { return undefined; }
-      },
-      commandLine: (pid: number): readonly string[] | undefined => {
-        try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(0, -1); } catch { return undefined; }
-      },
-    };
+    const { reader, armStopReadFault } = createLinuxHolderFixtureReader(path => readFileSync(path, "utf8"));
     const { holder, events } = await start("echo started; exec /bin/cat", { processReader: reader });
     expect(await line(holder.process.stdout)).toBe("started");
-    expect(stuck).toBeDefined();
-    await expect(holder.dispose()).rejects.toThrow("Container holder stopped, cleanup unverified");
+    const fault = armStopReadFault();
+    const disposal = holder.dispose();
+    await expect(disposal).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    await expect(disposal).rejects.toThrow("Container holder stopped, cleanup unverified");
     expect(events).not.toContain("after-verified-stop");
+    expect(fault.statReads).toBeGreaterThan(1);
+    expect(fault.commandLineReads).toBe(0);
     // The real process is gone: only the reader could not confirm it.
-    expect(stat(stuck as number)).toBeUndefined();
+    expect(() => readFileSync(`/proc/${fault.pid}/stat`, "utf8")).toThrow(expect.objectContaining({ code: "ENOENT" }));
   }, 30_000);
 
   // Design 10.4 N14: an offline holder has no network but its loopback and no bridge listener on it.

@@ -29,7 +29,7 @@ export function rowState(row: CatalogRow, installed: InstalledPackage | null, ro
     }
     if (installed.version === null) return { state: "installed", version: null };
     const update = updateFor({ ...installed, version: installed.version }, rows, sources);
-    if (update.state === "update") return { state: "update", from: installed.version, to: update.version };
+    if (update.state === "update" || update.state === "changed") return { state: "update", from: installed.version, to: update.version };
     return { state: "installed", version: installed.version };
   }
   const choice = row.choice;
@@ -162,11 +162,14 @@ export function versionViews(row: CatalogRow, revocations: readonly Revocation[]
   const candidate = row.choice.state === "candidate" ? row.choice.version.version : null;
   return row.package.versions.map((version) => ({
     version: version.version,
+    ...(row.package.authoredVersion !== undefined
+      ? { authoredVersion: row.package.authoredVersion, generatedReceipt: version.version }
+      : {}),
     commit: hasVersionTree(version) ? version.commit : null,
     legacyPin: !hasVersionTree(version),
     publishedAt: version.publishedAt,
     minAppVersion: version.minAppVersion,
-    excluded: versionExclusions(row.sourceId, row.kind, row.name, version, revocations, context),
+    excluded: versionExclusions(row.sourceId, row.kind, row.name, version, revocations, context, row.package.authoredVersion),
     yankedReason: version.yanked?.reason ?? null,
     rolloutPercent: version.rollout?.percent ?? null,
     installed: installedVersion === version.version,

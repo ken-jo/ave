@@ -5,7 +5,7 @@ import { dirname, join, win32 } from "node:path";
 import { lockWindowsExecutable, lockWindowsExecutableAsync, WindowsExecutableError } from "../../scripts/lib/windows-locked-executable.mjs";
 import { windowsPeImageDigest } from "../../scripts/lib/windows-path-kind-image-digest.mjs";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { decodeWindowsNativeReply } from "../shared/windows-native-host.js";
+import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
 import { getHostResources } from "./host-resources.js";
 
 // The signing-stable image digest of the helper built with this bundle; packaging requires the shipped helper to match.
@@ -183,6 +183,45 @@ export async function queryDosDevice(drive: string): Promise<string | null> {
       }
     });
   }));
+}
+
+interface WindowsFolderIdentity {
+  dev: bigint;
+  ino: bigint;
+}
+
+function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-read", path: string, expected: WindowsFolderIdentity, maxBuffer: number, operand: string[] = []): Promise<Buffer> {
+  if (expected.dev === 0n || expected.ino === 0n) {
+    throw new Error("Windows folder entry has no verifiable file identity");
+  }
+  return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
+    const args = [mode, path, expected.dev.toString(), expected.ino.toString(), ...operand];
+    execFile(helper, args, {
+      windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, encoding: "buffer", maxBuffer: Math.max(maxBuffer, 4096),
+    }, (error, stdout) => {
+      if (error?.code === 3) {
+        reject(Object.assign(new Error("Windows folder entry no longer matches the pinned object"), { code: "ESTALE" }));
+      } else if (error || stdout.length > maxBuffer) {
+        reject(new Error("Windows folder capture failed"));
+      } else {
+        resolve(stdout);
+      }
+    });
+  })));
+}
+
+export function readWindowsFolderFile(path: string, expected: WindowsFolderIdentity, maxBytes: number): Promise<Buffer> {
+  return captureWindowsFolderEntry("--dir-capture-read", path, expected, maxBytes + 1, [String(maxBytes)]);
+}
+
+export async function listWindowsFolder(path: string, expected: WindowsFolderIdentity): Promise<string[]> {
+  const bytes = await captureWindowsFolderEntry("--dir-capture-list", path, expected, 8 * 1024 * 1024);
+  if (bytes.length === 0) return [];
+  const names = bytes.toString("utf16le").split("\0");
+  if (bytes.length % 2 !== 0 || names.pop() !== "" || names.some((name) => !name || /[\\/]/u.test(name) || name === "." || name === "..")) {
+    throw new Error("Invalid Windows directory listing");
+  }
+  return names;
 }
 
 // The helper asks the OS directly; environment variables cannot choose a system verifier.

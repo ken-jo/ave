@@ -9,7 +9,7 @@ import type { RequiredMarketplaceRootTextFile } from "../../plugins/plugin-artif
 import { ARTIFACT_RUNGS, FOLDER_RUNG, type PluginRung, type RungOutcome } from "../../plugins/plugin-install-receipt.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import type { CatalogRow } from "../catalog/aggregate.js";
-import { parseStrictJson } from "../catalog/strict-json.js";
+import { readManifestDocument } from "../../plugins/agent-plugin-manifest.js";
 import { MARKETPLACE_DESCRIPTOR_FILE, type IndexVersion, type PluginArtifactPins, type PluginAuthority } from "../catalog/types.js";
 import { MarketplaceError, isMarketplaceError, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import type { BareRepo } from "../git/repo.js";
@@ -132,7 +132,7 @@ function stagedManifest(plan: PluginInstallPlan, zipBuffer: Buffer, deps: Folder
   }
   let document: unknown;
   try {
-    document = parseStrictJson(text);
+    document = readManifestDocument(text);
   } catch (error) {
     throw stop("MANIFEST_MISMATCH", `${plan.name}@${plan.version}: plugin.json does not parse: ${(error as Error).message}`, error);
   }

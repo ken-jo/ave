@@ -90,7 +90,7 @@ export async function prepareParentMailboxTurn(deps: IpcDeps): Promise<ParentMai
   try {
     entries = await runner.peekParentMailbox(parentSessionId);
   } catch {
-    logPermissionEvent("subagent_mailbox_peek_failed", { sessionId: permissionLogId(parentSessionId) }, "warn");
+    logPermissionEvent("subagent_mailbox_peek_failed", { sessionId: permissionLogId(parentSessionId, "session") }, "warn");
     return null;
   }
   if (
@@ -136,7 +136,7 @@ export async function acknowledgeParentMailboxAfterTurn(
   try {
     await runner.acknowledgeParentMailbox(mailboxTurn.parentSessionId, mailboxTurn.entryIds);
   } catch {
-    logPermissionEvent("subagent_mailbox_ack_failed", { sessionId: permissionLogId(mailboxTurn.parentSessionId) }, "warn");
+    logPermissionEvent("subagent_mailbox_ack_failed", { sessionId: permissionLogId(mailboxTurn.parentSessionId, "session") }, "warn");
   }
 }
 
@@ -465,7 +465,7 @@ export async function handleChatSend(
       if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
       // Automatic queue intake has no live keyboard gesture; audit it separately from keyboard sends.
       if (inputOrigin === "queue-auto") {
-        logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(conversationLoop.getSessionId()) });
+        logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(conversationLoop.getSessionId(), "session") });
       }
       abortSignal?.throwIfAborted();
       // Check revoked remote authority inside the lease's deferred effect-entry factory.

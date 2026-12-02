@@ -7,8 +7,11 @@ import { join } from "node:path";
 import {
   buildManifestValidator,
   formatUnknownErrorMessage,
+  manifestDocumentSha256,
   parsePluginJson,
 } from "../manifest-validation.js";
+import { canonicalJSON } from "../../secret-access/canonical-json.js";
+import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import type { PluginManifest } from "../../types.js";
 import { MCP_APP_PERMISSION_FEATURES } from "../../../shared/mcp-app-permissions.js";
 import manifestSchema from "../../../../schemas/plugin-manifest.schema.json" with { type: "json" };
@@ -923,6 +926,31 @@ describe("buildManifestValidator — host-owned schema SOT (ph2)", () => {
     );
     expect(formatUnknownErrorMessage(null)).toBe("null");
   });
+});
+
+it("projects an installed extension while retaining the digest of its authored document", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "manifest-projection-"));
+  try {
+    const path = join(dir, "plugin.json");
+    const authored = agentPluginsDocument({ id: "example-plugin", entry: "dist/index.js", tools: [], description: "Example", version: "1.0.0" });
+    const ignored = { ["__proto__"]: { entry: "foreign.js" } };
+    const document = { ...authored, ...ignored, displayName: "Ignored label", extensions: { ...(authored.extensions as Record<string, unknown>), "org.example": ignored } };
+    await writeFile(path, JSON.stringify(document));
+    const manifest = await parsePluginJson(path, await buildManifestValidator());
+    expect(manifest).toMatchObject({ id: "example-plugin", name: "example-plugin", entry: "dist/index.js" });
+    expect(manifest).not.toHaveProperty("displayName");
+    expect(manifestDocumentSha256(manifest)).toBe(sha256Hex(canonicalJSON(document)));
+    expect(Object.hasOwn(manifest, "__proto__")).toBe(false);
+    const validate = await buildManifestValidator();
+    await writeFile(path, `${JSON.stringify(document).slice(0, -1)},"__proto__":null}`);
+    await expect(parsePluginJson(path, validate)).rejects.toThrow("duplicate key");
+    let nested: unknown = null;
+    for (let depth = 0; depth < 65; depth += 1) nested = [nested];
+    await writeFile(path, JSON.stringify({ ...document, ignored: nested }));
+    await expect(parsePluginJson(path, validate)).rejects.toThrow(/nesting|depth/u);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("schema ↔ types ↔ parsePluginJson coherence (ph2)", () => {

@@ -1281,8 +1281,8 @@ export class ApprovalGate {
     const card = this.decidedCards.get(decision);
     if (!card) return;
     logPermissionEvent("approval_answer_stale", {
-      requestId: permissionLogId(card.requestId),
-      sessionId: permissionLogId(card.sessionId),
+      requestId: permissionLogId(card.requestId, "uuid"),
+      sessionId: permissionLogId(card.sessionId, "session"),
       choice: approvalLogChoice(decision.choice),
       reasonCode: permissionLogId(outcome),
     });
@@ -1487,8 +1487,8 @@ export class ApprovalGate {
     _executionPlan?: HostShellExecutionPlanAuditProjection,
   ): ApprovalDecision {
     logPermissionEvent("approval_response_refused", {
-      requestId: permissionLogId(requestId),
-      sessionId: permissionLogId(fields.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+      requestId: permissionLogId(requestId, "uuid"),
+      sessionId: permissionLogId(fields.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       reasonCode: permissionLogId(reasonCode),
     });
     return markHostApprovalRejectedDecision({ requestId, choice: "deny-once", reasonCode, rememberPattern: t("reasonCodes.unattended-approval-denied") });
@@ -1512,8 +1512,8 @@ export class ApprovalGate {
       const reason: unknown = this.lifetime.signal.aborted ? this.lifetime.signal.reason : req.abortSignal?.reason;
       logPermissionEvent("approval_cancelled", {
         reasonCode: isHostExitAbort(reason) ? "host-shutdown" : "turn-abort",
-        requestId: permissionLogId(req.id),
-        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(req.id, "uuid"),
+        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         tool: permissionLogId(req.toolName),
         trustOrigin: req.trustOrigin,
       });
@@ -1621,8 +1621,8 @@ export class ApprovalGate {
     if (requestedExecutionPlan !== undefined && suppliedExecutionPlan === undefined) {
       // Never copy a structural lookalike into an IPC payload or an audit row: even additional fields on an otherwise plausible object could leak the private Plan-B binding/action context.
       logPermissionEvent("approval_execution_plan_invalid", {
-        requestId: permissionLogId(req.id),
-        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(req.id, "uuid"),
+        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         tool: permissionLogId(req.toolName),
         trustOrigin: req.trustOrigin,
       }, "warn");
@@ -1679,8 +1679,8 @@ export class ApprovalGate {
     ) {
       // Do not expose the host-only binding to the renderer, and do not retain it in pending state. A UI request that differs from the bound plain spawn must never mint a receipt, even after an authenticated response.
       logPermissionEvent("approval_host_shell_binding_mismatch", {
-        requestId: permissionLogId(req.id),
-        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(req.id, "uuid"),
+        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         tool: permissionLogId(req.toolName),
         trustOrigin: req.trustOrigin,
       }, "warn");
@@ -1704,8 +1704,8 @@ export class ApprovalGate {
     ) {
       // A Plan-B display must describe the exact host-sealed plan behind the hidden permit. Do not allow a second, even host-issued, projection to make the user approve a different substrate.
       logPermissionEvent("approval_execution_plan_mismatch", {
-        requestId: permissionLogId(req.id),
-        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(req.id, "uuid"),
+        sessionId: permissionLogId(req.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         tool: permissionLogId(req.toolName),
         trustOrigin: req.trustOrigin,
       }, "warn");
@@ -1872,8 +1872,8 @@ export class ApprovalGate {
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
         headless,
-        requestId: permissionLogId(fullReq.id),
-        sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(fullReq.id, "uuid"),
+        sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         tool: permissionLogId(fullReq.toolName),
         trustOrigin: fullReq.trustOrigin,
       });
@@ -1883,8 +1883,8 @@ export class ApprovalGate {
 
     // phase: requested
     logPermissionEvent("approval_requested", {
-      requestId: permissionLogId(fullReq.id),
-      sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+      requestId: permissionLogId(fullReq.id, "uuid"),
+      sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       tool: permissionLogId(fullReq.toolName),
       trustOrigin: fullReq.trustOrigin,
     });
@@ -1900,8 +1900,8 @@ export class ApprovalGate {
         // Exact host consent cannot authorize bytes hidden by display masking. Preserve masking and reject before signing or parking the request.
         const reason = "Host execution cannot be approved because sensitive-data masking would hide part of the command, working directory, or justification.";
         logPermissionEvent("approval_host_display_inexact", {
-          requestId: permissionLogId(fullReq.id),
-          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(fullReq.id, "uuid"),
+          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           tool: permissionLogId(fullReq.toolName),
           trustOrigin: fullReq.trustOrigin,
         }, "warn");
@@ -1995,8 +1995,8 @@ export class ApprovalGate {
           }
         } catch {
           logPermissionEvent("approval_notification_owner_failed", {
-            requestId: permissionLogId(fullReq.id),
-            sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+            requestId: permissionLogId(fullReq.id, "uuid"),
+            sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
             tool: permissionLogId(fullReq.toolName),
             trustOrigin: fullReq.trustOrigin,
           }, "warn");
@@ -2019,8 +2019,8 @@ export class ApprovalGate {
         this.pending.delete(fullReq.id);
         // Timeout denies once without persisting authority.
         logPermissionEvent("approval_timeout", {
-          requestId: permissionLogId(fullReq.id),
-          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(fullReq.id, "uuid"),
+          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           tool: permissionLogId(fullReq.toolName),
           trustOrigin: fullReq.trustOrigin,
         });
@@ -2172,8 +2172,8 @@ export class ApprovalGate {
         if (!this.pending.delete(fullReq.id)) return;
         clearTimeout(timer);
         logPermissionEvent("approval_seal_failed", {
-          requestId: permissionLogId(fullReq.id),
-          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(fullReq.id, "uuid"),
+          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           tool: permissionLogId(fullReq.toolName),
           trustOrigin: fullReq.trustOrigin,
         }, "warn");
@@ -2182,8 +2182,8 @@ export class ApprovalGate {
       }
       if (dlpHits.size > 0) {
         logPermissionEvent("approval_args_dlp_masked", {
-          requestId: permissionLogId(fullReq.id),
-          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(fullReq.id, "uuid"),
+          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           tool: permissionLogId(fullReq.toolName),
           trustOrigin: fullReq.trustOrigin,
         });
@@ -2197,8 +2197,8 @@ export class ApprovalGate {
         if (this.pending.get(fullReq.id) !== parked || !this.pending.delete(fullReq.id)) return;
         clearTimeout(timer);
         logPermissionEvent("approval_send_failed", {
-          requestId: permissionLogId(fullReq.id),
-          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(fullReq.id, "uuid"),
+          sessionId: permissionLogId(fullReq.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           tool: permissionLogId(fullReq.toolName),
           trustOrigin: fullReq.trustOrigin,
         }, "warn");
@@ -2368,8 +2368,8 @@ export class ApprovalGate {
     if (this.isRendererOwner(entry, contents)) return true;
     const reason = entry.egressTerminalTabId === undefined ? "surface-owner-required" : "terminal-owner-required";
     logPermissionEvent("approval_response_rejected", {
-      requestId: permissionLogId(requestId),
-      sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+      requestId: permissionLogId(requestId, "uuid"),
+      sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       reasonCode: permissionLogId(reason),
     });
     return false;
@@ -2419,8 +2419,8 @@ export class ApprovalGate {
     if ((entry.browserSite !== undefined || entry.userOwnedSurface !== undefined || entry.hostShellExecutionPermitBinding?.executionMode === "host" || entry.hostTerminal !== undefined) && !nativeRenderer) {
       // Signed card contents authenticate a request, not the answering surface. Reject plugin/platform answers while keeping the desktop request pending.
       logPermissionEvent("approval_native_desktop_required", {
-        requestId: permissionLogId(requestId),
-        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(requestId, "uuid"),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       });
       return null;
     }
@@ -2430,8 +2430,8 @@ export class ApprovalGate {
       clearTimeout(entry.timer);
       this.pending.delete(requestId);
       logPermissionEvent("approval_nonce_mismatch", {
-        requestId: permissionLogId(requestId),
-        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(requestId, "uuid"),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         choice: approvalLogChoice(decision.choice),
       }, "warn");
       const forcedDecision: ApprovalDecision = {
@@ -2468,8 +2468,8 @@ export class ApprovalGate {
       clearTimeout(entry.timer);
       this.pending.delete(requestId);
       logPermissionEvent("approval_choice_not_allowed", {
-        requestId: permissionLogId(requestId),
-        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(requestId, "uuid"),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         choice: approvalLogChoice(decision.choice),
       });
       const forcedDecision: ApprovalDecision = {
@@ -2485,8 +2485,8 @@ export class ApprovalGate {
     if (entry.kind === "egress-host" && !nativeRenderer) {
       // A grant can outlive the conversation, so only the desktop window may answer an egress ask, allow or deny: the person at the desktop is the one asked. Any other surface's answer is ignored and the request stays pending for the desktop, as for a host-shell execution permit.
       logPermissionEvent("approval_native_desktop_required", {
-        requestId: permissionLogId(requestId),
-        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(requestId, "uuid"),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       });
       return null;
     }
@@ -2501,8 +2501,8 @@ export class ApprovalGate {
         clearTimeout(entry.timer);
         this.pending.delete(requestId);
         logPermissionEvent("approval_egress_scope_rejected", {
-          requestId: permissionLogId(requestId),
-          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(requestId, "uuid"),
+          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           choice: approvalLogChoice(decision.choice),
         });
         const forcedDecision: ApprovalDecision = { requestId, choice: "deny-once", rememberPattern: problem };
@@ -2530,16 +2530,16 @@ export class ApprovalGate {
           : decision.extensionStartChoices !== undefined ? "row-with-card-answers" : undefined;
       if (refusal !== undefined) {
         logPermissionEvent("approval_extension_start_row_rejected", {
-          requestId: permissionLogId(requestId),
-          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(requestId, "uuid"),
+          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         });
         return null;
       }
       answered.set(row, decision.choice === "allow-once" ? "yes" : "no");
       entry.extensionStartRowAnswers = answered;
       logPermissionEvent("approval_extension_start_row", {
-        requestId: permissionLogId(requestId),
-        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(requestId, "uuid"),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         choice: approvalLogChoice(decision.choice),
       });
       // Still waiting on other rows: this row is answered, the card is not. The desk card is sent again so it shows the row answered.
@@ -2565,8 +2565,8 @@ export class ApprovalGate {
         : "extension start answers on another request";
       if (problem === "desktop-only") {
         logPermissionEvent("approval_native_desktop_required", {
-          requestId: permissionLogId(requestId),
-          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(requestId, "uuid"),
+          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
         });
         return null;
       }
@@ -2574,8 +2574,8 @@ export class ApprovalGate {
         clearTimeout(entry.timer);
         this.pending.delete(requestId);
         logPermissionEvent("approval_extension_start_answers_rejected", {
-          requestId: permissionLogId(requestId),
-          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+          requestId: permissionLogId(requestId, "uuid"),
+          sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           choice: approvalLogChoice(decision.choice),
         });
         const forcedDecision: ApprovalDecision = { requestId, choice: "deny-once", rememberPattern: problem };
@@ -2597,8 +2597,8 @@ export class ApprovalGate {
         choices[id] = earlier ?? later;
         if (earlier !== undefined && late !== undefined && earlier !== later) {
           logPermissionEvent("approval_extension_start_row_late", {
-            requestId: permissionLogId(requestId),
-            sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+            requestId: permissionLogId(requestId, "uuid"),
+            sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
           });
         }
       }
@@ -2674,16 +2674,16 @@ export class ApprovalGate {
     const outputBinding = output?.invocation.binding;
     // The host caller determines who answered.
     logPermissionEvent("approval_decided", {
-      requestId: permissionLogId(requestId),
-      sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+      requestId: permissionLogId(requestId, "uuid"),
+      sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       choice: approvalLogChoice(resolvedDecision.choice),
       ...(outputBinding && {
         answeredBy: approvalAnswererAuditToken(answeredBy),
         itemId: outputBinding.itemId,
-        runId: permissionLogId(outputBinding.runId),
-        stageId: permissionLogId(outputBinding.stageId),
+        runId: permissionLogId(outputBinding.runId, "uuid"),
+        stageId: permissionLogId(outputBinding.stageId, "workflow-stage"),
         attempt: outputBinding.attempt,
-        outputId: permissionLogId(outputBinding.outputId),
+        outputId: permissionLogId(outputBinding.outputId, "uuid"),
       }),
     });
     if (Object.hasOwn(APPROVAL_ANSWERER_TRUST_ORIGINS, answeredBy)) mintAnsweredProvenance(resolvedDecision, answeredBy, entry.toolName, entry.invocationToolUseId);
@@ -2703,8 +2703,8 @@ export class ApprovalGate {
     clearTimeout(entry.timer);
     this.pending.delete(requestId);
     logPermissionEvent("approval_cancelled", {
-      requestId: permissionLogId(requestId),
-      sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+      requestId: permissionLogId(requestId, "uuid"),
+      sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
     });
     entry.resolve(hostCancellationDecision(requestId, reason));
     return true;
@@ -2831,8 +2831,8 @@ export class ApprovalGate {
       clearTimeout(entry.timer);
       this.pending.delete(id);
       logPermissionEvent("approval_cancelled", {
-        requestId: permissionLogId(id),
-        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID),
+        requestId: permissionLogId(id, "uuid"),
+        sessionId: permissionLogId(entry.sessionId ?? UNATTRIBUTED_APPROVAL_SESSION_ID, "session"),
       });
       entry.resolve(hostCancellationDecision(id));
     }

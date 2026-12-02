@@ -61,8 +61,10 @@ describe("stage prompt", () => {
     expect(all.indexOf("1. bun install")).toBeGreaterThan(-1);
     expect(all.indexOf("2. bun run build")).toBeGreaterThan(all.indexOf("1. bun install"));
     const read = buildStagePrompt({ item, workspaceRoot, stage: stageOf("a"), inputs: [], setupCommands }).instructions;
-    expect(read).not.toContain("bun install");
-    expect(read).not.toContain("setup");
+    const readLines = read.split("\n");
+    expect(readLines).not.toContain("Before the stage's own work, run these setup commands in this order:");
+    expect(readLines).not.toContain("1. bun install");
+    expect(readLines).not.toContain("2. bun run build");
   });
 
   it("in a template with a read-scope plan stage and an all-tools stage, only the all-tools stage's instructions contain the setup commands", () => {

@@ -419,10 +419,10 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
         logPermissionEvent("remote_work_decision", {
           origin: "tailnet-surface",
           kind: request.kind,
-          auditId: permissionLogId(auditId),
+          auditId: permissionLogId(auditId, "uuid"),
           ...workDecisionLogFields(request),
           ...("status" in result && { decision: result.status }),
-          ...(result.kind === "create-and-run" && { itemId: result.itemId, runId: permissionLogId(result.runId) }),
+          ...(result.kind === "create-and-run" && { itemId: result.itemId, runId: permissionLogId(result.runId, "uuid") }),
         });
       }
       return result;
@@ -461,27 +461,27 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
 function workDecisionLogFields(request: Exclude<TailnetWorkDecisionRequest, { kind: "output-execution-card" }>) {
   switch (request.kind) {
     case "plan":
-      return { itemId: request.itemId, runId: permissionLogId(request.input.runId), decision: request.input.decision };
+      return { itemId: request.itemId, runId: permissionLogId(request.input.runId, "uuid"), decision: request.input.decision };
     case "stage":
     case "requested-output": {
       const { runId, stageId, attempt, decision } = request.input;
       const itemId = request.kind === "requested-output" ? request.input.itemId : request.itemId;
-      return { itemId, runId: permissionLogId(runId), stageId: permissionLogId(stageId), attempt, decision };
+      return { itemId, runId: permissionLogId(runId, "uuid"), stageId: permissionLogId(stageId, "workflow-stage"), attempt, decision };
     }
     case "join": {
       const { runId, joinId, generation, decision } = request.input;
-      return { itemId: request.itemId, runId: permissionLogId(runId), joinId: permissionLogId(joinId), generation, decision };
+      return { itemId: request.itemId, runId: permissionLogId(runId, "uuid"), joinId: permissionLogId(joinId), generation, decision };
     }
     case "output-retry": {
       const { runId, stageId, attempt } = request.input;
-      return { itemId: request.itemId, runId: permissionLogId(runId), stageId: permissionLogId(stageId), attempt };
+      return { itemId: request.itemId, runId: permissionLogId(runId, "uuid"), stageId: permissionLogId(stageId, "workflow-stage"), attempt };
     }
     case "template-confirmation":
-      return { templateId: permissionLogId(request.templateId) };
+      return { templateId: permissionLogId(request.templateId, isWorkflowTemplateProposalId(request.templateId) ? "workflow-proposal" : "uuid") };
     case "create-and-run":
     case "schedule-attachment": {
       const { templateId, version } = request.input;
-      return { templateId: permissionLogId(templateId), version };
+      return { templateId: permissionLogId(templateId, "uuid"), version };
     }
   }
 }
