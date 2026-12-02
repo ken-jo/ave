@@ -2,16 +2,14 @@
 
 import { readFile } from "node:fs/promises";
 import type { ValidateFunction } from "ajv";
-// Bundle the host schema as JSON so packaged runtime never depends on a repository filesystem path.
-import manifestSchema from "../../../schemas/plugin-manifest.schema.json" with { type: "json" };
 import {
   AGENT_PLUGINS_SCHEMA_URL,
   AGENT_PLUGINS_TOP_LEVEL_FIELDS,
   AVE_EXTENSION_NAMESPACE,
   MAX_PLUGIN_ONBOARDING_HIGHLIGHTS,
   flattenAgentPluginsManifest,
-  foreignManifestTopLevelFields,
 } from "../public-contract.js";
+import { hostManifestValidator, projectManifestDocument, readManifestDocument, validateManifestCore } from "../agent-plugin-manifest.js";
 import { parseSettingsPath } from "../../shared/settings-tabs.js";
 import type {
   AlertInheritRule,
@@ -41,7 +39,6 @@ import {
   isAllowedHostSecretKey } from "../../shared/marketplace-package-assets.js";
 import { resolvePluginContributionDeclarations } from "../plugin-contributions.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { resolveAddFormats, resolveAjv } from "../config-schema.js";
 import { TOOL_NAME_PATTERN, isValidToolName } from "../../tools/types.js";
 import { canonicalJSON } from "../secret-access/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
@@ -451,15 +448,7 @@ export function getDeclaredConfigInherits(
 /** Compile only the bundled host schema; packaged loading has no plugin-schema fallback. */
 export async function buildManifestValidator(): Promise<ValidateFunction> {
   try {
-    const AjvCtor = resolveAjv();
-    const ajv = new AjvCtor({
-      strict: true,
-      strictRequired: false,
-      allErrors: true,
-      allowUnionTypes: true,
-    });
-    resolveAddFormats()(ajv);
-    return ajv.compile(manifestSchema);
+    return hostManifestValidator();
   } catch (err) {
     // Schema compilation failure must abort loading, never admit unvalidated manifests.
     throw new Error(
@@ -571,15 +560,12 @@ export async function parsePluginJson(
   validator: ValidateFunction,
 ): Promise<PluginManifest> {
   const raw = await readFile(path, "utf-8");
-  // Validate doc, not its flat projection; the host and CI must enforce the same document schema.
   let doc: unknown;
-  let parsed: PluginManifest;
   // Hash before dropping retired fields so the registry still pins authored bytes.
   let authoredSha256: string;
   try {
-    doc = JSON.parse(raw) as unknown;
+    doc = readManifestDocument(raw);
     authoredSha256 = sha256Hex(canonicalJSON(doc));
-    parsed = flattenAgentPluginsManifest(doc);
   } catch (err) {
     throw new Error(
       `Invalid plugin manifest '<unknown>' at '${path}': JSON parse error (${(err as Error).message}). ` +
@@ -589,6 +575,15 @@ export async function parsePluginJson(
         `"tools":[{"name":"sample_ping","inputSchema":{"type":"object","properties":{}}}]}}}`,
     );
   }
+  let projected: Record<string, unknown>;
+  try {
+    projected = projectManifestDocument(doc);
+    validateManifestCore(projected);
+  } catch (err) {
+    // Boot classifies schema failures separately from failures to read the manifest.
+    throw new Error(`Plugin manifest schema validation failed (${path}): ${errorMessage(err)}`, { cause: err });
+  }
+  const parsed = flattenAgentPluginsManifest(projected);
   const pid =
     typeof parsed?.id === "string" && parsed.id.length > 0
       ? parsed.id
@@ -601,17 +596,6 @@ export async function parsePluginJson(
 
   if (!validator) {
     throw new Error("Host plugin manifest validator is required");
-  }
-
-  // Report and ignore unknown portable top-level fields without interpreting another vendor namespace.
-  const foreign = foreignManifestTopLevelFields(doc);
-  if (foreign.length > 0) {
-    log.warn(
-      `[manifest] ${path}: ignoring non-portable top-level field(s) ` +
-        `${foreign.join(", ")} — Agent Plugins 1.0.0 reserves the manifest top ` +
-        `level; client-specific data belongs under ` +
-        `extensions["${AVE_EXTENSION_NAMESPACE}"]`,
-    );
   }
 
   const networkAccessRaw: unknown = parsed.networkAccess;
@@ -698,9 +682,9 @@ export async function parsePluginJson(
     }
   }
 
-  dropRetiredExtensionFields(doc, parsed, pid, path);
+  dropRetiredExtensionFields(projected, parsed, pid, path);
 
-  if (!validator(doc)) {
+  if (!validator(projected)) {
     // Name offending additional properties so stale installs produce actionable reinstall guidance.
     const rawAjvErrors = validator.errors ?? [];
     const ajvErrors = rawAjvErrors;

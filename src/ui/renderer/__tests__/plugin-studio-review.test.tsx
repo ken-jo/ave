@@ -27,7 +27,9 @@ describe("Studio review page", () => {
 
   it("sends a hook approval only after its package-sheet checkbox is selected", async () => {
     const digest = "a".repeat(64);
-    const preview: StudioLocalPreview = { previewId: "one", name: "team-kit", version: "1.0.0", description: "A team plugin",
+    const receipt = `0.0.0+t${"c".repeat(64)}`;
+    const preview: StudioLocalPreview = { previewId: "one", name: "team-kit", authoredVersion: "winter edition", generatedReceipt: receipt, description: "A team plugin",
+      diagnostics: [], incompatible: null,
       files: [{ path: "plugin.json", text: "{}" }], treeDigest: "b".repeat(64), expiresAt: "2026-01-01T00:00:00Z",
       hookConfinement: "user-permissions", components: { skills: [], prompts: [], agents: [], mcpServers: {}, routineTemplates: [], hooks: [
         { event: "pre", command: ["node", "./server/hook.js"], timeoutMs: 1200, digest },
@@ -35,6 +37,8 @@ describe("Studio review page", () => {
     const installFromFile = vi.fn(async () => ({ ok: true as const, value: { name: "team-kit", version: "1.0.0", sourceId: null } }));
     render(<LocalPluginPackageSheet api={{ installFromFile } as unknown as PluginStudioApi} preview={preview}
       onClose={vi.fn()} onInstalled={vi.fn()} />);
+    expect(screen.getByRole("heading", { name: "team-kit winter edition" })).toBeInTheDocument();
+    expect(screen.getByText(t("gitMarketplace.version.generatedReceipt", { receipt }))).toBeInTheDocument();
     expect(screen.getByTestId("plugin-studio:hook-consent:0")).toHaveTextContent("./server/hook.js");
     fireEvent.click(screen.getByTestId("plugin-studio:hook-consent:0").querySelector("[role=checkbox]")!);
     fireEvent.click(screen.getByTestId("plugin-studio:install-confirm"));

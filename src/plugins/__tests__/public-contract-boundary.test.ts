@@ -40,9 +40,16 @@ describe("Host-owned public plugin contract boundary", () => {
 
     expect(contract).toContain("`tools` is the only callable surface.");
     expect(contract).toContain("Pure MCP `Tool` objects");
-    expect(contract).not.toMatch(/\bkeywords\??:/);
     expect(contract).not.toContain("registerKeywords");
     expect(barrel).toContain('export * from "./public-contract.js";');
+  });
+
+  it("allows keywords only as portable package metadata", async () => {
+    const contract = await readFile(PUBLIC_CONTRACT_URL, "utf8");
+    const portableManifest = /^export interface AgentPluginPackageManifest \{[\s\S]*?^\}/m;
+    const keywordsField = /^ {2}keywords\?: string\[\];$/m;
+    expect(contract.match(portableManifest)?.[0]).toMatch(keywordsField);
+    expect(contract.replace(portableManifest, (declaration) => declaration.replace(keywordsField, ""))).not.toMatch(/\bkeywords\??:/);
   });
 
   it("owns the plugin build-policy ABI carried by the public contract", () => {

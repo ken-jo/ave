@@ -236,7 +236,7 @@ export class SourceSyncer {
     signal?.throwIfAborted();
     const revision = built.snapshot.commit;
     const identity = folderIdentityState(tree.root);
-    const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision));
+    const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
     if (!reusable) await writeAuthorityFileAtomicAtPath(this.snapshotPath(source.id, revision), `${JSON.stringify(built.snapshot)}\n`);
     await this.options.registry.updateState(source.id, (current) => ({ ...current, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } }));
     if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot };
@@ -259,12 +259,14 @@ export class SourceSyncer {
     }
   }
 
-  private async hasReusableSnapshot(id: string, commit: string): Promise<boolean> {
+  private async hasReusableSnapshot(id: string, commit: string, fresh?: SourceSnapshot): Promise<boolean> {
     // A snapshot the home content trust manifest has not approved is not reused: it is fetched again.
     const input = await readAveHomeInput(this.snapshotPath(id, commit));
     if (input.status !== "trusted") return false;
     const validated = validateCachedSnapshotText(input.bytes.toString("utf8"));
-    return validated.ok && validated.value.sourceId === id && validated.value.commit === commit;
+    return validated.ok && validated.value.sourceId === id && validated.value.commit === commit
+      && (fresh === undefined || fresh.packages.every((pkg) => pkg.authoredVersion === undefined
+        || validated.value.packages.some((cached) => cached.path === pkg.path && cached.authoredVersion === pkg.authoredVersion)));
   }
 
   /** Unopenable local repositories are repairable data damage, not network failures. */

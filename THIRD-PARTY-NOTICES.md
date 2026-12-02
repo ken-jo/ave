@@ -8,6 +8,16 @@ component here does not change its license, nor relicense Ave.
 
 ---
 
+## Agent Plugins manifest schema
+
+- **File:** `schemas/agent-plugins-manifest.schema.json`
+- **Source:** `agentplugins/agent-plugins-spec@6395e89`, `schemas/1.0.0/plugin.schema.json`
+- **License:** [Apache License 2.0](resources/licenses/agent-plugins/LICENSE)
+
+The schema is included verbatim.
+
+---
+
 ## @anthropic-ai/sandbox-runtime
 
 - **Version:** 0.0.80 (pinned, exact)

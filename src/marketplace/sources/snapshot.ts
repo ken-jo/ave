@@ -11,6 +11,7 @@ import type {
   Revocation,
 } from "../catalog/types.js";
 import { MARKETPLACE_INDEX_FILE as INDEX_PATH, MARKETPLACE_DESCRIPTOR_FILE, type ConditionalRevocation } from "../catalog/types.js";
+import type { AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { validateConditionalRevocationsText, validateDescriptorText, validateIndexText, validateRevocationsText, type CatalogDiagnostic } from "../catalog/validate.js";
 import { isMarketplaceError, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { descriptorDiffersFromIndex } from "../resolve/descriptor.js";
@@ -19,7 +20,7 @@ import { FolderTree } from "./folder-tree.js";
 import type { SourceOrigin } from "./registry.js";
 import { folderRevision, type GitTree, type SourceTree } from "./source-tree.js";
 
-export interface CatalogPackage {
+export interface CatalogPackage extends AgentPluginReceiptProvenance {
   kind: PackageKind;
   name: string;
   path: string;
@@ -248,12 +249,14 @@ export class SnapshotBuilder {
 
   private async fromDirect(): Promise<CatalogPackage[]> {
     const path = this.source.subdir ?? "";
-    const read = await readDirectPackage({ tree: this.reader, path, rootName: this.source.rootName });
+    const read = await readDirectPackage({ tree: this.reader, path, rootName: this.source.rootName, portableFolder: this.folder !== null });
     if (!read) {
       throw new Rejection("SOURCE_NOT_A_MARKETPLACE", `no ${DIRECT_FILES.join(", ")} at ${path || (this.folder ? "the folder" : "the repository root")}`);
     }
     if (!read.ok) throw new Rejection(read.code, read.error, read.detail);
-    return [packageFromDescriptor(read.found.descriptor, path, this.versionCommit, await this.reader.revisionTime())];
+    const { descriptor, authoredVersion } = read.found;
+    const pkg = packageFromDescriptor(descriptor, path, this.versionCommit, await this.reader.revisionTime());
+    return [{ ...pkg, ...(authoredVersion !== undefined ? { authoredVersion } : {}) }];
   }
 
   /** Digest folder payloads after validation, then replace temporary commit markers with the revision. */

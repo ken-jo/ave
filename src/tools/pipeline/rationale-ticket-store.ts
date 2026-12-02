@@ -709,8 +709,8 @@ export class InProcessRationaleTicketStore {
     logPermissionEvent("rationale_ticket", {
       contractVersion: RATIONALE_CONTROL_CONTRACT_VERSION,
       operation: input.operation,
-      sessionId: permissionLogId(input.snapshot.sessionId),
-      ticketId: permissionLogId(input.snapshot.ticket.ticketId),
+      sessionId: permissionLogId(input.snapshot.sessionId, "session"),
+      ticketId: permissionLogId(input.snapshot.ticket.ticketId, "uuid"),
       transition: input.event ?? undefined,
       previousState: input.previous?.ticket.state ?? undefined,
       state: input.snapshot.ticket.state,
@@ -731,8 +731,8 @@ export class InProcessRationaleTicketStore {
       logPermissionEvent("rationale_ticket", {
         contractVersion: RATIONALE_CONTROL_CONTRACT_VERSION,
         operation: "replay-rejected" as const,
-        sessionId: permissionLogId(current.sessionId),
-        ticketId: permissionLogId(current.ticket.ticketId),
+        sessionId: permissionLogId(current.sessionId, "session"),
+        ticketId: permissionLogId(current.ticket.ticketId, "uuid"),
         transition: "stale-replay",
         previousState: current.ticket.state,
         state: current.ticket.state,
@@ -749,8 +749,8 @@ export class InProcessRationaleTicketStore {
     logPermissionEvent("rationale_ticket", {
       contractVersion: RATIONALE_CONTROL_CONTRACT_VERSION,
       operation: "replay-rejected" as const,
-      sessionId: permissionLogId(current.sessionId),
-      ticketId: permissionLogId(current.ticketId),
+      sessionId: permissionLogId(current.sessionId, "session"),
+      ticketId: permissionLogId(current.ticketId, "uuid"),
       transition: "stale-replay",
       previousState: current.state ?? undefined,
       state: current.state ?? undefined,
@@ -768,8 +768,8 @@ export class InProcessRationaleTicketStore {
     logPermissionEvent("rationale_ticket", {
       contractVersion: RATIONALE_CONTROL_CONTRACT_VERSION,
       operation: "receipt-revoked" as const,
-      sessionId: permissionLogId(entry.sessionId),
-      ticketId: permissionLogId(entry.receipt.ticketId),
+      sessionId: permissionLogId(entry.sessionId, "session"),
+      ticketId: permissionLogId(entry.receipt.ticketId, "uuid"),
       transition: event,
       previousState: "allowed_once" as const,
       state: "allowed_once" as const,

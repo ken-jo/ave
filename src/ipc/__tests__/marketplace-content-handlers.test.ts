@@ -224,9 +224,14 @@ describe("loadInstalledContent", () => {
     expect(service.installed()).toEqual({ fonts: [], routineTemplates: [], broken: [] });
   });
 
-  it.each(["initial load", "feed-triggered reload"])("excludes content revoked by another source on %s", async (phase) => {
+  it.each([
+    { phase: "initial load", ruleSource: "other-source" },
+    { phase: "initial load", ruleSource: "acme" },
+    { phase: "feed-triggered reload", ruleSource: "other-source" },
+    { phase: "feed-triggered reload", ruleSource: "acme" },
+  ])("refuses a version revoked by $ruleSource on $phase", async ({ phase, ruleSource }) => {
     const { revocationSink } = await import("../domains/git-marketplace.js");
-    const rule: RevocationRule = { kind: "skill", name: "review", sourceId: "other-source", versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
+    const rule: RevocationRule = { kind: "skill", name: "review", sourceId: ruleSource, versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
     const { entry } = await install("skill", "review", { "SKILL.md": "---\nname: review\ndescription: Reviews.\n---\nReview the change.\n" }, { kind: "skill", name: "review", description: "Reviews." });
@@ -235,13 +240,19 @@ describe("loadInstalledContent", () => {
     revocationRegistry.replace(phase === "initial load" ? [rule] : []);
     try {
       const loaded = await loadInstalledContent(deps, TOKEN, root);
+      const installedSkills = [{ kind: "skill", name: "review", dir: loaded.store.packageDir(entry) }];
       if (phase === "feed-triggered reload") {
-        expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([{ kind: "skill", name: "review", dir: loaded.store.packageDir(entry) }]);
+        expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith(installedSkills);
         await revocationSink(async () => loaded, vi.fn()).apply({ rules: [rule], unreadable: [] });
       }
 
-      expect(loaded.service.installed().broken).toEqual([{ kind: "skill", name: "review", problem: "revoked by other-source: Withdrawn" }]);
-      expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
+      expect({
+        broken: loaded.service.installed().broken,
+        activeSkills: skillStore.setInstalledPackages.mock.lastCall?.[0],
+      }).toEqual({
+        broken: [{ kind: "skill", name: "review", problem: `revoked by ${ruleSource}: Withdrawn` }],
+        activeSkills: [],
+      });
     } finally {
       revocationRegistry.resetForTesting();
     }

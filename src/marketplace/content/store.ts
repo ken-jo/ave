@@ -3,6 +3,9 @@
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
+import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
+import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
+import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
@@ -22,7 +25,7 @@ import { isDataContentKind, parseContent, type ContentFile, type DataContentKind
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { readInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
-import { ContentLedger, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
+import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -33,7 +36,7 @@ interface DataContentPlan extends PackagePlan {
   kind: DataContentKind;
 }
 
-interface LocalContentPlan {
+interface LocalContentPlan extends AgentPluginReceiptProvenance {
   kind: "agent-plugin";
   name: string;
   version: string;
@@ -48,7 +51,7 @@ export interface StagedContent {
   files: ContentFile[];
   contentSha256: string;
   content: ParsedContent;
-  /** Null for local agent plugins without a descriptor. */
+  /** Null for local agent plugins without a declared minimum. */
   minAppVersion: string | null;
   hostProtocol: string | null;
 }
@@ -60,18 +63,22 @@ export function stagedConsent(staged: StagedContent): ConsentFingerprint {
   return contentConsent(staged.plan.kind as Exclude<ContentKind, "agent-plugin">, staged.minAppVersion, staged.files);
 }
 
-export function stageLocalAgentPlugin(files: readonly ContentFile[]): StagedContent {
+export function stageLocalAgentPlugin(files: readonly ContentFile[], descriptorMinimum?: string | null): StagedContent & { authoredVersion: string | null } {
   checkContentFiles("agent-plugin", files);
   const manifest = files.find((file) => file.path === "plugin.json");
   if (!manifest) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "plugin.json is missing");
-  const parsed = JSON.parse(manifest.data.toString("utf8")) as { name: string; version: string };
-  const components = deriveAgentPluginComponents(files, { name: parsed.name, version: parsed.version });
+  const parsed = parseAgentPluginManifest(manifest.data);
+  const contentSha256 = digestOf(files);
+  const version = localAgentPluginVersion(parsed.version, contentSha256);
+  const components = deriveAgentPluginComponents(files);
   const content: ParsedContent = { kind: "agent-plugin", components, files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })) };
   return {
-    plan: { kind: "agent-plugin", name: parsed.name, version: parsed.version, sourceId: null,
-      sourceOrigin: null, snapshotCommit: null, packagePath: "" },
+    plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
+      sourceOrigin: null, snapshotCommit: null, packagePath: "",
+      ...(!isStableAgentPluginVersion(parsed.version) ? { authoredVersion: parsed.version ?? null } : {}) },
     files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })),
-    contentSha256: digestOf(files), content, minAppVersion: null, hostProtocol: null,
+    contentSha256, content, authoredVersion: parsed.version ?? null,
+    minAppVersion: descriptorMinimum ?? parsed.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null, hostProtocol: null,
   };
 }
 
@@ -111,14 +118,18 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
       files.push({ path: file.path, data: await readFile(join(dest, ...file.path.split("/"))), executable: file.executable });
     }
     checkContentFiles(dataPlan.kind, files);
+    const contentSha256 = digestOf(files);
+    const portableFolder = access.direct && isFolderRevision(dataPlan.versionCommit)
+      && !exported.some((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE);
     const content = parseContent(dataPlan.kind, files, {
+      ...(portableFolder ? { localTreeSha256: contentSha256 } : {}),
       name: dataPlan.name,
       version: descriptor.version,
       minAppVersion: descriptor.minAppVersion,
       payload: descriptor.payload,
       sourceOrigin: dataPlan.sourceOrigin,
     });
-    return { plan: dataPlan, files, contentSha256: digestOf(files), content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
+    return { plan: dataPlan, files, contentSha256, content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
   } finally {
     await scratch.remove(dest, { recursive: true, force: true });
   }
@@ -265,7 +276,12 @@ export class ContentStore {
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
     const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
-    return entry ? { kind, name, version: entry.origin.sourceId === null && isSettingsOwnedContent(kind) ? null : entry.version, sourceId: entry.origin.sourceId } : null;
+    return entry ? {
+      kind, name,
+      version: entry.origin.sourceId === null && isSettingsOwnedContent(kind) ? null : entry.version,
+      sourceId: entry.origin.sourceId,
+      authoredVersion: entry.origin.authoredVersion,
+    } : null;
   }
 
   /** Legacy installs use version directories; current installs have unique install directories. */
@@ -304,6 +320,7 @@ export class ContentStore {
           commit: plan.snapshotCommit,
           packagePath: plan.packagePath,
           version: plan.version,
+          ...(plan.authoredVersion !== undefined ? { authoredVersion: plan.authoredVersion } : {}),
           contentSha256: staged.contentSha256,
           installedAt: (this.options.now?.() ?? new Date()).toISOString(),
           installId,
@@ -515,7 +532,7 @@ export class ContentStore {
       }
       await this.options.activation.deactivate(entry, loaded && "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
-      const target = join(this.options.root, kind, name);
+      const target = join(this.options.root, kind, contentStorageName(kind, name));
       await this.#files.remove(target, { recursive: true, force: true });
       return entry;
     });
@@ -587,9 +604,14 @@ export class ContentStore {
       checkContentFiles(entry.kind, files);
       if (digestOf(files) !== entry.origin.contentSha256) throw new Error("the installed files changed after install");
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
+      const local = entry.origin.sourceId === null
+        || (entry.origin.sourceOrigin === "direct" && entry.origin.commit !== null && isFolderRevision(entry.origin.commit));
       const content = parseContent(entry.kind, files, {
         name: entry.name,
         version: entry.version,
+        ...(local ? { requirePublishedMetadata: false } : {}),
+        ...(entry.origin.authoredVersion !== undefined
+          ? { localTreeSha256: entry.origin.contentSha256 } : {}),
         payload: null,
         sourceOrigin: entry.origin.sourceOrigin === null ? "direct" : entry.origin.sourceOrigin,
       });

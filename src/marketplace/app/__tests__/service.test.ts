@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { setProvenLinuxHolderRoute } from "../../../permissions/linux-holder-route.js";
 import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
 import { __resetMacExtensionPlanForTest, setMacExtensionPlan } from "../../../permissions/sandbox-capability.js";
+import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { readPayloadFiles } from "../../../plugins/contribution-approval-digest.js";
 import { requiresPackage } from "../../updates/eligibility.js";
 import { descriptorText as descriptor, jsonText as text } from "../../__tests__/fixtures/package-files.js";
@@ -260,7 +261,9 @@ describe("MarketplaceService", () => {
         uninstall: vi.fn(async () => {}),
       },
       content: {
-        list: async () => store.list().map((entry) => ({ kind: entry.kind, name: entry.name, version: entry.version, sourceId: entry.origin.sourceId, originCommit: entry.origin.commit, digest: entry.origin.contentSha256 })),
+        list: async () => store.list().map(({ kind, name, version, origin }) => ({
+          kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256, authoredVersion: origin.authoredVersion,
+        })),
         installedComponents: async (name) => {
           const content = (await store.load()).loaded.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
           if (content?.kind !== "agent-plugin") throw new Error(`installed agent-plugin ${name} has no verified components`);
@@ -1036,6 +1039,38 @@ describe("MarketplaceService", () => {
     expect((await service.detail(key)).versions[0]!.excluded).toContain("revoked");
     await expect(service.planInstall({ ...key, version: "1.0.0" })).rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
     await expect(service.planUpdate(key)).rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+  });
+
+  it("keeps a published build-metadata version outside a higher uninstall range", async () => {
+    const source = market();
+    const version = `0.0.0+t${"a".repeat(64)}`;
+    const key = { sourceId: "acme-tools", kind: "agent-plugin" as const, name: "review-plugin" };
+    const path = "agent-plugins/review-plugin";
+    const components = { skills: [], mcpServers: {}, prompts: [], agents: [], routineTemplates: [], hooks: [] };
+    const commit = source.repo.commit({
+      "marketplace.json": text({ schemaVersion: 2, name: key.sourceId, displayName: "Acme Tools",
+        packages: [{ kind: key.kind, name: key.name, path }] }),
+      [`${path}/ave-package.json`]: descriptor(key.kind, key.name, version, { manifest: "plugin.json", components }),
+      [`${path}/plugin.json`]: text({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: key.name, version, description: "Review plugin" }),
+    }, "publish");
+    // Seed an installed record to exercise uninstall enforcement independently of manifest admission.
+    await service.close();
+    const ledger = await ContentLedger.open(join(root, "packages", "ledger.json"));
+    await ledger.put({ kind: key.kind, name: key.name, version, origin: {
+      sourceId: key.sourceId, sourceOrigin: "custom", commit, packagePath: path,
+      version, contentSha256: "b".repeat(64), installedAt: AT.toISOString(),
+    } });
+    await build();
+    createRevocations(source, [{ kind: key.kind, name: key.name, versions: ">=1.0.0", reason: "unsafe release", at: AT.toISOString(), action: "uninstall" }]);
+    await addMarket(source.url);
+    await service.enforceRevocations();
+    expect((await service.detail(key)).versions[0]).toMatchObject({ version, candidate: true, excluded: [], installed: true });
+    expect(store.list()).toMatchObject([{ name: key.name, version }]);
+    await expect(service.planInstall({ ...key, version })).resolves.toMatchObject({ version });
+
+    createRevocations(source, [{ kind: key.kind, name: key.name, versions: "<1.0.0", reason: "unsafe release", at: AT.toISOString(), action: "uninstall" }]);
+    await service.refresh(key.sourceId);
+    expect(store.list()).toEqual([]);
   });
 
   it("feeds each installed package only its own source's revocations (design §10.4)", async () => {

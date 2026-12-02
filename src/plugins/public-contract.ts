@@ -68,15 +68,19 @@ export function isValidPluginId(value: unknown): value is string {
 export interface AgentPluginPackageManifest {
   $schema: typeof AGENT_PLUGINS_SCHEMA_URL;
   name: string;
-  version: string;
-  description: string;
-  extensions?: Record<string, unknown> & {
+  version?: string;
+  description?: string;
+  author?: { name?: string; email?: string; url?: string };
+  homepage?: string;
+  repository?: string;
+  license?: string;
+  keywords?: string[];
+  extensions?: {
     "ai.agent-connector.ave"?: {
       displayName?: string;
       icon?: string;
       iconText?: string;
       requires?: { minAppVersion: string };
-      process?: PluginProcessEntry;
       mcpAuth?: Record<string, { auth: "api-key"; apiKeyEnv?: string; apiKeyHeader?: string }>;
     };
   };

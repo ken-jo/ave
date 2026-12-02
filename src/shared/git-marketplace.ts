@@ -148,7 +148,9 @@ interface DirectPackagePreviewView {
   displayName: string | null;
   description: string | null;
   version: string;
-  /** Synthesize versions from commit or tree digest only when the package declares none. */
+  /** Declared metadata when a local portable package needs a generated receipt. */
+  authoredVersion?: string | null;
+  /** The host generated the value from a commit or tree digest. */
   versionSynthesized: boolean;
   runsCode: boolean;
   credentialHelper: boolean;
@@ -217,6 +219,8 @@ export type VersionExclusionView = "min_app_version" | "host_protocol" | "yanked
 
 export interface VersionView {
   version: string;
+  authoredVersion?: string | null;
+  generatedReceipt?: string;
   /** Legacy grant pins carry no commit. */
   commit: string | null;
   /** Digest evidence that keeps an existing install's grant; never installable. */
@@ -296,7 +300,7 @@ export interface InstallPlanRequest extends PackageKeyView {
 
 export type InstallActionView =
   | { action: "install" }
-  | { action: "replace"; direction: "upgrade" | "reinstall" | "downgrade" | "repair"; from: string | null }
+  | { action: "replace"; direction: "upgrade" | "reinstall" | "downgrade" | "repair" | "changed"; from: string | null }
   | { action: "switch"; fromSource: string | null; from: string | null };
 
 export interface InstallPlanView {

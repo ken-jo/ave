@@ -18,6 +18,7 @@ vi.mock("../../shared/container-platform.js", async (actual) => {
 import { __resetManagedChildProcessesForTest } from "../../main/managed-child-processes.js";
 import { PROCESS_GROUP_REAPER_SCRIPT } from "../../main/process-group-reaper.js";
 import { __resetOfflineHolderQuarantineForTest, prepareMxcHolderStart, spawnMxcBundledHolder, spawnSeatbeltOfflineHolder, type MxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { containerHolderStartMs, containerHolderStopMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { spawnMxcConfinedChild } from "../confined-child.js";
 import { startEgressRelayService, stopEgressRelayService } from "../egress-relay/relay.js";
 import { verifyHolderSweepHelper } from "../holder-label-sweep.js";
@@ -35,6 +36,14 @@ if (process.platform === "darwin" && !NATIVE && process.env.AVE_REQUIRE_SANDBOX_
 const RESOURCES = resolve("resources");
 const READY = { platform: "darwin", requestedBackend: "mxc", selectedBackend: "mxc", readiness: "ready", reason: "ready", egressIdentity: "shared" } as const;
 const PATH = "/usr/bin:/bin";
+const OUTPUT_LINE_TIMEOUT_MS = 15_000;
+const WATCHER_PID_TIMEOUT_MS = 5_000;
+// Each phase runs once for the initial pair and once for the fresh holder.
+// Start includes the reaper acknowledgment before the sandbox ready byte.
+// The watcher has two PID waits and a final quit sweep.
+const WATCHER_RECOVERY_CASE_TIMEOUT_MS = 2 * (
+  TOOL_TIMEOUT_POLICY.pluginFactoryMs + containerHolderStartMs("darwin") + OUTPUT_LINE_TIMEOUT_MS + containerHolderStopMs("darwin")
+) + 2 * WATCHER_PID_TIMEOUT_MS + TOOL_TIMEOUT_POLICY.mxcMacHolderSweepMs;
 
 let root: string;
 let cache: string;
@@ -44,7 +53,7 @@ const holders: MxcBundledHolder[] = [];
 async function line(stream: Readable): Promise<string> {
   return new Promise((done, fail) => {
     let text = "";
-    const timer = setTimeout(() => fail(new Error(`no line; got ${JSON.stringify(text)}`)), 15_000);
+    const timer = setTimeout(() => fail(new Error(`no line; got ${JSON.stringify(text)}`)), OUTPUT_LINE_TIMEOUT_MS);
     stream.on("data", (chunk: Buffer) => {
       text += chunk.toString();
       if (text.includes("\n")) { clearTimeout(timer); done(text.split("\n")[0] as string); }
@@ -620,28 +629,39 @@ describe.runIf(NATIVE)("macOS holder boundary (native)", () => {
     const watcher = startHolderWatcher(verifyHolderSweepHelper(RESOURCES), { respawnMinMs: 200 });
     try {
       const write = (name: string) => { const dir = join(root, name); mkdirSync(dir); return { allowWrite: [dir] }; };
-      const a = await holder("exec /bin/cat", write("a"));
-      const b = await holder("exec /bin/cat", write("b"));
-      await vi.waitFor(() => expect(watcher.pid()).toBeGreaterThan(0), { timeout: 5_000, interval: 25 });
-      const first = watcher.pid() ?? 0;
+      const writeA = write("a");
+      const writeB = write("b");
+      // Both launches must settle before teardown, which owns every started holder.
+      const [a, b] = await Promise.allSettled([holder("exec /bin/cat", writeA), holder("exec /bin/cat", writeB)]);
+      if (a.status === "rejected") throw a.reason;
+      if (b.status === "rejected") throw b.reason;
+      const pair = [a.value, b.value];
+      const first = await vi.waitFor(() => {
+        const pid = watcher.pid() ?? 0;
+        expect(pid).toBeGreaterThan(0);
+        return pid;
+      }, { timeout: WATCHER_PID_TIMEOUT_MS, interval: 25 });
       process.kill(first, "SIGKILL");
-      await vi.waitFor(() => expect(watcher.pid() ?? first).not.toBe(first), { timeout: 5_000, interval: 25 });
+      await vi.waitFor(() => expect(watcher.pid() ?? first).not.toBe(first), { timeout: WATCHER_PID_TIMEOUT_MS, interval: 25 });
       expect(watcher.available()).toBe(true);
-      for (const started of [a, b]) {
+      await Promise.all(pair.map(async (started) => {
         const echoed = line(started.process.stdout);
         started.process.stdin.write("alive\n");
         expect(await echoed).toBe("alive");
-      }
+      }));
       // A verified stop removes the staging tree; a quarantined one would refuse the next start.
-      await a.release();
-      await b.release();
+      // Let both releases settle before the watcher runs its quit sweep.
+      const releases = await Promise.allSettled(pair.map(async started => started.release()));
+      const failures = releases.filter(result => result.status === "rejected").map(result => result.reason);
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Both holder releases failed");
       const next = await holder("echo next; exec /bin/cat", write("c"));
       expect(await line(next.process.stdout)).toBe("next");
       await next.release();
     } finally {
       expect(await watcher.stop()).toBe(true);
     }
-  }, 30_000);
+  }, WATCHER_RECOVERY_CASE_TIMEOUT_MS);
 
   // N18: the boot sweep is scoped to the instance's own Ave home. Stand-in hosts, each with its own home and HOME. The
   // sweep is the backstop for a host whose process-group reaper did not run; a host's death alone is the reaper's job.

@@ -3,7 +3,9 @@ vi.mock("../../../shared/windows-configuration-handles.js", async original => (a
 vi.mock("node:fs", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import AdmZip from "adm-zip";
@@ -14,10 +16,13 @@ import { ContentStore, type ContentActivation } from "../../../marketplace/conte
 import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import { registerAppHandlers } from "../app.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>() }));
 vi.mock("electron", () => ({
@@ -28,11 +33,13 @@ vi.mock("electron", () => ({
 import { registerPluginStudioHandlers } from "../plugin-studio.js";
 
 const originalHome = process.env.AVE_HOME;
-const ORIGINAL_PLATFORM = process.platform;
+const originalPlatform = process.platform;
 let root: string;
 let content: ContentStore;
 let reload: ReturnType<typeof vi.fn>;
 let activate: ContentActivation["activate"];
+
+withSourceHostResources();
 
 beforeEach(async () => {
   handlers.clear();
@@ -55,7 +62,7 @@ afterEach(async () => {
   setAppRelaunchRequested(false);
   _resetAveHomePrivacyForTest();
   __resetSandboxRequestedAtBootForTest();
-  setProcessPlatform(ORIGINAL_PLATFORM);
+  setProcessPlatform(originalPlatform);
   if (originalHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = originalHome;
   await rm(root, { recursive: true, force: true });
@@ -68,6 +75,86 @@ async function invoke(channel: string, event: unknown, ...args: unknown[]): Prom
 }
 
 describe("plugin Studio IPC", () => {
+  async function selectPackage(manifest: Record<string, unknown>, archive = false, withDescriptor = false) {
+    const bytes = Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", description: "Notes", ...manifest }));
+    const path = join(root, archive ? "package.zip" : "selected");
+    const descriptor = JSON.stringify({ schemaVersion: 2, kind: "agent-plugin", name: "team-kit", version: "1.0.0",
+      minAppVersion: "0.1.0", payload: { manifest: "plugin.json", components: {
+        skills: [], agents: [], prompts: [], routineTemplates: [], hooks: [], mcpServers: {},
+      } } });
+    if (archive) {
+      const zip = new AdmZip();
+      zip.addFile("plugin.json", bytes);
+      if (withDescriptor) zip.addFile("ave-package.json", Buffer.from(descriptor));
+      await writeFile(path, zip.toBuffer());
+    } else {
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "plugin.json"), bytes);
+      if (withDescriptor) await writeFile(join(path, "ave-package.json"), descriptor);
+    }
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    return invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent()) as Promise<{ ok: boolean; value: { previewId: string } }>;
+  }
+
+  it("replaces a stable local release with a reviewed content revision", async () => {
+    const install = async (manifest: Record<string, unknown>) => {
+      const preview = await selectPackage(manifest);
+      expect(preview).toMatchObject({ ok: true });
+      return invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), preview.value.previewId, []);
+    };
+    expect(await install({ version: "1.0.0" })).toMatchObject({ ok: true });
+    const first = await install({ version: "1.1.0-rc.1" });
+    expect(first).toMatchObject({ ok: true, value: { version: expect.stringMatching(/^0\.0\.0\+t[0-9a-f]{64}$/u) } });
+    expect(await install({})).toMatchObject({ ok: true });
+    expect(await install({ version: "1.1.0-rc.1" })).toEqual(first);
+    expect(await install({ version: "1.1.0-rc.1" })).toMatchObject({ ok: false });
+    expect(activate).toHaveBeenCalledTimes(4);
+  });
+
+  it("refuses an install requiring a newer app and records a supported minimum in consent", async () => {
+    const minimum = (minAppVersion: string) => ({ version: "1.0.0", extensions: { "ai.agent-connector.ave": { requires: { minAppVersion } } } });
+    const incompatible = await selectPackage(minimum("999.0.0"));
+    expect(incompatible).toMatchObject({ ok: true, value: { incompatible: { minAppVersion: "999.0.0" } } });
+    await expect(invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), incompatible.value.previewId, []))
+      .resolves.toMatchObject({ ok: false, message: expect.stringContaining("999.0.0") });
+    expect(activate).not.toHaveBeenCalled();
+    const compatible = await selectPackage(minimum("0.1.0"));
+    await expect(invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), compatible.value.previewId, []))
+      .resolves.toMatchObject({ ok: true });
+    expect(content.list()[0]?.origin.consent).toMatchObject({ fields: { minAppVersion: "0.1.0" } });
+  });
+
+  it.each([
+    { archive: true, withDescriptor: false }, { archive: false, withDescriptor: false },
+    { archive: true, withDescriptor: true }, { archive: false, withDescriptor: true },
+  ])("previews packages with unfamiliar fields ($archive, $withDescriptor)", async ({ archive, withDescriptor }) => {
+    await expect(selectPackage({ version: "1.0.0", description: undefined, labels: ["local"] }, archive, withDescriptor))
+      .resolves.toMatchObject({ ok: true, value: { name: "team-kit", diagnostics: [{ path: "plugin.json.labels" }] } });
+  });
+
+  it("rejects a selected file replaced between inspection and open", async () => {
+    const open = fs.open;
+    const { open: original } = await vi.importActual<typeof fs>("node:fs/promises");
+    const file = join(root, "selected", "plugin.json");
+    const replacement = join(root, "replacement.json");
+    await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
+    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+      if (path === file) await fs.rename(replacement, file);
+      return original(path, flags, mode);
+    });
+    try {
+      await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
+        ok: false, message: expect.stringContaining("is not the file the walk saw"),
+      });
+    } finally {
+      vi.mocked(open).mockReset();
+    }
+  });
+
+  it("reports an opaque authored version separately from its local receipt", async () => {
+    await expect(selectPackage({ version: "winter edition" }))
+      .resolves.toMatchObject({ ok: true, value: { authoredVersion: "winter edition", generatedReceipt: expect.stringMatching(/^0\.0\.0\+t/u) } });
+  });
   async function reviewedPreview(): Promise<string> {
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",

@@ -11,7 +11,7 @@ import { CHOKEPOINT_EFFECT } from "../effect-kind.js";
 
 describe("createEffectLedger — read/write summary", () => {
   it("classifies a read-only invocation as non-mutating", () => {
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger("test-correlation");
     ledger.record({ kind: "config.get", effect: "read", target: "x" });
     ledger.record({ kind: "getSecret", effect: "read" });
     ledger.record({ kind: "hostFetch", effect: "read", target: "api/me" });
@@ -21,7 +21,7 @@ describe("createEffectLedger — read/write summary", () => {
   });
 
   it("classifies any write effect as mutating", () => {
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger("test-correlation");
     ledger.record({ kind: "config.get", effect: "read", target: "x" });
     ledger.record({ kind: "config.set", effect: "write", target: "y" });
     expect(ledger.summary().hasMutatingEffect).toBe(true);
@@ -42,18 +42,23 @@ describe("createEffectLedger — read/write summary", () => {
   });
 
   it("summary returns a defensive copy (mutating it cannot corrupt the ledger)", () => {
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger("test-correlation");
     ledger.record({ kind: "config.set", effect: "write" });
     const snap = ledger.summary();
     snap.effects.push({ kind: "config.get", effect: "read" });
     expect(ledger.summary().effects).toHaveLength(1);
   });
 
-  it("assigns a distinct correlationId per ledger", () => {
-    const a = createEffectLedger();
-    const b = createEffectLedger();
-    expect(a.correlationId).toBeTruthy();
-    expect(a.correlationId).not.toBe(b.correlationId);
+  it.each([
+    { label: "omitted", args: [] },
+    { label: "undefined", args: [undefined] },
+    { label: "null", args: [null] },
+    { label: "empty", args: [""] },
+    { label: "blank", args: [" "] },
+  ])("rejects invalid correlation ID ($label)", ({ args }) => {
+    expect(() => Reflect.apply(createEffectLedger, undefined, args)).toThrow(
+      "Effect ledger requires a non-empty correlation ID",
+    );
   });
 
   it("honours an explicit correlationId (test pinning)", () => {
@@ -63,7 +68,7 @@ describe("createEffectLedger — read/write summary", () => {
 
 describe("runWithEffectLedger — AsyncLocalStorage threading", () => {
   it("binds the ledger so recordEffect lands on it across awaits", async () => {
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger("test-correlation");
     await runWithEffectLedger(ledger, async () => {
       expect(currentEffectLedger()).toBe(ledger);
       await Promise.resolve();
@@ -73,7 +78,7 @@ describe("runWithEffectLedger — AsyncLocalStorage threading", () => {
   });
 
   it("does NOT leak the ledger outside the scope", async () => {
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger("test-correlation");
     await runWithEffectLedger(ledger, async () => {});
     expect(currentEffectLedger()).toBeUndefined();
     recordEffect({ kind: "config.set", effect: "write" });
@@ -81,8 +86,8 @@ describe("runWithEffectLedger — AsyncLocalStorage threading", () => {
   });
 
   it("nested scope records onto the inner ledger only — no double-count on the outer", async () => {
-    const outer = createEffectLedger();
-    const inner = createEffectLedger();
+    const outer = createEffectLedger("outer-correlation");
+    const inner = createEffectLedger("inner-correlation");
     await runWithEffectLedger(outer, async () => {
       recordEffect({ kind: "callTool", effect: "read", target: "inner_tool" });
       await runWithEffectLedger(inner, async () => {
@@ -97,8 +102,8 @@ describe("runWithEffectLedger — AsyncLocalStorage threading", () => {
   });
 
   it("concurrent invocations keep their effects isolated", async () => {
-    const l1 = createEffectLedger();
-    const l2 = createEffectLedger();
+    const l1 = createEffectLedger("first-correlation");
+    const l2 = createEffectLedger("second-correlation");
     await Promise.all([
       runWithEffectLedger(l1, async () => {
         await Promise.resolve();
@@ -142,7 +147,7 @@ describe("recordChokepoint — newly instrumented host-mediated mutating chokepo
 
   it("recordChokepoint of any mutating chokepoint flips hasMutatingEffect", async () => {
     for (const kind of WRITE_CHOKEPOINTS) {
-      const ledger = createEffectLedger();
+      const ledger = createEffectLedger("test-correlation");
       await runWithEffectLedger(ledger, async () => {
         recordChokepoint(kind, "t");
       });
@@ -152,7 +157,7 @@ describe("recordChokepoint — newly instrumented host-mediated mutating chokepo
   });
 
   it("a storageRead alone is a non-mutating, host-observed read", async () => {
-    const ledger = createEffectLedger();
+    const ledger = createEffectLedger("test-correlation");
     await runWithEffectLedger(ledger, async () => {
       recordChokepoint("storageRead", "data.json");
     });

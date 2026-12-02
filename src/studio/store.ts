@@ -8,6 +8,7 @@ import { checkContentFiles, contentFileProblem } from "../marketplace/content/ru
 import { deriveAgentPluginComponents, parsePackagePrompt } from "../marketplace/content/agent-plugin-components.js";
 import { parseFrontmatter, parseFrontmatterBlock } from "../main/skill-store.js";
 import { treeDigest } from "../marketplace/resolve/plugin-ladder.js";
+import { readManifestDocument } from "../plugins/agent-plugin-manifest.js";
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
 import type { StudioConnectorConfirmation, StudioConnectorCopyPreview, StudioConnectorStatus, StudioDraft, StudioDraftView, StudioOrigin, StudioPart, StudioWriteRequest } from "../shared/plugin-studio.js";
@@ -300,7 +301,7 @@ function preflightImport(imported: ImportedStudioPackage): void {
   checkContentFiles("agent-plugin", imported.files);
   const manifestBytes = imported.files.find((file) => file.path === "plugin.json")?.data;
   if (!manifestBytes) throw new Error("Imported plugin.json is missing");
-  const manifest = parseStrictJson(manifestBytes.toString("utf8"));
+  const manifest = readManifestDocument(manifestBytes);
   if (!object(manifest)) throw new Error("Imported plugin.json must be an object");
   const mcp = imported.files.find((file) => file.path === "mcp.json");
   if (mcp) parsePortableMcp(mcp.data);
@@ -393,7 +394,7 @@ export class PluginStudioStore {
       if (error.code === "ENOENT" && wasPending) return null;
       throw error;
     }) : null;
-    const existingManifest: unknown = manifestBytes ? parseStrictJson(manifestBytes.toString("utf8")) : {};
+    const existingManifest: unknown = manifestBytes ? readManifestDocument(manifestBytes) : {};
     if (!object(existingManifest)) throw new Error("Studio plugin.json must be an object");
     const manifest = { ...existingManifest, $schema: AGENT_PLUGINS_SCHEMA_URL, name,
       ...(input.version !== undefined ? { version: input.version } : {}),
@@ -486,7 +487,7 @@ export class PluginStudioStore {
     }
     const complete = confirmation.args.length === preview.args.length && confirmation.env.length === preview.env.length;
     const packageDir = join(namespace.dir, draft.name, "package");
-    const manifest = parseStrictJson((await readFile(join(packageDir, "plugin.json"))).toString("utf8"));
+    const manifest = readManifestDocument(await readFile(join(packageDir, "plugin.json")));
     if (!object(manifest)) throw new Error("Studio plugin.json must be an object");
     const extensions = manifest.extensions === undefined ? {} : manifest.extensions;
     if (!object(extensions)) throw new Error("Studio extensions must be an object");

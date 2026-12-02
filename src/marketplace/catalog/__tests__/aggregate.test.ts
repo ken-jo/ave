@@ -121,6 +121,15 @@ describe("chooseVersion (design §6.1)", () => {
     expect(chooseVersion("acme", pkg(versions), [revocation("*", { kind: "font" })], context())).toMatchObject({ version: { version: "1.3.0" } });
   });
 
+  it("ranks an authored receipt-shaped version by semver and honors its uninstall range", () => {
+    const authored = version(`0.0.0+t${"a".repeat(64)}`);
+    const stable = version("1.0.0");
+    const packageRow: CatalogPackage = { ...pkg([authored, stable]), kind: "agent-plugin" };
+    const uninstall = revocation(">=1.0.0", { kind: "agent-plugin", action: "uninstall" });
+    expect(chooseVersion("acme", packageRow, [uninstall], context())).toEqual({ state: "candidate", version: authored });
+    expect(chooseVersion("acme", packageRow, [], context())).toEqual({ state: "candidate", version: stable });
+  });
+
   it("reports upgrade_required with the newest held-back version's minAppVersion", () => {
     const choice = chooseVersion(
       "acme",

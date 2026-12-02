@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Duplex, Readable } from "node:stream";
 import { randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { create, Header, Parser } from "tar";
+import { create } from "tar";
 import { consumeTarArchive } from "../archive-entry-reader.js";
 import { FileTransferError } from "../file-transfer-error.js";
 import type { FileTransferLimits, TransferTreeSink } from "../file-transfer-types.js";
@@ -170,8 +170,10 @@ describe("archive entry streaming", () => {
 
   it("uses effective payload size and harmless global metadata", async () => {
     const file = member({ path: "sized", body: Buffer.from("abc"), size: 0 });
-    const result = await consume(Buffer.concat([pax("comment", "arbitrary GNU.sparse.size=123 text", "g"), pax("size", "3"), file, terminal]));
-    expect(result.files.get("sized")).toEqual(Buffer.from("abc"));
+    for (const size of ["3", "3.0"]) {
+      const result = await consume(Buffer.concat([pax("comment", "arbitrary GNU.sparse.size=123 text", "g"), pax("size", size), file, terminal]));
+      expect(result.files.get("sized")).toEqual(Buffer.from("abc"));
+    }
   });
 
   it("preserves a leading Unicode BOM in ordinary, PAX and GNU filenames", async () => {
@@ -226,7 +228,7 @@ describe("archive entry streaming", () => {
     }
   });
 
-  it.each(["0", "0".repeat(502)])("keeps original exact limits when normalized metadata grows across a length or block boundary: %j", async (path) => {
+  it.each(["0", "0".repeat(502)])("keeps original exact limits for numeric paths that span metadata blocks: %j", async (path) => {
     const body = Buffer.from(paxRecord("path", path));
     const input = Buffer.concat([member({ path: "PaxHeader", type: "x", body }), member({ path: "placeholder", body: Buffer.from("payload") }), terminal]);
     const original = Buffer.from(input);
@@ -265,34 +267,12 @@ describe("archive entry streaming", () => {
     expect(await failureCode(Buffer.concat([gzipSync(bytes), gzipSync(bytes)]))).toBe("invalid-archive");
   });
 
-  it("records the pinned parser behavior that the framing layer must constrain", () => {
-    const empty = new Parser({ strict: true, brotli: false, zstd: false });
-    const errors: Error[] = []; let eof = false;
-    empty.on("error", (error) => errors.push(error)); empty.on("eof", () => { eof = true; });
-    empty.end(terminal);
-    expect(eof).toBe(true); expect(errors).toHaveLength(1);
-    const parser = new Parser({ strict: true, brotli: false, zstd: false });
-    const events: string[] = []; const extensions: unknown[] = [];
-    parser.on("meta", () => events.push("meta"));
-    parser.on("entry", (entry) => { extensions.push(entry.extended); entry.resume(); });
-    parser.end(Buffer.concat([member({ path: "PaxHeader", type: "x" }), pax("GNU.sparse.size", "123"), member({ path: "a" }), terminal]));
-    expect(events).toEqual(["meta"]);
-    expect(extensions).toHaveLength(1);
-    expect(extensions[0]).not.toHaveProperty("GNU.sparse.size");
-    expect(new Header(member({ path: "a" }).subarray(0, 512)).cksumValid).toBe(true);
-    const split = new Parser({ strict: true, brotli: false, zstd: false });
-    const longPath = "a".repeat(501) + "한/leaf";
-    let actual: string | undefined;
-    split.on("entry", (entry) => { actual = entry.path; entry.resume(); });
-    const splitMetadata = pax("path", longPath);
-    for (let offset = 0; offset < splitMetadata.length; offset += 512) split.write(splitMetadata.subarray(offset, offset + 512));
-    split.end(Buffer.concat([member({ path: "placeholder" }), terminal]));
-    expect(actual).toBe("placeholder");
-    const oversized = new Parser({ strict: true, brotli: false, zstd: false, maxMetaEntrySize: 1 });
-    let ignored = 0;
-    oversized.on("ignoredEntry", () => ignored++);
-    oversized.end(Buffer.concat([pax("comment", "ignored"), terminal]));
-    expect(ignored).toBe(1);
+  it("applies the last local path across PAX and GNU long path records", async () => {
+    const gnu = member({ path: "long", type: "L", body: Buffer.from("gnu/leaf\0") });
+    const local = pax("path", "pax/leaf");
+    const file = member({ path: "placeholder" });
+    expect([...(await consume(Buffer.concat([local, gnu, file, terminal]))).files.keys()]).toEqual(["gnu/leaf"]);
+    expect([...(await consume(Buffer.concat([gnu, local, file, terminal]))).files.keys()]).toEqual(["pax/leaf"]);
   });
 });
 
@@ -345,7 +325,20 @@ describe("archive rejection after a completed valid member", () => {
 
   it("rejects metadata-backed link semantics", async () => {
     await rejectsFollowing(Buffer.concat([pax("SCHILY.nlink", "2"), member({ path: "linked" })]), "unsupported-entry");
+    await rejectsFollowing(Buffer.concat([pax("SCHILY.nlink", "2.0"), member({ path: "linked" })]), "unsupported-entry");
     await rejectsFollowing(Buffer.concat([pax("linkpath", "first"), member({ path: "linked" })]), "unsupported-entry");
+  });
+
+  it("rejects a global PAX link count masked by a local link count", async () => {
+    await rejectsFollowing(Buffer.concat([
+      pax("SCHILY.nlink", "2", "g"),
+      pax("SCHILY.nlink", "1"),
+      member({ path: "linked" }),
+    ]), "unsupported-entry");
+  });
+
+  it("rejects nonzero raw link target padding after a NUL", async () => {
+    await rejectsFollowing(member({ path: "bad-link-padding", link: "\0\n" }));
   });
 
   it("rejects malformed byte lengths, incomplete records, invalid UTF-8 and line injection", async () => {

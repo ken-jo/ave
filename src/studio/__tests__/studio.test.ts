@@ -10,10 +10,13 @@ import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { parseFrontmatter } from "../../main/skill-store.js";
 import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const originalHome = process.env.AVE_HOME;
 let root: string;
 let home: string;
+
+withSourceHostResources();
 
 async function put(base: string, path: string, text: string): Promise<void> {
   const full = join(base, path);
@@ -476,6 +479,34 @@ describe("Studio drafts and package projections", () => {
     const fromZip = await readLocalAgentPlugin(archive);
     return { projected, fromZip };
   }
+
+  it("reads a minimal agent-plugin folder and still checks authored descriptor identity", async () => {
+    const folder = join(root, "portable");
+    const $schema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+    await put(folder, "plugin.json", JSON.stringify({ $schema, name: "x" }));
+    const local = await readLocalAgentPlugin(folder);
+    expect(local.descriptor).toMatchObject({ name: "x", version: `0.0.0+t${local.treeDigest}` });
+    await put(folder, "plugin.json", JSON.stringify({ $schema, name: "team-kit", version: "2.0.0", description: "Team tools" }));
+    await put(folder, "ave-package.json", JSON.stringify({ ...local.descriptor, name: "team-kit", version: "1.0.0" }));
+    await expect(readLocalAgentPlugin(folder)).rejects.toThrow("version 2.0.0 differs from 1.0.0");
+  });
+
+  it("reports ignored fields in a draft imported from a portable folder and keeps export strict", async () => {
+    const folder = join(root, "portable-import");
+    await put(folder, "plugin.json", JSON.stringify({
+      $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+      name: "team-kit", version: "1.0.0", description: "Team tools",
+      ["__proto__"]: { malicious: true },
+      extensions: { "org.example": { ["__proto__"]: false } },
+    }));
+    const store = new PluginStudioStore();
+    const imported = await store.importPackage(folder);
+    expect(imported.diagnostics).toMatchObject([
+      { path: "plugin.json.__proto__" }, { path: "plugin.json.extensions.org.example" },
+    ]);
+    const files = await store.packageFiles("team-kit");
+    expect(() => studioExportFiles(files, false, [])).toThrow("plugin.json");
+  });
 
   it("keeps executable hook bytes and their digest through installed package exports", async () => {
     const { fromZip } = await executableHookExport();

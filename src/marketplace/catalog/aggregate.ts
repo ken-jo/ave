@@ -61,6 +61,7 @@ export function versionExclusions(
   version: IndexVersion,
   revocations: readonly Revocation[],
   context: VersionChoiceContext,
+  authoredVersion?: string | null,
 ): VersionExclusion[] {
   const reasons: VersionExclusion[] = [];
   if (!appVersionSatisfiesMin(context.appVersion, version.minAppVersion)) reasons.push("min_app_version");
@@ -71,13 +72,18 @@ export function versionExclusions(
   if (version.rollout && rolloutBucket(context.installationId, sourceId, kind, name, version.version) >= version.rollout.percent) {
     reasons.push("rollout");
   }
-  if (isRevoked(kind, name, version.version, revocations)) reasons.push("revoked");
+  if (findRevocation(kind, name, version.version, revocations, authoredVersion)) reasons.push("revoked");
   return reasons;
 }
 
-export function findRevocation<T extends Revocation>(kind: PackageKind, name: string, version: string, revocations: readonly T[]): T | undefined {
+export function findRevocation<T extends Revocation>(kind: PackageKind, name: string, version: string, revocations: readonly T[], authoredVersion?: string | null): T | undefined {
   // Invalid cached ranges must fail closed rather than silently ignore a revocation.
-  const matches = revocations.filter((entry) => entry.kind === kind && entry.name === name && rangeIncludes(parseVersionRange(entry.versions), version));
+  const matches = revocations.filter((entry) => {
+    if (entry.kind !== kind || entry.name !== name) return false;
+    const range = parseVersionRange(entry.versions);
+    // A content receipt cannot prove that this install falls outside a revocation.
+    return authoredVersion !== undefined || rangeIncludes(range, version);
+  });
   // Removal wins over disabling; retain successor metadata and input order for equal actions.
   const strongest = matches.find((entry) => entry.action === "uninstall") ?? matches[0];
   if (!strongest) return undefined;
@@ -92,10 +98,6 @@ export function findRevocation<T extends Revocation>(kind: PackageKind, name: st
   return successors ? { ...strongest, successors } : strongest;
 }
 
-function isRevoked(kind: PackageKind, name: string, version: string, revocations: readonly Revocation[]): boolean {
-  return findRevocation(kind, name, version, revocations) !== undefined;
-}
-
 export function chooseVersion(
   sourceId: string,
   pkg: CatalogPackage,
@@ -108,7 +110,7 @@ export function chooseVersion(
   let allYankedOrRevoked = true;
   let pending = false;
   for (const version of pkg.versions) {
-    const reasons = versionExclusions(sourceId, pkg.kind, pkg.name, version, revocations, context);
+    const reasons = versionExclusions(sourceId, pkg.kind, pkg.name, version, revocations, context, pkg.authoredVersion);
     if (reasons.length === 0) {
       if (!candidate || compareSemver(version.version, candidate.version) > 0) candidate = version;
     } else if (reasons.length === 1 && reasons[0] === "min_app_version") {

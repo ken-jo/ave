@@ -58,7 +58,7 @@ it("decides the current stored plan and logs the remote decision without private
   await h.runThenEnd(async () => {
     const created = await h.board.create({ title: "Review work" });
     if (created.status !== "created") throw new Error("Work item not created");
-    const runId = "plan-run";
+    const runId = "c8de5e75-4faf-4483-9442-006329248094";
     const plan = "Plan contents stay on the work item";
     await h.board.beginRun(created.itemId, runId, "2026-01-01T00:00:00Z");
     await h.board.setPlanAwaitingApproval(created.itemId, { runId, plan, runSessionId: "plan-session", revision: 1, itemDigest: itemDigestOf(created.item) });
@@ -81,7 +81,8 @@ it.each(["stage", "join"] as const)("binds a remote %s decision to the current w
     integrate: () => ({ ok: false, conflict: { conflictHash: existingOutput, reason: "merge-conflict", files: [] } }),
   });
   await h.runThenEnd(async () => {
-    const version = await h.confirm(kind === "stage" ? [stageOf("a")] : [autoStageOf("a")]);
+    const stageId = "aaaaaaaaaaaa401081234567bbbbbbbb";
+    const version = await h.confirm(kind === "stage" ? [stageOf(stageId)] : [autoStageOf("a")]);
     const itemId = await h.addItem(version);
     const start = h.start(itemId, h.local(version));
     (await h.untilLive(1, itemId))[0].finish();
@@ -92,11 +93,15 @@ it.each(["stage", "join"] as const)("binds a remote %s decision to the current w
     if (offered.kind === "stage") {
       const request = { ...base, kind: offered.kind, ...offered.binding, input: { ...offered.binding.input, decision: "reject", note: privateNote } } as const;
       await expect(decide(fromWire({ ...request, input: { ...request.input, resultHash: staleHash } }))).resolves.toEqual({ ok: false, error: "result_mismatch" });
+      expect(log).not.toHaveBeenCalled();
       await expect(decide(fromWire(request))).resolves.toEqual({ ok: true, kind, status: "rejected" });
+      expect(log.mock.calls[0]?.[0]).toMatchObject({ stageId });
     } else {
       const request = { ...base, kind: offered.kind, ...offered.binding, input: { ...offered.binding.input, decision: "reject" } } as const;
       await expect(decide(fromWire({ ...request, input: { ...request.input, conflictHash: staleHash } }))).resolves.toEqual({ ok: false, error: "conflict_mismatch" });
+      expect(log).not.toHaveBeenCalled();
       await expect(decide(fromWire(request))).resolves.toEqual({ ok: true, kind });
+      expect(log.mock.calls[0]?.[0]).toMatchObject({ joinId: "step-1", generation: offered.binding.input.generation });
     }
     expect(log).toHaveBeenCalledOnce();
     expect(JSON.stringify(log.mock.calls)).not.toContain(privateNote);

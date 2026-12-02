@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { join } from "node:path";
 import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -20,6 +20,7 @@ import { createDynamicTool } from "../base.js";
 const CANARY = "NESTED_SECRET_CANARY_ba5c1a";
 const OPAQUE_PROVIDER_ID = "w2PF7wccx74scqBRnkT4aDzj7Gm-fV_e";
 const roots: string[] = [];
+let childTempDir: string;
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -112,10 +113,7 @@ it("does not change execution or repeat an effect when the logger throws", async
   expect(failing).toHaveBeenCalledWith(expect.objectContaining({ event: "permission_decision", decision: "allow" }));
 });
 
-it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", "write-error"])("logs safely to production console, file and support bundle with %s storage", async (storage) => {
-  const root = mkdtempSync(join(tmpdir(), "ave-permission-log-sink-"));
-  roots.push(root);
-  const logsDir = join(root, "logs");
+function runProductionLogChild(root: string, storage: string, timeout: number) {
   const { VITEST: _vitest, ...inherited } = process.env;
   const script = [
     "import { initFileLogSink, closeFileLogSink, flushLogDestinations } from \"./src/lib/logger.ts\";",
@@ -135,8 +133,9 @@ it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", 
     "import { logPermissionEvent } from \"./src/lib/permission-log.ts\";",
     "import { drainToolInvocationsForExit } from \"./src/tools/invocation-ledger.ts\";",
     "import { configureHostResources } from \"./src/main/host-resources.ts\";",
-    "configureHostResources({ resourcePath: join(process.cwd(), \"resources\"), isPackaged: false });",
     "const [root, logs, canary, toolUseId, storage] = process.argv.slice(1);",
+    'if (storage !== "warmup") {',
+    "configureHostResources({ resourcePath: join(process.cwd(), \"resources\"), isPackaged: false });",
     'if (storage === "unavailable") fs.writeFileSync(logs, "blocked path");',
     'if (storage === "open-error") fs.mkdirSync(join(logs, "ave-" + new Date().toISOString().slice(0, 10) + ".log"), { recursive: true });',
     'let writeAttempts = 0, liveLoss = false;',
@@ -236,10 +235,32 @@ it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", 
     "if ((storage === \"blocked\" || storage === \"sync-race\") && (performance.now() - started < 350 || performance.now() - started > 1500)) throw new Error(\"Flush missed the shutdown deadline\");",
     "closeFileLogSink();",
     "release();",
+    "}",
   ].join("\n");
-  const { stdout, stderr } = await promisify(execFile)(process.execPath, [
-    "--import", "tsx", "--input-type=module", "-e", script, "--", root, logsDir, CANARY, OPAQUE_PROVIDER_ID, storage,
-  ], { env: { ...inherited, AVE_HOME: root, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", LOG_LEVEL: "info" }, windowsHide: true, timeout: 10_000 });
+  return promisify(execFile)(process.execPath, [
+    "--import", "tsx", "--input-type=module", "-e", script, "--", root, join(root, "logs"), CANARY, OPAQUE_PROVIDER_ID, storage,
+  ], {
+    env: { ...inherited, TMPDIR: childTempDir, TEMP: childTempDir, TMP: childTempDir, AVE_HOME: root, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", LOG_LEVEL: "info" },
+    windowsHide: true,
+    timeout,
+  });
+}
+
+beforeAll(async () => {
+  // Load the child entry once and share its transform cache with the storage cases.
+  childTempDir = mkdtempSync(join(tmpdir(), "ave-permission-log-warmup-"));
+  await runProductionLogChild(childTempDir, "warmup", 30_000);
+}, 35_000);
+
+afterAll(async () => {
+  if (childTempDir) await cleanupTmpDir(childTempDir);
+});
+
+it.each(["normal", "slow", "blocked", "sync-race", "unavailable", "open-error", "write-error"])("logs safely to production console, file and support bundle with %s storage", async (storage) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-permission-log-sink-"));
+  roots.push(root);
+  const logsDir = join(root, "logs");
+  const { stdout, stderr } = await runProductionLogChild(root, storage, 10_000);
   if (storage === "unavailable" || storage === "open-error" || storage === "write-error") {
     expect(stdout).toContain('"event":"permission_decision"');
     expect(stdout).toContain('"event":"shutdown_probe"');

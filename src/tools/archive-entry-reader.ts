@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createGunzip, type Gunzip } from "node:zlib";
-import { Header, Parser, Pax, type ReadEntry } from "tar";
+import { EntryData, Header, Pax } from "tar/core/raw";
 import { caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { FileTransferError } from "./file-transfer-error.js";
 import { validateFileTransferLimits } from "./file-transfer-policy.js";
@@ -12,8 +12,6 @@ import type {
 } from "./file-transfer-types.js";
 
 const TAR_BLOCK_BYTES = 512;
-// Prefixing one PAX path with ./ adds two bytes and at most one length digit.
-const MAX_PAX_PATH_NORMALIZATION_BYTES = 3;
 const META_TYPES = new Set([
   "ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader",
   "NextFileHasLongPath", "OldGnuLongPath",
@@ -61,10 +59,12 @@ function hasZeroSizeField(block: Buffer): boolean {
   return field[0] === 0x80 ? isZero(field.subarray(1)) : field.every((byte) => byte === 0 || byte === 0x20 || byte === 0x30);
 }
 
-function validatePax(bytes: Buffer): { start: number; end: number; valueStart: number } | undefined {
+function readPax(bytes: Buffer, previous: Pax | undefined, global: boolean): Pax {
   // Validate PAX byte-length boundaries before the decoder discards unknown fields.
+  decodeMetadata(bytes);
+  let size = previous?.size;
+  let nlink = previous?.nlink;
   let offset = 0;
-  let numericPath: { start: number; end: number; valueStart: number } | undefined;
   while (offset < bytes.length) {
     const space = bytes.indexOf(0x20, offset);
     if (space < offset + 1 || space - offset > 16) throw invalid("Invalid extended metadata length");
@@ -80,18 +80,20 @@ function validatePax(bytes: Buffer): { start: number; end: number; valueStart: n
     const key = bytes.subarray(space + 1, equals).toString("utf8");
     if (!/^[A-Za-z0-9_.-]+$/.test(key)) throw invalid("Invalid extended metadata key");
     const value = bytes.subarray(equals + 1, end - 1);
-    // Reject embedded newlines that could forge records in the line-based decoder.
+    // Keep control characters out of extended metadata values.
     if (value.includes(0x0a) || value.includes(0)) throw invalid("Unsupported extended metadata value");
     if (/^GNU\.sparse(?:\.|$)/.test(key) || /^SCHILY\.(?:realsize|holes|sparse(?:\..*)?)$/.test(key) || key === "SUN.holesdata" || (key === "SCHILY.filetype" && value.toString("utf8") === "sparse")) {
       throw new FileTransferError("unsupported-entry", "Sparse archive entries are not supported");
     }
-    if (key === "path") {
-      numericPath = value.length && value.every((byte) => byte >= 0x30 && byte <= 0x39)
-        ? { start: offset, end, valueStart: equals + 1 } : undefined;
+    // Keep framing and link checks independent of the decoder's numeric syntax.
+    if (key === "size") {
+      const declared = Number(value.toString("utf8"));
+      if (declared >= 0) size = declared;
     }
+    if (key === "nlink" || key === "SCHILY.nlink") nlink = Number(value.toString("utf8"));
     offset = end;
   }
-  return numericPath;
+  return Object.assign(Pax.parseBytes(bytes, previous, global), { size, nlink });
 }
 
 function relativeMemberPath(raw: string, directory: boolean, limits: Readonly<FileTransferLimits>): string {
@@ -128,28 +130,18 @@ export async function consumeTarArchive(
 ): Promise<{ format: ArchiveFormat }> {
   const { signal, limits } = options;
   validateFileTransferLimits(limits);
-  const parser = new Parser({ strict: true, brotli: false, zstd: false, maxMetaEntrySize: limits.maxArchiveMetaEntryBytes });
   let failure: Error | undefined;
-  let activeEntry: ReadEntry | undefined;
-  let activeWriter: Promise<void> | undefined;
   let gunzip: Gunzip | undefined;
   let compressedInput: Readable | undefined;
   let compressedWriter: Promise<void> | undefined;
-  const failureWaiters = new Set<() => void>();
   let sourceBytes = 0;
   let decodedBytes = 0;
   let payloadBytes = 0;
   let records = 0;
   let terminalBlocks = 0;
-  let parserEof = false;
-  let parserEnded = false;
   let extended: Pax | undefined;
   let globalExtended: Pax | undefined;
   let pendingLocalMetadata = false;
-  let header: Header | undefined;
-  let bodyRemaining = 0;
-  let metadata: { buffer: Buffer; offset: number; inputBodyBytes: number; header: Header; block: Buffer } | undefined;
-  let emittedMeta: string | undefined;
   const members = new Map<string, { kind: "file" | "directory" | "implicit"; spelling: string }>();
 
   function checkFailure(): void {
@@ -159,9 +151,6 @@ export async function consumeTarArchive(
   function fail(error: unknown): void {
     if (failure) return;
     failure = error instanceof Error ? error : new Error(String(error));
-    for (const wake of failureWaiters) wake();
-    parser.abort(new Error("Archive parsing stopped", { cause: failure }));
-    activeEntry?.destroy(failure);
     gunzip?.destroy(failure);
     compressedInput?.destroy(failure);
     source.destroy(failure);
@@ -169,15 +158,6 @@ export async function consumeTarArchive(
 
   const handleAbort = () => fail(new FileTransferError("cancelled", "Archive extraction was cancelled"));
   const handleSourceError = (error: Error) => fail(error);
-  parser.on("error", (error: Error) => fail(invalid("Archive parser rejected the input", error)));
-  parser.on("abort", (error: Error) => fail(error));
-  parser.on("ignoredEntry", (entry: ReadEntry) => fail(new FileTransferError(
-    entry.meta && entry.size > limits.maxArchiveMetaEntryBytes ? "limit-exceeded" : "unsupported-entry",
-    "Archive contains a skipped or unsupported entry",
-  )));
-  parser.on("eof", () => { parserEof = true; });
-  parser.on("end", () => { parserEnded = true; });
-  parser.on("meta", (value: string) => { emittedMeta = value; });
   source.on("error", handleSourceError);
   const sourceSettled = finished(source, { readable: true, writable: false, cleanup: true }).catch(fail);
   signal.addEventListener("abort", handleAbort, { once: true });
@@ -207,154 +187,15 @@ export async function consumeTarArchive(
     members.set(identity, { kind: directory ? "directory" : "file", spelling: path });
   }
 
-  parser.on("entry", (entry: ReadEntry) => {
-    activeEntry = entry;
-    entry.on("error", fail);
-    activeWriter = (async () => {
-      checkFailure();
-      if (!header || entry.size !== (header.size ?? 0) || entry.remain !== entry.size || entry.type !== header.type) {
-        throw invalid("Archive entry framing disagrees with effective metadata");
-      }
-      const directory = entry.type === "Directory";
-      if (!directory && entry.type !== "File" && entry.type !== "OldFile") {
-        throw new FileTransferError("unsupported-entry", "Archive entry type is not supported");
-      }
-      if (entry.linkpath || (entry.nlink !== undefined && entry.nlink > 1)) {
-        throw new FileTransferError("unsupported-entry", "Linked archive entries are not supported");
-      }
-      const path = relativeMemberPath(entry.path, directory, limits);
-      registerMember(path, directory);
-      if (directory) {
-        entry.resume();
-        await sink.directory(path);
-      } else {
-        reserve(payloadBytes, entry.size, limits.maxPayloadBytes, "payload bytes");
-        let received = 0;
-        let exhausted = false;
-        async function* body(): AsyncGenerator<Uint8Array> {
-          for await (const chunk of entry) {
-            checkFailure();
-            if (!(chunk instanceof Uint8Array)) throw invalid("Archive entry produced nonbinary content");
-            received = reserve(received, chunk.byteLength, entry.size, "member bytes");
-            payloadBytes = reserve(payloadBytes, chunk.byteLength, limits.maxPayloadBytes, "payload bytes");
-            yield chunk;
-          }
-          checkFailure();
-          if (received !== entry.size || entry.invalid) throw invalid("Archive member body is truncated");
-          exhausted = true;
-        }
-        await sink.file(path, body(), { expectedBytes: entry.size, ownerExecutable: Boolean((entry.mode ?? 0) & 0o100) });
-        if (!exhausted) throw new Error("Archive sink did not consume the complete entry body");
-      }
-      checkFailure();
-    })().catch(fail);
-  });
-
-  async function writeParser(bytes: Buffer): Promise<void> {
+  async function acceptBlock(block: Buffer, blocks: AsyncGenerator<Buffer>): Promise<void> {
     checkFailure();
-    let drained = false;
-    let wake: (() => void) | undefined;
-    const handleDrain = () => { drained = true; wake?.(); };
-    parser.on("drain", handleDrain);
-    try {
-      const writable = parser.write(bytes);
-      checkFailure();
-      if (!writable && !drained) {
-        await new Promise<void>((resolve) => {
-          wake = resolve;
-          failureWaiters.add(resolve);
-          if (failure || drained) resolve();
-        });
-        checkFailure();
-      }
-    } finally {
-      parser.off("drain", handleDrain);
-      if (wake) failureWaiters.delete(wake);
-    }
-  }
-
-  async function settleEntry(): Promise<void> {
-    await activeWriter;
-    checkFailure();
-    activeWriter = undefined;
-    activeEntry = undefined;
-  }
-
-  async function acceptBlock(block: Buffer): Promise<void> {
-    checkFailure();
-    if (metadata) {
-      block.copy(metadata.buffer, metadata.offset);
-      metadata.offset += TAR_BLOCK_BYTES;
-      if (metadata.offset === metadata.inputBodyBytes) {
-        const { buffer, header: metaHeader, inputBodyBytes } = metadata;
-        let metaBlock = metadata.block;
-        let size = metaHeader.size ?? 0;
-        if (!isZero(buffer.subarray(size, inputBodyBytes))) throw invalid("Archive metadata padding is nonzero");
-        const contents = buffer.subarray(0, size);
-        let text = decodeMetadata(contents);
-        if (["ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader"].includes(metaHeader.type)) {
-          const numericPath = validatePax(contents);
-          if (numericPath && metaHeader.type !== "GlobalExtendedHeader") {
-            // Prefix digit-only PAX paths so decoder Number coercion cannot lose the exact final path.
-            const path = contents.subarray(numericPath.valueStart, numericPath.end - 1).toString("ascii");
-            relativeMemberPath(path, false, limits);
-            const replacement = Buffer.from(new Pax({ path: `./${path}` }).encodeField("path"));
-            const growth = replacement.length - (numericPath.end - numericPath.start);
-            if (growth < 2 || growth > MAX_PAX_PATH_NORMALIZATION_BYTES) throw invalid("Invalid normalized metadata length");
-            const normalizedSize = reserve(size, growth, buffer.length, "normalized metadata bytes");
-            buffer.copy(buffer, numericPath.end + growth, numericPath.end, size);
-            replacement.copy(buffer, numericPath.start);
-            buffer.fill(0, normalizedSize);
-            size = normalizedSize;
-            validatePax(buffer.subarray(0, size));
-            text = decodeMetadata(buffer.subarray(0, size));
-            metaBlock = Buffer.alloc(TAR_BLOCK_BYTES);
-            new Header({ ...metaHeader, type: metaHeader.type, size }).encode(metaBlock);
-          }
-          if (metaHeader.type === "GlobalExtendedHeader") globalExtended = Pax.parse(text, globalExtended, true);
-          else extended = Pax.parse(text, extended, false);
-        } else {
-          const nul = contents.indexOf(0);
-          if (nul >= 0 && !isZero(contents.subarray(nul))) throw invalid("Archive long path contains an embedded NUL");
-          const path = nul < 0 ? text : decodeMetadata(contents.subarray(0, nul));
-          relativeMemberPath(path, true, limits);
-          extended = Object.assign(extended ?? new Pax({}), { path });
-        }
-        emittedMeta = undefined;
-        // Validate and write metadata once to preserve UTF-8 boundaries; only derived overhead may exceed its limit.
-        // Keep source counters unchanged and admit no subsequent header.
-        parser.maxMetaEntrySize = Math.max(limits.maxArchiveMetaEntryBytes, size);
-        try {
-          await writeParser(metaBlock);
-          await writeParser(buffer.subarray(0, Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES));
-        } finally {
-          parser.maxMetaEntrySize = limits.maxArchiveMetaEntryBytes;
-        }
-        if (emittedMeta !== text) throw invalid("Archive metadata decoder changed the input");
-        metadata = undefined;
-      }
-      return;
-    }
-    if (bodyRemaining) {
-      // Consume whole framing blocks while emitting only declared body bytes; the remainder is alignment.
-      bodyRemaining -= TAR_BLOCK_BYTES;
-      await writeParser(block);
-      if (!bodyRemaining) await settleEntry();
-      return;
-    }
-    if (terminalBlocks) {
+    if (terminalBlocks || isZero(block)) {
+      if (pendingLocalMetadata) throw invalid("Archive ends with unapplied entry metadata");
       if (!isZero(block)) throw invalid("Archive has nonzero data after its terminal blocks");
       terminalBlocks++;
-      if (records && terminalBlocks === 2) await writeParser(block);
       return;
     }
-    await settleEntry();
-    if (isZero(block)) {
-      if (pendingLocalMetadata) throw invalid("Archive ends with unapplied entry metadata");
-      terminalBlocks = 1;
-      if (records) await writeParser(block);
-      return;
-    }
+    let header: Header;
     try {
       header = new Header(block, 0, extended, globalExtended);
     } catch (error) {
@@ -363,37 +204,116 @@ export async function consumeTarArchive(
     if (!header.cksumValid || !header.path) throw invalid("Archive header checksum or path is invalid");
     records = reserve(records, 1, limits.maxEntries, "record count");
     const size = reserve(0, header.size ?? 0, limits.maxDecodedArchiveBytes, "member size");
+
     if (META_TYPES.has(header.type)) {
       reserve(0, size, limits.maxArchiveMetaEntryBytes, "metadata bytes");
-      if (header.type !== "GlobalExtendedHeader") pendingLocalMetadata = true;
-      if (!size && !["ExtendedHeader", "OldExtendedHeader", "GlobalExtendedHeader"].includes(header.type)) {
-        throw invalid("Archive long path metadata is empty");
+      if (header.linkpath && header.type !== "ExtendedHeader" && header.type !== "GlobalExtendedHeader") {
+        throw invalid("Archive metadata declares a link target");
       }
-      if (size) {
-        const overhead = header.type === "ExtendedHeader" || header.type === "OldExtendedHeader" ? MAX_PAX_PATH_NORMALIZATION_BYTES : 0;
-        const capacity = reserve(size, overhead, Number.MAX_SAFE_INTEGER, "metadata buffer bytes");
-        metadata = {
-          buffer: Buffer.alloc(Math.ceil(capacity / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES),
-          offset: 0, inputBodyBytes: Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES, header, block,
-        };
+      if (header.type !== "GlobalExtendedHeader") pendingLocalMetadata = true;
+      const pax = header.type === "ExtendedHeader" || header.type === "OldExtendedHeader" || header.type === "GlobalExtendedHeader";
+      if (!size) {
+        if (!pax) throw invalid("Archive long path metadata is empty");
+        return;
+      }
+      const buffer = Buffer.alloc(size);
+      for (let offset = 0; offset < size; offset += TAR_BLOCK_BYTES) {
+        const next = await readBodyBlock(blocks);
+        next.copy(buffer, offset);
+        if (!isZero(next.subarray(Math.min(TAR_BLOCK_BYTES, size - offset)))) {
+          throw invalid("Archive metadata padding is nonzero");
+        }
+      }
+      if (pax) {
+        if (header.type === "GlobalExtendedHeader") globalExtended = readPax(buffer, globalExtended, true);
+        else extended = readPax(buffer, extended, false);
       } else {
-        await writeParser(block);
+        const nul = buffer.indexOf(0);
+        if (nul >= 0 && !isZero(buffer.subarray(nul))) throw invalid("Archive long path contains an embedded NUL");
+        const path = decodeMetadata(nul < 0 ? buffer : buffer.subarray(0, nul));
+        relativeMemberPath(path, true, limits);
+        extended = Object.assign(extended ?? new Pax({}), { path });
       }
       return;
     }
-    if (!["File", "OldFile", "Directory"].includes(header.type)) {
+
+    const directory = header.type === "Directory";
+    if (!directory && header.type !== "File" && header.type !== "OldFile") {
       throw new FileTransferError("unsupported-entry", "Archive entry type is not supported");
     }
-    // Validate extended replacement paths before platform separator normalization.
-    relativeMemberPath(extended?.path ?? header.path, header.type === "Directory", limits);
+    // Ordinary members require an empty raw link field, including bytes after its first NUL.
+    if (!isZero(block.subarray(157, 257))) throw invalid("Archive member declares a link target");
+    const entry = new EntryData(header, extended, globalExtended);
+    if (entry.linkpath || extended?.linkpath || globalExtended?.linkpath ||
+        (entry.nlink !== undefined && entry.nlink > 1) ||
+        (extended?.nlink !== undefined && extended.nlink > 1) ||
+        (globalExtended?.nlink !== undefined && globalExtended.nlink > 1)) {
+      throw new FileTransferError("unsupported-entry", "Linked archive entries are not supported");
+    }
+    if ((globalExtended?.size ?? extended?.size ?? size) !== size) {
+      throw invalid("Archive entry framing disagrees with effective metadata");
+    }
     if (!extended?.path) validateHeaderStrings(block);
+    const path = relativeMemberPath(entry.path, directory, limits);
     // Require zero directory size in source headers so decoder normalization cannot disguise a body as EOF.
-    if (header.type === "Directory" && !hasZeroSizeField(block)) throw invalid("Archive directory declares a body");
+    if (directory && !hasZeroSizeField(block)) throw invalid("Archive directory declares a body");
     pendingLocalMetadata = false;
     extended = undefined;
-    bodyRemaining = Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
-    await writeParser(block);
-    if (!bodyRemaining) await settleEntry();
+    registerMember(path, directory);
+    if (directory) {
+      await sink.directory(path);
+      checkFailure();
+      return;
+    }
+
+    reserve(payloadBytes, size, limits.maxPayloadBytes, "payload bytes");
+    let exhausted = false;
+    async function* body(): AsyncGenerator<Uint8Array> {
+      for (let remaining = size; remaining > 0;) {
+        const block = await readBodyBlock(blocks);
+        const chunk = block.subarray(0, Math.min(TAR_BLOCK_BYTES, remaining));
+        remaining -= chunk.byteLength;
+        payloadBytes = reserve(payloadBytes, chunk.byteLength, limits.maxPayloadBytes, "payload bytes");
+        yield chunk;
+      }
+      checkFailure();
+      exhausted = true;
+    }
+    await sink.file(path, body(), { expectedBytes: size, ownerExecutable: Boolean((entry.mode ?? 0) & 0o100) });
+    checkFailure();
+    if (!exhausted) throw new Error("Archive sink did not consume the complete entry body");
+  }
+
+  async function readBodyBlock(blocks: AsyncGenerator<Buffer>): Promise<Buffer> {
+    const next = await blocks.next();
+    checkFailure();
+    if (next.done) throw invalid("Archive member body is truncated");
+    return next.value;
+  }
+
+  async function* archiveBlocks(decoded: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+    let block = Buffer.alloc(TAR_BLOCK_BYTES);
+    let used = 0;
+    let firstBlock = true;
+    for await (const bytes of decoded) {
+      checkFailure();
+      decodedBytes = reserve(decodedBytes, bytes.byteLength, limits.maxDecodedArchiveBytes, "decoded bytes");
+      for (let offset = 0; offset < bytes.length;) {
+        const amount = Math.min(TAR_BLOCK_BYTES - used, bytes.length - offset);
+        bytes.copy(block, used, offset, offset + amount);
+        used += amount;
+        offset += amount;
+        if (firstBlock && used >= 4) rejectCompressionMagic(block.subarray(0, used));
+        if (used === TAR_BLOCK_BYTES) {
+          firstBlock = false;
+          yield block;
+          checkFailure();
+          block = Buffer.alloc(TAR_BLOCK_BYTES);
+          used = 0;
+        }
+      }
+    }
+    if (used) throw invalid("Archive is truncated");
   }
 
   async function* sourceChunks(): AsyncGenerator<Buffer> {
@@ -434,48 +354,20 @@ export async function consumeTarArchive(
     } else {
       rejectCompressionMagic(initial);
     }
-    let block = Buffer.alloc(TAR_BLOCK_BYTES);
-    let used = 0;
-    let firstBlock = true;
-    for await (const bytes of decoded) {
-      checkFailure();
-      decodedBytes = reserve(decodedBytes, bytes.byteLength, limits.maxDecodedArchiveBytes, "decoded bytes");
-      for (let offset = 0; offset < bytes.length;) {
-        const amount = Math.min(TAR_BLOCK_BYTES - used, bytes.length - offset);
-        bytes.copy(block, used, offset, offset + amount);
-        used += amount;
-        offset += amount;
-        if (firstBlock && used >= 4) rejectCompressionMagic(block.subarray(0, used));
-        if (used === TAR_BLOCK_BYTES) {
-          if (firstBlock) { rejectCompressionMagic(block); firstBlock = false; }
-          await acceptBlock(block);
-          block = Buffer.alloc(TAR_BLOCK_BYTES);
-          used = 0;
-        }
-      }
-    }
+    const blocks = archiveBlocks(decoded);
+    for await (const block of blocks) await acceptBlock(block, blocks);
     await compressedWriter;
     await sourceSettled;
     checkFailure();
     // Gunzip can ignore input after NUL; require consumed-input count to cover the entire settled source.
     if (gunzip && gunzip.bytesWritten !== sourceBytes) throw invalid("Gzip stream contains unconsumed trailing data");
-    if (used || metadata || bodyRemaining || terminalBlocks < 2) throw invalid("Archive is truncated or lacks complete terminal blocks");
-    await settleEntry();
-    // Proven all-zero tar has no entries; ending the decoder would falsely report an unknown format.
-    if (records) {
-      if (!parserEof) throw invalid("Archive parser did not reach its terminal blocks");
-      parser.end();
-      checkFailure();
-      if (!parserEnded) throw invalid("Archive parser did not finish");
-    }
-    checkFailure();
+    if (terminalBlocks < 2) throw invalid("Archive lacks complete terminal blocks");
     return { format };
   } catch (error) {
     fail(error);
     throw failure;
   } finally {
     if (failure) {
-      await activeWriter;
       await compressedWriter;
       await sourceSettled;
     }

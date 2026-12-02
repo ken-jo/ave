@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
+import { createPermissionCorrelationId, logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { AuditDenyKind, PermissionAuditEntryInput } from "./pipeline/permission-decision.js";
 import { createLogger } from "../lib/logger.js";
 import { answeredApprovalProvenance, isAnsweredApprovalDenial, type ApprovalDecision } from "../permissions/approval-gate.js";
@@ -9,7 +8,6 @@ import { abortSupersedesApprovalDecision, approvalFailureOutcome, isSettledRefus
 import type { PermissionCheckResult } from "../permissions/permission-manager.js";
 
 const log = createLogger("invocation-ledger");
-const CORRELATION_ID_DIGITS = "ghijklmnop";
 const shutdown = new AbortController();
 const pending = new Set<Promise<unknown>>();
 // Enqueued terminal rows still committing; the close joins them without counting them as invocations.
@@ -325,9 +323,7 @@ export type ToolInvocationAdmission = {
 
 export function admitToolInvocation(tool: string, parent?: AbortSignal, resumeOf?: string): ToolInvocationAdmission {
   const held = resumeOf === undefined ? undefined : suspendedTerminals.get(resumeOf);
-  // Keep the UUID entropy while preventing accidental matches for phone numbers in exported logs.
-  let ledger = held ?? new TerminalLedger(tool, 1, shutdown.signal,
-    randomUUID().replaceAll("-", "").replace(/\d/g, digit => CORRELATION_ID_DIGITS.charAt(Number(digit))));
+  let ledger = held ?? new TerminalLedger(tool, 1, shutdown.signal, createPermissionCorrelationId());
   if (held) held.adopt();
   const signal = ledger.bindAbortSignal(parent);
   if (admissionClosed) {

@@ -48,6 +48,22 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
+
+  it("shows the authored folder version and labels the generated receipt in the package sheet", async () => {
+    const receipt = `0.0.0+t${"a".repeat(64)}`;
+    const item = entry("team", "agent-plugin", "notes", { state: { state: "install", version: receipt } });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    const base = detail(item);
+    const [versionView] = base.versions;
+    if (!versionView) throw new Error("Expected a version fixture");
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: {
+      ...base, versions: [{ ...versionView, version: receipt, authoredVersion: "winter edition", generatedReceipt: receipt }],
+    } });
+    const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:notes");
+    const version = await within(sheet).findByTestId(`git-marketplace:version:${receipt}`);
+    expect(within(version).getByText("winter edition")).toBeInTheDocument();
+    expect(within(version).getByText(`자동 생성된 영수증: ${receipt}`)).toBeInTheDocument();
+  });
   it("labels a legacy language receipt and keeps removal available without activation controls", async () => {
     const legacy = entry("team", "language", "french", { state: { state: "installed", version: "1.0.0" } });
     const fake = fakeMarketplace({ sources: [team], entries: [legacy] });

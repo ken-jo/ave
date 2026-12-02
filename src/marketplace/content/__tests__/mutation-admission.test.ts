@@ -176,6 +176,20 @@ describe("installed content mutation admission", () => {
     await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 8 });
   });
 
+  it("reopens a minimal local agent plugin under its portable name", async () => {
+    const data = Buffer.from(JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "7.review", extra: true }));
+    const staged = stageLocalAgentPlugin([{ path: "plugin.json", data }]);
+    expect(staged.plan.version).toBe(`0.0.0+t${staged.contentSha256}`);
+    await store.install(staged);
+    const reopened = await ContentStore.open({ root: join(root, "packages"), activation });
+    const result = await reopened.load();
+    expect(result.broken).toEqual([]);
+    expect(result.loaded).toMatchObject([{ entry: { kind: "agent-plugin", name: "7.review" } }]);
+    const [installed] = result.loaded;
+    if (!installed) throw new Error("Expected the installed agent plugin");
+    expect(readFileSync(join(installed.dir, "plugin.json"))).toEqual(data);
+  });
+
   async function bootFixture(): Promise<void> {
     setFixtureOwner(root);
     root = join(root, "home");
@@ -1153,7 +1167,7 @@ describe("installed content mutation admission", () => {
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
+      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
       "recordLegacySettingsSupersession", "settingsSelectionsResolve", "updateRecoveryIdentities",
     ].sort());
   });

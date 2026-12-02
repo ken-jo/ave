@@ -35,10 +35,18 @@ import { policyLoad, policySource } from "../../../marketplace/__tests__/fixture
 import { translate } from "../../../i18n/translate.js";
 import { ENTRY_SUBJECT, failureText, warningText } from "../../../ui/renderer/tabs/git-marketplace/labels.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
-import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
+import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { aveHome } from "../../../shared/ave-home.js";
+import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
+import { ContentLedger } from "../../../marketplace/content/ledger.js";
+import { resolvePluginPaths } from "../../../plugins/plugin-paths.js";
+import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { ToolRegistry } from "../../../tools/registry.js";
-import type { IpcDeps } from "../../types.js";
+import { readLocalAgentPlugin } from "../../../studio/package.js";
 import { loadInstalledContent } from "../marketplace-content.js";
+import type { IpcDeps } from "../../types.js";
+import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 
 vi.mock("../../../lib/admin-policy-file.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/admin-policy-file.js")>()),
@@ -1517,6 +1525,64 @@ describe("git marketplace IPC boundary", () => {
     const key = { sourceId: null, kind: "provider", name: `Legacy.Router_${"a".repeat(65)}` };
     await expect(invokeFileIpcHandler(handlers, channels.uninstall, key)).resolves.toMatchObject({ ok: true });
     expect(service.uninstall).toHaveBeenCalledWith(key);
+  });
+});
+
+describe("portable agent plugin lifecycle", () => {
+  withSourceHostResources();
+  setupCommittedAveHome("portable-content");
+  it.each(["notes.review", "7notes", "con"])("activates, reopens and removes %s through the installed content runtime and Marketplace IPC", async (name) => {
+    const home = aveHome();
+    const root = join(home, "..");
+    const settingsService = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
+    const scriptHookManager = new ScriptHookManager();
+    const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(),
+      async () => { throw new Error("Unexpected MCP request"); }, undefined, undefined, undefined, settingsService);
+    const deps = {
+      settingsService, scriptHookManager, mcpManager, pluginPaths: resolvePluginPaths(),
+      pluginMarketplace: { listInstalledPackages: async () => [] },
+      getMainWindow: () => null, getAppWindows: () => [],
+    } as unknown as IpcDeps;
+    const shutdown = new AbortController();
+    let close: (() => Promise<void>) | undefined;
+    try {
+      const packages = join(home, "packages");
+      const runtime = await loadInstalledContent(deps, "fixture-token", packages);
+      const folder = join(root, "package");
+      writeFolderFiles(folder, {
+        "plugin.json": JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name, version: "winter edition" }),
+        "ai.agent-connector.ave/hooks.json": JSON.stringify({ version: 1, hooks: {
+          PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/hook.js", `\${PLUGIN_DATA}/marker`] }] }],
+        } }),
+        "server/hook.js": "export {};\n",
+        "mcp.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+          mcpServers: { notes: { type: "streamable-http", url: "https://mcp.example.test/read" } } }),
+      });
+      const staged = stageLocalAgentPlugin((await readLocalAgentPlugin(folder)).files);
+      await runtime.store.install(staged);
+      await runtime.reload();
+      expect(await runtime.componentApprovals(name)).toMatchObject({ hooks: [{ index: 0 }], mcpServers: [{ name: "notes" }] });
+      const segment = process.platform === "win32" && name === "con" ? "_con" : name;
+      const dataDir = join(home, "agent-plugin-data", segment);
+      const marker = join(dataDir, "marker");
+      writeFileSync(marker, "installed data");
+      const receipt = (await ContentLedger.open(join(packages, "ledger.json"))).get("agent-plugin", name);
+      expect(receipt?.origin.authoredVersion).toBe("winter edition");
+      expect(receipt?.origin.payloadDir?.split("/").slice(0, 3)).toEqual(["agent-plugin", segment, ".installs"]);
+
+      handlers.clear();
+      const { registerGitMarketplaceHandlers } = await import("../git-marketplace.js");
+      registerGitMarketplaceHandlers(deps, async () => runtime, undefined, async (stop) => { close = stop; }, home, shutdown);
+      const key = { kind: "agent-plugin", name, sourceId: null };
+      await expect(invokeFileIpcHandler(handlers, channels.uninstall, { ...key, removeData: true }))
+        .resolves.toMatchObject({ ok: true, value: { key } });
+      expect((await runtime.store.load()).loaded).toEqual([]);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      shutdown.abort();
+      await close?.();
+      await mcpManager.disconnectAll();
+    }
   });
 });
 

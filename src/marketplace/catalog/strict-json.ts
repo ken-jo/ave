@@ -1,4 +1,4 @@
-/** Reject duplicate and __proto__ keys; bound nesting to keep reviewer and runtime interpretations aligned. */
+/** Bound nesting and reject duplicate keys. Manifest readers can preserve prototype keys as inert data. */
 import { parseStrictJsonText } from "../../shared/strict-json.js";
 
 export class StrictJsonError extends Error {
@@ -10,15 +10,17 @@ export class StrictJsonError extends Error {
 
 const MARKETPLACE_FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__"]);
 
+const NO_FORBIDDEN_KEYS: ReadonlySet<string> = new Set();
+
 const throwLocated = (reason: string, offset: number): never => {
   throw new StrictJsonError(reason, offset);
 };
 
-export function parseStrictJson(text: string): unknown {
+export function parseStrictJson(text: string, options?: { inertPrototypeKeys: boolean }): unknown {
   return parseStrictJsonText(text, {
     maxDepth: 64,
-    forbiddenKeys: MARKETPLACE_FORBIDDEN_KEYS,
-    nullPrototypeObjects: false,
+    forbiddenKeys: options?.inertPrototypeKeys ? NO_FORBIDDEN_KEYS : MARKETPLACE_FORBIDDEN_KEYS,
+    nullPrototypeObjects: options?.inertPrototypeKeys ?? false,
     rejectNonFiniteNumbers: false,
     fail: throwLocated,
   });

@@ -20,7 +20,8 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
-import { isSourcePin } from "../sources/source-tree.js";
+import { agentPluginStorageName, isPortablePluginName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
+import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import { checkContentFiles, CONTENT_KINDS, CONTENT_RULES, type ContentKind } from "./rules.js";
 import { parseContent } from "./kinds.js";
@@ -28,7 +29,7 @@ import { readInstalledFiles } from "./installed-files.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
 
-interface ContentOrigin {
+interface ContentOrigin extends AgentPluginReceiptProvenance {
   sourceId: string | null;
   sourceOrigin: SourceOrigin | null;
   /** The snapshot commit the install plan was bound to (kept by snapshot pruning). */
@@ -92,11 +93,15 @@ const log = createMarketplaceLogger("content-ledger");
 
 const SOURCE_ORIGINS = new Set<SourceOrigin>(["official", "managed", "custom", "direct"]);
 const ENTRY_KEYS = new Set(["kind", "name", "version", "origin"]);
-const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "installedAt", "installId", "payloadDir", "consent"]);
+const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "installedAt", "installId", "payloadDir", "consent", "authoredVersion"]);
 const SAFE_LEGACY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
 
+export function contentStorageName(kind: ContentKind, name: string): string {
+  return kind === "agent-plugin" ? agentPluginStorageName(name) : name;
+}
+
 export function installPayloadDir(kind: ContentKind, name: string, installId: string): string {
-  return `${kind}/${name}/.installs/${installId}`;
+  return `${kind}/${contentStorageName(kind, name)}/.installs/${installId}`;
 }
 
 function pendingMayHaveActivated(kind: ContentKind): boolean {
@@ -147,7 +152,6 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
     const sourceFreeRemoval = process.platform === "win32" && settingsRevision && isRecord(binding) && binding.removed === true
       && binding.predecessor === undefined && binding.credentialRevision === undefined
       && typeof entry.name === "string" && isSettingsContentKey(ledgerKey(entry.kind as ContentKind, entry.name));
-    if (!isPackageName(entry.name) && !sourceFreeRemoval) fail(`${at}.name is not a package name`);
     if (typeof entry.version !== "string" || entry.version.length === 0) fail(`${at}.version is missing`);
     const origin = entry.origin;
     if (!isRecord(origin)) return fail(`${at}.origin is not an object`);
@@ -162,11 +166,20 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
       || typeof origin.installedAt !== "string") {
       fail(`${at}.origin is malformed`);
     }
+    const localAgentPlugin = entry.kind === "agent-plugin" && (origin.sourceId === null
+      || (origin.sourceOrigin === "direct" && typeof origin.commit === "string" && isFolderRevision(origin.commit)));
+    if (origin.authoredVersion !== undefined && (!localAgentPlugin
+      || (origin.authoredVersion !== null && typeof origin.authoredVersion !== "string"))) {
+      fail(`${at}.origin.authoredVersion is invalid receipt provenance`);
+    }
+    if (!(isPackageName(entry.name) || sourceFreeRemoval || (localAgentPlugin && origin.installId !== undefined && isPortablePluginName(entry.name)))) {
+      fail(`${at}.name is not a package name`);
+    }
     if (origin.sourceId === null && entry.kind !== "agent-plugin" && !sourceFreeRemoval) fail(`${at}.origin is only local for agent plugins`);
     if ((origin.installId === undefined) !== (origin.payloadDir === undefined)) fail(`${at}.origin names an install directory only in part`);
     if (origin.installId !== undefined
       && (typeof origin.installId !== "string" || !INSTALL_ID.test(origin.installId)
-        || origin.payloadDir !== `${String(entry.kind)}/${entry.name as string}/.installs/${origin.installId}`)) {
+        || origin.payloadDir !== installPayloadDir(entry.kind as ContentKind, entry.name as string, origin.installId))) {
       fail(`${at}.origin.payloadDir is not its install directory`);
     }
     if (origin.consent !== undefined) {

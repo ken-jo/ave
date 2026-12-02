@@ -2,7 +2,7 @@
  * Install refs remain reachable because automatic maintenance is disabled. */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { Parser, type ReadEntry } from "tar";
+import { Parser, type EntryData } from "tar/core/raw";
 import { canonicalZipEntryPathIdentity, sanitizeZipEntryPath } from "../../plugins/zip-entry-path.js";
 import { NULL_OBJECT_ID } from "../catalog/types.js";
 import { MarketplaceError } from "../errors.js";
@@ -282,27 +282,17 @@ export class BareRepo {
     }
     await this.ensureBlobs(remote, commit, root ? [] : [path], signal);
     const prefix = "export/";
-    const files = new Map<string, { data: Buffer[]; size: number; executable: boolean }>();
+    const files = new Map<string, { data: Uint8Array[]; size: number; executable: boolean }>();
     const identities = new Set<string>();
     let totalBytes = 0;
-    let failure: Error | null = null;
-    const fail = (error: Error) => {
-      failure ??= error;
-    };
-
     const parser = new Parser({ strict: true });
-    parser.on("warn", (code: string, message: string) => fail(new MarketplaceError("CONTENT_RULE_VIOLATION", `archive: ${code} ${message}`)));
-    parser.on("error", (error: Error) => fail(error));
-    parser.on("entry", (entry: ReadEntry) => {
-      const rejectEntry = (reason: string) => {
-        fail(new MarketplaceError("CONTENT_RULE_VIOLATION", `${reason}: ${entry.path}`));
-        entry.resume();
+    function registerEntry(entry: EntryData) {
+      const rejectEntry = (reason: string): never => {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${reason}: ${entry.path}`);
       };
-      if (entry.type === "Directory") {
-        entry.resume();
-        return;
-      }
-      if (entry.type !== "File") return rejectEntry(`unsupported entry type ${entry.type}`);
+      if (entry.type === "Directory") return;
+      if (entry.type !== "File" || entry.ignore) return rejectEntry(`unsupported entry type ${entry.type}`);
+      if (entry.linkpath) return rejectEntry("linked archive entry");
       if (!entry.path.startsWith(prefix)) return rejectEntry("entry outside the exported path");
       let relative: string | null;
       try {
@@ -317,11 +307,22 @@ export class BareRepo {
       if (files.size + 1 > limits.maxFiles) return rejectEntry(`more than ${limits.maxFiles} files`);
       totalBytes += entry.size;
       if (totalBytes > limits.maxBytes) return rejectEntry(`more than ${limits.maxBytes} bytes`);
-      const record = { data: [] as Buffer[], size: entry.size, executable: ((entry.mode ?? 0) & 0o111) !== 0 };
+      const record = { data: [] as Uint8Array[], size: entry.size, executable: ((entry.mode ?? 0) & 0o111) !== 0 };
       files.set(relative, record);
-      entry.on("data", (chunk: Buffer) => record.data.push(chunk));
-    });
-    const parsed = new Promise<void>((resolve) => parser.on("end", () => resolve()));
+      return record;
+    }
+
+    let record: ReturnType<typeof registerEntry>;
+    let archiveEnded = false;
+    let stdoutBytes = 0;
+    function drainParser(): void {
+      for (let event = parser.next(); event; event = parser.next()) {
+        if (event.type === "entry") record = registerEntry(event.entry);
+        if (event.type === "body" && record) record.data.push(event.data);
+        if (event.type === "entryEnd") record = undefined;
+        if (event.type === "end") archiveEnded = true;
+      }
+    }
 
     // Archive the subtree tree-ish; a commit plus pathspec can read blobs outside the selected path.
     await this.runner.run(["archive", "--format=tar", `--prefix=${prefix}`, root ? `${commit}^{tree}` : `${commit}:${path}`], {
@@ -329,12 +330,20 @@ export class BareRepo {
       timeoutMs: GIT_TIMEOUTS_MS.export,
       ...(signal ? { signal } : {}),
       onStdout: (chunk) => {
-        if (!failure) parser.write(chunk);
+        const chunkOffset = stdoutBytes;
+        stdoutBytes += chunk.length;
+        if (!archiveEnded) {
+          parser.push(chunk);
+          drainParser();
+        }
+        // The parser stops at the first zero block. Only zero padding may follow it.
+        if (archiveEnded && chunk.subarray(Math.max(0, parser.offset - chunkOffset)).some((byte) => byte !== 0)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Nonzero archive data after the terminal block");
+        }
       },
     });
     parser.end();
-    await parsed;
-    if (failure) throw failure;
+    drainParser();
 
     const exported: ExportedFile[] = [];
     for (const [relative, record] of files) {

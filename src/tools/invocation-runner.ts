@@ -418,7 +418,7 @@ export async function runToolInvocation(
           decision: result.decision, reason: result.reason, results: [result],
         }) ?? []);
         if (!denied) {
-          logPermissionEvent("hook_input_reclassified", { sessionId: permissionLogId(opts.sessionId ?? "unknown"), correlationId: services.invocationTerminal.correlationId, tool: permissionLogId(toolUse.name), hookCount: hookChain.length });
+          logPermissionEvent("hook_input_reclassified", { sessionId: permissionLogId(opts.sessionId ?? "unknown", "session"), correlationId: services.invocationTerminal.correlationId, tool: permissionLogId(toolUse.name), hookCount: hookChain.length });
         } else {
           const common = { auditId: randomUUID(), ts: new Date().toISOString(), toolUseId: toolUse.id,
             trustOrigin: provenanceTrustOrigin(RULE_PROVENANCE, "deny", opts.permissionContext?.trustOrigin ?? "unknown" as const), tool: toolUse.name,
@@ -1117,7 +1117,7 @@ async function runToolInvocationAttempt(
     // LOCALS here (not context fields): applyApprovedDirectory reassigns them and
     // the sandbox-relaxation blocks below read them inline — boxing them would
     // force edits inside those byte-identical trust-boundary blocks.
-    const initialState = createInvocationContext(permissionContext, executionCwd);
+    const initialState = createInvocationContext(permissionContext, executionCwd, services.invocationTerminal.correlationId);
     const baseAdditionalDirectories = initialState.baseAdditionalDirectories;
     let invocationAllowedScope = initialState.allowedScope;
     let invocationRuntimeAllowedDirectories = initialState.runtimeAllowedDirectories;

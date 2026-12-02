@@ -16,7 +16,7 @@ export function isSafeStructuralId(value: unknown): value is string {
     && (isStructuralUuid(value) || maskSensitiveData(value).detections.length === 0);
 }
 
-function isStructuralUuid(value: string): boolean {
+export function isStructuralUuid(value: string): boolean {
   if (UUID_PATTERN.test(value)) return true;
   return value.at(-37) === "-"
     && HOST_UUID_PREFIX_PATTERN.test(value.slice(0, -37))

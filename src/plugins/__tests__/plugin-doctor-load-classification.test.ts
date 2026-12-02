@@ -13,6 +13,7 @@ import {
 } from "./test-helpers.js";
 import { revocationRegistry } from "../revocation/revocation-registry.js";
 import { isReinstallFixableFailureKind } from "../../shared/plugin-install-failure.js";
+import { AGENT_PLUGINS_SCHEMA_URL } from "../public-contract.js";
 
 /** A `_meta` vendor prefix the host does not own; the manifest schema refuses it on a tool. */
 const UNKNOWN_META_PREFIX = "xyz.example/";
@@ -117,6 +118,20 @@ describe("PluginRuntime Doctor load-failure classification", () => {
     expect(card?.installFailureKind).toBe("manifest-validation-error");
     expect(card?.installFailureMessage).toMatch(/schema validation failed/);
     expect(card?.installFailureMessage).toContain(`${UNKNOWN_META_PREFIX}pathFields`);
+  });
+
+  it("classifies an invalid portable name as a manifest schema failure", async () => {
+    fixture = await makeTestPluginRuntimeFixture();
+    const { manifestPath } = await writeTestPlugin(fixture, { id: "invalid-name", tools: [] });
+    await writeFile(manifestPath, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "invalid..name" }));
+    await writeTestPluginRegistry(fixture, [{ id: "invalid-name", manifestPath, enabled: true }]);
+
+    const runtime = makeTestPluginRuntime(fixture);
+    await runtime.startAll();
+
+    const card = runtime.listPluginCards().find((candidate) => candidate.id === "invalid-name");
+    expect(card).toMatchObject({ loadStatus: "failed", installFailureKind: "manifest-validation-error" });
+    expect(card?.installFailureMessage).toContain("plugin.json /name: must match pattern");
   });
 
   it("classifies a too-new minAppVersion as NOT reinstall-fixable", async () => {

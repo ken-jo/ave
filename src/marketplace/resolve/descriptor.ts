@@ -1,5 +1,6 @@
 /** Execution reads only the planned snapshot and version commits.
  * Non-plugin payloads come from the version descriptor, which must match the planned identity. */
+import type { AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import type { CatalogRow } from "../catalog/aggregate.js";
 import { hasVersionTree, MARKETPLACE_DESCRIPTOR_FILE, type AgentPluginComponents, type IndexVersion, type PackageDescriptor, type PackageKind } from "../catalog/types.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -7,11 +8,11 @@ import { validateDescriptorText } from "../catalog/validate.js";
 import { readDirectPackage } from "../sources/direct-package.js";
 import { MarketplaceError } from "../errors.js";
 import type { SourceOrigin } from "../sources/registry.js";
-import type { RepositoryAccess } from "../sources/source-tree.js";
+import { isFolderRevision, type RepositoryAccess } from "../sources/source-tree.js";
 
 export type { RepositoryAccess };
 
-export interface PackagePlan {
+export interface PackagePlan extends AgentPluginReceiptProvenance {
   sourceId: string;
   sourceOrigin: SourceOrigin;
   snapshotCommit: string;
@@ -64,6 +65,7 @@ export function planPackage(row: CatalogRow, version: IndexVersion): PackagePlan
     kind: row.kind,
     name: row.name,
     version: version.version,
+    ...(row.package.authoredVersion !== undefined ? { authoredVersion: row.package.authoredVersion } : {}),
     minAppVersion: version.minAppVersion,
     ...(version.hostProtocol ? { hostProtocol: version.hostProtocol } : {}),
     ...(version.platforms ? { platforms: version.platforms } : {}),
@@ -82,9 +84,10 @@ export async function readDescriptorAtVersion(plan: PackagePlan, access: Reposit
   let descriptor: PackageDescriptor;
   const tree = access.treeAt(plan.versionCommit);
   if (access.direct) {
-    const read = await readDirectPackage({ tree, path: plan.packagePath, rootName: access.rootName });
+    const read = await readDirectPackage({ tree, path: plan.packagePath, rootName: access.rootName, portableFolder: isFolderRevision(plan.versionCommit) });
     if (!read) throw fail(`no package file at ${plan.packagePath || "the repository root"}`);
     if (!read.ok) throw fail(read.error);
+    if (read.found.authoredVersion !== plan.authoredVersion) throw fail("receipt provenance changed");
     descriptor = read.found.descriptor;
   } else {
     await tree.ensure([path]);

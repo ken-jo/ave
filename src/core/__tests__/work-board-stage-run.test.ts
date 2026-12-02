@@ -230,8 +230,11 @@ it("a run whose template gained v2 with the same scope mid-run still spawns v1 s
   a.finish();
   const [b] = await h.untilLive(1);
   expect(b.input.title).toContain("Stage b");
-  expect(b.input.instructions).toContain("Do b");
-  expect(b.input.instructions).not.toContain("v2");
+  expect(b.input.instructions).toContain('\nStage "Stage b" goal:\nDo b\n');
+  const promptLines = b.input.instructions.split("\n");
+  expect(promptLines).not.toContain('Stage "Stage c of v2" goal:');
+  expect(promptLines).not.toContain("v2 a");
+  expect(promptLines).not.toContain("v2 c");
   b.finish();
   expect(await run).toMatchObject({ status: "completed" });
   const item = await h.item(id);
