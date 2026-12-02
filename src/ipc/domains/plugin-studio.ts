@@ -6,11 +6,14 @@ import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
-import { compareVersions } from "../../marketplace/resolve/identity.js";
+import { getAveAppVersion } from "../../shared/app-version.js";
+import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
+import { isStableAgentPluginVersion } from "../../plugins/agent-plugin-manifest.js";
+import { classifyInstall } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
-import type { StudioConnectorConfirmation, StudioLocalPreview, StudioResult, StudioWriteRequest } from "../../shared/plugin-studio.js";
+import type { StudioConnectorConfirmation, StudioDiagnostic, StudioLocalPreview, StudioResult, StudioWriteRequest } from "../../shared/plugin-studio.js";
 import { PluginStudioStore } from "../../studio/store.js";
 import { readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
 import { listStudioParts, resolveStudioReferences } from "../../studio/references.js";
@@ -20,7 +23,7 @@ import type { IpcDeps } from "../types.js";
 import type { InstalledContentRuntime } from "./marketplace-content.js";
 
 type Files = Awaited<ReturnType<typeof readLocalAgentPlugin>>["files"];
-interface PendingInstall { files: Files; digest: string; expires: number }
+interface PendingInstall { files: Files; digest: string; expires: number; minAppVersion?: string | null }
 const PREVIEW_LIFETIME_MS = 5 * 60_000;
 
 function string(value: unknown, label: string): string {
@@ -72,13 +75,19 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       return result(() => run(...args));
     });
   };
-  const preview = (files: Files): StudioLocalPreview => {
-    const staged = stageLocalAgentPlugin(files);
+  const preview = (files: Files, minAppVersion?: string | null, diagnostics: StudioDiagnostic[] = []): StudioLocalPreview => {
+    const staged = stageLocalAgentPlugin(files, minAppVersion);
+    const appVersion = getAveAppVersion();
+    const incompatible = staged.minAppVersion !== null && !appVersionSatisfiesMin(appVersion, staged.minAppVersion)
+      ? { minAppVersion: staged.minAppVersion, appVersion }
+      : null;
     const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description?: string };
     const previewId = randomUUID();
     const expires = Date.now() + PREVIEW_LIFETIME_MS;
-    pending.set(previewId, { files, digest: staged.contentSha256, expires });
-    return { previewId, name: staged.plan.name, version: staged.plan.version, description: manifest.description ?? "",
+    pending.set(previewId, { files, digest: staged.contentSha256, expires, minAppVersion });
+    return { previewId, name: staged.plan.name, authoredVersion: staged.authoredVersion,
+      generatedReceipt: isStableAgentPluginVersion(staged.authoredVersion ?? undefined) ? null : staged.plan.version,
+      diagnostics, incompatible, description: manifest.description ?? "",
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: deriveAgentPluginComponents(files),
       // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
@@ -172,7 +181,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const selection = await pickNativeFiles({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
     if (selection.canceled || !selection.filePaths[0]) return null;
     const local = await readLocalAgentPlugin(selection.filePaths[0]);
-    return preview(local.files);
+    return preview(local.files, local.declaredMinimum, local.diagnostics);
   });
   handle(channels.previewInstallDraft, async (name) => preview(await store.installableFiles(string(name, "name"))));
   handle(channels.installFromFile, async (rawId, rawApprovals) => {
@@ -181,13 +190,19 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     pending.delete(previewId);
     if (!selected || selected.expires < Date.now()) throw new Error("Install preview expired; review the package again");
     if (!Array.isArray(rawApprovals)) throw new Error("Component approvals are invalid");
-    const staged = stageLocalAgentPlugin(selected.files);
+    const staged = stageLocalAgentPlugin(selected.files, selected.minAppVersion);
+    if (staged.minAppVersion !== null && !appVersionSatisfiesMin(getAveAppVersion(), staged.minAppVersion)) {
+      throw new Error(`This package needs app version ${staged.minAppVersion} or later`);
+    }
     if (staged.contentSha256 !== selected.digest) throw new Error("Package changed since install preview");
     const runtime = await content();
     if (!runtime) throw new Error("Installed content is unavailable");
     const installed = runtime.store.installed("agent-plugin", staged.plan.name);
-    if (installed?.sourceId === null && installed.version && compareVersions(staged.plan.version, installed.version) <= 0) {
-      throw new Error("A local plugin update needs a higher version");
+    if (installed?.sourceId === null && installed.version !== null) {
+      const action = classifyInstall(staged.plan, installed);
+      if (action.action === "replace" && (action.direction === "downgrade" || action.direction === "reinstall")) {
+        throw new Error("A local plugin update needs a higher version or changed contents");
+      }
     }
     if (staged.content.kind !== "agent-plugin") throw new Error("Local install is not an agent plugin");
     const components = staged.content.components;

@@ -5,6 +5,7 @@ import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { marketplaceRefusal, nodeFolders, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService } from "../../__tests__/fixtures/folder-service.js";
+import type { InstalledRecord } from "../../app/ports.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import type { FolderFs } from "../folder-fs.js";
 import { FolderTree } from "../folder-tree.js";
@@ -154,7 +155,43 @@ describe("portable manifest folder admission", () => {
   it("keeps an opaque declared version in the source manifest", async () => {
     const folder = join(scratch, "package");
     writeFolderFiles(folder, { "plugin.json": JSON.stringify({ $schema: schema, name: "notes.review", version: "winter edition" }) });
-    await expect(previewOf(folder)).resolves.toMatchObject({ type: "package", kind: "agent-plugin", name: "notes.review", versionSynthesized: true });
+    await expect(previewOf(folder)).resolves.toMatchObject({ type: "package", kind: "agent-plugin", name: "notes.review", versionSynthesized: true, authoredVersion: "winter edition" });
+  });
+
+  it("offers an unordered revision even when the installed release outranks its receipt", async () => {
+    const folder = join(scratch, "package");
+    const key = { sourceId: "portable", kind: "agent-plugin" as const, name: "notes.review" };
+    const versions = (version: string) => ({ "plugin.json": JSON.stringify({ $schema: schema, name: key.name, version }) });
+    writeFolderFiles(folder, versions("1.0.0"));
+    const installed: InstalledRecord[] = [];
+    const root = join(scratch, "state");
+    mkdirSync(root);
+    const { service, content } = await folderService({ root, installed, folders: recorded() });
+    try {
+      const preview = await service.previewSource({ input: folder, auth: "none" });
+      if (preview.type !== "package") throw new Error("Expected a package preview");
+      await service.addSource({ previewId: preview.previewId, id: key.sourceId });
+      const first = await service.planInstall(key);
+      await service.executeInstall(first.planId);
+      const original = { ...key, version: "1.0.0", originCommit: first.versionCommit, digest: content[0]?.contentSha256 ?? null };
+      installed.push(original);
+      writeFolderFiles(folder, versions("winter edition"));
+      const refreshed = await service.refresh(key.sourceId);
+      expect(refreshed.find((source) => source.id === key.sourceId)?.status).toEqual({ state: "up-to-date" });
+      const detail = await service.detail(key);
+      expect(detail.entry.state).toMatchObject({ state: "update", from: "1.0.0" });
+      expect(detail.versions[0]).toMatchObject({ authoredVersion: "winter edition", generatedReceipt: expect.stringMatching(/^0\.0\.0\+t/u) });
+      const changed = await service.planInstall(key);
+      expect(changed.action).toEqual({ action: "replace", direction: "changed", from: "1.0.0" });
+      await service.executeInstall(changed.planId);
+      installed[0] = { ...original, version: changed.version, originCommit: changed.versionCommit, digest: content[1]?.contentSha256 ?? null };
+      expect(await service.updates()).toEqual([]);
+      writeFolderFiles(folder, versions("1.0.0"));
+      await service.refresh(key.sourceId);
+      expect((await service.planInstall(key)).action).toMatchObject({ action: "replace", direction: "changed" });
+    } finally {
+      await service.close();
+    }
   });
 
   it("classifies a valid Ave entry despite unknown root fields and foreign process markers", async () => {

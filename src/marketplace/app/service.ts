@@ -64,7 +64,7 @@ import type { CatalogSource, NetworkGate } from "../net/network-gate.js";
 import { classifyFolder, normalizeSourceInput, resolveFolderRoot, type FolderIdentity, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
 import { normalizeSourceHost, type NormalizedSourceUrl } from "../net/source-url.js";
 import { candidateVersion, planPackage, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
-import { classifyInstall, compareVersions, updateFor, type InstalledPackage } from "../resolve/identity.js";
+import { classifyInstall, comparePackageVersions, isAgentPluginTreeReceipt, updateFor, type InstalledPackage } from "../resolve/identity.js";
 import { assertMcpRuntimePinned, resolveMcpPackage, runtimeFromServerJson, type ResolvedMcpServer } from "../resolve/mcp.js";
 import { planPluginVersion, runFolderRung, runPluginLadder, type LadderDeps, type PluginInstallPlan, type StagedPluginArtifact } from "../resolve/plugin-ladder.js";
 import type { AppliedDefaults } from "../boot-installs/applied.js";
@@ -320,8 +320,8 @@ function folderChange(installed: InstalledRecord & { sourceId: string; version: 
   if (!row || row.choice.state !== "candidate" || row.package.treeSha256 === undefined) return null;
   if (!installed.digest || installed.digest === row.package.treeSha256) return null;
   const version = row.choice.version.version;
-  const order = compareVersions(version, installed.version);
-  if (order > 0) return null;
+  const order = comparePackageVersions(row.kind, version, installed.version, true);
+  if (isAgentPluginTreeReceipt(row.kind, version) || order === null || order > 0) return null;
   return { row, version, change: order === 0 ? "refresh" : "downgrade" };
 }
 
@@ -1051,7 +1051,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     await tree.packageAt("", read.found.descriptor.kind);
     const direct = await new SnapshotBuilder(tree, { id: sourceId, origin: "direct", rootName }).build(this.now().toISOString());
     if (!direct.ok) throw new MarketplaceError(direct.code, direct.message, direct.detail ? { detail: direct.detail } : undefined);
-    const { descriptor, detectedFrom, versionSynthesized } = read.found;
+    const { descriptor, detectedFrom, versionSynthesized, authoredVersion } = read.found;
     const suggestedId = this.freeId([idFrom(descriptor.name), idFrom(rootName)]);
     const held = this.previews.issue({ transport: "folder", sourceId, path: root.path, dev: root.dev, ino: root.ino, ancestors: root.ancestors, origin: "direct", suggestedId, acknowledged });
     return {
@@ -1073,6 +1073,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       description: descriptor.description ?? null,
       version: descriptor.version,
       versionSynthesized,
+      ...(authoredVersion !== undefined ? { authoredVersion } : {}),
       runsCode: runsCode(descriptor.kind, descriptor.kind === "agent-plugin" ? descriptor.payload.components as IndexVersion["components"] : undefined),
       credentialHelper: false,
       suggestedId,
@@ -1904,7 +1905,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       const record = { ...item, sourceId: item.sourceId, version: item.version };
       const state = updateFor(record, rows, existing);
       let found: { row: CatalogRow; version: string; change: UpdateChange } | null = null;
-      if (state.state === "update") found = { row: state.row, version: state.version, change: "upgrade" };
+      if (state.state === "update" || state.state === "changed") found = { row: state.row, version: state.version, change: state.state === "changed" ? "changed" : "upgrade" };
       else if (state.state === "current") found = folderChange(record, rows);
       if (!found) continue;
       offers.push({

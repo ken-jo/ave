@@ -74,6 +74,7 @@ export interface ContentContext {
   minAppVersion?: string;
   publisher?: boolean;
   localTreeSha256?: string;
+  requirePublishedMetadata?: boolean;
   payload: Record<string, unknown> | null;
   /** The source the package came from; some content is reserved for official and managed sources. */
   sourceOrigin: SourceOrigin;

@@ -11,15 +11,26 @@ import { hasProcessEntry } from "./process-entry.js";
 
 export const portablePluginNameSchema = portableSchema.properties.name;
 const PORTABLE_NAME = new RegExp(portablePluginNameSchema.pattern, "u");
+const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/u;
 const STABLE_VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
 
 export function isPortablePluginName(value: unknown): value is string {
   return typeof value === "string" && value.length <= portablePluginNameSchema.maxLength && PORTABLE_NAME.test(value);
 }
 
+/** Encode one storage segment for both payload and runtime data directories. */
+export function agentPluginStorageName(name: string): string {
+  if (!isPortablePluginName(name)) throw new Error(`Invalid agent plugin package name ${name}`);
+  return process.platform === "win32" && WINDOWS_DEVICE_NAME.test(name) ? `_${name}` : name;
+}
+
+export function isStableAgentPluginVersion(version: string | undefined): version is string {
+  return version !== undefined && version.length <= 128 && STABLE_VERSION.test(version);
+}
+
 /** A local receipt can identify a revision even when the authored version is absent or opaque. */
 export function localAgentPluginVersion(version: string | undefined, treeSha256: string): string {
-  return version !== undefined && version.length <= 128 && STABLE_VERSION.test(version)
+  return isStableAgentPluginVersion(version)
     ? version
     : `0.0.0+t${treeSha256}`;
 }
@@ -64,6 +75,8 @@ export interface AgentPluginManifestIdentity {
   /** Repository authoring validates the original document. */
   publisher?: boolean;
   localTreeSha256?: string;
+  requirePublishedMetadata?: boolean;
+  onIgnoredField?: IgnoredFieldReporter;
 }
 
 function assertSchema(validate: ValidateFunction, document: unknown): void {
@@ -74,21 +87,29 @@ function assertSchema(validate: ValidateFunction, document: unknown): void {
 }
 
 export function readManifestDocument(bytes: Buffer | string): unknown {
-  return parseStrictJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes);
+  return parseStrictJson(Buffer.isBuffer(bytes) ? bytes.toString("utf8") : bytes, { inertPrototypeKeys: true });
 }
 
+type IgnoredFieldReporter = (path: string, message: string) => void;
+
 /** Keep the authored document separate from the fields the host understands. */
-export function projectManifestDocument(document: unknown): Record<string, unknown> {
+export function projectManifestDocument(document: unknown, onIgnoredField?: IgnoredFieldReporter): Record<string, unknown> {
   if (!isRecord(document)) throw new Error("plugin.json must be an object");
   if (!Object.hasOwn(document, "$schema") || document.$schema !== AGENT_PLUGINS_SCHEMA_URL) {
     throw new Error(`plugin.json $schema must be "${AGENT_PLUGINS_SCHEMA_URL}"`);
   }
   const foreign = foreignManifestTopLevelFields(document);
-  for (const key of foreign) log.warn(`plugin.json: ignoring unknown top-level field ${key}`);
+  for (const key of foreign) {
+    log.warn(`plugin.json: ignoring unknown top-level field ${key}`);
+    onIgnoredField?.(`plugin.json.${key}`, "Ignoring unknown top-level field");
+  }
   const known = Object.fromEntries(Object.entries(document).filter(([key]) => key !== "extensions" && !foreign.includes(key)));
   if (isRecord(document.extensions)) {
     for (const key of Object.keys(document.extensions)) {
-      if (key !== AVE_EXTENSION_NAMESPACE) log.warn(`plugin.json: ignoring unknown extensions namespace ${key}`);
+      if (key !== AVE_EXTENSION_NAMESPACE) {
+        log.warn(`plugin.json: ignoring unknown extensions namespace ${key}`);
+        onIgnoredField?.(`plugin.json.extensions.${key}`, "Ignoring unknown extensions namespace");
+      }
     }
     if (Object.hasOwn(document.extensions, AVE_EXTENSION_NAMESPACE)) {
       const own = document.extensions[AVE_EXTENSION_NAMESPACE];
@@ -96,6 +117,7 @@ export function projectManifestDocument(document: unknown): Record<string, unkno
     }
   } else if (Object.hasOwn(document, "extensions")) {
     log.warn("plugin.json: ignoring non-object extensions");
+    onIgnoredField?.("plugin.json.extensions", "Ignoring non-object extensions");
   }
   return known;
 }
@@ -110,9 +132,9 @@ function manifestDeclaresExtension(projected: Record<string, unknown>): boolean 
   return hasProcessEntry(projected) || (isRecord(own) && Object.hasOwn(own, "entry"));
 }
 
-export function validatePluginManifestShape(bytes: Buffer | string) {
+export function validatePluginManifestShape(bytes: Buffer | string, onIgnoredField?: IgnoredFieldReporter) {
   const document = readManifestDocument(bytes);
-  const projected = projectManifestDocument(document);
+  const projected = projectManifestDocument(document, onIgnoredField);
   validateManifestCore(projected);
   const executable = manifestDeclaresExtension(projected);
   assertSchema(executable ? validators().host : validators().ave, projected);
@@ -120,7 +142,7 @@ export function validatePluginManifestShape(bytes: Buffer | string) {
 }
 
 export function parseAgentPluginManifest(bytes: Buffer | string, expected: AgentPluginManifestIdentity = {}): AgentPluginPackageManifest {
-  const { document, projected, executable } = validatePluginManifestShape(bytes);
+  const { document, projected, executable } = validatePluginManifestShape(bytes, expected.onIgnoredField);
   if (executable) throw new Error("plugin.json declares an extension process");
   if (expected.publisher) {
     assertSchema(validators().portable, document);
@@ -130,7 +152,7 @@ export function parseAgentPluginManifest(bytes: Buffer | string, expected: Agent
   if (expected.version !== undefined) {
     const version = expected.localTreeSha256 === undefined ? projected.version : localAgentPluginVersion(projected.version, expected.localTreeSha256);
     if (version !== expected.version) throw new Error(`plugin.json version ${version} differs from ${expected.version}`);
-    if (expected.localTreeSha256 === undefined) {
+    if (expected.localTreeSha256 === undefined && expected.requirePublishedMetadata !== false) {
       if (!projected.description?.trim()) throw new Error("plugin.json needs description for marketplace installation");
       assertSchema(validators().host, projected);
     }

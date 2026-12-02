@@ -11,7 +11,7 @@ import { versionExclusions, type CatalogRow, type VersionChoiceContext } from ".
 import { hasVersionTree, type AgentPluginComponents, type PackageKind, type PluginArtifactPins, type PluginAuthority, type Revocation } from "../catalog/types.js";
 import { parseMarketplaceErrorDetail, scrubMarketplaceErrorDetail, type MarketplaceError } from "../errors.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
-import { updateFor, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
+import { isAgentPluginTreeReceipt, updateFor, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
 import type { RungOutcome } from "../../plugins/plugin-install-receipt.js";
 import type { NormalizedSourceUrl } from "../net/source-url.js";
 import type { SourceState } from "../sources/registry.js";
@@ -29,7 +29,7 @@ export function rowState(row: CatalogRow, installed: InstalledPackage | null, ro
     }
     if (installed.version === null) return { state: "installed", version: null };
     const update = updateFor({ ...installed, version: installed.version }, rows, sources);
-    if (update.state === "update") return { state: "update", from: installed.version, to: update.version };
+    if (update.state === "update" || update.state === "changed") return { state: "update", from: installed.version, to: update.version };
     return { state: "installed", version: installed.version };
   }
   const choice = row.choice;
@@ -162,6 +162,10 @@ export function versionViews(row: CatalogRow, revocations: readonly Revocation[]
   const candidate = row.choice.state === "candidate" ? row.choice.version.version : null;
   return row.package.versions.map((version) => ({
     version: version.version,
+    ...(row.package.treeSha256 !== undefined && isAgentPluginTreeReceipt(row.kind, version.version)
+      && version.version.endsWith(row.package.treeSha256)
+      ? { authoredVersion: row.package.authoredVersion ?? null, generatedReceipt: version.version }
+      : {}),
     commit: hasVersionTree(version) ? version.commit : null,
     legacyPin: !hasVersionTree(version),
     publishedAt: version.publishedAt,

@@ -199,6 +199,7 @@ function validators(): Validators {
               [key, { $ref: INDEX_ID + "#/definitions/indexPackage/properties/" + key }])),
             name: { anyOf: [{ $ref: `${PACKAGE_ID}#/definitions/packageName` }, portablePluginNameSchema] },
             path: { anyOf: [{ const: "" }, { $ref: PACKAGE_ID + "#/definitions/repoPath" }] },
+            authoredVersion: { anyOf: [{ type: "string" }, { type: "null" }] },
             treeSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
             versions: {
               ...indexSchema.definitions.indexPackage.properties.versions,

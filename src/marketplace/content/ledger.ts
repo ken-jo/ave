@@ -13,7 +13,7 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
-import { isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
+import { agentPluginStorageName, isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
 import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { CONTENT_KINDS, type ContentKind } from "./rules.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
@@ -63,10 +63,7 @@ const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const SAFE_LEGACY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
 
 export function contentStorageName(kind: ContentKind, name: string): string {
-  // The prefix cannot collide with any authored name, including dotted device names.
-  return kind === "agent-plugin" && process.platform === "win32" && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/u.test(name)
-    ? `_${name}`
-    : name;
+  return kind === "agent-plugin" ? agentPluginStorageName(name) : name;
 }
 
 export function installPayloadDir(kind: ContentKind, name: string, installId: string): string {

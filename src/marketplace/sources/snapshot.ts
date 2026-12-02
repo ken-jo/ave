@@ -32,6 +32,8 @@ export interface CatalogPackage {
   versions: IndexVersion[];
   /** Folder plans must capture bytes matching this payload digest. */
   treeSha256?: string;
+  /** Declared metadata for a single folder version identified by a generated receipt. */
+  authoredVersion?: string | null;
 }
 
 export interface SourceSnapshot {
@@ -253,7 +255,9 @@ export class SnapshotBuilder {
       throw new Rejection("SOURCE_NOT_A_MARKETPLACE", `no ${DIRECT_FILES.join(", ")} at ${path || (this.folder ? "the folder" : "the repository root")}`);
     }
     if (!read.ok) throw new Rejection(read.code, read.error, read.detail);
-    return [packageFromDescriptor(read.found.descriptor, path, this.versionCommit, await this.reader.revisionTime())];
+    const { descriptor, authoredVersion } = read.found;
+    const pkg = packageFromDescriptor(descriptor, path, this.versionCommit, await this.reader.revisionTime());
+    return [{ ...pkg, ...(authoredVersion !== undefined ? { authoredVersion } : {}) }];
   }
 
   /** Digest folder payloads after validation, then replace temporary commit markers with the revision. */

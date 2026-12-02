@@ -87,7 +87,10 @@ export interface StudioAvailableParts {
 export interface StudioLocalPreview {
   previewId: string;
   name: string;
-  version: string;
+  authoredVersion: string | null;
+  generatedReceipt: string | null;
+  diagnostics: StudioDiagnostic[];
+  incompatible: { minAppVersion: string; appVersion: string } | null;
   description: string;
   files: Array<{ path: string; text: string | null }>;
   components: AgentPluginComponents;

@@ -1,6 +1,11 @@
 import AdmZip from "adm-zip";
-import { lstat, readFile, readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { basename } from "node:path";
+import { canonicalStringify } from "../shared/canonical-json.js";
+import { queryDosDevice } from "../main/windows-path-kind-launcher.js";
+import { createNodeFolderFs } from "../marketplace/sources/folder-fs.js";
+import { FolderTree } from "../marketplace/sources/folder-tree.js";
+import { resolveFolderRoot } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { deriveAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
@@ -13,6 +18,7 @@ import { treeDigest } from "../marketplace/resolve/plugin-ladder.js";
 import type { AgentPluginFile } from "../marketplace/content/agent-plugin-components.js";
 import { parseHookConfig } from "#hooks/hook-config";
 import { exportLegacyHooks, exportPlaceholder } from "../hooks/hook-import-export.js";
+import type { StudioDiagnostic } from "../shared/plugin-studio.js";
 import { containsStoredCredential } from "../mcp/studio-credential-guard.js";
 
 const MAX_FILES = 257;
@@ -45,7 +51,7 @@ function studioDescriptor(files: readonly AgentPluginFile[], localTreeSha256?: s
   const descriptor: PackageDescriptor = {
     schemaVersion: 2, kind: "agent-plugin", name: manifest.name,
     version,
-    minAppVersion: (localTreeSha256 === undefined ? undefined : manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion) ?? "0.13.0",
+    minAppVersion: manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? "0.13.0",
     ...(manifest.description?.trim() ? { description: manifest.description.slice(0, 1000) } : {}),
     payload: { manifest: "plugin.json", components },
   };
@@ -137,34 +143,21 @@ export function studioZip(files: readonly AgentPluginFile[]): Buffer {
   return zip.toBuffer();
 }
 
-async function fromDirectory(root: string): Promise<AgentPluginFile[]> {
-  const files: AgentPluginFile[] = [];
-  let size = 0;
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const path = safePath(prefix ? `${prefix}/${entry.name}` : entry.name);
-      if (entry.isSymbolicLink()) throw new Error(`Symbolic link in package: ${path}`);
-      if (entry.isDirectory()) await walk(join(dir, entry.name), path);
-      else if (entry.isFile()) {
-        const full = join(dir, entry.name);
-        const data = await readFile(full);
-        const executable = ((await lstat(full)).mode & 0o111) !== 0;
-        files.push({ path, data, ...(executable ? { executable } : {}) });
-        size += data.length;
-        if (files.length > MAX_FILES || size > MAX_BYTES) throw new Error("Package exceeds file or byte limit");
-      } else throw new Error(`Non-file package entry: ${path}`);
-    }
-  };
-  await walk(root, "");
-  return files;
+export async function openStudioFolder(path: string, selected: { dev: bigint; ino: bigint }): Promise<FolderTree> {
+  const platform = process.platform;
+  const fs = createNodeFolderFs({ platform, queryDosDevice });
+  const root = await resolveFolderRoot(path, platform, fs, false);
+  if (root.dev !== selected.dev || root.ino !== selected.ino) throw new Error("Selected package folder changed before it was read");
+  return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
+    limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
 }
 
 /** Only host-selected paths may reach this reader, never plugin-frame input. */
-export async function readLocalAgentPlugin(path: string): Promise<{ files: AgentPluginFile[]; descriptor: PackageDescriptor; treeDigest: string }> {
-  const stat = await lstat(path);
+export async function readLocalAgentPlugin(path: string): Promise<{ files: AgentPluginFile[]; descriptor: PackageDescriptor; treeDigest: string; declaredMinimum: string | null; diagnostics: StudioDiagnostic[] }> {
+  const stat = await lstat(path, { bigint: true });
   if (stat.isSymbolicLink()) throw new Error("A package file cannot be a symbolic link");
   let all: AgentPluginFile[];
-  if (stat.isDirectory()) all = await fromDirectory(path);
+  if (stat.isDirectory()) all = await (await openStudioFolder(path, stat)).readFiles("");
   else if (stat.isFile() && basename(path).toLowerCase().endsWith(".zip")) {
     const bytes = await readFile(path);
     if (bytes.length > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
@@ -193,12 +186,19 @@ export async function readLocalAgentPlugin(path: string): Promise<{ files: Agent
     const checked = validateDescriptorText(descriptorBytes.toString("utf8"), { direct: true });
     if (!checked.ok) throw new Error(checked.error);
     return checked.value;
-  })() : studioDescriptor(files, stat.isDirectory() ? digest : undefined);
+  })() : studioDescriptor(files, digest);
   if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
   const components = deriveAgentPluginComponents(files, {
     name: descriptor.name, version: descriptor.version, minAppVersion: descriptor.minAppVersion,
-    ...(!descriptorBytes && stat.isDirectory() ? { localTreeSha256: digest } : {}),
+    ...(!descriptorBytes ? { localTreeSha256: digest } : { requirePublishedMetadata: false }),
   });
-  if (JSON.stringify(descriptor.payload.components) !== JSON.stringify(components)) throw new Error("Package descriptor components differ from the files");
-  return { files, descriptor, treeDigest: digest };
+  if (canonicalStringify(descriptor.payload.components) !== canonicalStringify(components)) throw new Error("Package descriptor components differ from the files");
+  const manifestFile = files.find((file) => file.path === "plugin.json");
+  if (!manifestFile) throw new Error("plugin.json is missing");
+  const diagnostics: StudioDiagnostic[] = [];
+  const manifest = parseAgentPluginManifest(manifestFile.data, {
+    onIgnoredField: (path, message) => diagnostics.push({ group: "lost", path, message }),
+  });
+  const declaredMinimum = descriptorBytes ? descriptor.minAppVersion : manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null;
+  return { files, descriptor, treeDigest: digest, declaredMinimum, diagnostics };
 }

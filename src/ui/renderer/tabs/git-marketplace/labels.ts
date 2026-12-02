@@ -219,6 +219,7 @@ export function actionLabel(t: Translate, action: InstallActionView): string {
         case "upgrade": return t("gitMarketplace.action.upgrade");
         case "reinstall": return t("gitMarketplace.action.reinstall");
         case "downgrade": return t("gitMarketplace.action.downgrade");
+        case "changed": return t("gitMarketplace.action.changed");
         case "repair": return t("gitMarketplace.action.repair");
       }
   }

@@ -24,7 +24,8 @@ import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } fro
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
-import { agentPluginDataRoot, assertAgentPluginPackageName } from "../../marketplace/content/agent-plugin-data.js";
+import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
+import { agentPluginDataRoot } from "../../marketplace/content/agent-plugin-data.js";
 import { removePluginTreeNowOrAtBoot } from "../../plugins/installed-entry-fs.js";
 import { bundledCredentialKey } from "../../mcp/bundled-credential.js";
 
@@ -204,12 +205,12 @@ interface AgentPluginComponentApprovals {
 }
 
 export async function removeAgentPluginData(settings: Pick<IpcDeps["settingsService"], "deleteSecret">, name: string, serverNames: readonly string[]): Promise<void> {
-  assertAgentPluginPackageName(name);
+  const storageName = agentPluginStorageName(name);
   const operations = serverNames.map((server) => settings.deleteSecret(
     bundledCredentialKey({ kind: "agent-plugin", name }, server)));
   // Servers may outlive uninstall; tombstone their data for the pre-confinement boot sweep.
   const dataRoot = agentPluginDataRoot();
-  operations.push(removePluginTreeNowOrAtBoot(join(dataRoot, name), dataRoot, (path) => bindAveHomeFiles(path).remove(path, { recursive: true, force: true })).then(() => undefined));
+  operations.push(removePluginTreeNowOrAtBoot(join(dataRoot, storageName), dataRoot, (path) => bindAveHomeFiles(path).remove(path, { recursive: true, force: true })).then(() => undefined));
   const results = await Promise.allSettled(operations);
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length > 0) throw new AggregateError(failures.map((result) => result.reason), "agent plugin data removal failed");

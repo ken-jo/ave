@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFrontmatterBlock } from "../../main/skill-store.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
-import { localAgentPluginVersion, validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
+import { isStableAgentPluginVersion, localAgentPluginVersion, validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
 import {
   hasProcessEntry,
   PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE,
@@ -36,7 +36,6 @@ const LIMITS: Readonly<Record<DirectDetectedFile, number>> = {
   "server.json": 256 * 1024,
 };
 
-const SYNTHESIZED = /^0\.0\.0\+(?:[gt][0-9a-f]{12}|t[0-9a-f]{64})$/u;
 const DESCRIPTION_MAX = 1000;
 const LABEL_MAX = 100;
 
@@ -44,6 +43,7 @@ interface DirectPackage {
   descriptor: PackageDescriptor;
   detectedFrom: DirectDetectedFile;
   versionSynthesized: boolean;
+  authoredVersion?: string | null;
 }
 
 export type DirectRead =
@@ -55,11 +55,6 @@ export interface DirectReadInput {
   path: string;
   rootName: string;
   portableFolder?: boolean;
-}
-
-/** A synthesized version tracks tree identity when no version is declared. */
-export function isSynthesizedVersion(version: string): boolean {
-  return SYNTHESIZED.test(version);
 }
 
 function filePath(dir: string, file: string): string {
@@ -89,7 +84,7 @@ function presentation(displayName: unknown, description: unknown): Pick<PackageD
   return { ...(label ? { displayName: label } : {}), ...(about ? { description: about } : {}) };
 }
 
-type Synthesis = { ok: true; descriptor: PackageDescriptor; versionSynthesized: boolean } | { ok: false; code: MarketplaceErrorCode; error: string };
+type Synthesis = { ok: true; descriptor: PackageDescriptor; versionSynthesized: boolean; authoredVersion?: string | null } | { ok: false; code: MarketplaceErrorCode; error: string };
 
 async function fromPluginManifest(source: Buffer, input: DirectReadInput): Promise<Synthesis> {
   let intake: ReturnType<typeof validatePluginManifestShape>;
@@ -127,7 +122,8 @@ async function fromPluginManifest(source: Buffer, input: DirectReadInput): Promi
       const requires = isRecord(ave) && isRecord(ave.requires) ? ave.requires : undefined;
       const version = input.portableFolder ? localAgentPluginVersion(manifest.version, treeDigest(files)) : manifest.version;
       if (version === undefined) return { ok: false, code: "SOURCE_INDEX_INVALID", error: "plugin.json needs a version for direct repository install" };
-      return { ok: true, versionSynthesized: version !== manifest.version, descriptor: {
+      const versionSynthesized = input.portableFolder === true && !isStableAgentPluginVersion(manifest.version);
+      return { ok: true, versionSynthesized, ...(versionSynthesized ? { authoredVersion: manifest.version ?? null } : {}), descriptor: {
         schemaVersion: 2, kind: "agent-plugin", name: manifest.name, version,
         minAppVersion: typeof requires?.minAppVersion === "string" ? requires.minAppVersion : "0.12.0",
         ...presentation(isRecord(ave) ? ave.displayName : undefined, manifest.description),
@@ -254,7 +250,8 @@ export async function readDirectPackage(input: DirectReadInput): Promise<DirectR
       ? validatePortableFolderDescriptor(synthesized.descriptor)
       : validateSynthesizedDescriptor(synthesized.descriptor, file);
     return checked.ok
-      ? { ok: true, found: { descriptor: checked.value, detectedFrom: file, versionSynthesized: synthesized.versionSynthesized } }
+      ? { ok: true, found: { descriptor: checked.value, detectedFrom: file, versionSynthesized: synthesized.versionSynthesized,
+        ...(synthesized.authoredVersion !== undefined ? { authoredVersion: synthesized.authoredVersion } : {}) } }
       : refused(checked);
   }
   return null;

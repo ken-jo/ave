@@ -3,6 +3,7 @@
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { localAgentPluginVersion, parseAgentPluginManifest } from "../../plugins/agent-plugin-manifest.js";
+import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
@@ -46,7 +47,7 @@ export interface StagedContent {
   files: ContentFile[];
   contentSha256: string;
   content: ParsedContent;
-  /** Null for local agent plugins without a descriptor. */
+  /** Null for local agent plugins without a declared minimum. */
   minAppVersion: string | null;
   hostProtocol: string | null;
 }
@@ -58,7 +59,7 @@ export function stagedConsent(staged: StagedContent): ConsentFingerprint {
   return contentConsent(staged.plan.kind as Exclude<ContentKind, "agent-plugin">, staged.minAppVersion, staged.files);
 }
 
-export function stageLocalAgentPlugin(files: readonly ContentFile[]): StagedContent {
+export function stageLocalAgentPlugin(files: readonly ContentFile[], descriptorMinimum?: string | null): StagedContent & { authoredVersion: string | null } {
   checkContentFiles("agent-plugin", files);
   const manifest = files.find((file) => file.path === "plugin.json");
   if (!manifest) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "plugin.json is missing");
@@ -71,7 +72,8 @@ export function stageLocalAgentPlugin(files: readonly ContentFile[]): StagedCont
     plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
       sourceOrigin: null, snapshotCommit: null, packagePath: "" },
     files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })),
-    contentSha256, content, minAppVersion: null, hostProtocol: null,
+    contentSha256, content, authoredVersion: parsed.version ?? null,
+    minAppVersion: descriptorMinimum ?? parsed.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null, hostProtocol: null,
   };
 }
 
@@ -461,13 +463,14 @@ export class ContentStore {
       checkContentFiles(entry.kind, files);
       if (digestOf(files) !== entry.origin.contentSha256) throw new Error("the installed files changed after install");
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
+      const local = entry.origin.sourceId === null
+        || (entry.origin.sourceOrigin === "direct" && entry.origin.commit !== null && isFolderRevision(entry.origin.commit));
       const content = parseContent(entry.kind, files, {
         name: entry.name,
         version: entry.version,
-        // These bytes were checked against any authored descriptor before the ledger was written.
-        ...(entry.origin.sourceId === null || (entry.origin.sourceOrigin === "direct" && entry.origin.commit && isFolderRevision(entry.origin.commit))
-          ? { localTreeSha256: entry.origin.contentSha256 }
-          : {}),
+        ...(local ? { requirePublishedMetadata: false } : {}),
+        ...(local && entry.version === localAgentPluginVersion(undefined, entry.origin.contentSha256)
+          ? { localTreeSha256: entry.origin.contentSha256 } : {}),
         payload: null,
         sourceOrigin: entry.origin.sourceOrigin === null ? "direct" : entry.origin.sourceOrigin,
       });
