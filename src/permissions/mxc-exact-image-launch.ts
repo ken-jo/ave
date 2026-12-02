@@ -2,6 +2,7 @@ import { once } from "node:events";
 import type { Duplex, Readable, Writable } from "node:stream";
 import { retainUnterminatedChildProcess, spawnManaged } from "../main/managed-child-processes.js";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
+import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "./mxc-extension-errors.js";
@@ -70,13 +71,14 @@ export async function startMxcExactImage(admission: MxcExactImageAdmission): Pro
   };
   const finish = async (): Promise<ExactOutcome> => {
     signal.removeEventListener("abort", stop);
-    const code = await closed;
+    const code = await raceWithTimeout(closed, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, refused).catch(() => null);
     if (empty !== undefined && code === empty) {
       try {
         await admission.release();
         return { kind: "verified", code };
       } catch { /* An uncertain lease disposal also quarantines the attempt. */ }
     }
+    if (child.exitCode === null && child.signalCode === null) retainUnterminatedChildProcess(child, LABEL);
     quarantined.add(admission);
     return UNCONFIRMED;
   };
