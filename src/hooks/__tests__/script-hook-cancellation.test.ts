@@ -25,8 +25,22 @@ function waitingHook(pidPath: string): RunnableHook {
   return {
     id: "waiting-command", hookType: "pre", source: "config", hookPath: "node",
     configDir: dirname(pidPath),
-    command: ["node", "-e", "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);", pidPath],
+    command: ["node", "-e", "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); process.stdout.write('1'); setInterval(() => {}, 1000);", pidPath],
   };
+}
+
+async function waitForHookPid(
+  pidPath: string,
+  ready: Promise<void>,
+  run: ReturnType<typeof runOneHookScript>,
+): Promise<number> {
+  await Promise.race([
+    ready,
+    run.then(result => { throw new Error(`Hook settled before writing its PID: ${result.reason}`); }),
+  ]);
+  const pid = Number(readFileSync(pidPath, "utf8"));
+  expect(pid).toBeGreaterThan(0);
+  return pid;
 }
 
 describe("script hook caller cancellation", () => {
@@ -36,27 +50,31 @@ describe("script hook caller cancellation", () => {
     const secondPath = join(root, "second.pid");
     const first = new AbortController();
     const second = new AbortController();
+    const firstReady = deferred<void>();
+    const secondReady = deferred<void>();
     const spawn = childProcess.spawn;
     let firstArmedAtSpawn = false;
     const observed = vi.spyOn(childProcess, "spawn").mockImplementation((command, args, options) => {
-      if (Array.isArray(args) && args.includes(firstPath)) {
+      const pidPath = Array.isArray(args) ? args.at(-1) : undefined;
+      if (pidPath === firstPath) {
         firstArmedAtSpawn = getEventListeners(first.signal, "abort").length > 0;
       }
-      return spawn(command, args, options);
+      const child = spawn(command, args, options);
+      const ready = pidPath === firstPath ? firstReady : pidPath === secondPath ? secondReady : undefined;
+      // Each fixture writes a single byte to stdout after closing its PID file.
+      if (ready) child.stdout?.once("data", () => ready.resolve());
+      return child;
     });
     syncBuiltinESMExports();
     const firstRun = runOneHookScript(waitingHook(firstPath), payload, { cwd: root, abortSignal: first.signal });
     const secondRun = runOneHookScript(waitingHook(secondPath), payload, { cwd: root, abortSignal: second.signal });
     try {
-      let firstPid = 0;
-      let secondPid = 0;
-      await vi.waitFor(() => {
-        firstPid = Number(readFileSync(firstPath, "utf8"));
-        secondPid = Number(readFileSync(secondPath, "utf8"));
-        expect(firstPid).toBeGreaterThan(0);
-        expect(secondPid).toBeGreaterThan(0);
-      });
+      const [firstPid, secondPid] = await Promise.all([
+        waitForHookPid(firstPath, firstReady.promise, firstRun),
+        waitForHookPid(secondPath, secondReady.promise, secondRun),
+      ]);
       expect(firstArmedAtSpawn).toBe(true);
+      expect(() => process.kill(firstPid, 0)).not.toThrow();
       first.abort(new Error("owner stopped first hook"));
       expect(await firstRun).toMatchObject({ decision: "deny", reason: "Hook execution cancelled", timedOut: false });
       expect(() => process.kill(firstPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
