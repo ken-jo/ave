@@ -6,6 +6,7 @@ import { registerLinuxWrapperProgramFixtures } from "../../__tests__/support/lin
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import {
+  assertPerExecFilesystemSupported,
   buildPerCommandSandboxCustomConfig,
   buildSandboxConfig,
   getDefaultSensitiveReadDenyPaths,
@@ -86,10 +87,10 @@ describe("shared sandbox filesystem policy", () => {
     );
   });
 
-  it("pins the canonical macOS write root while withholding the protected read grant", () => {
+  it.runIf(HOST_PLATFORM === "darwin")("pins the canonical macOS write root while withholding the protected read grant", () => {
     setProcessPlatform("darwin");
     const alias = join(root, "workspace-link");
-    symlinkSync(workspace, alias, "junction");
+    symlinkSync(workspace, alias, "dir");
     const fs = buildPerCommandSandboxCustomConfig({
       allowRead: [workspace, protectedWrite],
       allowWrite: [alias, protectedWrite],
@@ -103,6 +104,15 @@ describe("shared sandbox filesystem policy", () => {
     expect(fs?.denyWrite).toContain(join(workspace, ".ave-pinned-write-root"));
     expect(fs?.denyWrite).not.toContain(join(alias, ".ave-pinned-write-root"));
     expect(fs?.denyWrite).toContain(join(root, ".zshenv"));
+  });
+
+  it("refuses a pinned per-command write grant on Windows", () => {
+    setProcessPlatform("win32");
+    expect(() => assertPerExecFilesystemSupported({
+      allowWrite: [workspace],
+      denyWrite: [],
+      pinWriteRoots: true,
+    }, "wrapToolCommand")).toThrow("only per-exec denyRead/denyWrite are supported");
   });
 
   it("keeps configured read and write denies alongside the deduplicated mandatory floor", () => {
