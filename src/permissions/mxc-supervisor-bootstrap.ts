@@ -7,6 +7,7 @@ import type * as Sdk from "@microsoft/mxc-sdk/v1";
 import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError } from "./mxc-extension-errors.js";
+import { mxcMachineInstallPath } from "./mxc-install-image-path.js";
 import type { WindowsDirectoryHandleSource } from "../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "./mxc-supervisor-cwd-hold.js";
 import { createMxcImageDaclReader } from "./mxc-supervisor-image-dacl.js";
@@ -39,12 +40,7 @@ function machineInstallRoot(ffi: typeof Ffi, system: string, executable: string)
     if (knownFolder(MACHINE_PROGRAM_FILES_ID, 0x4000, null, output) !== 0 || !output[0]) {
       throw new MxcImagePathUnverifiedError();
     }
-    const programFiles = ffi.decode.string16(output[0]);
-    const relative = winPath.relative(programFiles, winPath.dirname(executable));
-    if (!/^[a-z]:\\/iu.test(programFiles) || !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) {
-      throw new MxcImagePathUnverifiedError();
-    }
-    return winPath.join(programFiles, relative);
+    return mxcMachineInstallPath(ffi.decode.string16(output[0]), executable);
   } finally {
     if (output[0]) free(output[0]);
   }

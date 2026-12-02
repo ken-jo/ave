@@ -2,6 +2,7 @@ import { win32 as winPath } from "node:path";
 import type * as Ffi from "koffi";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "./mxc-extension-errors.js";
 import { mxcReleaseGateWritableByOthers } from "./mxc-install-acl.js";
+import { parseMxcInstallImagePath } from "./mxc-install-image-path.js";
 import type { MxcImageDacl } from "./mxc-supervisor-image-dacl.js";
 
 export interface MxcHeldSupervisorImage {
@@ -56,23 +57,7 @@ export function holdMxcSupervisorImage(
   readDacl: (handle: number | bigint) => MxcImageDacl | undefined,
   bootDrive: string,
 ): MxcHeldSupervisorImage {
-  const match = /^(?:"([^"]+)"|([^" \t]+))(?=[ \t]|$)/u.exec(command);
-  const image = match?.[1] ?? match?.[2];
-  if (!match || !image || !/^[a-z]:\\/iu.test(image) || !/\.(?:exe|com)$/iu.test(image)) {
-    throw new MxcImagePathUnverifiedError();
-  }
-  const relative = winPath.relative(installRoot, image);
-  if (!/^[a-z]:\\/iu.test(installRoot) || !relative || relative === ".." || relative.startsWith("..\\") || winPath.isAbsolute(relative)) {
-    throw new MxcImagePathUnverifiedError();
-  }
-  const root = image.slice(0, 3);
-  if (root.toLowerCase() !== bootDrive.toLowerCase() || root.toLowerCase() !== installRoot.slice(0, 3).toLowerCase()) {
-    throw new MxcImagePathUnverifiedError();
-  }
-  const components = image.slice(root.length).split("\\");
-  if (components.some(part => !part || /[<>:"/|?*]/u.test(part) || /[. ]$/u.test(part) || [...part].some(character => character < " "))) {
-    throw new MxcImagePathUnverifiedError();
-  }
+  const { root, components, argumentsSuffix } = parseMxcInstallImagePath(command, installRoot, bootDrive);
 
   const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
   const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
@@ -167,7 +152,7 @@ export function holdMxcSupervisorImage(
     verifyOrdinary({ ...heldImage, handle: sdkImage });
     if (!fileIdentity(sdkImage).equals(heldImage.identity)) throw new MxcImagePathUnverifiedError();
     return {
-      command: `"${sdkPath}"${command.slice(match[0].length)}`,
+      command: `"${sdkPath}"${argumentsSuffix}`,
       chain: handles.map(held => ({ path: held.entry, identity: held.identity.toString("hex") })),
       release,
     };
