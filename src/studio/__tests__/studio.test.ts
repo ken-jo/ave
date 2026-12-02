@@ -477,6 +477,17 @@ describe("Studio drafts and package projections", () => {
     return { projected, fromZip };
   }
 
+  it("reads a minimal agent-plugin folder and still checks authored descriptor identity", async () => {
+    const folder = join(root, "portable");
+    const $schema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+    await put(folder, "plugin.json", JSON.stringify({ $schema, name: "x" }));
+    const local = await readLocalAgentPlugin(folder);
+    expect(local.descriptor).toMatchObject({ name: "x", version: `0.0.0+t${local.treeDigest}` });
+    await put(folder, "plugin.json", JSON.stringify({ $schema, name: "team-kit", version: "2.0.0", description: "Team tools" }));
+    await put(folder, "ave-package.json", JSON.stringify({ ...local.descriptor, name: "team-kit", version: "1.0.0" }));
+    await expect(readLocalAgentPlugin(folder)).rejects.toThrow("version 2.0.0 differs from 1.0.0");
+  });
+
   it("keeps executable hook bytes and their digest through installed package exports", async () => {
     const { fromZip } = await executableHookExport();
     expect(fromZip.files.find((file) => file.path === "server/run")?.executable).toBe(true);

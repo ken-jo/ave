@@ -203,6 +203,7 @@ function checkContent(tree: RepositoryTree, entry: IndexPackage, descriptor: Pac
     minAppVersion: descriptor.minAppVersion,
     payload: descriptor.payload,
     sourceOrigin: options.official ? "official" : "custom",
+    publisher: true,
   });
 }
 

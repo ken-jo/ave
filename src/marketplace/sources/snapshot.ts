@@ -248,7 +248,7 @@ export class SnapshotBuilder {
 
   private async fromDirect(): Promise<CatalogPackage[]> {
     const path = this.source.subdir ?? "";
-    const read = await readDirectPackage({ tree: this.reader, path, rootName: this.source.rootName });
+    const read = await readDirectPackage({ tree: this.reader, path, rootName: this.source.rootName, portableFolder: this.folder !== null });
     if (!read) {
       throw new Rejection("SOURCE_NOT_A_MARKETPLACE", `no ${DIRECT_FILES.join(", ")} at ${path || (this.folder ? "the folder" : "the repository root")}`);
     }

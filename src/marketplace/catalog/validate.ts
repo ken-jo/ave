@@ -9,6 +9,8 @@ import conditionalSchema from "../../../schemas/marketplace/revocations-by-app.s
 import type { SourceSnapshot } from "../sources/snapshot.js";
 import type { ConditionalRevocationsFile } from "./types.js";
 import revocationsSchema from "../../../schemas/marketplace/revocations.schema.json" with { type: "json" };
+import { isFolderRevision } from "../sources/source-tree.js";
+import { isPortablePluginName, portablePluginNameSchema } from "../../plugins/agent-plugin-manifest.js";
 import { RESERVED_ENV_NAMES, RESERVED_HEADERS } from "../../mcp/safe-names.js";
 import { resolveAddFormats, resolveAjv } from "../../plugins/config-schema.js";
 import { ALERT_RESERVED_PACKAGE_ID } from "../../shared/alerts-types.js";
@@ -20,6 +22,7 @@ import { parseStrictJson } from "./strict-json.js";
 import {
   MARKETPLACE_DESCRIPTOR_FILE,
   MARKETPLACE_INDEX_FILE,
+  isPackageName,
   NULL_OBJECT_ID,
   type AgentPluginComponents,
   type CatalogExclusion,
@@ -101,6 +104,7 @@ interface Validators {
   indexRoot: ValidateFunction;
   indexPackage: ValidateFunction;
   descriptor: ValidateFunction;
+  portableFolderDescriptor: ValidateFunction;
   revocations: ValidateFunction;
   conditionalRevocations: ValidateFunction;
   snapshot: ValidateFunction;
@@ -160,6 +164,17 @@ function validators(): Validators {
     indexRoot: get(`${INDEX_ID}#/definitions/indexRoot`),
     indexPackage: get(`${INDEX_ID}#/definitions/indexPackage`),
     descriptor: get(PACKAGE_ID),
+    portableFolderDescriptor: ajv.compile({
+      ...packageSchema,
+      $id: `${PACKAGE_ID}/portable-folder`,
+      definitions: {
+        ...packageSchema.definitions,
+        descriptor: {
+          ...packageSchema.definitions.descriptor,
+          properties: { ...packageSchema.definitions.descriptor.properties, kind: { const: "agent-plugin" }, name: portablePluginNameSchema },
+        },
+      },
+    }),
     revocations: get(REVOCATIONS_ID),
     conditionalRevocations: get(conditionalSchema.$id),
     exclusion: ajv.compile(EXCLUSION_SCHEMA),
@@ -182,6 +197,7 @@ function validators(): Validators {
           properties: {
             ...Object.fromEntries(Object.keys(indexSchema.definitions.indexPackage.properties).map((key) =>
               [key, { $ref: INDEX_ID + "#/definitions/indexPackage/properties/" + key }])),
+            name: { anyOf: [{ $ref: `${PACKAGE_ID}#/definitions/packageName` }, portablePluginNameSchema] },
             path: { anyOf: [{ const: "" }, { $ref: PACKAGE_ID + "#/definitions/repoPath" }] },
             treeSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
             versions: {
@@ -464,10 +480,10 @@ export function validateDescriptorText(text: string, context: DescriptorContext)
   return validateDescriptorValue(parsed.value, context, MARKETPLACE_DESCRIPTOR_FILE);
 }
 
-function validateDescriptorValue(document: unknown, context: DescriptorContext, file: string): Validation<PackageDescriptor> {
+function validateDescriptorValue(document: unknown, context: DescriptorContext, file: string, portableFolder = false): Validation<PackageDescriptor> {
   const version = unsupportedSchemaVersion(document, file);
   if (version) return { ok: false, error: version };
-  const { descriptor } = validators();
+  const descriptor = portableFolder ? validators().portableFolderDescriptor : validators().descriptor;
   if (!descriptor(document)) return { ok: false, error: `${file}: ${describeErrors(descriptor.errors)}` };
   const value = document as PackageDescriptor;
   if (context.expected && (context.expected.kind !== value.kind || context.expected.name !== value.name)) {
@@ -490,6 +506,11 @@ function validateDescriptorValue(document: unknown, context: DescriptorContext, 
     if (rule) return { ok: false, error: `${file}: ${rule}` };
   }
   return { ok: true, value };
+}
+
+/** Validate a host-synthesized folder offer without changing the authored descriptor contract. */
+export function validatePortableFolderDescriptor(document: PackageDescriptor): Validation<PackageDescriptor> {
+  return validateDescriptorValue(document, { direct: true }, "plugin.json", true);
 }
 
 const ROOT_TREE_STAND_IN = "tree";
@@ -578,6 +599,10 @@ export function validateCachedSnapshotText(text: string): Validation<SourceSnaps
   const validate = validators().snapshot;
   if (!validate(value)) return { ok: false, error: "snapshot: " + describeErrors(validate.errors) };
   const snapshot = value as SourceSnapshot;
+  if (snapshot.packages.some((entry) => !isPackageName(entry.name)
+    && !(entry.kind === "agent-plugin" && isFolderRevision(snapshot.commit) && isPortablePluginName(entry.name)))) {
+    return { ok: false, error: "snapshot: invalid package name for the source kind" };
+  }
   const plain = validateRevocationsText(JSON.stringify({ schemaVersion: 1, revocations: snapshot.revocations }));
   if (!plain.ok) return plain;
   const conditional = validateConditionalRevocationsText(JSON.stringify({ schemaVersion: 1, revocations: snapshot.conditionalRevocations }));

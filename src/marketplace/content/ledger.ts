@@ -13,7 +13,8 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
-import { isSourcePin } from "../sources/source-tree.js";
+import { isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
+import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { CONTENT_KINDS, type ContentKind } from "./rules.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -61,8 +62,15 @@ const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath"
 const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const SAFE_LEGACY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
 
+export function contentStorageName(kind: ContentKind, name: string): string {
+  // The prefix cannot collide with any authored name, including dotted device names.
+  return kind === "agent-plugin" && process.platform === "win32" && /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/u.test(name)
+    ? `_${name}`
+    : name;
+}
+
 export function installPayloadDir(kind: ContentKind, name: string, installId: string): string {
-  return `${kind}/${name}/.installs/${installId}`;
+  return `${kind}/${contentStorageName(kind, name)}/.installs/${installId}`;
 }
 
 function ledgerKey(kind: ContentKind, name: string): string {
@@ -88,7 +96,6 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
     if (!isRecord(entry)) return fail(`${at} is not an object`);
     if (Object.keys(entry).some((key) => !ENTRY_KEYS.has(key))) fail(`${at} has an unknown field`);
     if (entry.kind !== "theme" && !CONTENT_KINDS.includes(entry.kind as ContentKind)) fail(`${at}.kind is not a content kind`);
-    if (!isPackageName(entry.name)) fail(`${at}.name is not a package name`);
     if (typeof entry.version !== "string" || entry.version.length === 0) fail(`${at}.version is missing`);
     const origin = entry.origin;
     if (!isRecord(origin)) return fail(`${at}.origin is not an object`);
@@ -103,11 +110,16 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
       || typeof origin.installedAt !== "string") {
       fail(`${at}.origin is malformed`);
     }
+    const localAgentPlugin = entry.kind === "agent-plugin" && (origin.sourceId === null
+      || (origin.sourceOrigin === "direct" && typeof origin.commit === "string" && isFolderRevision(origin.commit)));
+    if (!(isPackageName(entry.name) || (localAgentPlugin && origin.installId !== undefined && isPortablePluginName(entry.name)))) {
+      fail(`${at}.name is not a package name`);
+    }
     if (origin.sourceId === null && entry.kind !== "agent-plugin") fail(`${at}.origin is only local for agent plugins`);
     if ((origin.installId === undefined) !== (origin.payloadDir === undefined)) fail(`${at}.origin names an install directory only in part`);
     if (origin.installId !== undefined
       && (typeof origin.installId !== "string" || !INSTALL_ID.test(origin.installId)
-        || origin.payloadDir !== `${String(entry.kind)}/${entry.name as string}/.installs/${origin.installId}`)) {
+        || origin.payloadDir !== installPayloadDir(entry.kind as ContentKind, entry.name as string, origin.installId))) {
       fail(`${at}.origin.payloadDir is not its install directory`);
     }
     if (origin.consent !== undefined) {

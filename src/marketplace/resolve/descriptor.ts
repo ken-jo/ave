@@ -7,7 +7,7 @@ import { validateDescriptorText } from "../catalog/validate.js";
 import { readDirectPackage } from "../sources/direct-package.js";
 import { MarketplaceError } from "../errors.js";
 import type { SourceOrigin } from "../sources/registry.js";
-import type { RepositoryAccess } from "../sources/source-tree.js";
+import { isFolderRevision, type RepositoryAccess } from "../sources/source-tree.js";
 
 export type { RepositoryAccess };
 
@@ -82,7 +82,7 @@ export async function readDescriptorAtVersion(plan: PackagePlan, access: Reposit
   let descriptor: PackageDescriptor;
   const tree = access.treeAt(plan.versionCommit);
   if (access.direct) {
-    const read = await readDirectPackage({ tree, path: plan.packagePath, rootName: access.rootName });
+    const read = await readDirectPackage({ tree, path: plan.packagePath, rootName: access.rootName, portableFolder: isFolderRevision(plan.versionCommit) });
     if (!read) throw fail(`no package file at ${plan.packagePath || "the repository root"}`);
     if (!read.ok) throw fail(read.error);
     descriptor = read.found.descriptor;

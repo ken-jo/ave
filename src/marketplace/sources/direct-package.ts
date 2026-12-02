@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFrontmatterBlock } from "../../main/skill-store.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
-import { validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
+import { localAgentPluginVersion, validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
 import {
   hasProcessEntry,
   PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE,
@@ -14,13 +14,14 @@ import {
 } from "../../plugins/process-entry.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName, MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../catalog/types.js";
-import { validateDescriptorText, validateSynthesizedDescriptor, type CredentialDetail } from "../catalog/validate.js";
+import { validateDescriptorText, validatePortableFolderDescriptor, validateSynthesizedDescriptor, type CredentialDetail } from "../catalog/validate.js";
 import type { MarketplaceErrorCode, MarketplaceErrorDetail } from "../errors.js";
 import { assertRepoPath } from "../git/repo.js";
 import type { SourceTree } from "./source-tree.js";
 import { manifestAuthority } from "../resolve/manifest-rules.js";
 import { deriveAgentPluginComponents } from "../content/agent-plugin-components.js";
 import { checkContentFiles, CONTENT_RULES } from "../content/rules.js";
+import { treeDigest } from "../resolve/tree-digest.js";
 import { isRecord } from "../../shared/is-record.js";
 
 export const DIRECT_FILES = [MARKETPLACE_DESCRIPTOR_FILE, "plugin.json", "SKILL.md", "AGENTS.md", "server.json"] as const;
@@ -35,7 +36,7 @@ const LIMITS: Readonly<Record<DirectDetectedFile, number>> = {
   "server.json": 256 * 1024,
 };
 
-const SYNTHESIZED = /^0\.0\.0\+[gt][0-9a-f]{12}$/u;
+const SYNTHESIZED = /^0\.0\.0\+(?:[gt][0-9a-f]{12}|t[0-9a-f]{64})$/u;
 const DESCRIPTION_MAX = 1000;
 const LABEL_MAX = 100;
 
@@ -53,6 +54,7 @@ export interface DirectReadInput {
   tree: SourceTree;
   path: string;
   rootName: string;
+  portableFolder?: boolean;
 }
 
 /** A synthesized version tracks tree identity when no version is declared. */
@@ -89,23 +91,21 @@ function presentation(displayName: unknown, description: unknown): Pick<PackageD
 
 type Synthesis = { ok: true; descriptor: PackageDescriptor; versionSynthesized: boolean } | { ok: false; code: MarketplaceErrorCode; error: string };
 
-async function fromPluginManifest(source: string, input: DirectReadInput): Promise<Synthesis> {
-  let manifest: unknown;
+async function fromPluginManifest(source: Buffer, input: DirectReadInput): Promise<Synthesis> {
+  let intake: ReturnType<typeof validatePluginManifestShape>;
   try {
-    manifest = validatePluginManifestShape(source);
+    intake = validatePluginManifestShape(source);
   } catch (error) {
     return { ok: false, code: "SOURCE_INDEX_INVALID", error: `plugin.json does not parse: ${(error as Error).message}` };
   }
-  if (!isRecord(manifest) || typeof manifest.name !== "string" || typeof manifest.version !== "string") {
-    return { ok: false, code: "SOURCE_INDEX_INVALID", error: "plugin.json needs a name and a version" };
-  }
+  const { document, projected: manifest, executable } = intake;
   if (hasProcessEntry(manifest)) {
     return { ok: false, code: PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE, error: PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_MESSAGE };
   }
   const ave = isRecord(manifest.extensions) ? manifest.extensions[AVE_EXTENSION_NAMESPACE] : undefined;
-  if (!isRecord(ave) || (!Object.hasOwn(ave, "entry") && !Object.hasOwn(ave, "process"))) {
-    if (typeof manifest.description !== "string" || !manifest.description.trim()) {
-      return { ok: false, code: "SOURCE_INDEX_INVALID", error: "plugin.json needs a description for direct install" };
+  if (!executable) {
+    if (!input.portableFolder && (!manifest.version || !manifest.description?.trim())) {
+      return { ok: false, code: "SOURCE_INDEX_INVALID", error: "plugin.json needs version and description for direct repository install" };
     }
     const rule = CONTENT_RULES["agent-plugin"];
     const dest = await mkdtemp(join(tmpdir(), "ave-agent-plugin-direct-"));
@@ -113,17 +113,22 @@ async function fromPluginManifest(source: string, input: DirectReadInput): Promi
       // Preserve tree-read failures; only invalid package contents become package errors.
       const exported = await input.tree.exportPath(input.path, dest, { maxFiles: rule.maxFiles + 1, maxBytes: rule.maxBytes + 256 * 1024 });
       const files = await Promise.all(exported.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE)
-        .map(async (file) => ({ path: file.path, data: await readFile(join(dest, ...file.path.split("/"))) })));
+        .map(async (file) => ({ path: file.path, data: await readFile(join(dest, ...file.path.split("/"))), executable: file.executable })));
       let components: ReturnType<typeof deriveAgentPluginComponents>;
       try {
+        if (!files.find((file) => file.path === "plugin.json")?.data.equals(source)) {
+          throw new Error("plugin.json changed during the package read");
+        }
         checkContentFiles("agent-plugin", files);
-        components = deriveAgentPluginComponents(files);
+        components = deriveAgentPluginComponents(files, input.portableFolder ? {} : { version: manifest.version });
       } catch (error) {
         return { ok: false, code: "SOURCE_INDEX_INVALID", error: `agent-plugin tree is invalid: ${(error as Error).message}` };
       }
       const requires = isRecord(ave) && isRecord(ave.requires) ? ave.requires : undefined;
-      return { ok: true, versionSynthesized: false, descriptor: {
-        schemaVersion: 2, kind: "agent-plugin", name: manifest.name, version: manifest.version,
+      const version = input.portableFolder ? localAgentPluginVersion(manifest.version, treeDigest(files)) : manifest.version;
+      if (version === undefined) return { ok: false, code: "SOURCE_INDEX_INVALID", error: "plugin.json needs a version for direct repository install" };
+      return { ok: true, versionSynthesized: version !== manifest.version, descriptor: {
+        schemaVersion: 2, kind: "agent-plugin", name: manifest.name, version,
         minAppVersion: typeof requires?.minAppVersion === "string" ? requires.minAppVersion : "0.12.0",
         ...presentation(isRecord(ave) ? ave.displayName : undefined, manifest.description),
         payload: { manifest: "plugin.json", components },
@@ -132,13 +137,13 @@ async function fromPluginManifest(source: string, input: DirectReadInput): Promi
       await rm(dest, { recursive: true, force: true });
     }
   }
-  if (!isRecord(ave)) return { ok: false, code: "SOURCE_INDEX_INVALID", error: `plugin.json has no extensions["${AVE_EXTENSION_NAMESPACE}"]` };
+  if (!manifest.version || !isRecord(ave)) return { ok: false, code: "SOURCE_INDEX_INVALID", error: `plugin.json has no extensions["${AVE_EXTENSION_NAMESPACE}"]` };
   const minAppVersion = isRecord(ave.requires) ? ave.requires.minAppVersion : undefined;
   if (typeof minAppVersion !== "string") {
     return { ok: false, code: "PACKAGE_COMPAT_UNDECLARED", error: "plugin.json does not declare requires.minAppVersion" };
   }
   // Copy manifest authority exactly for the staged-manifest comparison.
-  const authority = manifestAuthority(manifest)!;
+  const authority = manifestAuthority(document)!;
   return {
     ok: true,
     versionSynthesized: false,
@@ -149,7 +154,7 @@ async function fromPluginManifest(source: string, input: DirectReadInput): Promi
       version: manifest.version,
       minAppVersion,
       ...(isRecord(ave.requires) && typeof ave.requires.hostProtocol === "string" ? { hostProtocol: ave.requires.hostProtocol } : {}),
-      ...presentation(manifest.displayName, manifest.description),
+      ...presentation(ave.displayName, manifest.description),
       payload: { authority, artifact: input.path ? { tree: input.path } : {} },
     },
   };
@@ -238,14 +243,16 @@ export async function readDirectPackage(input: DirectReadInput): Promise<DirectR
         : refused(checked);
     }
     const synthesized: Synthesis = file === "plugin.json"
-      ? await fromPluginManifest(source, input)
+      ? await fromPluginManifest(bytes, input)
       : file === "SKILL.md"
         ? await fromMarkdown("skill", file, source, placeName(input.path, input.rootName), input)
         : file === "AGENTS.md"
           ? await fromMarkdown("agent", file, source, placeName(input.path, input.rootName), input)
           : fromServerJson(source);
     if (!synthesized.ok) return synthesized;
-    const checked = validateSynthesizedDescriptor(synthesized.descriptor, file);
+    const checked = input.portableFolder && synthesized.descriptor.kind === "agent-plugin"
+      ? validatePortableFolderDescriptor(synthesized.descriptor)
+      : validateSynthesizedDescriptor(synthesized.descriptor, file);
     return checked.ok
       ? { ok: true, found: { descriptor: checked.value, detectedFrom: file, versionSynthesized: synthesized.versionSynthesized } }
       : refused(checked);

@@ -2,6 +2,8 @@
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { localAgentPluginVersion, parseAgentPluginManifest } from "../../plugins/agent-plugin-manifest.js";
+import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
@@ -18,7 +20,7 @@ import { treeDigest } from "../resolve/plugin-ladder.js";
 import { deriveAgentPluginComponents } from "./agent-plugin-components.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
-import { ContentLedger, installPayloadDir, type LedgerEntry } from "./ledger.js";
+import { ContentLedger, contentStorageName, installPayloadDir, type LedgerEntry } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -60,14 +62,16 @@ export function stageLocalAgentPlugin(files: readonly ContentFile[]): StagedCont
   checkContentFiles("agent-plugin", files);
   const manifest = files.find((file) => file.path === "plugin.json");
   if (!manifest) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "plugin.json is missing");
-  const parsed = JSON.parse(manifest.data.toString("utf8")) as { name: string; version: string };
-  const components = deriveAgentPluginComponents(files, { name: parsed.name, version: parsed.version });
+  const parsed = parseAgentPluginManifest(manifest.data);
+  const contentSha256 = digestOf(files);
+  const version = localAgentPluginVersion(parsed.version, contentSha256);
+  const components = deriveAgentPluginComponents(files);
   const content: ParsedContent = { kind: "agent-plugin", components, files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })) };
   return {
-    plan: { kind: "agent-plugin", name: parsed.name, version: parsed.version, sourceId: null,
+    plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
       sourceOrigin: null, snapshotCommit: null, packagePath: "" },
     files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })),
-    contentSha256: digestOf(files), content, minAppVersion: null, hostProtocol: null,
+    contentSha256, content, minAppVersion: null, hostProtocol: null,
   };
 }
 
@@ -107,14 +111,18 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
       files.push({ path: file.path, data: await readFile(join(dest, ...file.path.split("/"))), executable: file.executable });
     }
     checkContentFiles(dataPlan.kind, files);
+    const contentSha256 = digestOf(files);
+    const portableFolder = access.direct && isFolderRevision(dataPlan.versionCommit)
+      && !exported.some((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE);
     const content = parseContent(dataPlan.kind, files, {
+      ...(portableFolder ? { localTreeSha256: contentSha256 } : {}),
       name: dataPlan.name,
       version: descriptor.version,
       minAppVersion: descriptor.minAppVersion,
       payload: descriptor.payload,
       sourceOrigin: dataPlan.sourceOrigin,
     });
-    return { plan: dataPlan, files, contentSha256: digestOf(files), content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
+    return { plan: dataPlan, files, contentSha256, content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
   } finally {
     await scratch.remove(dest, { recursive: true, force: true });
   }
@@ -381,7 +389,7 @@ export class ContentStore {
       const loaded = await this.loadOne(entry);
       await this.options.activation.deactivate(entry, "content" in loaded ? loaded.content : null, this.packageDir(entry));
       await this.ledger.remove(kind, name);
-      const target = join(this.options.root, kind, name);
+      const target = join(this.options.root, kind, contentStorageName(kind, name));
       await this.#files.remove(target, { recursive: true, force: true });
       return entry;
     });
@@ -456,6 +464,10 @@ export class ContentStore {
       const content = parseContent(entry.kind, files, {
         name: entry.name,
         version: entry.version,
+        // These bytes were checked against any authored descriptor before the ledger was written.
+        ...(entry.origin.sourceId === null || (entry.origin.sourceOrigin === "direct" && entry.origin.commit && isFolderRevision(entry.origin.commit))
+          ? { localTreeSha256: entry.origin.contentSha256 }
+          : {}),
         payload: null,
         sourceOrigin: entry.origin.sourceOrigin === null ? "direct" : entry.origin.sourceOrigin,
       });

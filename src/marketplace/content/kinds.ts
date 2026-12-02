@@ -72,6 +72,8 @@ export interface ContentContext {
   /** Prevents an agent-plugin manifest from claiming a different package version. */
   version?: string;
   minAppVersion?: string;
+  publisher?: boolean;
+  localTreeSha256?: string;
   payload: Record<string, unknown> | null;
   /** The source the package came from; some content is reserved for official and managed sources. */
   sourceOrigin: SourceOrigin;
@@ -240,7 +242,7 @@ export function parseContent(kind: DataContentKind, files: readonly ContentFile[
   switch (kind) {
     case "agent-plugin": {
       if (!context.version) throw new MarketplaceError("MANIFEST_MISMATCH", "agent-plugin version is required to verify plugin.json");
-      const components = deriveAgentPluginComponents(files, { name: context.name, version: context.version, minAppVersion: context.minAppVersion });
+      const components = deriveAgentPluginComponents(files, context);
       if (context.payload !== null && canonicalStringify(context.payload.components) !== canonicalStringify(components)) {
         throw new MarketplaceError("MANIFEST_MISMATCH", "agent-plugin components differ from the package tree");
       }

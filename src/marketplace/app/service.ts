@@ -1042,7 +1042,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       };
     }
     if (built.code !== "SOURCE_NOT_A_MARKETPLACE") throw new MarketplaceError(built.code, built.message, built.detail ? { detail: built.detail } : undefined);
-    const read = await readDirectPackage({ tree, path: "", rootName });
+    const read = await readDirectPackage({ tree, path: "", rootName, portableFolder: true });
     if (!read) throw new MarketplaceError("SOURCE_NOT_A_MARKETPLACE", `no marketplace and no package in ${root.path}`);
     if (!read.ok) throw new MarketplaceError(read.code, read.error, read.detail ? { detail: read.detail } : undefined);
     // Direct-install policy applies to folders too.

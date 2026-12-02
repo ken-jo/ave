@@ -3,7 +3,9 @@ import { lstat, readFile, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { deriveAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
-import { validateDescriptorText } from "../marketplace/catalog/validate.js";
+import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
+import { localAgentPluginVersion, parseAgentPluginManifest } from "../plugins/agent-plugin-manifest.js";
+import { validateDescriptorText, validatePortableFolderDescriptor } from "../marketplace/catalog/validate.js";
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import { MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../marketplace/catalog/types.js";
 import { parsePortableMcp } from "../mcp/portable-mcp.js";
@@ -33,17 +35,23 @@ function safePath(path: string): string {
 
 function pretty(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value, null, 2)}\n`); }
 
-function studioDescriptor(files: readonly AgentPluginFile[]): PackageDescriptor {
+function studioDescriptor(files: readonly AgentPluginFile[], localTreeSha256?: string): PackageDescriptor {
   const manifestBytes = files.find((file) => file.path === "plugin.json")?.data;
   if (!manifestBytes) throw new Error("plugin.json is missing");
-  const manifest = parseStrictJson(manifestBytes.toString("utf8")) as Record<string, unknown>;
-  const components = deriveAgentPluginComponents(files);
+  const manifest = parseAgentPluginManifest(manifestBytes);
+  const version = localTreeSha256 === undefined ? manifest.version : localAgentPluginVersion(manifest.version, localTreeSha256);
+  if (version === undefined) throw new Error("plugin.json needs a version for an authored descriptor");
+  const components = deriveAgentPluginComponents(files, localTreeSha256 === undefined ? { version, publisher: true } : {});
   const descriptor: PackageDescriptor = {
-    schemaVersion: 2, kind: "agent-plugin", name: String(manifest.name), version: String(manifest.version),
-    minAppVersion: "0.13.0", description: String(manifest.description),
+    schemaVersion: 2, kind: "agent-plugin", name: manifest.name,
+    version,
+    minAppVersion: (localTreeSha256 === undefined ? undefined : manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion) ?? "0.13.0",
+    ...(manifest.description?.trim() ? { description: manifest.description.slice(0, 1000) } : {}),
     payload: { manifest: "plugin.json", components },
   };
-  const checked = validateDescriptorText(JSON.stringify(descriptor), { direct: true });
+  const checked = localTreeSha256 === undefined
+    ? validateDescriptorText(JSON.stringify(descriptor), { direct: true })
+    : validatePortableFolderDescriptor(descriptor);
   if (!checked.ok) throw new Error(checked.error);
   return checked.value;
 }
@@ -180,13 +188,17 @@ export async function readLocalAgentPlugin(path: string): Promise<{ files: Agent
   const files = all.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE && !/^\.(?:claude|codex)-plugin\//u.test(file.path)
     && file.path !== ".mcp.json" && !/^(?:commands|agents|hooks)\//u.test(file.path));
   checkContentFiles("agent-plugin", files);
+  const digest = treeDigest(files.map((file) => ({ ...file, executable: file.executable === true })));
   const descriptor = descriptorBytes ? (() => {
     const checked = validateDescriptorText(descriptorBytes.toString("utf8"), { direct: true });
     if (!checked.ok) throw new Error(checked.error);
     return checked.value;
-  })() : studioDescriptor(files);
+  })() : studioDescriptor(files, stat.isDirectory() ? digest : undefined);
   if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
-  const components = deriveAgentPluginComponents(files, { name: descriptor.name, version: descriptor.version, minAppVersion: descriptor.minAppVersion });
+  const components = deriveAgentPluginComponents(files, {
+    name: descriptor.name, version: descriptor.version, minAppVersion: descriptor.minAppVersion,
+    ...(!descriptorBytes && stat.isDirectory() ? { localTreeSha256: digest } : {}),
+  });
   if (JSON.stringify(descriptor.payload.components) !== JSON.stringify(components)) throw new Error("Package descriptor components differ from the files");
-  return { files, descriptor, treeDigest: treeDigest(files.map((file) => ({ ...file, executable: file.executable === true }))) };
+  return { files, descriptor, treeDigest: digest };
 }

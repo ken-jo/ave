@@ -128,3 +128,73 @@ describe(`folders on this machine (${process.platform})`, () => {
     expect(Object.fromEntries(files)).toEqual({ "SKILL.md": SKILL, "notes.md": "SHARED BYTES\n" });
   });
 });
+
+describe("portable manifest folder admission", () => {
+  const schema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+
+  it.each(["x", "7notes", "notes.review"])("previews and stages %s with no catalog metadata", async (name) => {
+    const folder = join(scratch, "package");
+    const manifest = JSON.stringify({ $schema: schema, name, extensions: { "org.example": true }, unexpected: "preserved" });
+    writeFolderFiles(folder, { "plugin.json": manifest });
+    mkdirSync(join(scratch, "state"), { recursive: true });
+    const harness = await folderService({ root: join(scratch, "state"), folders: recorded() });
+    try {
+      const preview = await harness.service.previewSource({ input: folder, auth: "none" });
+      expect(preview).toMatchObject({ type: "package", kind: "agent-plugin", name, versionSynthesized: true, description: null });
+      if (preview.type !== "package") throw new Error("Expected a package preview");
+      await harness.service.addSource({ previewId: preview.previewId, id: "portable" });
+      const plan = await harness.service.planInstall({ sourceId: "portable", kind: "agent-plugin", name });
+      await expect(harness.service.executeInstall(plan.planId)).resolves.toMatchObject({ version: preview.version });
+      expect(harness.content[0]?.files[0]?.data.toString("utf8")).toBe(manifest);
+    } finally {
+      await harness.service.close();
+    }
+  });
+
+  it("keeps an opaque declared version in the source manifest", async () => {
+    const folder = join(scratch, "package");
+    writeFolderFiles(folder, { "plugin.json": JSON.stringify({ $schema: schema, name: "notes.review", version: "winter edition" }) });
+    await expect(previewOf(folder)).resolves.toMatchObject({ type: "package", kind: "agent-plugin", name: "notes.review", versionSynthesized: true });
+  });
+
+  it("classifies a valid Ave entry despite unknown root fields and foreign process markers", async () => {
+    const folder = join(scratch, "package");
+    const ave = { entry: "dist/index.js", tools: [], ...AUTHORITY };
+    writeFolderFiles(folder, {
+      "plugin.json": JSON.stringify({ $schema: schema, name: "alpha", version: "1.0.0", description: "Alpha",
+        extensions: { "ai.agent-connector.ave": ave, "org.example": { process: null } }, extra: true }),
+      "dist/index.js": "export default {};\n",
+    });
+    await expect(previewOf(folder)).resolves.toMatchObject({ type: "package", kind: "plugin", name: "alpha" });
+  });
+
+  it.each([null, false, { command: 123 }])("refuses a malformed Ave process marker (%j)", async (process) => {
+    const folder = join(scratch, "package");
+    writeFolderFiles(folder, { "plugin.json": JSON.stringify({ $schema: schema, name: "alpha", version: "1.0.0",
+      extensions: { "ai.agent-connector.ave": { process, tools: [] } } }) });
+    await expect(previewOf(folder)).rejects.toMatchObject({ code: "SOURCE_INDEX_INVALID", message: expect.stringContaining("/process") });
+  });
+
+  it("refuses a manifest link escaping the selected folder", async () => {
+    const folder = join(scratch, "package");
+    writeFolderFiles(folder, { "README.md": "Package\n" });
+    writeFolderFiles(scratch, { "outside.json": JSON.stringify({ $schema: schema, name: "x" }) });
+    if (windows) linkDirectory(join(folder, "plugin.json"), scratch);
+    else {
+      const link = join(folder, "plugin.json");
+      symlinkSync(join(scratch, "outside.json"), link);
+      linksMade.push(link);
+    }
+    await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder" } });
+    expect(calls).not.toContain(join(scratch, "outside.json"));
+  });
+
+  it("enforces the published descriptor name grammar for an authored folder descriptor", async () => {
+    const folder = join(scratch, "package");
+    const name = "notes.review";
+    writeFolderFiles(folder, { "plugin.json": JSON.stringify({ $schema: schema, name }),
+      "ave-package.json": JSON.stringify({ schemaVersion: 2, kind: "agent-plugin", name, version: "1.0.0",
+        minAppVersion: "0.12.0", payload: { manifest: "plugin.json", components: { skills: [], mcpServers: {}, prompts: [], agents: [], routines: [], hooks: [] } } }) });
+    await expect(previewOf(folder)).rejects.toMatchObject({ code: "SOURCE_INDEX_INVALID", message: expect.stringContaining("/name") });
+  });
+});

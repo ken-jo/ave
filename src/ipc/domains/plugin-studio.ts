@@ -6,7 +6,7 @@ import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
-import { compareSemver } from "../../shared/semver-compare.js";
+import { compareVersions } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
@@ -74,11 +74,11 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
   };
   const preview = (files: Files): StudioLocalPreview => {
     const staged = stageLocalAgentPlugin(files);
-    const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description: string };
+    const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description?: string };
     const previewId = randomUUID();
     const expires = Date.now() + PREVIEW_LIFETIME_MS;
     pending.set(previewId, { files, digest: staged.contentSha256, expires });
-    return { previewId, name: staged.plan.name, version: staged.plan.version, description: manifest.description,
+    return { previewId, name: staged.plan.name, version: staged.plan.version, description: manifest.description ?? "",
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: deriveAgentPluginComponents(files),
       // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
@@ -186,7 +186,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const runtime = await content();
     if (!runtime) throw new Error("Installed content is unavailable");
     const installed = runtime.store.installed("agent-plugin", staged.plan.name);
-    if (installed?.sourceId === null && installed.version && compareSemver(staged.plan.version, installed.version) <= 0) {
+    if (installed?.sourceId === null && installed.version && compareVersions(staged.plan.version, installed.version) <= 0) {
       throw new Error("A local plugin update needs a higher version");
     }
     if (staged.content.kind !== "agent-plugin") throw new Error("Local install is not an agent plugin");
