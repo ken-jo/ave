@@ -392,7 +392,7 @@ async function shortNameSpelling(entries: readonly string[], name: string, at: s
 
 /** Walk with fenced lstat calls to recover spelling and identity without ungated realpath access.
  * Network link targets are rejected before access; marketplace.json selects its parent directory. */
-export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean): Promise<FolderRoot> {
+export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink: boolean }): Promise<FolderRoot> {
   const fs = fenceFolderFs(unfenced, platform, { consented: networkConsented, address: path });
   const start = splitFolderPath(path, platform);
   let current: SplitPath = { root: start.root, segments: [] };
@@ -422,6 +422,9 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
     const candidate = joinFolderPath(next, platform);
     const entry = await lstatAt(candidate);
     if (entry.kind === "link") {
+      if (options?.rejectRootLink && queue.length === 0) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Selected package folder is a symbolic link or reparse point");
+      }
       links += 1;
       if (links > MAX_LINKS_PER_RESOLUTION) throw unreadable("io", path, `more than ${MAX_LINKS_PER_RESOLUTION} links: a link loop`);
       let text: string;

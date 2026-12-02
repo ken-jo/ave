@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveAgentPluginComponents, parseAgentPluginRoutineTemplates, type AgentPluginFile } from "../agent-plugin-components.js";
+import { deriveAgentPluginComponents, discoverAgentPluginComponents, parseAgentPluginRoutineTemplates, type AgentPluginFile } from "../agent-plugin-components.js";
 import { parseContent } from "../kinds.js";
 
 const data = (path: string, text: string): AgentPluginFile => ({ path, data: Buffer.from(text) });
@@ -128,4 +128,58 @@ describe("agent-plugin component authority", () => {
     expect(() => read({ ...template, prePrompt: undefined })).toThrow("needs prePrompt");
     expect(() => read({ ...template, suggestedScope: { pluginIds: ["../wrong"] } })).toThrow("invalid suggestedScope");
   });
+});
+
+describe("portable skill discovery", () => {
+  it("ignores locations without an exact entry and keeps a healthy sibling", () => {
+    const files = [
+      ...packageFiles().filter((file) => !file.path.startsWith("skills/")),
+      data("skills/notes.md", "stray"),
+      data("skills/a/references/guide.md", "reference"),
+      data("skills/b/skill.md", "lowercase"),
+      data("skills/c/references/SKILL.md", "nested"),
+      data("skills/d/SKILL.md", "---\nname: [\n---\nBody"),
+      data("skills/e/SKILL.md", "---\nname: e\ndescription: Notes\nmetadata: {level: 1}\n---\nBody"),
+      data("skills/f/SKILL.md", "---\nname: other\ndescription: Notes\n---\nBody"),
+      data("skills/g/SKILL.md", `---\nname: g\ndescription: Notes\n---\n${"a".repeat(8193)}`),
+      data("skills/z-valid/SKILL.md", "---\nname: z-valid\ndescription: Notes\n---\nBody"),
+      data("skills/z-valid/references/guide.md", "healthy"),
+    ];
+    const result = discoverAgentPluginComponents(files);
+    expect(result.components.skills).toEqual(deriveAgentPluginComponents(files.filter((file) => !/^skills\/[d-g]\//u.test(file.path))).skills);
+    expect(result.components.skills.map((skill) => skill.name)).toEqual(["z-valid"]);
+    expect(result.diagnostics.map(({ subject, reason }) => [subject, reason])).toEqual([
+      ["skills/d/SKILL.md", "invalid-skill-format"],
+      ["skills/e/SKILL.md", "invalid-skill-frontmatter"],
+      ["skills/f/SKILL.md", "invalid-skill-frontmatter"],
+      ["skills/g/SKILL.md", "invalid-skill-body"],
+    ]);
+    expect(() => deriveAgentPluginComponents(files)).toThrow("invalid SKILL.md");
+  });
+});
+
+it.each([
+  ["description: Notes\nmetadata: {1: version}", "invalid-skill-frontmatter"],
+  ["description: Notes\nlicense: [one]", "invalid-skill-frontmatter"],
+  ["description: Notes\nallowed-tools: [read]", "invalid-skill-frontmatter"],
+  [`description: Notes\ncompatibility: ${"a".repeat(501)}`, "invalid-skill-frontmatter"],
+  [`description: ${"a".repeat(1025)}`, "invalid-skill-frontmatter"],
+  ["description: Notes\n---malformed closer", "invalid-skill-format"],
+] as const)("refuses an invalid portable header without copying YAML values (%#)", (header, reason) => {
+  const files = packageFiles();
+  const source = header.endsWith("closer") ? header : `${header}\n---`;
+  files.push(data("skills/review/SKILL.md", `---\nname: review\n${source}\nBody`));
+  const result = discoverAgentPluginComponents(files);
+  expect(result.components.skills.map(({ name }) => name)).toEqual(["draft"]);
+  expect(result.diagnostics).toEqual([{
+    packageName: "writer-plugin", subject: "skills/review/SKILL.md", stage: "discovery", severity: "warning", reason,
+  }]);
+});
+
+it("leaves an optional empty skills directory quiet", () => {
+  const files = packageFiles().filter((file) => !file.path.startsWith("skills/"));
+  const absent = discoverAgentPluginComponents(files);
+  expect(absent.diagnostics).toEqual([]);
+  expect(absent.components.skills).toEqual([]);
+  expect(discoverAgentPluginComponents(files, {}, { directories: ["skills"], omissions: [] })).toEqual(absent);
 });

@@ -318,3 +318,111 @@ describe("plugin Studio IPC", () => {
     expect(zip.getEntry("hooks/PROTOCOL.md")!.getData().toString("utf8")).toContain("Stdin payload");
   });
 });
+
+it.runIf(process.platform !== "win32")("installs and reloads the healthy skill from a folder with refused entries", async () => {
+  const path = join(root, "mixed");
+  const sentinel = join(root, "sentinel.md");
+  await mkdir(join(path, "skills", "a", "SKILL.md"), { recursive: true });
+  await mkdir(join(path, "skills", "b"));
+  await mkdir(join(path, "skills", "z-valid", "references"), { recursive: true });
+  await writeFile(sentinel, "outside sentinel");
+  await fs.symlink(sentinel, join(path, "skills", "b", "SKILL.md"));
+  await fs.symlink(sentinel, join(path, "skills", "z-valid", "references", "refused.md"));
+  await fs.symlink(join(root, "absent"), join(path, "skills", "dangling"));
+  await mkdir(join(path, "mcp.json"));
+  const bad = "---\nname: other\ndescription: Notes\n---\nBody";
+  await mkdir(join(path, "skills", "c"));
+  await writeFile(join(path, "skills", "c", "SKILL.md"), bad);
+  await writeFile(join(path, "skills", "z-valid", "SKILL.md"), "---\nname: z-valid\ndescription: Notes\n---\nBody");
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "1.team" }));
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  const channels = CHANNELS.pluginStudio;
+  const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as {
+    ok: boolean; value: { previewId: string; treeDigest: string; diagnostics: Array<{ path: string }> };
+  };
+  expect(preview).toMatchObject({ ok: true, value: { components: { skills: [{ name: "z-valid" }] } } });
+  expect(preview.value.diagnostics.map((item) => item.path).sort()).toEqual([
+    "mcp.json", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid",
+  ]);
+  expect(JSON.stringify(preview)).not.toContain("outside sentinel");
+  expect(vi.mocked(fs.open).mock.calls.map(([file]) => file)).not.toContain(sentinel);
+  await writeFile(join(path, "skills", "z-valid", "SKILL.md"), "Changed since review");
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: false });
+  const { loaded, broken } = await content.load();
+  expect(broken).toEqual([]);
+  expect(loaded[0]).toMatchObject({
+    entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
+    content: { components: { skills: [{ name: "z-valid" }] }, files: expect.arrayContaining([
+      expect.objectContaining({ path: "skills/c/SKILL.md", data: Buffer.from(bad) }),
+    ]) },
+  });
+});
+
+it.each([false, true])("finds wrong-kind SKILL.md in archives with explicit directory record %s", async (explicit) => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  if (explicit) zip.addFile("skills/a/SKILL.md/", Buffer.alloc(0));
+  else zip.addFile("skills/a/SKILL.md/notes.txt", Buffer.from("inert"));
+  zip.addFile("skills/b/SKILL.md", Buffer.from("---\nname: b\ndescription: Review\n---\nBody"));
+  const path = join(root, "mixed.zip");
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({
+    ok: true, value: {
+      diagnostics: [{ group: "lost", path: "skills/a/SKILL.md" }],
+      components: { skills: [{ name: "b" }] },
+    },
+  });
+});
+
+it.each([
+  ["case collision", [["skills/a/SKILL.md", 0o644], ["Skills/b/SKILL.md", 0o644]]],
+  ["path-prefix collision", [["skills", 0o644], ["skills/a/SKILL.md", 0o644]]],
+  ["link directory", [["skills/a/", 0o120777]]],
+  ["link file", [["skills/a/SKILL.md", 0o120777]]],
+] as const)("refuses archive packages with a %s", async (_reason, entries) => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  for (const [name, mode] of entries) zip.addFile(name, Buffer.from("inert"), "", mode);
+  // Archive writers may add a directory type bit automatically. Set the hostile member kind explicitly.
+  for (const [name, mode] of entries) {
+    if (mode !== 0o120777) continue;
+    const entry = zip.getEntry(name);
+    if (!entry) throw new Error("Archive fixture is missing its link member");
+    entry.attr = (mode << 16) >>> 0;
+  }
+  const path = join(root, "invalid.zip");
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
+});
+
+it("captures a regular file at skills as inert evidence", async () => {
+  const path = join(root, "wrong-kind");
+  await mkdir(path);
+  await writeFile(join(path, "skills"), "inert");
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" }));
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({
+    ok: true, value: {
+      files: expect.arrayContaining([{ path: "skills", text: "inert" }]),
+      diagnostics: [{ group: "lost", path: "skills" }],
+      components: { skills: [] },
+    },
+  });
+});
+
+it("rejects traversal in archive directory records before considering components", async () => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  zip.addFile("zz/notes/", Buffer.alloc(0));
+  const bytes = zip.toBuffer();
+  for (let pos = bytes.indexOf("zz/notes/"); pos !== -1; pos = bytes.indexOf("zz/notes/", pos + 9)) {
+    bytes.write("../notes/", pos);
+  }
+  const path = join(root, "unsafe.zip");
+  await writeFile(path, bytes);
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
+});

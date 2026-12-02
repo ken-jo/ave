@@ -1,13 +1,13 @@
 import AdmZip from "adm-zip";
-import { lstat, readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { lstat } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { queryDosDevice } from "../main/windows-path-kind-launcher.js";
 import { createNodeFolderFs } from "../marketplace/sources/folder-fs.js";
 import { FolderTree } from "../marketplace/sources/folder-tree.js";
 import { resolveFolderRoot } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
-import { deriveAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
+import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
 import { localAgentPluginVersion, parseAgentPluginManifest } from "../plugins/agent-plugin-manifest.js";
 import { validateDescriptorText, validatePortableFolderDescriptor } from "../marketplace/catalog/validate.js";
@@ -15,6 +15,9 @@ import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import { MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../marketplace/catalog/types.js";
 import { parsePortableMcp } from "../mcp/portable-mcp.js";
 import { treeDigest } from "../marketplace/resolve/plugin-ladder.js";
+import { isAgentPluginComponentEntry, type AgentPluginFolderEvidence } from "../marketplace/content/agent-plugin-folder-evidence.js";
+import { PackageEntryIndex } from "../marketplace/content/package-entry-index.js";
+import { sanitizeZipEntryPath } from "../plugins/zip-entry-path.js";
 import type { AgentPluginFile } from "../marketplace/content/agent-plugin-components.js";
 import { parseHookConfig } from "#hooks/hook-config";
 import { exportLegacyHooks, exportPlaceholder } from "../hooks/hook-import-export.js";
@@ -41,13 +44,13 @@ function safePath(path: string): string {
 
 function pretty(value: unknown): Buffer { return Buffer.from(`${JSON.stringify(value, null, 2)}\n`); }
 
-function studioDescriptor(files: readonly AgentPluginFile[], localTreeSha256?: string): PackageDescriptor {
+function studioDescriptor(files: readonly AgentPluginFile[], local?: { treeSha256: string; components: ReturnType<typeof deriveAgentPluginComponents> }): PackageDescriptor {
   const manifestBytes = files.find((file) => file.path === "plugin.json")?.data;
   if (!manifestBytes) throw new Error("plugin.json is missing");
   const manifest = parseAgentPluginManifest(manifestBytes);
-  const version = localTreeSha256 === undefined ? manifest.version : localAgentPluginVersion(manifest.version, localTreeSha256);
+  const version = local ? localAgentPluginVersion(manifest.version, local.treeSha256) : manifest.version;
   if (version === undefined) throw new Error("plugin.json needs a version for an authored descriptor");
-  const components = deriveAgentPluginComponents(files, localTreeSha256 === undefined ? { version, publisher: true } : {});
+  const components = local ? local.components : deriveAgentPluginComponents(files, { version, publisher: true });
   const descriptor: PackageDescriptor = {
     schemaVersion: 2, kind: "agent-plugin", name: manifest.name,
     version,
@@ -55,7 +58,7 @@ function studioDescriptor(files: readonly AgentPluginFile[], localTreeSha256?: s
     ...(manifest.description?.trim() ? { description: manifest.description.slice(0, 1000) } : {}),
     payload: { manifest: "plugin.json", components },
   };
-  const checked = localTreeSha256 === undefined
+  const checked = !local
     ? validateDescriptorText(JSON.stringify(descriptor), { direct: true })
     : validatePortableFolderDescriptor(descriptor);
   if (!checked.ok) throw new Error(checked.error);
@@ -145,60 +148,94 @@ export function studioZip(files: readonly AgentPluginFile[]): Buffer {
 
 export async function openStudioFolder(path: string, selected: { dev: bigint; ino: bigint }): Promise<FolderTree> {
   const platform = process.platform;
-  const fs = createNodeFolderFs({ platform, queryDosDevice });
-  const root = await resolveFolderRoot(path, platform, fs, false);
+  const fs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: true });
+  const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
   if (root.dev !== selected.dev || root.ino !== selected.ino) throw new Error("Selected package folder changed before it was read");
   return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
     limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
 }
 
+function isLegacyProjection(path: string): boolean {
+  return /^\.(?:claude|codex)-plugin\//u.test(path) || path === ".mcp.json" || /^(?:commands|agents|hooks)\//u.test(path);
+}
+
+async function readStudioArchive(path: string, selected: { dev: bigint; ino: bigint; size: bigint }) {
+  if (selected.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
+  const parent = dirname(path);
+  const folder = await openStudioFolder(parent, await lstat(parent, { bigint: true }));
+  const bytes = await folder.readFile(basename(path), MAX_BYTES, false);
+  const after = await lstat(path, { bigint: true });
+  if (!bytes || !after.isFile() || after.dev !== selected.dev || after.ino !== selected.ino) {
+    throw new Error("Selected archive changed before it was read");
+  }
+  const zip = new AdmZip(bytes);
+  const index = new PackageEntryIndex();
+  const files: AgentPluginFile[] = [];
+  const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
+  let size = 0;
+  for (const entry of zip.getEntries()) {
+    const entryPath = sanitizeZipEntryPath("package", entry.entryName);
+    if (!entryPath) throw new Error("Invalid package archive entry");
+    const unixType = entry.attr >>> 16 & 0o170000;
+    const expectedType = entry.isDirectory ? 0o040000 : 0o100000;
+    if (unixType !== 0 && unixType !== expectedType) throw new Error("Archive contains an unsupported member kind");
+    index.add(entryPath, entry.isDirectory ? "directory" : "file");
+    if (entry.isDirectory) {
+      if (entryPath === MARKETPLACE_DESCRIPTOR_FILE) throw new Error("Package descriptor is not a regular file");
+      if (isAgentPluginComponentEntry(entryPath)) evidence.directories.push(entryPath);
+      if (evidence.directories.length > MAX_FILES) throw new Error("Archive exceeds component directory limit");
+      continue;
+    }
+    if (isLegacyProjection(entryPath)) continue;
+    const declaredSize = entry.header.size;
+    if (!Number.isSafeInteger(declaredSize) || declaredSize < 0 || files.length >= MAX_FILES || size + declaredSize > MAX_BYTES) {
+      throw new Error("Archive exceeds file or byte limit");
+    }
+    const data = entry.getData();
+    if (data.length !== declaredSize) throw new Error("Archive member size differs from its header");
+    size += data.length;
+    const executable = (entry.attr >>> 16 & 0o111) !== 0;
+    files.push({ path: entryPath, data, ...(executable ? { executable } : {}) });
+  }
+  return { files, evidence };
+}
+
 /** Only host-selected paths may reach this reader, never plugin-frame input. */
-export async function readLocalAgentPlugin(path: string): Promise<{ files: AgentPluginFile[]; descriptor: PackageDescriptor; treeDigest: string; declaredMinimum: string | null; diagnostics: StudioDiagnostic[] }> {
+export async function readLocalAgentPlugin(path: string) {
   const stat = await lstat(path, { bigint: true });
   if (stat.isSymbolicLink()) throw new Error("A package file cannot be a symbolic link");
-  let all: AgentPluginFile[];
-  if (stat.isDirectory()) all = await (await openStudioFolder(path, stat)).readFiles("");
-  else if (stat.isFile() && basename(path).toLowerCase().endsWith(".zip")) {
-    const bytes = await readFile(path);
-    if (bytes.length > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
-    const zip = new AdmZip(bytes);
-    all = [];
-    let size = 0;
-    for (const entry of zip.getEntries()) {
-      if (entry.isDirectory) continue;
-      const entryPath = safePath(entry.entryName);
-      if ((entry.attr >>> 16 & 0o170000) === 0o120000) throw new Error(`Archive contains a symbolic link: ${entryPath}`);
-      if (/^\.(?:claude|codex)-plugin\//u.test(entryPath) || entryPath === ".mcp.json"
-        || /^(?:commands|agents|hooks)\//u.test(entryPath)) continue;
-      const data = entry.getData();
-      size += data.length;
-      if (all.length >= MAX_FILES || size > MAX_BYTES) throw new Error("Archive exceeds file or byte limit");
-      const executable = (entry.attr >>> 16 & 0o111) !== 0;
-      all.push({ path: entryPath, data, ...(executable ? { executable } : {}) });
-    }
-  } else throw new Error("Select a package directory or zip file");
-  const descriptorBytes = all.find((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE)?.data;
-  const files = all.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE && !/^\.(?:claude|codex)-plugin\//u.test(file.path)
-    && file.path !== ".mcp.json" && !/^(?:commands|agents|hooks)\//u.test(file.path));
-  checkContentFiles("agent-plugin", files);
+  let capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence };
+  if (stat.isDirectory()) capture = await (await openStudioFolder(path, stat)).readLocalAgentPluginFiles();
+  else if (stat.isFile() && basename(path).toLowerCase().endsWith(".zip")) capture = await readStudioArchive(path, stat);
+  else throw new Error("Select a package directory or zip file");
+  const descriptorBytes = capture.files.find((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE)?.data;
+  const files = capture.files.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE && !isLegacyProjection(file.path));
+  checkContentFiles("agent-plugin", files, { localAgentPlugin: !descriptorBytes });
   const digest = treeDigest(files.map((file) => ({ ...file, executable: file.executable === true })));
-  const descriptor = descriptorBytes ? (() => {
+  const diagnostics: StudioDiagnostic[] = [];
+  let descriptor: PackageDescriptor;
+  if (descriptorBytes) {
     const checked = validateDescriptorText(descriptorBytes.toString("utf8"), { direct: true });
     if (!checked.ok) throw new Error(checked.error);
-    return checked.value;
-  })() : studioDescriptor(files, digest);
-  if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
-  const components = deriveAgentPluginComponents(files, {
-    name: descriptor.name, version: descriptor.version, minAppVersion: descriptor.minAppVersion,
-    ...(!descriptorBytes ? { localTreeSha256: digest } : { requirePublishedMetadata: false }),
-  });
-  if (canonicalStringify(descriptor.payload.components) !== canonicalStringify(components)) throw new Error("Package descriptor components differ from the files");
+    descriptor = checked.value;
+    if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
+    const components = deriveAgentPluginComponents(files, {
+      name: descriptor.name, version: descriptor.version, minAppVersion: descriptor.minAppVersion,
+      requirePublishedMetadata: false,
+    }, capture.evidence);
+    if (canonicalStringify(descriptor.payload.components) !== canonicalStringify(components)) throw new Error("Package descriptor components differ from the files");
+  } else {
+    const discovery = discoverAgentPluginComponents(files, { localTreeSha256: digest }, capture.evidence);
+    descriptor = studioDescriptor(files, { treeSha256: digest, components: discovery.components });
+    for (const item of discovery.diagnostics) {
+      diagnostics.push({ group: "lost", path: item.subject, message: agentPluginDiagnosticMessage(item) });
+    }
+  }
   const manifestFile = files.find((file) => file.path === "plugin.json");
   if (!manifestFile) throw new Error("plugin.json is missing");
-  const diagnostics: StudioDiagnostic[] = [];
   const manifest = parseAgentPluginManifest(manifestFile.data, {
     onIgnoredField: (path, message) => diagnostics.push({ group: "lost", path, message }),
   });
   const declaredMinimum = descriptorBytes ? descriptor.minAppVersion : manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null;
-  return { files, descriptor, treeDigest: digest, declaredMinimum, diagnostics };
+  return { files, descriptor, treeDigest: digest, declaredMinimum, diagnostics, evidence: capture.evidence };
 }

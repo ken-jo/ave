@@ -1,6 +1,7 @@
 /** All folder access uses this interface so reads can be fenced before touching paths.
  * Unix opens reject final symlinks; Windows follows reparse points, leaving a concurrent-swap risk. */
 import { constants, type BigIntStats } from "node:fs";
+import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { lstat, open, readdir, readlink, type FileHandle } from "node:fs/promises";
 
 type FolderEntryKind = "file" | "directory" | "link" | "special";
@@ -54,7 +55,7 @@ function nodeHandle(handle: FolderFileHandle): FileHandle {
 const NO_FOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const READ_CHUNK = 64 * 1024;
 
-export function createNodeFolderFs(options: { platform: NodeJS.Platform; queryDosDevice: (drive: string) => Promise<string | null> }): FolderFs {
+export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; queryDosDevice: (drive: string) => Promise<string | null> }): FolderFs {
   const executable = (mode: bigint) => options.platform !== "win32" && (mode & 0o111n) !== 0n;
   const stat = (info: BigIntStats): FolderStat => ({
     kind: kindOf(info),
@@ -65,7 +66,24 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; queryDo
   });
   return {
     async lstat(path) {
-      return stat(await lstat(path, { bigint: true }));
+      if (options.platform !== "win32" || !options.proveWindowsKind) return stat(await lstat(path, { bigint: true }));
+      const [facts] = pinWindowsPaths([path]);
+      if (!facts) throw new Error("Windows folder entry has no path evidence");
+      if (facts.exists === false) throw Object.assign(new Error("Folder entry does not exist"), { code: "ENOENT" });
+      if (facts.exists !== true || facts.volumeSerialNumber === null || facts.fileIndex === null
+        || facts.ancestors.some((ancestor) => !admitWindowsReparse({ ...ancestor, ancestors: [] }))) {
+        throw new Error("Windows folder entry cannot be verified without following a reparse point");
+      }
+      const dev = BigInt(facts.volumeSerialNumber);
+      const ino = BigInt(facts.fileIndex);
+      if (!admitWindowsReparse({ ...facts, ancestors: [] })) {
+        return { kind: "link", dev, ino, size: 0, executable: false };
+      }
+      const entry = stat(await lstat(path, { bigint: true }));
+      if (entry.dev !== dev || entry.ino !== ino || entry.kind !== (facts.directory ? "directory" : "file")) {
+        throw new Error("Windows folder entry changed before its kind could be verified");
+      }
+      return entry;
     },
     readlink: (path) => readlink(path),
     readdir: (path) => readdir(path),
