@@ -64,7 +64,7 @@ describe("the shared extension-start card", () => {
   it("requires a signed local row answer for the folder conflict", async () => {
     const { wc, gate } = makeGate();
     const onPending = vi.fn();
-    gate.observePendingApprovals({ onPending });
+    gate.observePendingApprovals({ onPending, onSettled: vi.fn() });
     setExtensionStartAsker(createExtensionStartAsker({ approvalGate: gate, reason: () => "Start once?", notify: vi.fn() }));
     const attempt = createMxcExtensionStartAttempt({
       key: KEYS[0], kind: "plugin-child", label: "a",
