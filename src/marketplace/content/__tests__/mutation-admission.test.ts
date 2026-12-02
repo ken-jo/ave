@@ -4,6 +4,7 @@ useConfigurationOwner();
 
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
+import * as filesystem from "node:fs";
 import { chmodSync, existsSync, promises as fs, readFileSync, renameSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -2369,13 +2370,120 @@ describe("installed content mutation admission", () => {
     else expect(readFileSync(restore ? `${path}.retained` : path, "utf8")).toBe(bytes);
   });
 
-  it.runIf(process.platform === "win32").each([
-    ["R0", "replacement"], ["RT", "directory guard"], ["RK", "backup"], ["RI", "replacement"],
-    ["M", "startup replacement"], ["U", "backup"],
-  ] as const)("keeps the committed recovery record across a %s settings write failure at %s", async (source, phase) => {
+  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
+    "review13d U refuses %s after a late loader failure",
+    async (operation) => {
+      await bootFixture();
+      const packages = join(root, "packages");
+      const ledgerPath = join(packages, "ledger.json");
+      const recordPath = join(packages, "recovery-identities.json");
+      const path = settingsFilePath(root);
+      const provider = stagedProvider();
+      const key = `provider:${provider.plan.name}`;
+      const raw = Buffer.from('{"features":{"onboardingCompleted":true,"pluginWorkerConfinement":false}}');
+      await fs.writeFile(path, raw);
+      ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [key] });
+      const record = readFileSync(recordPath);
+      const normalization = vi.spyOn(settingsNormalization, "normalizeAppearance").mockImplementationOnce(() => {
+        throw new Error("Late settings normalization failed");
+      });
+      const boot = await reopenRecovery({ userDataPath: root, encryption: unavailableSecretEncryption }, packages)
+        .finally(() => normalization.mockRestore());
+      expect(boot.view.marketplaceRecoveryPackages).toEqual([key]);
+      expect(boot.settings.getSavedMarketplaceContentSelection().status).toBe("unavailable");
+      const mutation = operation === "remove"
+        ? boot.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY)
+        : boot.content.install(provider, { switchSource: true, assertConsent: vi.fn() });
+      const outcome = await mutation.then(() => null, (error: unknown) => error);
+      expect.soft(outcome).toBeInstanceOf(Error);
+      expect.soft(readFileSync(path)).toEqual(raw);
+      expect.soft(readFileSync(recordPath)).toEqual(record);
+      expect(existsSync(ledgerPath)).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["late loader failure", "invalid marker"] as const)(
+    "review13d retains a pending clear with a trusted exact removal under %s",
+    async (fault) => {
+      await bootFixture();
+      const packages = join(root, "packages");
+      const ledgerPath = join(packages, "ledger.json");
+      const recordPath = join(packages, "recovery-identities.json");
+      const path = settingsFilePath(root);
+      const provider = stagedProvider();
+      const key = `provider:${provider.plan.name}`;
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+      await fs.writeFile(path, '{"features":{"onboardingCompleted":true,"pluginWorkerConfinement":false}}');
+      ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [key] });
+      const before = await reopenRecovery(options, packages);
+      await before.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY);
+      ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [key] });
+      if (fault === "invalid marker") {
+        await fs.writeFile(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), marketplaceContentRecoveryRequired: false }));
+      }
+      const record = readFileSync(recordPath);
+      const raw = readFileSync(path);
+      const normalization = fault === "late loader failure"
+        ? vi.spyOn(settingsNormalization, "normalizeAppearance").mockImplementationOnce(() => {
+          throw new Error("Late settings normalization failed");
+        }) : undefined;
+      const boot = await reopenRecovery(options, packages).finally(() => normalization?.mockRestore());
+      expect(boot.settings.getSavedMarketplaceContentSelection().status).toBe("unavailable");
+      expect.soft(boot.view.marketplaceRecoveryPackages).toEqual([key]);
+      expect.soft(readFileSync(recordPath)).toEqual(record);
+      expect(readFileSync(path)).toEqual(raw);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(
+    (["marker", "credential references"] as const).flatMap((field) =>
+      (["absent", "present", "unreadable"] as const).map((record) => [field, record] as const)),
+  )("review13d RI keeps a valid %s sibling with a %s record", async (field, record) => {
     await bootFixture();
     const packages = join(root, "packages");
     const ledgerPath = join(packages, "ledger.json");
+    const recordPath = join(packages, "recovery-identities.json");
+    const path = settingsFilePath(root);
+    const id = randomUUID();
+    const key = "provider:retained-router";
+    const unrelated = "messaging-connection:unrelated";
+    if (record === "present") ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [unrelated] });
+    if (record === "unreadable") homeAuthority.writeAveHomeAuthorityFile(recordPath, "{invalid");
+    const raw = JSON.stringify({
+      appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+      features: { onboardingCompleted: true, pluginWorkerConfinement: false },
+      ...(field === "marker"
+        ? { marketplaceContentRecoveryRequired: { [key]: id, "provider:broken-router": "invalid" } }
+        : { marketplace: { contentProviderKeyRevisions: { "retained-router": id, "broken-router": "invalid" } } }),
+    });
+    await fs.writeFile(path, raw);
+    const boot = await reopenRecovery({ userDataPath: root, encryption: unavailableSecretEncryption }, packages);
+    const keys = record === "present" ? [unrelated, key] : [key];
+    expect(boot.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
+    const selection = boot.settings.getSavedMarketplaceContentSelection();
+    expect(selection.status !== "missing" && selection.repair?.get(key)).toBe(null);
+    expect(boot.settings.getSaved("marketplace")?.contentSelections?.[key]).toBeUndefined();
+    expect(boot.settings.getSaved("marketplace")?.contentProviderKeyRevisions?.["retained-router"]).toBeUndefined();
+    expect(boot.content.list()).toEqual([]);
+    expect(boot.content.list("management")).toContainEqual(expect.objectContaining({
+      kind: "provider", name: "retained-router", origin: expect.objectContaining({ sourceId: null }),
+    }));
+    if (record === "unreadable") expect(readFileSync(recordPath, "utf8")).toBe("{invalid");
+    else expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual(keys);
+    expect(readFileSync(path, "utf8")).toBe(raw);
+    expect(existsSync(ledgerPath)).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["R0", "replacement", "absent"], ["RT", "directory guard", "absent"], ["RK", "backup", "absent"],
+    ["RI", "replacement", "absent"], ["M", "replacement", "absent"], ["U", "backup", "absent"],
+    ...(["R0", "RT", "RK", "RI", "M", "U"] as const).flatMap((source) =>
+      (["absent", "present", "unreadable"] as const).map((record) => [source, "staging", record] as const)),
+  ] as const)("keeps recovery evidence across a %s settings write failure at %s with a %s record", async (source, phase, record) => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const ledgerPath = join(packages, "ledger.json");
+    const recordPath = join(packages, "recovery-identities.json");
     const path = settingsFilePath(root);
     const provider = stagedProvider();
     const key = `provider:${provider.plan.name}`;
@@ -2387,6 +2495,10 @@ describe("installed content mutation admission", () => {
     });
     if (raw !== undefined) await fs.writeFile(path, raw);
     await retainProvider(packages, provider.plan.name);
+    const unrelated = "messaging-connection:unrelated";
+    if (record === "present") ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [unrelated] });
+    if (record === "unreadable") homeAuthority.writeAveHomeAuthorityFile(recordPath, "{invalid");
+    const keys = record === "present" ? [unrelated, key] : [key];
     const failure = new Error("Injected settings write failure");
     const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
     const hold = windowsPathFacts.holdWindowsDirectory;
@@ -2403,14 +2515,38 @@ describe("installed content mutation admission", () => {
       if (args[0].startsWith(`${path}.corrupt-`) && phase === "backup") return Promise.reject(failure);
       return backup(...args);
     });
+    let stagePath: string | undefined;
+    let stageFd: number | undefined;
+    const { openSync: open, fsyncSync: sync } = await vi.importActual<typeof filesystem>("node:fs");
+    const openStage = vi.spyOn(filesystem, "openSync").mockImplementation((...args) => {
+      const fd = open(...args);
+      if (phase === "staging" && typeof args[0] === "string" && args[0].startsWith(join(root, `.${basename(path)}.`))
+        && args[1] === "wx") {
+        stagePath = args[0];
+        stageFd = fd;
+      }
+      return fd;
+    });
+    const syncStage = vi.spyOn(filesystem, "fsyncSync").mockImplementation((fd) => {
+      if (fd === stageFd) {
+        stageFd = undefined;
+        throw failure;
+      }
+      sync(fd);
+    });
     const commit = vi.spyOn(SettingsService.prototype as unknown as { commit(): Promise<void> }, "commit");
     const options = { userDataPath: root, encryption: unavailableSecretEncryption };
     try {
       const first = await reopenRecovery(options, packages);
-      expect(first.view.marketplaceRecoveryPackages).toEqual([key]);
+      expect(first.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
       if (source === "M") await expect(commit.mock.results[0]?.value).rejects.toThrow(failure);
       else await expect(first.settings.patch({ features: { onboardingCompleted: true } })).rejects.toThrow(failure);
-      expect(ledgerModule.updateRecoveryIdentities(ledgerPath)?.has(key)).toBe(true);
+      if (phase === "staging") {
+        expect(stagePath).toBeDefined();
+        expect(stagePath && existsSync(stagePath)).toBe(false);
+      }
+      if (record === "unreadable") expect(readFileSync(recordPath, "utf8")).toBe("{invalid");
+      else expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual(keys);
       if (raw === undefined) expect(existsSync(path)).toBe(false);
       else expect(readFileSync(path, "utf8")).toBe(raw);
     } finally {
@@ -2418,10 +2554,12 @@ describe("installed content mutation admission", () => {
       backupWriter.mockRestore();
       directory.mockRestore();
       guarded.mockRestore();
+      syncStage.mockRestore();
+      openStage.mockRestore();
     }
     await fs.rename(join(packages, "provider", provider.plan.name), join(root, "retained-evidence"));
     const next = await reopenRecovery(options, packages);
-    expect(next.view.marketplaceRecoveryPackages).toEqual([key]);
+    expect(next.view.marketplaceRecoveryPackages?.toSorted() ?? []).toEqual(record === "unreadable" && source !== "RK" ? [] : keys);
     expect(next.settings.getSaved("features")?.onboardingCompleted).not.toBe(true);
   });
 
