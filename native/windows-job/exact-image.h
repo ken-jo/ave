@@ -224,8 +224,12 @@ struct ExactLaunch {
     wchar_t name[32768];
     DWORD units = _countof(name);
     const auto& object = objects[image.object];
-    return QueryFullProcessImageNameW(target, PROCESS_NAME_NATIVE, name, &units) &&
-        units > 0 && units < _countof(name) && exactPathEquals(std::wstring(name, units), object.native) &&
+    if (!QueryFullProcessImageNameW(target, PROCESS_NAME_NATIVE, name, &units) ||
+        units == 0 || units >= _countof(name)) return false;
+#ifdef AVE_TEST_POLICY_READER
+    if (policyFixtureFault(L"native name mismatch")) name[0] = L'!';
+#endif
+    return exactPathEquals(std::wstring(name, units), object.native) &&
         exactReopen(objects[image.parent], object, image.leaf);
   }
 };
@@ -310,6 +314,13 @@ int launchExactImage() {
   }
   const bool cleaned = emptyJob(job.value, false) != JobCleanup::Failed &&
       WaitForSingleObject(child.value, 5000) == WAIT_OBJECT_0;
+#ifdef AVE_TEST_POLICY_READER
+  // Exercise host quarantine after real teardown without leaving a fixture process alive.
+  if (policyFixtureFault(L"unconfirmed exact exit")) {
+    exactReport(report, ExactUnconfirmed, process.dwProcessId, 125);
+    return 125;
+  }
+#endif
   exactReport(report, cleaned ? ExactEmpty : ExactUnconfirmed, process.dwProcessId, cleaned ? code : 125);
   return static_cast<int>(cleaned ? code : 125);
 }

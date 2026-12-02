@@ -66,8 +66,7 @@ const EXTENSION_START_NOTICE_KEYS = {
   "no-backend": { declined: "extensionStart.declinedNoBackend", unattended: "extensionStart.notStartedNoBackend" },
   "readiness-deadline": { declined: "extensionStart.declinedReadinessDeadline", unattended: "extensionStart.notStartedReadinessDeadline" },
   "home-privacy-unverified": { declined: "extensionStart.declinedHomePrivacy", unattended: "extensionStart.notStartedHomePrivacy" },
-  "writable-deny-ancestor": { declined: "extensionStart.declinedWritableDenyAncestor", unattended: "extensionStart.notStartedWritableDenyAncestor" },
-} as const satisfies Record<PendingExtensionStart["cause"], Record<"declined" | "unattended", string>>;
+} as const satisfies Record<Exclude<PendingExtensionStart["cause"], "writable-deny-ancestor">, Record<"declined" | "unattended", string>>;
 
 /** The card, the notice and the audit rows of an extension start that nothing confines. */
 export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | "notificationService">): ExtensionStartAsker {
@@ -76,29 +75,17 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
     approvalGate,
     reason: (starts) => {
       const [only] = starts;
-      if (only?.cause === "writable-deny-ancestor") return t("extensionStartCard.causeWritableDenyAncestor");
       // Several starts: each row of the card names its own cause, the expired container check among them.
       if (only === undefined || starts.length !== 1) return t("extensionStart.cardBatch", { count: starts.length, names: starts.map((start) => start.label).join(", ") });
       const question = t(EXTENSION_START_CARD_KEYS[only.kind], { name: only.label });
       return only.cause === "readiness-deadline" ? t("extensionStart.cardReadinessDeadline", { question }) : question;
     },
     notify: (start, why) => {
+      if (start.cause === "writable-deny-ancestor") return;
       const body = EXTENSION_START_NOTICE_KEYS[start.cause][why];
       ctx.notificationService.deliver({ kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
     },
-    record: (outcome, start) => logPermissionEvent(outcome === "spent" ? "extension_start_spent" : "extension_start_decision", {
-      kind: start.kind, outcome,
-      ...(start.mxc === undefined ? {} : { cause: start.cause, attemptId: permissionLogId(start.mxc.id), subjectId: permissionLogId(start.key), authoritySource: "desktop" }),
-    }),
-    recordLaunchOutcome: (attempt, sessionId, outcome) => logPermissionEvent("extension_start_launch_outcome", {
-      kind: attempt.kind, cause: "writable-deny-ancestor", attemptId: permissionLogId(attempt.id),
-      subjectId: permissionLogId(attempt.key), ...(sessionId === undefined ? {} : { sessionId: permissionLogId(sessionId) }),
-      selectedBackend: "mxc", actualRoute: outcome.kind === "started_unconfined" ? "unconfined" : outcome.kind === "started_confined" ? "mxc" : "none",
-      authoritySource: outcome.kind === "started_unconfined" || outcome.kind === "spawn_failed" ? "desktop" : "none",
-      outcome: outcome.kind,
-      ...(outcome.kind === "not_started" ? { reason: outcome.reason } : {}),
-      ...(outcome.kind === "spawn_failed" ? { phase: outcome.phase, cleanup: outcome.cleanup } : {}),
-    }),
+    record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
   });
 }
 

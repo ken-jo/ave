@@ -66,16 +66,23 @@ describe("the shared extension-start card", () => {
     const onPending = vi.fn();
     gate.observePendingApprovals({ onPending, onSettled: vi.fn() });
     setExtensionStartAsker(createExtensionStartAsker({ approvalGate: gate, reason: () => "Start once?", notify: vi.fn() }));
+    const folder = "Bearer fixture-token-0000";
+    const grant = `D:\\work\\${folder}`;
+    const denied = `${grant}\\private`;
     const attempt = createMxcExtensionStartAttempt({
       key: KEYS[0], kind: "plugin-child", label: "a",
-      conflict: { denied: "D:\\work\\nested\\private", grant: "D:\\work", additional: 1 },
+      conflict: { denied, grant, additional: 1 },
       recheck: () => ({ content: "fixture content", intent: "fixture intent", footprint: "fixture footprint" }),
     });
     const session = desktopExtensionStartSession(SESSION.sessionId, new AbortController().signal);
     const run = runWithMxcExtensionStartConsent(attempt, session, authority => spendMxcExtensionStartConsent(attempt, authority));
     const card = await cardSent(wc);
     const [row] = rowsOf(card);
-    expect(row).toMatchObject({ cause: "writable-deny-ancestor", conflict: attempt.conflict });
+    expect(row).toMatchObject({
+      cause: "writable-deny-ancestor",
+      conflict: { denied: maskSensitiveData(denied).masked, grant: maskSensitiveData(grant).masked, additional: 1 },
+    });
+    expect(JSON.stringify(row)).not.toContain(folder);
     expect(onPending).not.toHaveBeenCalled();
     const approval = { requestId: card.id, choice: "allow-once" as const, nonce: card.nonce, hmac: card.hmac };
     const withRows = { ...approval, extensionStartChoices: answers(card, ["yes"]) };

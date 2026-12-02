@@ -18,6 +18,16 @@ const ROWS = [
   { id: "row-3", label: "Notes (notes) / index", kind: "worker", cause: "home-privacy-unverified" },
 ] as const;
 
+const CONFLICT_ROW = {
+  ...ROWS[0],
+  cause: "writable-deny-ancestor",
+  conflict: {
+    denied: "D:\\work\\Bearer [REDACTED:TOKEN]\\private",
+    grant: "D:\\work\\Bearer [REDACTED:TOKEN]",
+    additional: 2,
+  },
+} as const;
+
 function request(starts: readonly unknown[] = ROWS, overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
   return {
     id: "starts-card", category: "tool", kind: "extension-start", toolName: "extension_start", sessionId: "conversation",
@@ -182,8 +192,38 @@ describe("the shared extension-start approval card", () => {
     expect(decide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { extensionStartChoices: { "row-2": "yes" } });
   });
 
+  it("discloses the conflict with masked paths and gives hooks and starts their own actions", () => {
+    const decide = vi.fn();
+    renderApproval(request([CONFLICT_ROW, { ...CONFLICT_ROW, id: "hook", label: "Before commit", kind: "plugin-hook" }]), decide);
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(t("extensionStartCard.titleWritableDenyAncestor"));
+    expect(screen.getByText(t("extensionStartCard.consequenceWritableDenyAncestor"))).toBeInTheDocument();
+    expect(screen.getByText(t("extensionStartCard.avePermissionsStillApply"))).toBeInTheDocument();
+    const { denied, grant, additional } = CONFLICT_ROW.conflict;
+    const extension = within(row(0));
+    const hook = within(row(1));
+    expect(extension.getByText(t("extensionStartCard.deniedPath", { denied }))).toBeInTheDocument();
+    expect(extension.getByText(t("extensionStartCard.writableFolder", { grant }))).toBeInTheDocument();
+    expect(extension.getByText(t("extensionStartCard.additionalConflicts", { count: additional }))).toBeInTheDocument();
+    expect(extension.getByText(t("extensionStartCard.causeWritableDenyAncestor"), { exact: false })).toBeInTheDocument();
+    expect(extension.getByTestId("extension-start-allow")).toHaveAccessibleName(t("extensionStartCard.startWithoutIsolation"));
+    expect(extension.getByTestId("extension-start-deny")).toHaveAccessibleName(t("extensionStartCard.dontStart"));
+    expect(hook.getByTestId("extension-start-allow")).toHaveAccessibleName(t("extensionStartCard.runWithoutIsolation"));
+    expect(hook.getByTestId("extension-start-deny")).toHaveAccessibleName(t("extensionStartCard.dontRun"));
+    choose(0, "allow");
+    choose(1, "deny");
+    fireEvent.click(screen.getByTestId("extension-start-confirm"));
+    expect(decide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { extensionStartChoices: { "row-1": "yes", hook: "no" } });
+  });
+
   it("can only refuse a request whose list of starts is missing or malformed", () => {
-    for (const starts of [[], [{ ...ROWS[0] }, { ...ROWS[0] }], [{ id: "row-1", label: "x", kind: "shell", cause: "no-backend" }]]) {
+    for (const starts of [
+      [],
+      [{ ...ROWS[0] }, { ...ROWS[0] }],
+      [{ id: "row-1", label: "x", kind: "shell", cause: "no-backend" }],
+      [{ ...CONFLICT_ROW, conflict: undefined }],
+      [{ ...CONFLICT_ROW, kind: "worker" }],
+      [{ ...CONFLICT_ROW, conflict: { ...CONFLICT_ROW.conflict, additional: -1 } }],
+    ]) {
       const decide = vi.fn();
       const shown = renderApproval(request(starts), decide);
       expect(screen.getByRole("alert")).toHaveTextContent(t("extensionStartCard.invalid"));
@@ -202,7 +242,7 @@ describe("the shared extension-start approval card", () => {
 
   it("has every card string in both languages", () => {
     const keys = Object.keys(en).filter((key) => key.startsWith("extensionStartCard.") || key === "extensionStart.cardBatch");
-    expect(keys).toHaveLength(20);
+    expect(keys).toHaveLength(31);
     for (const key of keys) {
       expect(ko[key as keyof typeof ko], key).toEqual(expect.any(String));
       expect(ko[key as keyof typeof ko], key).not.toBe("");

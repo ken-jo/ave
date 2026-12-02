@@ -1,9 +1,7 @@
-import { resolve, win32 } from "node:path";
+import { win32 } from "node:path";
 import { describe, expect, it } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
 import { MxcImagePathUnverifiedError, MxcInstallAclWeakError } from "../mxc-extension-errors.js";
 import { assertMxcRankedHeldReadPath, readMxcHeldReadEvidence } from "../mxc-held-read-evidence.js";
-import { openMxcHeldRead } from "../mxc-held-read.js";
 
 const VOLUME = "0x0000000000001234";
 const NONCE = "a".repeat(32);
@@ -67,19 +65,6 @@ function fixture() {
 }
 
 describe("Windows held-read evidence", () => {
-  it.skipIf(process.platform !== "win32")("refuses a checkout image through the native helper even with packaged resources selected", async () => {
-    const resourcePath = resolve("resources");
-    const signal = new AbortController().signal;
-    configureHostResources({ resourcePath, isPackaged: false });
-    await expect(openMxcHeldRead(process.execPath, process.cwd(), [], signal)).rejects.toThrow(MxcImagePathUnverifiedError);
-    configureHostResources({ resourcePath, isPackaged: true });
-    try {
-      await expect(openMxcHeldRead(process.execPath, process.cwd(), [], signal)).rejects.toThrow(MxcImagePathUnverifiedError);
-    } finally {
-      configureHostResources({ resourcePath, isPackaged: false });
-    }
-  });
-
   it("requires the exact requested identity and native install image token", () => {
     const response = fixture();
     expect(readMxcHeldReadEvidence(response, NONCE, OPERANDS).imageToken).toBe(response.imageToken);

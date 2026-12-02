@@ -5,9 +5,10 @@ import { copyFile, mkdtemp, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Duplex, Readable } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { spawnManaged } from "../../main/managed-child-processes.js";
+import * as windowsJobLauncher from "../../main/windows-job-launcher.js";
 import type { MxcHeldReadEvidence } from "../mxc-held-read-evidence.js";
 import { encodeMxcHeldReadRequest, readMxcNativeBytes } from "../mxc-held-read.js";
 import { encodeMxcExactImageRequest } from "../mxc-exact-image-request.js";
@@ -15,7 +16,13 @@ import { startMxcExactImage } from "../mxc-exact-image-launch.js";
 
 const FIXTURE = resolve("resources", "windows-path-kind", process.arch, "ave-path-kind-hold-fixture.exe");
 const LAUNCHER = resolve("resources", "windows-job", process.arch, "ave-job.exe");
+const FAULT_LAUNCHER = resolve("resources", "windows-job", process.arch, "ave-job-policy-reader-test.exe");
 const MARKER = "managed-target-ran-once";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 async function verdict(stream: Readable, signal: AbortSignal): Promise<[number, number, number]> {
   const reply = await readMxcNativeBytes(stream, 16, signal);
@@ -24,7 +31,7 @@ async function verdict(stream: Readable, signal: AbortSignal): Promise<[number, 
 }
 
 describe.skipIf(process.platform !== "win32" || !existsSync(FIXTURE) || !existsSync(LAUNCHER))("exact managed image", () => {
-  it.each(["resume", "cancel-suspended", "wrong-image-id", "managed-admission", "lost-source"] as const)("keeps target execution behind the resume gate (%s)", async (scenario) => {
+  it.each(["resume", "cancel-suspended", "wrong-image-id", "managed-admission", "lost-source", "native-name-mismatch", "unconfirmed-exit"] as const)("keeps target execution behind the resume gate (%s)", async (scenario) => {
     const base = await mkdtemp(join(tmpdir(), "ave-exact-image-"));
     const deadline = AbortSignal.timeout(8_000);
     const image = join(base, "fixture.exe");
@@ -57,26 +64,46 @@ describe.skipIf(process.platform !== "win32" || !existsSync(FIXTURE) || !existsS
         expect((await readMxcNativeBytes(helper.stdout, 4, deadline)).readUInt32LE()).toBe(0);
         expect(await helperExit).toEqual([0, null]);
       };
-      if (scenario === "managed-admission") {
+      if (scenario === "managed-admission" || scenario === "unconfirmed-exit") {
         configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+        if (scenario === "unconfirmed-exit") {
+          expect(existsSync(FAULT_LAUNCHER)).toBe(true);
+          vi.spyOn(windowsJobLauncher, "resolveWindowsJobLauncher").mockReturnValue(FAULT_LAUNCHER);
+          vi.stubEnv("AVE_TEST_POLICY_FAULT", "unconfirmed exact exit");
+        }
         const phases: string[] = [];
+        const disposeLease = vi.fn(release);
         const target = await startMxcExactImage({
           signal: deadline,
           create: () => { phases.push("create"); return request; },
           assertResume: () => { phases.push("resume"); },
-          release,
+          release: disposeLease,
         });
         let output = "";
         target.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
         const stdoutEnded = once(target.stdout, "end");
-        expect(await target.exit).toEqual({ kind: "verified", code: 0 });
+        const exit = await target.exit;
         await stdoutEnded;
         expect(phases).toEqual(["create", "resume"]);
         expect(target.pid).toBeGreaterThan(0);
         expect(output.trim()).toBe(MARKER);
+        if (scenario === "unconfirmed-exit") {
+          expect(exit).toEqual({ kind: "unconfirmed" });
+          expect(await target.stop()).toBe(exit);
+          expect(disposeLease).not.toHaveBeenCalled();
+          await release();
+        } else {
+          expect(exit).toEqual({ kind: "verified", code: 0 });
+          expect(disposeLease).toHaveBeenCalledOnce();
+        }
         return;
       }
-      launcher = spawnManaged(LAUNCHER, ["--hold-exact-image-v1"], { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] },
+      const mismatch = scenario === "native-name-mismatch";
+      if (mismatch) expect(existsSync(FAULT_LAUNCHER)).toBe(true);
+      launcher = spawnManaged(mismatch ? FAULT_LAUNCHER : LAUNCHER, ["--hold-exact-image-v1"], {
+        stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe"],
+        ...(mismatch ? { env: { ...process.env, AVE_TEST_POLICY_FAULT: "native name mismatch" } } : {}),
+      },
         { label: "exact-image-test-launch" });
       launcherExit = once(launcher, "close");
       const streams: readonly unknown[] = launcher.stdio;
@@ -97,6 +124,10 @@ describe.skipIf(process.platform !== "win32" || !existsSync(FIXTURE) || !existsS
       control.write(create);
       if (scenario === "wrong-image-id") {
         expect(await verdict(report, deadline)).toEqual([4, 0, 125]);
+      } else if (mismatch) {
+        const [status, pid, code] = await verdict(report, deadline);
+        expect([status, code]).toEqual([4, 125]);
+        expect(pid).toBeGreaterThan(0);
       } else {
         const [status, pid] = await verdict(report, deadline);
         expect(status).toBe(2);
