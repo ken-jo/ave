@@ -459,7 +459,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                       && version.excluded.every((reason) => reason === "rollout" || reason === "prerelease");
                     return (
                       <li key={version.version} className="flex flex-wrap items-center gap-1.5" data-testid={`git-marketplace:version:${version.version}`}>
-                        <span className="font-mono text-xs">{version.version}</span>
+                        {version.authoredVersion !== null && <span className="font-mono text-xs">{version.authoredVersion ?? version.version}</span>}
+                        {version.generatedReceipt && <span className="break-all text-xs text-muted-foreground">
+                          {t("gitMarketplace.version.generatedReceipt", { receipt: version.generatedReceipt })}
+                        </span>}
                         {version.candidate && <Badge className="h-5 px-1.5 text-tiny">{t("gitMarketplace.version.latest")}</Badge>}
                         {version.installed && <Badge variant="secondary" className="h-5 px-1.5 text-tiny">{t("gitMarketplace.version.installed")}</Badge>}
                         {version.legacyPin && (

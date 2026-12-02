@@ -64,7 +64,7 @@ import type { CatalogSource, NetworkGate } from "../net/network-gate.js";
 import { classifyFolder, normalizeSourceInput, resolveFolderRoot, type FolderIdentity, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
 import { normalizeSourceHost, type NormalizedSourceUrl } from "../net/source-url.js";
 import { candidateVersion, planPackage, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
-import { classifyInstall, compareVersions, updateFor, type InstalledPackage } from "../resolve/identity.js";
+import { classifyInstall, comparePackageVersions, updateFor, type InstalledPackage } from "../resolve/identity.js";
 import { assertMcpRuntimePinned, resolveMcpPackage, runtimeFromServerJson, type ResolvedMcpServer } from "../resolve/mcp.js";
 import { planPluginVersion, runFolderRung, runPluginLadder, type LadderDeps, type PluginInstallPlan, type StagedPluginArtifact } from "../resolve/plugin-ladder.js";
 import type { AppliedDefaults } from "../boot-installs/applied.js";
@@ -136,7 +136,7 @@ interface CapturedFolder {
 }
 
 /** A pre-lock decision remains valid only while the installed receipt identity is unchanged. */
-type InstallIdentity = { sourceId: string | null; version: string | null; originCommit: string | null; digest: string | null } | null;
+type InstallIdentity = { sourceId: string | null; version: string | null; originCommit: string | null; digest: string | null; authoredVersion?: string | null } | null;
 
 /** Detail prefers the candidate, then the newest tree, then a legacy pin without a tree. */
 function shownVersionOf(row: CatalogRow): IndexVersion | null {
@@ -145,7 +145,7 @@ function shownVersionOf(row: CatalogRow): IndexVersion | null {
 }
 
 function installIdentity(record: InstalledRecord | null): InstallIdentity {
-  return record ? { sourceId: record.sourceId, version: record.version, originCommit: record.originCommit, digest: record.digest ?? null } : null;
+  return record ? { sourceId: record.sourceId, version: record.version, originCommit: record.originCommit, digest: record.digest ?? null, authoredVersion: record.authoredVersion } : null;
 }
 
 /** Plans expire on policy or installed-identity changes; direct servers replace only unbound servers. */
@@ -245,7 +245,7 @@ function revokedAmong(records: readonly InstalledRecord[], rules: RevocationFeed
     if (record.kind === "language") return [];
     if (record.sourceId === null || record.version === null) return [];
     const sourceId = record.sourceId;
-    const revocation = findRevocation(record.kind, record.name, record.version, rules.filter((rule) => rule.sourceId === sourceId));
+    const revocation = findRevocation(record.kind, record.name, record.version, rules.filter((rule) => rule.sourceId === sourceId), record.authoredVersion);
     return revocation ? [{ record: { ...record, sourceId }, revocation }] : [];
   });
 }
@@ -320,8 +320,9 @@ function folderChange(installed: InstalledRecord & { sourceId: string; version: 
   if (!row || row.choice.state !== "candidate" || row.package.treeSha256 === undefined) return null;
   if (!installed.digest || installed.digest === row.package.treeSha256) return null;
   const version = row.choice.version.version;
-  const order = compareVersions(version, installed.version);
-  if (order > 0) return null;
+  if (row.package.authoredVersion !== undefined) return null;
+  const order = comparePackageVersions(row.kind, { version }, installed);
+  if (order === null || order > 0) return null;
   return { row, version, change: order === 0 ? "refresh" : "downgrade" };
 }
 
@@ -1042,7 +1043,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       };
     }
     if (built.code !== "SOURCE_NOT_A_MARKETPLACE") throw new MarketplaceError(built.code, built.message, built.detail ? { detail: built.detail } : undefined);
-    const read = await readDirectPackage({ tree, path: "", rootName });
+    const read = await readDirectPackage({ tree, path: "", rootName, portableFolder: true });
     if (!read) throw new MarketplaceError("SOURCE_NOT_A_MARKETPLACE", `no marketplace and no package in ${root.path}`);
     if (!read.ok) throw new MarketplaceError(read.code, read.error, read.detail ? { detail: read.detail } : undefined);
     // Direct-install policy applies to folders too.
@@ -1051,7 +1052,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     await tree.packageAt("", read.found.descriptor.kind);
     const direct = await new SnapshotBuilder(tree, { id: sourceId, origin: "direct", rootName }).build(this.now().toISOString());
     if (!direct.ok) throw new MarketplaceError(direct.code, direct.message, direct.detail ? { detail: direct.detail } : undefined);
-    const { descriptor, detectedFrom, versionSynthesized } = read.found;
+    const { descriptor, detectedFrom, versionSynthesized, authoredVersion } = read.found;
     const suggestedId = this.freeId([idFrom(descriptor.name), idFrom(rootName)]);
     const held = this.previews.issue({ transport: "folder", sourceId, path: root.path, dev: root.dev, ino: root.ino, ancestors: root.ancestors, origin: "direct", suggestedId, acknowledged });
     return {
@@ -1073,6 +1074,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       description: descriptor.description ?? null,
       version: descriptor.version,
       versionSynthesized,
+      ...(authoredVersion !== undefined ? { authoredVersion } : {}),
       runsCode: runsCode(descriptor.kind, descriptor.kind === "agent-plugin" ? descriptor.payload.components as IndexVersion["components"] : undefined),
       credentialHelper: false,
       suggestedId,
@@ -1408,7 +1410,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     const version = row.package.versions.find((item) => item.version === requested);
     if (!version) throw new MarketplaceError("PACKAGE_INCOMPATIBLE", `${row.sourceId} does not list ${row.name} ${requested}`);
     const context = this.options.versionContext();
-    const blocking = versionExclusions(row.sourceId, row.kind, row.name, version, effectiveRevocations(snapshot, context.appVersion), context)
+    const blocking = versionExclusions(row.sourceId, row.kind, row.name, version, effectiveRevocations(snapshot, context.appVersion), context, row.package.authoredVersion)
       // Choosing a version by hand overrides the rollout and the pre-release opt-in, nothing else.
       .filter((reason) => reason !== "rollout" && reason !== "prerelease");
     if (blocking.includes("revoked")) throw new MarketplaceError("PACKAGE_REVOKED", `${row.name} ${requested} is revoked by ${row.sourceId}`);
@@ -1645,9 +1647,9 @@ export class MarketplaceService implements RetirementEntryLookup {
         throw new MarketplaceError("PLAN_EXPIRED", `${target.kind} ${target.name} changed since plan ${planId} was made`, { detail: { reason: "package-changed" } });
       }
       // Re-read revocations before installing; the policy digest was checked above.
-      const { sourceId, version } = held.kind === "mcp" ? held.resolved.plan : held.plan;
+      const { sourceId, version, authoredVersion } = held.kind === "mcp" ? held.resolved.plan : held.plan;
       const feed = await revocationFeed([{ kind: target.kind, name: target.name, sourceId }], (id) => this.options.syncer.readRevocations(id, this.options.versionContext().appVersion));
-      if (findRevocation(target.kind, target.name, version, feed.rules)) {
+      if (findRevocation(target.kind, target.name, version, feed.rules, authoredVersion)) {
         throw new MarketplaceError("PACKAGE_REVOKED", `${target.name} ${version} was revoked by ${this.viewSourceId(sourceId)} since plan ${planId} was made`);
       }
     }
@@ -1904,7 +1906,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       const record = { ...item, sourceId: item.sourceId, version: item.version };
       const state = updateFor(record, rows, existing);
       let found: { row: CatalogRow; version: string; change: UpdateChange } | null = null;
-      if (state.state === "update") found = { row: state.row, version: state.version, change: "upgrade" };
+      if (state.state === "update" || state.state === "changed") found = { row: state.row, version: state.version, change: state.state === "changed" ? "changed" : "upgrade" };
       else if (state.state === "current") found = folderChange(record, rows);
       if (!found) continue;
       offers.push({

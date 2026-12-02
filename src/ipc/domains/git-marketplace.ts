@@ -13,6 +13,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { t } from "../../i18n/index.js";
 import { createMarketplaceLogger } from "../../marketplace/log.js";
 import { getBootInstallNotice, getMarketplaceLifetime, setBootInstallNotice, takePendingGitMarketplaceLink } from "../../main/app-state.js";
+import { isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
@@ -194,6 +195,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
         version: entry.version,
         sourceId: entry.origin.sourceId,
         originCommit: entry.origin.commit,
+        authoredVersion: entry.origin.authoredVersion,
         digest: entry.origin.contentSha256,
       })),
     baseline: async (kind, name, descriptor) => {
@@ -483,16 +485,22 @@ function reviewedConsents(value: unknown): readonly ReviewedComponentConsent[] {
   });
 }
 
+function packageName(value: unknown, kind: PackageKeyView["kind"]): string {
+  const name = text(value, "name", 64);
+  if (kind === "agent-plugin" && !isPortablePluginName(name)) throw new InvalidRequest("invalid agent plugin package name");
+  return name;
+}
+
 function packageKey(value: unknown): PackageKeyView {
   const key = record(value, "the package key");
   if (!isPackageKind(key.kind)) throw new InvalidRequest("kind is not a package kind");
-  return { sourceId: text(key.sourceId, "sourceId", 64), kind: key.kind, name: text(key.name, "name", 64) };
+  return { sourceId: text(key.sourceId, "sourceId", 64), kind: key.kind, name: packageName(key.name, key.kind) };
 }
 
 function installedKey(value: unknown): InstalledKeyView {
   const key = record(value, "the package key");
   if (!isPackageKind(key.kind)) throw new InvalidRequest("kind is not a package kind");
-  return { sourceId: key.sourceId === null ? null : text(key.sourceId, "sourceId", 64), kind: key.kind, name: text(key.name, "name", 64) };
+  return { sourceId: key.sourceId === null ? null : text(key.sourceId, "sourceId", 64), kind: key.kind, name: packageName(key.name, key.kind) };
 }
 
 function warnings(value: unknown, what: string): SourceWarning[] {

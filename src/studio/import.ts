@@ -1,9 +1,12 @@
-import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import AdmZip from "adm-zip";
 import { tmpdir } from "node:os";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../plugins/public-contract.js";
+import { openStudioFolder } from "./package.js";
+import type { FolderTree } from "../marketplace/sources/folder-tree.js";
+import { parseAgentPluginManifest, readManifestDocument } from "../plugins/agent-plugin-manifest.js";
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import { MARKETPLACE_DESCRIPTOR_FILE } from "../marketplace/catalog/types.js";
 import type { StudioDiagnostic } from "../shared/plugin-studio.js";
@@ -37,59 +40,14 @@ function safeRelative(path: string): string {
   return normalized;
 }
 
-async function regularFile(root: string, relative: string): Promise<Buffer | null> {
-  const path = safeRelative(relative);
-  let current = root;
-  for (const part of path.split("/")) {
-    current = join(current, part);
-    const stat = await lstat(current).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (stat === null) return null;
-    if (stat.isSymbolicLink()) throw new Error(`symbolic link in package path: ${path}`);
-  }
-  const stat = await lstat(current);
-  if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
-  if (stat.size > MAX_BYTES) throw new Error(`${path} exceeds the package byte limit`);
-  return readFile(current);
+function regularFile(tree: FolderTree, path: string): Promise<Buffer | null> {
+  return tree.readFile(safeRelative(path), MAX_BYTES, false);
 }
 
-async function filesBelow(root: string, relative: string): Promise<Array<{ path: string; data: Buffer }>> {
-  const start = resolve(root, safeRelative(relative));
-  if (!start.startsWith(`${resolve(root)}${sep}`)) throw new Error(`path leaves package: ${relative}`);
-  let parent = root;
-  for (const segment of safeRelative(relative).split("/")) {
-    parent = join(parent, segment);
-    const stat = await lstat(parent).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (stat === null) return [];
-    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`Declared package directory is invalid: ${relative}`);
-  }
-  const found: Array<{ path: string; data: Buffer }> = [];
-  let bytes = 0;
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return [];
-      throw error;
-    });
-    for (const entry of entries) {
-      const relativePath = `${prefix}/${entry.name}`;
-      if (entry.isSymbolicLink()) throw new Error(`symbolic link in package: ${relativePath}`);
-      if (entry.isDirectory()) await walk(join(dir, entry.name), relativePath);
-      else if (entry.isFile()) {
-        const data = await regularFile(root, relativePath);
-        if (!data) throw new Error(`${relativePath} disappeared while importing`);
-        bytes += data.length;
-        found.push({ path: relativePath, data });
-        if (found.length > MAX_FILES || bytes > MAX_BYTES) throw new Error("package exceeds file or byte limit");
-      } else throw new Error(`non-file package entry: ${relativePath}`);
-    }
-  };
-  await walk(start, safeRelative(relative));
-  return found;
+async function filesBelow(tree: FolderTree, path: string): Promise<Array<{ path: string; data: Buffer }>> {
+  const prefix = safeRelative(path);
+  const files = await tree.readFiles(prefix, { maxFiles: MAX_FILES, maxBytes: MAX_BYTES });
+  return files.map((file) => ({ path: `${prefix}/${file.path}`, data: file.data }));
 }
 
 function diagnostic(group: StudioDiagnostic["group"], path: string, message: string): StudioDiagnostic {
@@ -129,7 +87,7 @@ function addFile(files: Map<string, Buffer>, path: string, data: Buffer, diagnos
   files.set(path, data);
 }
 
-async function scanMarkdown(root: string, declaration: unknown, defaultPath: string, additive: boolean): Promise<Array<{ path: string; data: Buffer }>> {
+async function scanMarkdown(tree: FolderTree, declaration: unknown, defaultPath: string, additive: boolean): Promise<Array<{ path: string; data: Buffer }>> {
   const paths = declaration === undefined ? [defaultPath]
     : typeof declaration === "string" ? (additive ? [defaultPath, declaration] : [declaration])
       : Array.isArray(declaration) ? (additive ? [defaultPath, ...declaration] : declaration)
@@ -139,9 +97,9 @@ async function scanMarkdown(root: string, declaration: unknown, defaultPath: str
     if (typeof raw !== "string") throw new Error(`${defaultPath} declaration must be a path`);
     const path = safeRelative(raw);
     if (path.endsWith(".md")) {
-      const data = await regularFile(root, path);
+      const data = await regularFile(tree, path);
       if (data) out.push({ path, data });
-    } else out.push(...(await filesBelow(root, path)).filter((file) => file.path.endsWith(".md")));
+    } else out.push(...(await filesBelow(tree, path)).filter((file) => file.path.endsWith(".md")));
   }
   return out;
 }
@@ -194,7 +152,7 @@ function convertMcp(name: string, raw: unknown, diagnostics: StudioDiagnostic[])
   return result;
 }
 
-async function mergedDefinition(root: string, paths: readonly string[], declared: unknown, label: string,
+async function mergedDefinition(tree: FolderTree, paths: readonly string[], declared: unknown, label: string,
   diagnostics: StudioDiagnostic[], sources?: Map<string, string>): Promise<Record<string, unknown>> {
   const merged: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   const merge = (value: Record<string, unknown>, from: string): void => {
@@ -205,7 +163,7 @@ async function mergedDefinition(root: string, paths: readonly string[], declared
     }
   };
   for (const path of paths) {
-    const data = await regularFile(root, path);
+    const data = await regularFile(tree, path);
     if (data) {
       const parsed = json(data, path);
       merge(object(parsed[label] ?? parsed, path), path);
@@ -215,7 +173,7 @@ async function mergedDefinition(root: string, paths: readonly string[], declared
     const values = Array.isArray(declared) ? declared : [declared];
     for (const [index, value] of values.entries()) {
       if (typeof value === "string") {
-        const data = await regularFile(root, value);
+        const data = await regularFile(tree, value);
         if (!data) throw new Error(`${label} declared file is missing: ${value}`);
         const parsed = json(data, value);
         merge(object(parsed[label] ?? parsed, value), value);
@@ -226,22 +184,24 @@ async function mergedDefinition(root: string, paths: readonly string[], declared
 }
 
 export async function importStudioPackage(root: string): Promise<ImportedStudioPackage> {
-  const stats = await lstat(root);
+  const stats = await lstat(root, { bigint: true });
   if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("Import path must be a directory");
+  const tree = await openStudioFolder(root, stats);
   const diagnostics: StudioDiagnostic[] = [];
   const files = new Map<string, Buffer>();
   const pendingHooks: ImportedStudioPackage["pendingHooks"] = [];
-  const portable = await regularFile(root, "plugin.json");
+  const portable = await regularFile(tree, "plugin.json");
   if (portable) {
-    const manifest = json(portable, "plugin.json");
-    if (manifest.$schema !== AGENT_PLUGINS_SCHEMA_URL) throw new Error("Root plugin.json is not a portable plugin manifest");
+    const manifest = parseAgentPluginManifest(portable, {
+      onIgnoredField: (path, message) => diagnostics.push(diagnostic("lost", path, message)),
+    });
     files.set("plugin.json", portable);
     for (const path of ["mcp.json", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md"]) {
-      const data = await regularFile(root, path);
+      const data = await regularFile(tree, path);
       if (data) files.set(path, data);
     }
     for (const prefix of ["skills", "ai.agent-connector.ave", "server"]) {
-      for (const file of await filesBelow(root, prefix)) files.set(file.path, file.data);
+      for (const file of await filesBelow(tree, prefix)) files.set(file.path, file.data);
     }
     const ignored = [];
     for (const path of LEGACY_SIDE_PATHS) if (await lstat(join(root, path)).then(() => true, () => false)) ignored.push(path);
@@ -251,7 +211,7 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
       name: String(manifest.name), version: typeof manifest.version === "string" ? manifest.version : undefined,
       description: typeof manifest.description === "string" ? manifest.description : undefined };
   }
-  const layout = await regularFile(root, ".claude-plugin/plugin.json") ?? await regularFile(root, ".codex-plugin/plugin.json");
+  const layout = await regularFile(tree, ".claude-plugin/plugin.json") ?? await regularFile(tree, ".codex-plugin/plugin.json");
   if (!layout) throw new Error("No plugin found; looked for plugin.json, .claude-plugin/plugin.json, .codex-plugin/plugin.json");
   const manifest = json(layout, "legacy plugin.json");
   if (typeof manifest.name !== "string" || !COMPONENT.test(manifest.name)) throw new Error("Imported plugin needs a valid name");
@@ -277,11 +237,11 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
     if (typeof declared !== "string") throw new Error("Skill declaration must be a path");
     const sourceRoot = safeRelative(declared);
     if (sourceRoot.endsWith("SKILL.md")) {
-      const data = await regularFile(root, sourceRoot);
+      const data = await regularFile(tree, sourceRoot);
       if (data) skillFiles.push({ path: sourceRoot, data, sourceRoot: dirname(sourceRoot) });
-    } else skillFiles.push(...(await filesBelow(root, sourceRoot)).map((file) => ({ ...file, sourceRoot })));
+    } else skillFiles.push(...(await filesBelow(tree, sourceRoot)).map((file) => ({ ...file, sourceRoot })));
   }
-  const rootSkill = await regularFile(root, "SKILL.md");
+  const rootSkill = await regularFile(tree, "SKILL.md");
   if (rootSkill) skillFiles.push({ path: "SKILL.md", data: rootSkill, sourceRoot: "" });
   for (const file of skillFiles) {
     const relativePath = file.sourceRoot ? relative(file.sourceRoot, file.path).split(sep).join("/") : file.path;
@@ -292,7 +252,7 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
     else diagnostics.push(diagnostic("lost", file.path, "Skill directory name is invalid"));
   }
 
-  const commands = await scanMarkdown(root, manifest.commands, "commands", false);
+  const commands = await scanMarkdown(tree, manifest.commands, "commands", false);
   for (const file of commands) {
     const promptName = basename(file.path, ".md");
     if (!COMPONENT.test(promptName)) { diagnostics.push(diagnostic("lost", file.path, "Command name is invalid")); continue; }
@@ -302,7 +262,7 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
     for (const [promptName, definition] of Object.entries(manifest.commands)) {
       if (!COMPONENT.test(promptName)) { diagnostics.push(diagnostic("lost", `commands.${promptName}`, "Command name is invalid")); continue; }
       const entry = object(definition, `commands.${promptName}`);
-      const source = typeof entry.source === "string" ? await regularFile(root, entry.source) : null;
+      const source = typeof entry.source === "string" ? await regularFile(tree, entry.source) : null;
       const content = typeof entry.content === "string" ? entry.content : source?.toString("utf8");
       if (!content) { diagnostics.push(diagnostic("lost", `commands.${promptName}`, "Command has no source or content")); continue; }
       addFile(files, `ai.agent-connector.ave/prompts/${promptName}.md`, importedCommand(promptName, content,
@@ -311,7 +271,7 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
         typeof entry.argumentHint === "string" ? entry.argumentHint : undefined), diagnostics);
     }
   }
-  for (const file of await scanMarkdown(root, manifest.agents, "agents", false)) {
+  for (const file of await scanMarkdown(tree, manifest.agents, "agents", false)) {
     const agentName = basename(file.path, ".md");
     if (!COMPONENT.test(agentName)) { diagnostics.push(diagnostic("lost", file.path, "Agent name is invalid")); continue; }
     const body = file.data.toString("utf8");
@@ -322,28 +282,28 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
     for (const [agentName, definition] of Object.entries(manifest.agents)) {
       if (!COMPONENT.test(agentName)) { diagnostics.push(diagnostic("lost", `agents.${agentName}`, "Agent name is invalid")); continue; }
       const entry = object(definition, `agents.${agentName}`);
-      const source = typeof entry.source === "string" ? await regularFile(root, entry.source) : null;
+      const source = typeof entry.source === "string" ? await regularFile(tree, entry.source) : null;
       const content = typeof entry.content === "string" ? entry.content : source?.toString("utf8");
       if (!content) { diagnostics.push(diagnostic("lost", `agents.${agentName}`, "Agent has no source or content")); continue; }
       const text = content.startsWith("---") ? content : `---\nname: ${agentName}\ndescription: Imported profile\n---\n${content}`;
       addFile(files, `ai.agent-connector.ave/agents/${agentName}/AGENTS.md`, Buffer.from(text), diagnostics);
     }
   }
-  for (const file of await filesBelow(root, "server")) addFile(files, file.path, file.data, diagnostics);
-  const servers = await mergedDefinition(root, [".mcp.json"], manifest.mcpServers, "mcpServers", diagnostics);
+  for (const file of await filesBelow(tree, "server")) addFile(files, file.path, file.data, diagnostics);
+  const servers = await mergedDefinition(tree, [".mcp.json"], manifest.mcpServers, "mcpServers", diagnostics);
   const converted: Record<string, unknown> = {};
   for (const [serverName, definition] of Object.entries(servers)) {
     const result = convertMcp(serverName, definition, diagnostics);
-    if (result && typeof result.command === "string" && result.command.startsWith("./") && !(await regularFile(root, result.command.slice(2)))) {
+    if (result && typeof result.command === "string" && result.command.startsWith("./") && !(await regularFile(tree, result.command.slice(2)))) {
       diagnostics.push(diagnostic("lost", `mcpServers.${serverName}.command`, "Package command file is missing"));
     } else if (result) converted[serverName] = result;
   }
   if (Object.keys(converted).length) files.set("mcp.json", Buffer.from(`${JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", mcpServers: converted }, null, 2)}\n`));
-  const isFirstLayout = await regularFile(root, ".claude-plugin/plugin.json") !== null;
+  const isFirstLayout = await regularFile(tree, ".claude-plugin/plugin.json") !== null;
   if (isFirstLayout) {
     const sources: Array<{ value: Record<string, unknown>; path: string }> = [];
     const seenPaths = new Set<string>();
-    const defaultHooks = await regularFile(root, "hooks/hooks.json");
+    const defaultHooks = await regularFile(tree, "hooks/hooks.json");
     if (defaultHooks) {
       const parsed = json(defaultHooks, "hooks/hooks.json");
       sources.push({ value: Object.hasOwn(parsed, "hooks") ? parsed : { hooks: parsed }, path: "hooks/hooks.json" });
@@ -354,7 +314,7 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
         if (typeof declared === "string") {
           const path = safeRelative(declared);
           if (seenPaths.has(path)) continue;
-          const data = await regularFile(root, path);
+          const data = await regularFile(tree, path);
           if (!data) throw new Error(`hooks declared file is missing: ${declared}`);
           const parsed = json(data, path);
           sources.push({ value: Object.hasOwn(parsed, "hooks") ? parsed : { hooks: parsed }, path });
@@ -384,7 +344,7 @@ export async function importStudioArchive(path: string): Promise<ImportedStudioP
   const entries = zip.getEntries();
   const rootManifest = entries.find((entry) => entry.entryName === "plugin.json" && !entry.isDirectory);
   const portable = rootManifest && rootManifest.header.size < 256 * 1024
-    && json(rootManifest.getData(), "plugin.json").$schema === AGENT_PLUGINS_SCHEMA_URL;
+    && object(readManifestDocument(rootManifest.getData()), "plugin.json").$schema === AGENT_PLUGINS_SCHEMA_URL;
   const ignored: string[] = [];
   const scratch = await mkdtemp(join(tmpdir(), "ave-studio-import-"));
   try {

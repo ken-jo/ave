@@ -231,6 +231,25 @@ describe("plugin artifact ladder (design §6.2)", () => {
     server.file(releasePath, null);
   });
 
+  it.each([
+    ["duplicate keys", '{"name":"alpha","name":"alpha"}', /duplicate/i],
+    ["excessive nesting", `{"extensionData":${"[".repeat(65)}null${"]".repeat(65)}}`, /depth|nesting/i],
+  ])("rejects %s when parsing a pinned manifest", async (_label, manifest, message) => {
+    const { repo, name } = fixture();
+    const zip = new AdmZip();
+    zip.addFile("plugin.json", Buffer.from(manifest));
+    const bytes = zip.toBuffer();
+    server.file(releasePath, bytes);
+    try {
+      market(repo, { release: { repo: "acme/alpha", sha256: sha(bytes) } });
+      const { gate, syncer } = await open(name);
+      await expect(ladder(syncer, gate, planPluginInstall(await row(syncer))))
+        .rejects.toMatchObject({ code: "MANIFEST_MISMATCH", message: expect.stringMatching(message) });
+    } finally {
+      server.file(releasePath, null);
+    }
+  });
+
   it("keeps a downloaded pinned zip and installs it again with the release gone", async () => {
     const { repo, name } = fixture();
     const zip = pluginZip("alpha", "1.0.0");

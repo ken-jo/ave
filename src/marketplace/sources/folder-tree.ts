@@ -68,6 +68,7 @@ export interface FolderTreeOptions {
   limits: ExportLimits;
   /** Network paths require network-folder consent before access. */
   networkConsented: boolean;
+  rejectLinks?: boolean;
 }
 
 function identity(stat: FolderStat): string {
@@ -184,6 +185,7 @@ export class FolderTree implements SourceTree {
       if (entry.kind === "link") {
         links += 1;
         const shown = segments.join("/");
+        if (this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
         if (links > MAX_LINKS_PER_RESOLUTION) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown}: more than ${MAX_LINKS_PER_RESOLUTION} links, a link loop`, {
             detail: { reason: "limit", path: shown, limit: `${MAX_LINKS_PER_RESOLUTION} links in one resolution (a link loop)` },
@@ -280,20 +282,25 @@ export class FolderTree implements SourceTree {
 
   async ensure(): Promise<void> {}
 
-  async readFile(path: string, maxBytes: number): Promise<Buffer | null> {
-    const bytes = await this.readOnce(path, maxBytes);
+  async readFile(path: string, maxBytes: number, directoryAsMissing = true): Promise<Buffer | null> {
+    const bytes = await this.readOnce(path, maxBytes, directoryAsMissing);
     if (bytes !== null) this.reads.set(path, sha256Hex(bytes));
     return bytes;
   }
 
-  private async readOnce(path: string, maxBytes: number): Promise<Buffer | null> {
+  private async readOnce(path: string, maxBytes: number, directoryAsMissing = true): Promise<Buffer | null> {
     const found = await this.resolve(path);
     if (!found) return null;
     if (found.stat.kind !== "file") {
-      if (found.stat.kind === "directory") return null;
+      if (directoryAsMissing && found.stat.kind === "directory") return null;
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} is not a regular file`, { detail: { reason: "special-file", path } });
     }
     return this.readRegular(found.segments, found.stat, maxBytes, path);
+  }
+
+  async readFiles(path: string, limits = this.options.limits): Promise<FolderFile[]> {
+    const { files } = await this.walk(path, null, limits, true);
+    return files;
   }
 
   async exportPath(path: string, dest: string, limits: ExportLimits): Promise<ExportedFile[]> {
@@ -355,7 +362,7 @@ export class FolderTree implements SourceTree {
   }
 
   /** Read only installed payload when kind is specified; abort at the first resource limit. */
-  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
+  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
     const files: FolderFile[] = [];
     const notInstalled: string[] = [];
     const identities = new Set<string>();
@@ -371,7 +378,8 @@ export class FolderTree implements SourceTree {
     const addFile = async (segments: readonly string[], stat: FolderStat, relative: readonly string[]) => {
       const name = relative.map((segment) => segment.normalize("NFC")).join("/");
       try {
-        if (sanitizeZipEntryPath(path || "folder", name) === null) throw new Error("empty path");
+        const packagePath = validateSourceRelative && path ? `${path}/${name}` : name;
+        if (sanitizeZipEntryPath(path || "folder", packagePath) === null) throw new Error("empty path");
       } catch (error) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown(relative)}: ${(error as Error).message}`);
       }

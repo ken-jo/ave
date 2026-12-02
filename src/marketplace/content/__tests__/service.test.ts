@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ParsedContent } from "../kinds.js";
 import type { LedgerEntry } from "../ledger.js";
-import { InstalledContentService } from "../service.js";
+import { InstalledContentService, installedContentRevocation } from "../service.js";
+import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
 import type { BrokenContent, ContentStore, LoadedContent } from "../store.js";
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
@@ -21,6 +22,26 @@ const loaded = (kind: LedgerEntry["kind"], name: string, content: ParsedContent)
 function service(items: LoadedContent[], broken: BrokenContent[] = [], revoked: (kind: string, name: string, version: string) => string | null = () => null) {
   return new InstalledContentService({ load: async () => ({ loaded: items, broken }) } as unknown as ContentStore, TOKEN, revoked);
 }
+
+describe("installedContentRevocation", () => {
+  it("uses receipt provenance when matching a rule from another source", () => {
+    const version = `0.0.0+t${"a".repeat(64)}`;
+    const base = entry("agent-plugin", "writer-plugin");
+    const published: LedgerEntry = { ...base, version, origin: { ...base.origin, version } };
+    const generated: LedgerEntry = { ...published, origin: { ...published.origin, authoredVersion: null } };
+    const unbound: LedgerEntry = { ...generated, origin: { ...generated.origin, sourceId: null } };
+    revocationRegistry.replace([{
+      kind: "agent-plugin", name: base.name, sourceId: "other-source", versions: ">=1.0.0",
+      action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z",
+    }]);
+    try {
+      expect([published, generated, unbound].map((receipt) => installedContentRevocation(receipt)))
+        .toEqual([null, "revoked by other-source: Withdrawn", null]);
+    } finally {
+      revocationRegistry.resetForTesting();
+    }
+  });
+});
 
 describe("InstalledContentService", () => {
   it("publishes verified routine template fields and removes them on reload", async () => {

@@ -52,11 +52,11 @@ class RevocationRegistry {
     return () => { this.listeners.delete(listener); };
   }
 
-  evaluate(kind: PackageKind, name: string, version: string, sourceId?: string): RevocationDecision {
+  evaluate(kind: PackageKind, name: string, version: string, sourceId?: string, authoredVersion?: string | null): RevocationDecision {
     if (!this.fed) this.reportUnfed();
     const rules = this.rules.get(`${kind}:${name}`);
     if (!rules) return { kind: "allow" };
-    const rule = findRevocation(kind, name, version, sourceId === undefined ? rules : rules.filter((rule) => rule.sourceId === sourceId));
+    const rule = findRevocation(kind, name, version, sourceId === undefined ? rules : rules.filter((rule) => rule.sourceId === sourceId), authoredVersion);
     return rule ? { kind: "block", sourceId: rule.sourceId, action: rule.action, reason: rule.reason } : { kind: "allow" };
   }
 

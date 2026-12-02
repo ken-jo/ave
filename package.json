@@ -350,6 +350,10 @@
     ],
     "extraResources": [
       {
+        "from": "resources/licenses/agent-plugins",
+        "to": "licenses/agent-plugins"
+      },
+      {
         "from": "resources/licenses/renderer",
         "to": "licenses/renderer"
       },
