@@ -127,6 +127,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
   assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
+  prepareHeldSettingsRepair?(): Promise<void>;
   providerCredentialRevision?(preset: MarketplaceInstalledProviderPreset, installId: string): string | null;
   /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
   activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<{ retired: Promise<void> }>;
@@ -217,9 +218,20 @@ export class ContentStore {
   private async assertSettingsSelectionAvailable(kind: ContentKind, name: string): Promise<((prepared?: LedgerEntry) => void) | undefined> {
     const { settingsSelections } = this.options;
     if (process.platform !== "win32" || !settingsSelections || !isSettingsOwnedContent(kind)) return;
-    const snapshot = settingsSelections();
+    let snapshot = settingsSelections();
     const key = `${kind}:${name}`;
     const unavailable = () => new Error("Marketplace content recovery required");
+    const assertNoRetainedInventory = async () => {
+      // A first ledger makes boot and sync treat its package inventory as complete.
+      if (hasContentPayloadSync(this.options.root, CONTENT_KINDS) || await this.options.hasRetainedInventory?.()) throw unavailable();
+    };
+    if (this.ledger.missing && snapshot.status === "unavailable" && snapshot.retainedPayload && snapshot.repair?.has(key)) {
+      await assertNoRetainedInventory();
+      if (!this.options.activation.prepareHeldSettingsRepair) throw unavailable();
+      await this.options.activation.prepareHeldSettingsRepair();
+      snapshot = settingsSelections();
+      if (snapshot.status !== "verified" || !snapshot.repair?.has(key)) throw unavailable();
+    }
     const validate = (prepared?: LedgerEntry) => {
       this.options.activation.assertSettingsSelectionChange?.(kind, name);
       const current = settingsSelections();
@@ -230,8 +242,7 @@ export class ContentStore {
     };
     validate();
     if (this.ledger.missing) {
-      // A first ledger makes boot and sync treat its package inventory as complete.
-      if (hasContentPayloadSync(this.options.root, CONTENT_KINDS) || await this.options.hasRetainedInventory?.()) throw unavailable();
+      await assertNoRetainedInventory();
       return validate;
     }
     if (snapshot.status === "verified") return validate;

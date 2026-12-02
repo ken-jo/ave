@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
 import { installedContentRevocation, InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
-import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
-import { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
+import type { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
+import type { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
 import { ContentStore, type ContentActivation, type ContentSelection } from "../../marketplace/content/store.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import type { LedgerEntry } from "../../marketplace/content/ledger.js";
@@ -133,6 +133,9 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
   };
 
   const activation: ContentActivation = {
+    async prepareHeldSettingsRepair() {
+      await settings.patch({});
+    },
     assertSettingsSelectionChange(kind, name) {
       settings.assertMarketplaceContentSelectionChange(kind, name);
     },
@@ -369,8 +372,12 @@ async function reloadWindowsContent(deps: IpcDeps, root: string, service: Instal
 
 // An unreadable ledger leaves packages unapplied and logs the failure without stopping the app.
 export async function loadInstalledContent(deps: IpcDeps, assetToken: string, root: string = contentPackagesRoot()): Promise<InstalledContentRuntime> {
+  const [{ AgentPluginMcpRuntime }, hooks] = await Promise.all([
+    import("../../marketplace/content/agent-plugin-mcp-runtime.js"),
+    deps.scriptHookManager ? import("../../marketplace/content/agent-plugin-hook-runtime.js") : undefined,
+  ]);
   const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager);
-  const hookRuntime = deps.scriptHookManager ? new AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
+  const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
   let service: InstalledContentService;
   const store = await ContentStore.open({
     root,
@@ -428,9 +435,9 @@ export function registerMarketplaceContentHandlers(
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
     const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
-    const repair = selection?.status === "verified" && selection.repair
-      ? [...selection.repair.keys()].filter(isSettingsContentKey) : undefined;
-    const recovery = repair?.length ? repair : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
+    const repair = selection && selection.status !== "missing" ? selection.repair : undefined;
+    const recovery = repair ? [...repair.keys()].filter(isSettingsContentKey)
+      : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
     return { ok: true, content: {
       ...content,
       ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),

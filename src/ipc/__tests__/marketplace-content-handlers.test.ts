@@ -36,7 +36,7 @@ import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
-import { ContentLedger } from "../../marketplace/content/ledger.js";
+import { ContentLedger, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
 import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
 import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
@@ -72,9 +72,9 @@ const runtime = (service: typeof port) => ({
   componentApprovals: async () => ({ mcpServers: [], hooks: [] }),
   callsInFlight: () => false,
 });
-const installedDeps = (templates: unknown[] = [], repair?: ReadonlyMap<string, string | null>) => ({
+const installedDeps = (templates: unknown[] = [], selection: MarketplaceContentSelection = { status: "verified", selections: {} }) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },
-  settingsService: { getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {}, repair }) },
+  settingsService: { getSavedMarketplaceContentSelection: () => selection },
 } as unknown as IpcDeps);
 
 type SchemeHandler = (request: { url: string; headers: Headers; referrer: string }) => Promise<Response>;
@@ -111,23 +111,39 @@ describe("registerMarketplaceContentHandlers", () => {
     expect(content.routineTemplates).toEqual([]);
   });
 
-  it.runIf(process.platform === "win32")("projects the marketplace recovery notice through the installed content handler", async () => {
-    const repair = ["provider:fixture-router", "provider:Legacy.Router_2", "messaging-connection:fixture-chat"];
-    const marked = new Map(repair.map((key) => [key, null]));
-    registerMarketplaceContentHandlers(installedDeps([], marked), TOKEN, async () => runtime(port));
-    const installed = electron.handlers.get(CHANNELS.marketplaceContent.installed);
-    if (!installed) throw new Error("Installed content handler was not registered");
-    await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: repair } });
-    await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-      ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
-    });
-    marked.set("provider:invalid/path", null);
-    await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-      ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
-    });
-    marked.clear();
-    await expect(installed({})).resolves.toEqual({ ok: true, content });
-  });
+  it.runIf(process.platform === "win32").each(["verified", "unavailable"] as const)(
+    "projects validated marketplace recovery keys and the empty notice from a %s selection",
+    async (status) => {
+      const repair = ["provider:fixture-router", "provider:Legacy.Router_2", "messaging-connection:fixture-chat"];
+      const marked = new Map(repair.map((key) => [key, null]));
+      const selection: MarketplaceContentSelection = status === "verified"
+        ? { status, selections: {}, repair: marked }
+        : { status, retainedPayload: true, repair: marked };
+      registerMarketplaceContentHandlers(installedDeps([], selection), TOKEN, async () => runtime(port));
+      const installed = electron.handlers.get(CHANNELS.marketplaceContent.installed);
+      if (!installed) throw new Error("Installed content handler was not registered");
+      await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: repair } });
+      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+        ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
+      });
+      marked.set("provider:invalid/path", null);
+      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+        ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
+      });
+      marked.clear();
+      await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: [] } });
+    },
+  );
+
+  it.runIf(process.platform === "win32").each([undefined, true] as const)(
+    "only adds a global notice to an unavailable selection without a repair map when retained payload is reported (%s)",
+    async (retainedPayload) => {
+      registerMarketplaceContentHandlers(installedDeps([], { status: "unavailable", retainedPayload }), TOKEN, async () => runtime(port));
+      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+        ok: true, content: retainedPayload ? { ...content, marketplaceRecoveryPackages: [] } : content,
+      });
+    },
+  );
 
   it("serves an asset request through the same load, even before the renderer asks", async () => {
     const servedFile = vi.fn(() => null);

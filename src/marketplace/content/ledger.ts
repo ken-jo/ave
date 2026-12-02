@@ -80,7 +80,7 @@ interface SettingsSelectionStage {
 export type MarketplaceContentSelection =
   | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null> }
   | { status: "missing" }
-  | { status: "unavailable"; retainedPayload?: true };
+  | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null> };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
 
@@ -453,6 +453,47 @@ export function settingsSelectionsResolve(
   }
 }
 
+export function collectRecoveryIdentities(
+  root: string,
+  previous: ReadonlyMap<string, string | null>,
+  ...marketplaces: readonly MarketplaceSettings[]
+): Map<string, string | null> {
+  const repair = new Map<string, string | null>();
+  const add = (key: string, value: string | null = null) => {
+    if (isSettingsContentKey(key) && !repair.has(key)) repair.set(key, value);
+  };
+  for (const [key, value] of previous) add(key, value);
+  for (const marketplace of marketplaces) {
+    for (const key of Object.keys(marketplace.contentSelections ?? {})) add(key);
+    for (const id of marketplace.installedProviderIds) add(ledgerKey("provider", id));
+    for (const { providerId } of marketplace.installedProviderPresets) add(ledgerKey("provider", providerId));
+    for (const { connectionId } of marketplace.installedMessagingConnections) add(ledgerKey("messaging-connection", connectionId));
+  }
+  const directories = (path: string) => {
+    try {
+      if (lstatSync(path).isDirectory()) return readdirSync(path, { withFileTypes: true }).filter((item) => item.isDirectory());
+    } catch { /* An unreadable subtree cannot supply an identity. */ }
+    return [];
+  };
+  try {
+    if (!lstatSync(root).isDirectory()) return repair;
+  } catch {
+    return repair;
+  }
+  for (const kind of CONTENT_KINDS) {
+    if (!isSettingsOwnedContent(kind)) continue;
+    const kindDir = join(root, kind);
+    for (const { name } of directories(kindDir)) {
+      const key = ledgerKey(kind, name);
+      if (!isSettingsContentKey(key) || repair.has(key)) continue;
+      const dir = join(kindDir, name);
+      if (directories(dir).some((entry) => SAFE_LEGACY_VERSION.test(entry.name)
+        || entry.name === ".installs" && directories(join(dir, entry.name)).some((install) => INSTALL_ID.test(install.name)))) add(key);
+    }
+  }
+  return repair;
+}
+
 export function hasContentPayloadSync(root: string, kinds: readonly ContentKind[] = CONTENT_KINDS.filter(isSettingsOwnedContent)): boolean {
   for (const kind of kinds) {
     try {
@@ -584,13 +625,14 @@ export class ContentLedger {
         if (pendingMayHaveActivated(entry.kind) || !this.pendingInstall.previous) selected.delete(key);
         else selected.set(key, this.pendingInstall.previous);
       }
-      if (settings?.status === "verified") {
-        if (settings.withheld) selected.delete(settings.withheld);
+      if (settings && settings.status !== "missing") {
+        const withheld = settings.status === "verified" ? settings.withheld : undefined;
+        if (withheld) selected.delete(withheld);
         for (const [key, installId] of settings.repair ?? []) {
           selected.delete(key);
-          if (purpose !== "management" || key === settings.withheld) continue;
+          if (purpose !== "management" || key === withheld) continue;
           // Repair rows supply package controls only. Only the original selector can attribute a source.
-          const evidence = findSettingsRevision(this.settingsRevisions, key, installId);
+          const evidence = settings.status === "verified" ? findSettingsRevision(this.settingsRevisions, key, installId) : undefined;
           const kind = key.startsWith("provider:") ? "provider" : "messaging-connection";
           selected.set(key, evidence ?? {
             kind, name: key.slice(kind.length + 1), version: "unknown",

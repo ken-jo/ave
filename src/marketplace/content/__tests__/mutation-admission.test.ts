@@ -27,6 +27,8 @@ import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as aveHome from "../../../shared/ave-home.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../../shared/ave-home-authority.js";
+import * as homeAuthority from "../../../shared/ave-home-authority.js";
+import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers } from "../../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 import { buildInstalledContentApiSurface } from "../../../preload/installed-content-api-surface.js";
@@ -76,7 +78,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "no
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelectionAtBoot", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 const PROVIDER_PRESET = {
   providerId: "fixture-router", label: "Fixture Router", baseUrl: "https://router.example.test/v1",
@@ -147,7 +149,8 @@ describe("installed content mutation admission", () => {
       aveHome._resetAveHomePrivacyForTest();
       vi.unstubAllEnvs();
     }
-    await rm(fixtureRoot, { recursive: true, force: true });
+    // A boot-only case can still be releasing its settings directory hold.
+    await rm(fixtureRoot, { recursive: true, force: true, maxRetries: 8 });
   });
 
   async function bootFixture(): Promise<void> {
@@ -1127,7 +1130,7 @@ describe("installed content mutation admission", () => {
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "contentLedgerOrigins", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
+      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
       "recordLegacySettingsSupersession", "settingsSelectionsResolve",
     ].sort());
   });
@@ -1348,181 +1351,499 @@ describe("installed content mutation admission", () => {
     },
   );
 
-  it.runIf(process.platform === "win32").each([
-    "null selector", "saved package marker", "legacy declaration", "merged keys", "unidentified payload",
-  ] as const)(
-    "recovers ordinary settings with an absent ledger and retained provider payload across two boots (%s)",
-    async (scenario) => {
-      await bootFixture();
-      const packageRoot = join(root, "packages");
-      const ledger = join(packageRoot, "ledger.json");
-      const path = settingsFilePath(root);
-      const name = PROVIDER_PRESET.providerId;
-      const key = marketplaceProviderPresetSecretKey(name);
-      const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
-      const initial = new SettingsService(options);
-      await initial.installMarketplaceProviderPreset(PROVIDER_PRESET);
-      await initial.setSecret(key, "retained-provider-key");
-      await initial.patch({ features: { onboardingCompleted: false } });
-      const secrets = join(root, "config", "ave-secrets.json");
-      expect(await initial.getSecret(key)).toBe("retained-provider-key");
-      const secretBytes = readFileSync(secrets);
-      const saved = JSON.parse(readFileSync(path, "utf8")) as AppSettings & { marketplaceContentRecoveryRequired?: unknown };
-      expect(saved.marketplace).not.toHaveProperty("contentSelections");
-      const { plan, files: [file] } = stagedProvider();
-      if (!file) throw new Error("Expected a provider payload");
-      const payloadDir = join(packageRoot, "provider", name, plan.version);
-      const payload = join(payloadDir, file.path);
-      const rawSelector = { [`provider:${name}`]: null };
-      const otherSelector = { "provider:other-fixture": null };
-      const savedMarker = { "messaging-connection:fixture-chat": randomUUID() };
-      const document = { ...saved, marketplace: scenario === "legacy declaration" ? saved.marketplace : {
-        ...saved.marketplace,
-        installedProviderPresets: scenario === "merged keys" ? saved.marketplace.installedProviderPresets : [],
-        contentSelections: scenario === "null selector" ? rawSelector : scenario === "merged keys" ? otherSelector : {},
-      } };
-      if (scenario === "saved package marker") document.marketplaceContentRecoveryRequired = rawSelector;
-      if (scenario === "merged keys") document.marketplaceContentRecoveryRequired = savedMarker;
-      const expectedMarker = scenario === "unidentified payload" ? true
-        : scenario === "merged keys" ? { ...rawSelector, ...otherSelector, ...savedMarker } : rawSelector;
-      const original = Buffer.from(JSON.stringify(document));
-      await fs.writeFile(path, original);
-      await fs.mkdir(payloadDir, { recursive: true });
-      await fs.writeFile(payload, file.data);
+  const recoveryInvariant = "an absent ledger with a retained payload is never stuck: either the content is selected, or a keyed recovery notice appears and remove and reinstall both work";
+  const recoverySeeds = (["absent", "true", "keys"] as const).flatMap((marker) =>
+    (["absent", "null", "current UUID", "older UUID"] as const).flatMap((selector) =>
+      (["absent", "valid name", "invalid name"] as const).map((payload) => {
+        const review = marker === "absent" && selector === "absent" && payload === "valid name" ? "review13 P1-a"
+          : marker === "true" && selector === "null" && payload === "valid name" ? "review13 P1-b"
+            : marker === "keys" && selector === "older UUID" && payload === "valid name" ? "review13 P2" : "matrix";
+        return { marker, selector, payload, review };
+      }),
+    ),
+  );
+  const recoverySteps = ["boot", "save", "clear payload + restart", "remove", "reinstall"] as const;
 
-      for (const completed of [true, false]) {
-        const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
-        const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
-          getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
-        const token = `t${"a".repeat(32)}`;
-        const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
-        try {
-          await expect.soft(buildInstalledContentApiSurface().installed()).resolves.toMatchObject({
-            ok: true, content: { marketplaceRecoveryPackages: [] },
-          });
-          const runtime = await load();
-          if (!runtime) throw new Error("Installed content failed to load");
-          const { store: content } = runtime;
-          expect(content.hasVerifiedInventory()).toBe(false);
-          expect(settings.get("marketplace")).toMatchObject({
-            installedProviderIds: [], installedProviderPresets: [], installedMessagingConnections: [],
-          });
-          expect(await settings.getSecret(key)).toBeNull();
-          expect(await settings.hasStoredSecret(key)).toBe(false);
-          expect.soft(settings.get("features")?.onboardingCompleted).toBe(!completed);
-          await expect.soft(settings.patch({ features: { onboardingCompleted: completed } })).resolves.toMatchObject({
-            features: { onboardingCompleted: completed },
-          });
-          const persisted = JSON.parse(readFileSync(path, "utf8"));
-          expect.soft(persisted.features.onboardingCompleted).toBe(completed);
-          expect.soft(persisted.marketplace).toMatchObject({
-            installedProviderIds: [], installedProviderPresets: [], installedMessagingConnections: [],
-          });
-          expect.soft(persisted.marketplace).not.toHaveProperty("contentSelections");
-          expect.soft(persisted.marketplace).not.toHaveProperty("contentProviderKeyRevisions");
-          expect.soft(persisted.marketplaceContentRecoveryRequired).toEqual(expectedMarker);
-          await expect(content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)).rejects.toThrow("recovery");
-          await expect(content.install(stagedProvider(), { switchSource: true })).rejects.toThrow("recovery");
-          expect(existsSync(ledger)).toBe(false);
-          expect(readFileSync(payload)).toEqual(file.data);
-          expect(readFileSync(secrets)).toEqual(secretBytes);
-        } finally {
-          ipc.delete(CHANNELS.marketplaceContent.installed);
-        }
+  async function reopenRecovery(options: ConstructorParameters<typeof SettingsService>[0], packageRoot: string, sealLegacyMarketplace = true) {
+    return recoveryRuntime(new SettingsService({ ...options, sealLegacyMarketplace }), packageRoot);
+  }
+
+  async function recoveryRuntime(settings: SettingsService, packageRoot: string) {
+    const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+      getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
+    const token = `t${"a".repeat(32)}`;
+    const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
+    try {
+      const view = await buildInstalledContentApiSurface().installed();
+      if (!view.ok) throw new Error("Installed content IPC failed");
+      const runtime = await load();
+      if (!runtime) throw new Error("Installed content failed to load");
+      return { settings, content: runtime.store, view: view.content };
+    } finally {
+      ipc.delete(CHANNELS.marketplaceContent.installed);
+    }
+  }
+
+  async function checkRecoveryMatrix(
+    { marker, selector, payload, review }: typeof recoverySeeds[number],
+    step: typeof recoverySteps[number],
+    sameBoot = false,
+    legacy = false,
+  ) {
+    await bootFixture();
+    const packageRoot = join(root, "packages");
+    const ledgerPath = join(packageRoot, "ledger.json");
+    const path = settingsFilePath(root);
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
+    const initial = new SettingsService(options);
+    const provider = stagedProvider();
+    const chat = stagedMessaging();
+    const other = stagedProvider({ ...PROVIDER_PRESET, providerId: "marker-router" });
+    const selectorPackage = review === "review13 P1-b" ? provider : chat;
+    const markerPackage = review === "review13 P2" ? provider : other;
+    const keyOf = ({ plan }: storeModule.StagedContent) => `${plan.kind}:${plan.name}`;
+    const selectorKey = keyOf(selectorPackage);
+    const markerKey = keyOf(markerPackage);
+    const secretKey = marketplaceProviderPresetSecretKey(provider.plan.name);
+    const secrets = join(root, "config", "ave-secrets.json");
+    const saved = await initial.patch({ features: { onboardingCompleted: false } });
+    await initial.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    await initial.setSecret(secretKey, "retained-provider-key");
+    expect(await initial.getSecret(secretKey)).toBe("retained-provider-key");
+    const secretBytes = readFileSync(secrets);
+
+    let fixtureId: string | undefined;
+    const setup = join(root, "setup-packages");
+    let matchingPayload: string | undefined;
+    if (selector.endsWith("UUID")) {
+      const active = await ContentStore.open({
+        root: packageRoot, activation: createContentActivation({ settingsService: initial, getMainWindow: () => null } as IpcDeps),
+        settingsSelections: () => initial.getSavedMarketplaceContentSelection(),
+      });
+      const { entry } = await active.install(selectorPackage);
+      fixtureId = entry.origin.installId;
+      expect(fixtureId).toBeDefined();
+      expect(initial.getSavedMarketplaceContentSelection()).toMatchObject({ selections: { [selectorKey]: fixtureId } });
+      if (selector === "older UUID") {
+        await active.uninstall(entry.kind, entry.name, EMPTY_MARKETPLACE_POLICY);
+        expect(initial.getSavedMarketplaceContentSelection()).not.toMatchObject({ selections: { [selectorKey]: fixtureId } });
+      } else if (marker === "absent" && payload === "valid name") matchingPayload = entry.origin.payloadDir;
+      await fs.rename(packageRoot, setup);
+    }
+
+    const priorMarker = marker === "keys" ? { [markerKey]: randomUUID() } : {};
+    const selections = selector === "absent" ? undefined : { [selectorKey]: fixtureId ?? null };
+    const original = Buffer.from(JSON.stringify({
+      ...saved,
+      marketplace: {
+        ...saved.marketplace,
+        installedProviderIds: [],
+        installedProviderPresets: legacy ? [PROVIDER_PRESET] : [],
+        installedMessagingConnections: legacy && chat.content.kind === "messaging-connection" ? [chat.content.connection] : [],
+        contentSelections: selections,
+      },
+      marketplaceContentRecoveryRequired: marker === "keys" ? priorMarker : marker === "true" ? true : undefined,
+    }));
+    await fs.writeFile(path, original);
+    if (!selections) expect(JSON.parse(original.toString()).marketplace).not.toHaveProperty("contentSelections");
+
+    const payloadPackage = matchingPayload ? selectorPackage : provider;
+    const payloadName = payload === "invalid name" ? "Invalid Name" : payloadPackage.plan.name;
+    const packageDir = join(packageRoot, payloadPackage.plan.kind, payloadName);
+    const [file] = payloadPackage.files;
+    if (!file) throw new Error("Expected fixture payload");
+    let evidenceFile = join(payloadPackage.plan.version, file.path);
+    if (payload === "valid name" && matchingPayload) {
+      evidenceFile = join(".installs", fixtureId ?? "", file.path);
+      const target = join(packageDir, evidenceFile);
+      await fs.mkdir(join(packageDir, ".installs"), { recursive: true });
+      await fs.cp(join(setup, matchingPayload), join(packageDir, ".installs", fixtureId ?? ""), { recursive: true });
+      expect(readFileSync(target)).toEqual(file.data);
+    } else if (payload !== "absent") {
+      await fs.mkdir(join(packageDir, payloadPackage.plan.version), { recursive: true });
+      await fs.writeFile(join(packageDir, evidenceFile), file.data);
+    }
+
+    const expected = new Map<string, string | null>(Object.entries(priorMarker));
+    for (const key of [
+      ...(selections ? [selectorKey] : []),
+      ...(payload === "valid name" ? [keyOf(payloadPackage)] : []),
+      ...(legacy ? [keyOf(provider), keyOf(chat)] : []),
+    ]) if (!expected.has(key)) expected.set(key, null);
+    const keys = [...expected.keys()].sort();
+    const held = payload !== "absent";
+    const absentControl = !held && marker === "absent" && !selections;
+    const notice = absentControl ? undefined : keys;
+    // A raw, unmarked selector takes the ordinary verifier path without retained inventory.
+    const expectedMarker = keys.length ? (!held && marker === "absent" ? selections : Object.fromEntries(expected))
+      : absentControl ? undefined : true;
+    const observe = async (boot: Awaited<ReturnType<typeof reopenRecovery>>, retained: boolean) => {
+      expect(boot.view.marketplaceRecoveryPackages?.toSorted()).toEqual(notice);
+      const view = boot.settings.getSavedMarketplaceContentSelection();
+      if (!absentControl) {
+        expect(view.status).toBe(retained || !keys.length ? "unavailable" : "verified");
+        expect(view.status !== "missing" && [...view.repair?.keys() ?? []].sort()).toEqual(keys);
+        if (view.status === "unavailable") expect(view.retainedPayload).toBe(retained ? true : undefined);
       }
-      const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
-      expect(backups.map((file) => readFileSync(join(root, file)).equals(original))).toEqual([true]);
+      expect(boot.content.list("management").map((entry) => `${entry.kind}:${entry.name}`).sort()).toEqual(keys);
+      expect(boot.content.list("management").every((entry) => entry.origin.sourceId === null)).toBe(true);
+      for (const entry of boot.content.list("management")) {
+        expect(boot.content.installed(entry.kind, entry.name)).toMatchObject({ sourceId: null, version: null });
+      }
+      expect((await boot.content.load()).loaded).toEqual([]);
+      expect(await boot.content.sweep()).toEqual([]);
+      expect(boot.settings.getSaved("marketplace")).toMatchObject({
+        installedProviderIds: [], installedProviderPresets: [], installedMessagingConnections: [],
+      });
+      expect(boot.settings.get("marketplace")).toEqual(boot.settings.getSaved("marketplace"));
+      expect(await boot.settings.getSecret(secretKey)).toBeNull();
+      expect(await boot.settings.hasStoredSecret(secretKey)).toBe(false);
+    };
+
+    expect(homeTrust.readAveHomeInputSync(ledgerPath, { requireRegularFile: true }).status).toBe("absent");
+    const first = await reopenRecovery(options, packageRoot);
+    if (step === "boot") {
+      await observe(first, held);
+      if (held || marker !== "absent") {
+        await expect.poll(() => JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired, { timeout: 15_000 })
+          .toEqual(expectedMarker);
+      }
+      await observe(await reopenRecovery(options, packageRoot), held);
+      return;
+    }
+    // Capture the notice before the save, then assert each named baseline's individual disk delta first.
+    await first.settings.patch({ features: { onboardingCompleted: true } });
+    const persisted = JSON.parse(readFileSync(path, "utf8"));
+    expect(persisted.marketplaceContentRecoveryRequired).toEqual(expectedMarker);
+    if (legacy) {
+      await first.settings.patch({});
+      expect(JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired).toEqual(expectedMarker);
+    }
+    await observe(first, held);
+    expect(persisted.features.onboardingCompleted).toBe(true);
+    if (held) {
+      expect(persisted.marketplace).not.toHaveProperty("contentSelections");
+      expect(persisted.marketplace).not.toHaveProperty("contentProviderKeyRevisions");
+    } else {
+      expect(persisted.marketplace.contentSelections ?? {}).toEqual({});
+      expect(persisted.marketplace.contentProviderKeyRevisions ?? {}).toEqual({});
+    }
+    const backups = (await readdir(root)).filter((name) => name.endsWith(".bak"));
+    const backupRequired = held && (marker === "absent" || !!selections || legacy) || !held && !!selections;
+    expect(backups.map((name) => readFileSync(join(root, name)))).toEqual(backupRequired ? [original] : []);
+    expect(readFileSync(secrets)).toEqual(secretBytes);
+    if (held) expect(readFileSync(join(packageDir, evidenceFile))).toEqual(file.data);
+    if (step === "save") {
+      const restarted = await reopenRecovery(options, packageRoot);
+      await observe(restarted, held);
+      expect(restarted.settings.getSaved("features")?.onboardingCompleted).toBe(true);
+      return;
+    }
+
+    const target = selections ? selectorPackage : payload === "valid name" ? payloadPackage : markerPackage;
+    const { kind, name } = target.plan;
+    const targetKey = keyOf(target);
+    const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(target)));
+    const repair = (content: typeof store) => step === "remove"
+      ? content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)
+      : content.install(target, { switchSource: true, assertConsent: consent });
+    const payloadProbe = vi.spyOn(ledgerModule, "hasContentPayloadSync");
+    const explicitProbes = () => payloadProbe.mock.calls.filter(([dir, kinds]) => dir === packageRoot && kinds !== undefined);
+    try {
+      const mutating = step === "remove" || step === "reinstall";
+      if (held && mutating) {
+        await expect(repair(first.content)).rejects.toThrow("recovery");
+        expect(explicitProbes()).toHaveLength(keys.length ? 1 : 0);
+        expect(consent).not.toHaveBeenCalled();
+        expect(existsSync(ledgerPath)).toBe(false);
+        expect(readFileSync(join(packageDir, evidenceFile))).toEqual(file.data);
+      }
+      if (held || !keys.length && !absentControl) {
+        const disk = readFileSync(path);
+        const envelope = first.settings.getSavedMarketplaceContentSelection();
+        await expect(first.settings.patch({ marketplace: { contentSelections: { [targetKey]: randomUUID() } } })).rejects.toThrow("recovery");
+        expect(readFileSync(path)).toEqual(disk);
+        expect(first.settings.getSavedMarketplaceContentSelection()).toEqual(envelope);
+        expect(existsSync(ledgerPath)).toBe(false);
+      }
+      const retained = join(root, "retained-evidence");
+      if (held) await fs.rename(packageDir, retained);
+      if (step === "clear payload + restart" || !keys.length) {
+        await observe(await reopenRecovery(options, packageRoot), false);
+        return;
+      }
+      const ready = sameBoot || !held ? first : await reopenRecovery(options, packageRoot);
+      if (ready !== first) await observe(ready, false);
+      if (step === "reinstall" && !sameBoot) await expect(ready.content.install(target)).rejects.toThrow("switches its source");
+      payloadProbe.mockClear();
+      const settingsSave = vi.spyOn(ready.settings, "patch");
+      try {
+        await repair(ready.content);
+        if (sameBoot) {
+          expect(settingsSave.mock.calls.filter(([changes]) => Object.keys(changes).length === 0)).toEqual([[{}]]);
+          const orders = payloadProbe.mock.invocationCallOrder;
+          expect(orders[0]).toBeLessThan(settingsSave.mock.invocationCallOrder[0]);
+          expect(orders[1]).toBeGreaterThan(settingsSave.mock.invocationCallOrder[0]);
+        }
+      } finally {
+        settingsSave.mockRestore();
+      }
+      expect(explicitProbes()).toHaveLength(sameBoot ? 2 : 1);
+      const repaired = await reopenRecovery(options, packageRoot);
+      const { settingsRevisions } = JSON.parse(readFileSync(ledgerPath, "utf8")) as { settingsRevisions: ledgerModule.LedgerEntry[] };
+      expect(settingsRevisions).toHaveLength(1);
+      const [revision] = settingsRevisions;
+      const freshId = revision.origin.installId;
+      expect(freshId).toMatch(/^[0-9a-f-]{36}$/u);
+      expect(freshId).not.toBe(fixtureId);
+      expect(revision.settingsBinding).not.toHaveProperty("predecessor");
+      expect(revision.settingsBinding?.removed).toBe(step === "remove" ? true : undefined);
+      expect(repaired.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [targetKey]: freshId } });
+      const remaining = keys.filter((key) => key !== targetKey);
+      expect(repaired.view.marketplaceRecoveryPackages?.toSorted()).toEqual(remaining.length ? remaining : undefined);
+      expect((await repaired.content.load()).loaded.map(({ entry }) => entry.name)).toEqual(step === "remove" ? [] : [name]);
+      expect(await repaired.settings.getSecret(secretKey)).toBeNull();
+      expect(readFileSync(secrets)).toEqual(secretBytes);
+      if (held) expect(readFileSync(join(retained, evidenceFile))).toEqual(file.data);
+    } finally {
+      payloadProbe.mockRestore();
+    }
+  }
+
+  describe.each(recoverySeeds.flatMap((seed) => recoverySteps.map((step) => ({ ...seed, step }))))(
+    "$review marker=$marker selector=$selector payload=$payload step=$step",
+    ({ step, ...seed }) => {
+      it.runIf(process.platform === "win32")(recoveryInvariant, () => checkRecoveryMatrix(seed, step), 60_000);
     },
   );
 
-  it.runIf(process.platform === "win32").each(["remove", "reinstall"] as const)(
-    "resumes keyed recovery after a settings save during the retained payload hold, then verifies %s on the next boot",
-    async (action) => {
+  describe.each(recoverySeeds.filter(({ review }) => review !== "matrix").flatMap((seed) =>
+    (["remove", "reinstall"] as const).map((step) => ({ ...seed, step }))))(
+    "$review same boot step=$step",
+    ({ step, ...seed }) => {
+      it.runIf(process.platform === "win32")(recoveryInvariant, () => checkRecoveryMatrix(seed, step, true), 60_000);
+    },
+  );
+
+  it.runIf(process.platform === "win32")("unions legacy declaration keys across repeated ordinary saves", () =>
+    checkRecoveryMatrix({ marker: "absent", selector: "absent", payload: "valid name", review: "matrix" }, "clear payload + restart", false, true));
+
+  async function retainProvider(packageRoot: string, name: string) {
+    const evidence = join(packageRoot, "provider", name, "1.0.0", "provider.json");
+    await fs.mkdir(join(evidence, ".."), { recursive: true });
+    await fs.writeFile(evidence, "retained evidence");
+  }
+
+  it.runIf(process.platform === "win32")("discovers late payload and expands both boolean and keyed markers on the same settings instance", async () => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const ledger = join(packages, "ledger.json");
+    const path = settingsFilePath(root);
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+    const { settings, view } = await reopenRecovery(options, packages, false);
+    expect(view.marketplaceRecoveryPackages).toBeUndefined();
+    await settings.patch({ features: { onboardingCompleted: false } });
+    const original = readFileSync(path);
+    const saves = [
+      { name: "Invalid Name", marker: true, notice: [] },
+      { name: "fixture-router", marker: { "provider:fixture-router": null }, notice: ["provider:fixture-router"] },
+      { name: "marker-router", marker: { "provider:fixture-router": null, "provider:marker-router": null }, notice: ["provider:fixture-router", "provider:marker-router"] },
+    ];
+    let leaseRevision: number | undefined;
+    for (const { name, marker, notice } of saves) {
+      await retainProvider(packages, name);
+      await settings.patch({ features: { onboardingCompleted: true } });
+      expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
+      expect((await recoveryRuntime(settings, packages)).view.marketplaceRecoveryPackages).toEqual(notice);
+      expect(JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired).toEqual(marker);
+      expect(existsSync(ledger)).toBe(false);
+      leaseRevision ??= settings.getProviderConfigRevision();
+      expect(settings.getProviderConfigRevision()).toBe(leaseRevision);
+    }
+    const backups = (await readdir(root)).filter((name) => name.endsWith(".bak"));
+    expect(backups.map((name) => readFileSync(join(root, name)))).toEqual([original]);
+    const restarted = await reopenRecovery(options, packages);
+    expect(restarted.view.marketplaceRecoveryPackages).toEqual(saves[2].notice);
+  });
+
+  it.runIf(process.platform === "win32")("requires host preparation for held repair even if another settings save promotes the key", async () => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+    await new SettingsService(options).patch({});
+    const name = PROVIDER_PRESET.providerId;
+    await retainProvider(packages, name);
+    const { settings } = await reopenRecovery(options, packages);
+    await settings.patch({});
+    expect(settings.getSavedMarketplaceContentSelection().status).toBe("unavailable");
+    await fs.rename(join(packages, "provider", name), join(root, "retained-evidence"));
+    const withoutPreparation = await ContentStore.open({
+      root: packages,
+      activation,
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+      hasRetainedInventory: async () => {
+        await settings.patch({});
+        return false;
+      },
+    });
+    await expect(withoutPreparation.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)).rejects.toThrow("recovery");
+    expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+    expect(existsSync(join(packages, "ledger.json"))).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32")("keeps an established hold when a protected ledger appears during a settings save", async () => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const path = settingsFilePath(root);
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+    await new SettingsService(options).patch({});
+    const name = PROVIDER_PRESET.providerId;
+    await retainProvider(packages, name);
+    const { settings } = await reopenRecovery(options, packages);
+    await settings.patch({});
+    await fs.rename(join(packages, "provider", name), join(root, "retained-evidence"));
+    const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
+    const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce((...args) => {
+      expect(args[0]).toBe(path);
+      const replaced = replace(...args);
+      homeAuthority.writeAveHomeAuthorityFile(join(packages, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
+      return replaced;
+    });
+    try {
+      await settings.patch({ features: { onboardingCompleted: true } });
+      expect(settings.getSavedMarketplaceContentSelection()).toEqual({
+        status: "unavailable", retainedPayload: true, repair: new Map([[`provider:${name}`, null]]),
+      });
+      const next = await reopenRecovery(options, packages);
+      expect(next.settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(next.view.marketplaceRecoveryPackages).toEqual([`provider:${name}`]);
+      expect(next.content.list()).toEqual([]);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("persists boot-only identities from valid siblings even when a selector value is malformed", async () => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const path = settingsFilePath(root);
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+    const saved = await new SettingsService(options).patch({ features: { onboardingCompleted: false } });
+    const original = Buffer.from(JSON.stringify({ ...saved, marketplace: {
+      ...saved.marketplace, contentSelections: { "messaging-connection:fixture-chat": randomUUID(), "provider:discarded": "invalid" },
+    } }));
+    await fs.writeFile(path, original);
+    await retainProvider(packages, PROVIDER_PRESET.providerId);
+    const wrote = deferred<boolean>();
+    const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
+    const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+      const replaced = replace(...args);
+      if (args[0] === path) wrote.resolve(replaced);
+      return replaced;
+    });
+    const keys = ["messaging-connection:fixture-chat", "provider:fixture-router"];
+    try {
+      const held = await reopenRecovery(options, packages);
+      expect(held.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
+      expect(await wrote.promise).toBe(true);
+      expect(JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired).toEqual(Object.fromEntries(keys.map((key) => [key, null])));
+      await fs.rename(join(packages, "provider", PROVIDER_PRESET.providerId), join(root, "boot-evidence"));
+      write.mockClear();
+      const ready = await reopenRecovery(options, packages);
+      expect(ready.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
+      expect(ready.settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+  }, 30_000);
+
+  it.runIf(process.platform === "win32")("reopens a canonical keyed replacement with empty selector maps without another backup or write", async () => {
+    await bootFixture();
+    const packages = join(root, "packages");
+    const path = settingsFilePath(root);
+    const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+    const saved = await new SettingsService(options).patch({});
+    const bytes = Buffer.from(JSON.stringify({
+      ...saved,
+      marketplace: { ...saved.marketplace, contentSelections: {}, contentProviderKeyRevisions: {} },
+      marketplaceContentRecoveryRequired: { "provider:fixture-router": null },
+    }));
+    await fs.writeFile(path, bytes);
+    const hold = vi.spyOn(windowsPathFacts, "holdWindowsDirectory");
+    try {
+      for (let boot = 0; boot < 2; boot++) {
+        const next = await reopenRecovery(options, packages);
+        expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
+        expect(next.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: {} });
+        expect(readFileSync(path)).toEqual(bytes);
+      }
+      expect(hold.mock.calls.filter(([dir]) => dir === root)).toEqual([]);
+      expect((await readdir(root)).filter((name) => name.endsWith(".bak"))).toEqual([]);
+    } finally {
+      hold.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32").each(["empty", "junction", "UUID install"] as const)(
+    "distinguishes retained inventory from recovery identities in an %s package directory",
+    async (layout) => {
       await bootFixture();
-      const packageRoot = join(root, "packages");
-      const ledgerPath = join(packageRoot, "ledger.json");
+      const packages = join(root, "packages");
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+      await new SettingsService(options).patch({});
+      const kind = join(packages, "provider");
+      const dir = join(kind, PROVIDER_PRESET.providerId);
+      await fs.mkdir(kind, { recursive: true });
+      if (layout === "empty") await fs.mkdir(dir);
+      else if (layout === "UUID install") await fs.mkdir(join(dir, ".installs", randomUUID()), { recursive: true });
+      else {
+        const target = join(root, "linked-evidence");
+        await fs.mkdir(join(target, "1.0.0"), { recursive: true });
+        await fs.symlink(target, dir, "junction");
+      }
+      const keys = layout === "UUID install" ? ["provider:fixture-router"] : [];
+      const first = await reopenRecovery(options, packages);
+      expect(first.view.marketplaceRecoveryPackages).toEqual(keys);
+      expect(first.content.list("management")).toHaveLength(keys.length);
+      expect(ledgerModule.hasContentPayloadSync(packages)).toBe(true);
+      await first.settings.patch({});
+      expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8")).marketplaceContentRecoveryRequired)
+        .toEqual(keys.length ? { "provider:fixture-router": null } : true);
+      await fs.rename(dir, join(root, "moved-evidence"));
+      const next = await reopenRecovery(options, packages);
+      expect(next.view.marketplaceRecoveryPackages).toEqual(keys);
+      expect(next.settings.getSavedMarketplaceContentSelection().status).toBe(keys.length ? "verified" : "unavailable");
+      expect(existsSync(join(packages, "ledger.json"))).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["missing", "corrupt", "appeared after load"] as const)(
+    "guards ordinary held settings recovery when the settings file is %s",
+    async (source) => {
+      await bootFixture();
+      const packages = join(root, "packages");
       const path = settingsFilePath(root);
-      const name = PROVIDER_PRESET.providerId;
-      const marker = { [`provider:${name}`]: null };
-      const secret = marketplaceProviderPresetSecretKey(name);
-      const options = { userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
-      const initial = new SettingsService(options);
-      await initial.setSecret(secret, "unverified-fixture-key");
-      const secrets = join(root, "config", "ave-secrets.json");
-      const secretBytes = readFileSync(secrets);
-      const saved = initial.getAll();
-      const original = Buffer.from(JSON.stringify({
-        ...saved, marketplace: { ...saved.marketplace, contentSelections: {} }, marketplaceContentRecoveryRequired: marker,
-      }));
-      await fs.writeFile(path, original);
-      const packageDir = join(packageRoot, "provider", name);
-      const payloadDir = join(packageDir, "1.0.0");
-      const payload = join(payloadDir, "provider.json");
-      const evidence = Buffer.from(JSON.stringify(PROVIDER_PRESET));
-      await fs.mkdir(payloadDir, { recursive: true });
-      await fs.writeFile(payload, evidence);
-
-      const reopen = async () => {
-        const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
-        const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
-          getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
-        const token = `t${"a".repeat(32)}`;
-        const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
-        try {
-          const view = await buildInstalledContentApiSurface().installed();
-          const runtime = await load();
-          if (!runtime) throw new Error("Installed content failed to load");
-          return { settings, content: runtime.store, view };
-        } finally {
-          ipc.delete(CHANNELS.marketplaceContent.installed);
-        }
-      };
-      const repair = (content: typeof store) => action === "remove"
-        ? content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
-        : content.install(stagedProvider(), { switchSource: true });
-
-      const held = await reopen();
-      expect(held.view).toMatchObject({ ok: true, content: { marketplaceRecoveryPackages: [] } });
-      await held.settings.patch({ features: { onboardingCompleted: true } });
-      expect.soft(JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired).toEqual(marker);
-      await expect(repair(held.content)).rejects.toThrow("recovery");
-      expect(await held.content.sweep()).toEqual([]);
-      expect(existsSync(ledgerPath)).toBe(false);
-      expect(readFileSync(payload)).toEqual(evidence);
-      expect(readFileSync(secrets)).toEqual(secretBytes);
-      const backups = (await readdir(root)).filter((file) => file.endsWith(".bak"));
-      expect(backups.map((file) => readFileSync(join(root, file)))).toEqual([original]);
-      await fs.rename(packageDir, join(root, "retained-provider"));
-
-      const ready = await reopen();
-      expect.soft(ready.view).toMatchObject({ ok: true, content: { marketplaceRecoveryPackages: Object.keys(marker) } });
-      expect(ready.settings.get("features")?.onboardingCompleted).toBe(true);
-      expect(ready.settings.get("marketplace").installedProviderPresets).toEqual([]);
-      expect(await ready.settings.getSecret(secret)).toBeNull();
-      expect(existsSync(ledgerPath)).toBe(false);
-      const otherPackage = join(packageRoot, "provider", "other-fixture");
-      const otherPayload = join(otherPackage, "1.0.0");
-      await fs.mkdir(otherPayload, { recursive: true });
-      await fs.writeFile(join(otherPayload, "provider.json"), evidence);
-      await expect(repair(ready.content)).rejects.toThrow("recovery");
-      expect(existsSync(ledgerPath)).toBe(false);
-      expect(readFileSync(join(otherPayload, "provider.json"))).toEqual(evidence);
-      await fs.rename(otherPackage, join(root, "other-retained-provider"));
-      await repair(ready.content);
-
-      const repaired = await reopen();
-      expect(repaired.view).toMatchObject({ ok: true });
-      expect(repaired.view).not.toHaveProperty("content.marketplaceRecoveryPackages");
-      expect(repaired.content.hasVerifiedInventory()).toBe(true);
-      expect(repaired.settings.get("marketplace").installedProviderPresets).toEqual(action === "remove" ? [] : [PROVIDER_PRESET]);
-      expect((await repaired.content.load()).loaded.map(({ entry }) => entry.name)).toEqual(action === "remove" ? [] : [name]);
-      expect(await repaired.settings.getSecret(secret)).toBeNull();
-      const { settingsRevisions: revisions } = JSON.parse(readFileSync(ledgerPath, "utf8"));
-      expect(revisions).toHaveLength(1);
-      expect(revisions[0].settingsBinding).not.toHaveProperty("predecessor");
-      expect(revisions[0].settingsBinding?.removed).toBe(action === "remove" ? true : undefined);
-      expect(readFileSync(join(root, "retained-provider", "1.0.0", "provider.json"))).toEqual(evidence);
-      expect(readFileSync(join(root, "other-retained-provider", "1.0.0", "provider.json"))).toEqual(evidence);
+      const original = Buffer.from("corrupt settings evidence");
+      const options = { userDataPath: root, encryption: unavailableSecretEncryption };
+      if (source === "corrupt") await fs.writeFile(path, original);
+      await retainProvider(packages, PROVIDER_PRESET.providerId);
+      const boot = await reopenRecovery(options, packages);
+      expect(boot.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
+      if (source === "appeared after load") {
+        await fs.writeFile(path, original);
+        await expect(boot.settings.patch({})).rejects.toThrow("Settings changed during recovery");
+        expect(readFileSync(path)).toEqual(original);
+      } else {
+        await boot.settings.patch({ features: { onboardingCompleted: true } });
+        const persisted = JSON.parse(readFileSync(path, "utf8"));
+        expect(persisted.marketplaceContentRecoveryRequired).toEqual({ "provider:fixture-router": null });
+        expect(persisted.features.onboardingCompleted).toBe(true);
+      }
+      const backups = (await readdir(root)).filter((name) => name.endsWith(".bak"));
+      expect(backups.map((name) => readFileSync(join(root, name)))).toEqual(source === "corrupt" ? [original] : []);
+      const restarted = await reopenRecovery(options, packages);
+      expect(restarted.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
     },
   );
 
