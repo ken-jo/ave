@@ -3,7 +3,7 @@ mod recovery;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 
-use crate::pin::{child_name, components, redirects};
+use crate::pin::{child_name, components, pin_local, redirects, verify};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -14,6 +14,9 @@ type Outcome<T> = Result<T, u8>;
 
 const COPY_CHUNK: usize = 1024 * 1024;
 const SYNC_INTERVAL: usize = 16 * COPY_CHUNK;
+const MAX_CAPTURE_BYTES: usize = 16 * COPY_CHUNK;
+const MAX_LISTING_BYTES: usize = 8 * COPY_CHUNK;
+const CAPTURE_CHUNK: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 struct FileFailure {
@@ -844,6 +847,61 @@ fn sweep(args: &[Arg]) -> Outcome<u8> {
     Ok(done(&format!("swept {count}")))
 }
 
+fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
+    let volume = number(&args[1]).filter(|value| *value != 0).ok_or(2_u8)?;
+    let index = number(&args[2]).filter(|value| *value != 0).ok_or(2_u8)?;
+    let pinned = pin_local(&args[0], true).ok_or_else(|| refused("capture path"))?;
+    let facts = pinned.facts.last().ok_or_else(|| refused("capture path"))?;
+    if facts.exists != Some(true)
+        || facts.filesystem != ascii("NTFS")
+        || pinned
+            .facts
+            .iter()
+            .any(|part| part.tag.attributes & REPARSE != 0)
+        || (facts.tag.attributes & DIRECTORY != 0) != directory
+        || u64::from(facts.legacy.volume) != volume
+        || facts.legacy.index() != index
+    {
+        return Err(refused("capture path"));
+    }
+    let handle = pinned
+        .handles
+        .last()
+        .ok_or_else(|| refused("capture path"))?
+        .raw();
+    let mut bytes = Vec::new();
+    if directory {
+        list(handle, false, |entry| {
+            if entry.name != [46] && entry.name != [46, 46] {
+                if bytes.len() + 2 * (entry.name.len() + 1) > MAX_LISTING_BYTES {
+                    return Err(223.into());
+                }
+                bytes.extend(entry.name.into_iter().chain([0]).flat_map(u16::to_le_bytes));
+            }
+            Ok(())
+        })
+        .map_err(failed)?;
+    } else {
+        let limit = number(&args[3])
+            .filter(|limit| *limit <= MAX_CAPTURE_BYTES as u64)
+            .ok_or(2_u8)? as usize;
+        let mut chunk = vec![0; CAPTURE_CHUNK.min(limit + 1)];
+        while bytes.len() <= limit {
+            let available = chunk.len().min(limit + 1 - bytes.len());
+            let count = read(handle, &mut chunk[..available]).map_err(failed)?;
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+    }
+    if !verify(&pinned) {
+        return Err(refused("capture path"));
+    }
+    write_all(unsafe { GetStdHandle(STDOUT) }, &bytes).map_err(failed)?;
+    Ok(0)
+}
+
 pub fn run(mode: &str, args: &[Arg]) -> u8 {
     let count = args.len();
     let result = match mode {
@@ -852,6 +910,8 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         "--dir-remove" if count >= 4 => remove_download(args),
         "--dir-stamp" if count == 4 => stamp_name(args),
         "--dir-sweep" if count >= 3 => sweep(args),
+        "--dir-capture-list" if count == 3 => capture(args, true),
+        "--dir-capture-read" if count == 4 => capture(args, false),
         "--dir-list-records" if count == 3 => list_records(args),
         "--dir-read" if count == 5 => record(args, RecordMode::Read),
         "--dir-write-record" if count == 5 => record(args, RecordMode::Write),

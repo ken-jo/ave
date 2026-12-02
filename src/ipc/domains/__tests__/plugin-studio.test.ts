@@ -44,7 +44,7 @@ withSourceHostResources();
 beforeEach(async () => {
   handlers.clear();
   vi.clearAllMocks();
-  root = await mkdtemp(join(tmpdir(), "ave-studio-ipc-"));
+  root = await fs.realpath(await mkdtemp(join(tmpdir(), "ave-studio-ipc-")));
   process.env.AVE_HOME = join(root, "home");
   reload = vi.fn(async () => undefined);
   activate = vi.fn<ContentActivation["activate"]>(async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
@@ -133,21 +133,26 @@ describe("plugin Studio IPC", () => {
   });
 
   it("rejects a selected file replaced between inspection and open", async () => {
-    const open = fs.open;
-    const { open: original } = await vi.importActual<typeof fs>("node:fs/promises");
+    const { lstat } = await vi.importActual<typeof fs>("node:fs/promises");
     const file = join(root, "selected", "plugin.json");
     const replacement = join(root, "replacement.json");
     await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
-    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
-      if (path === file) await fs.rename(replacement, file);
-      return original(path, flags, mode);
-    });
+    let replaced = false;
+    const lookup = async (...args: Parameters<typeof lstat>) => {
+      const observed = await lstat(...args);
+      if (args[0] === file && !replaced) {
+        replaced = true;
+        await fs.rename(replacement, file);
+      }
+      return observed;
+    };
+    vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
         ok: false, message: expect.stringContaining("is not the file the walk saw"),
       });
     } finally {
-      vi.mocked(open).mockReset();
+      vi.mocked(fs.lstat).mockReset();
     }
   });
 
@@ -282,6 +287,51 @@ describe("plugin Studio IPC", () => {
     expect(dialog.showSaveDialog).not.toHaveBeenCalled();
   });
 
+  it.each([32, 33])("applies the same entry depth limit to draft import and ZIP preview (%i segments)", async (depth) => {
+    const channels = CHANNELS.pluginStudio;
+    const event = hostFrameEvent();
+    const source = join(root, "source");
+    const archive = join(root, "package.zip");
+    const skillDir = "skills/notes";
+    const path = `${skillDir}/references/${"x/".repeat(depth - 4)}notes.md`;
+    const files = [
+      { path: "plugin.json", text: JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit",
+        version: "1.0.0", description: "A team plugin" }) },
+      { path: `${skillDir}/SKILL.md`, text: "---\nname: notes\ndescription: Read the notes\n---\n# Notes\n" },
+      { path, text: "Reference notes\n" },
+    ];
+    for (const file of files) {
+      await mkdir(join(source, file.path, ".."), { recursive: true });
+      await writeFile(join(source, file.path), file.text);
+    }
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [source] });
+    const imported = await invoke(channels.importPackage, event);
+    if (depth === 33) {
+      const zip = new AdmZip();
+      for (const file of files) zip.addFile(file.path, Buffer.from(file.text));
+      await writeFile(archive, zip.toBuffer());
+      const refusal = { ok: false, code: "invalid-request", message: "Archive exceeds entry depth limit" };
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [archive] });
+      await expect(invoke(channels.previewInstallFromFile, event)).resolves.toEqual(refusal);
+      expect(imported).toEqual(refusal);
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [archive] });
+      await expect(invoke(channels.importPackage, event)).resolves.toEqual(refusal);
+      await expect(invoke(channels.listDrafts, event)).resolves.toEqual({ ok: true, value: [] });
+      return;
+    }
+    expect(imported).toMatchObject({ ok: true, value: { errors: [], treeDigest: expect.any(String) } });
+    const { value: { treeDigest } } = imported as { value: { treeDigest: string } };
+    await expect(invoke(channels.reviewDraft, event, "team-kit", treeDigest))
+      .resolves.toMatchObject({ ok: true, value: { reviewStatus: "reviewed" } });
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: archive });
+    await expect(invoke(channels.exportDraft, event, "team-kit", false)).resolves.toEqual({ ok: true, value: archive });
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [archive] });
+    await expect(invoke(channels.previewInstallFromFile, event)).resolves.toMatchObject({ ok: true, value: {
+      treeDigest, files: expect.arrayContaining([{ path, text: "Reference notes\n" }]),
+      components: { skills: [expect.objectContaining({ name: "notes" })] },
+    } });
+  });
+
   it("passes only exact reviewed hook consent into a source-free install", async () => {
     const source = join(root, "legacy-hooks");
     await mkdir(join(source, ".claude-plugin"), { recursive: true });
@@ -316,5 +366,161 @@ describe("plugin Studio IPC", () => {
     const legacy = JSON.parse(zip.getEntry("hooks/hooks.json")!.getData().toString("utf8")) as { hooks: Record<string, unknown> };
     expect(Object.keys(legacy.hooks)).toEqual(["PreToolUse"]);
     expect(zip.getEntry("hooks/PROTOCOL.md")!.getData().toString("utf8")).toContain("Stdin payload");
+  });
+});
+
+it("installs and reloads the healthy skill from a folder with refused entries", async () => {
+  const path = join(root, "mixed");
+  await mkdir(join(path, "skills", "a", "SKILL.md"), { recursive: true });
+  await mkdir(join(path, "skills", "b"));
+  await mkdir(join(path, "skills", "z-valid", "references"), { recursive: true });
+  const windows = process.platform === "win32";
+  const outside = join(root, "outside");
+  if (windows) await mkdir(outside);
+  const sentinel = join(windows ? outside : root, "sentinel.md");
+  await writeFile(sentinel, "outside sentinel");
+  const target = windows ? outside : sentinel;
+  const linkType = windows ? "junction" : "file";
+  await fs.symlink(target, join(path, "skills", "b", "SKILL.md"), linkType);
+  await fs.symlink(target, join(path, "skills", "z-valid", "references", "refused.md"), linkType);
+  await fs.symlink(join(root, "absent"), join(path, "skills", "dangling"), linkType);
+  await writeFile(join(path, "skills", "README"), "inert notes");
+  await mkdir(join(path, "mcp.json"));
+  const bad = "---\nname: other\ndescription: Notes\n---\nBody";
+  await mkdir(join(path, "skills", "c"));
+  await writeFile(join(path, "skills", "c", "SKILL.md"), bad);
+  await writeFile(join(path, "skills", "z-valid", "SKILL.md"), "---\nname: z-valid\ndescription: Notes\n---\nBody");
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "1.team" }));
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  const channels = CHANNELS.pluginStudio;
+  const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as {
+    ok: boolean; value: { previewId: string; treeDigest: string; diagnostics: Array<{ path: string }> };
+  };
+  expect(preview).toMatchObject({ ok: true, value: { components: { skills: [{ name: "z-valid" }] } } });
+  expect(preview.value.diagnostics.map((item) => item.path).sort()).toEqual([
+    "mcp.json", "skills/README", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid",
+  ]);
+  expect(JSON.stringify(preview)).not.toContain("outside sentinel");
+  expect(vi.mocked(fs.open).mock.calls.map(([file]) => file)).not.toContain(sentinel);
+  await writeFile(join(path, "skills", "z-valid", "SKILL.md"), "Changed since review");
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: false });
+  const { loaded, broken } = await content.load();
+  expect(broken).toEqual([]);
+  expect(loaded[0]).toMatchObject({
+    entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
+    content: { components: { skills: [{ name: "z-valid" }] }, files: expect.arrayContaining([
+      expect.objectContaining({ path: "skills/c/SKILL.md", data: Buffer.from(bad) }),
+      expect.objectContaining({ path: "skills/README", data: Buffer.from("inert notes") }),
+    ]) },
+  });
+});
+
+it.each([false, true])("finds wrong-kind SKILL.md in archives with explicit directory record %s", async (explicit) => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  if (explicit) zip.addFile("skills/a/SKILL.md/", Buffer.alloc(0));
+  else zip.addFile("skills/a/SKILL.md/notes.txt", Buffer.from("inert"));
+  zip.addFile("skills/b/SKILL.md", Buffer.from("---\nname: b\ndescription: Review\n---\nBody"));
+  const path = join(root, "mixed.zip");
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({
+    ok: true, value: {
+      diagnostics: [{ group: "lost", path: "skills/a/SKILL.md" }],
+      components: { skills: [{ name: "b" }] },
+    },
+  });
+});
+
+it.each([
+  ["case collision", [["skills/a/SKILL.md", 0o644], ["Skills/b/SKILL.md", 0o644]]],
+  ["path-prefix collision", [["skills", 0o644], ["skills/a/SKILL.md", 0o644]]],
+  ["link directory", [["skills/a/", 0o120777]]],
+  ["link file", [["skills/a/SKILL.md", 0o120777]]],
+] as const)("refuses archive packages with a %s", async (_reason, entries) => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  for (const [name, mode] of entries) zip.addFile(name, Buffer.from("inert"), "", mode);
+  // Archive writers may add a directory type bit automatically. Set the hostile member kind explicitly.
+  for (const [name, mode] of entries) {
+    if (mode !== 0o120777) continue;
+    const entry = zip.getEntry(name);
+    if (!entry) throw new Error("Archive fixture is missing its link member");
+    entry.attr = (mode << 16) >>> 0;
+  }
+  const path = join(root, "invalid.zip");
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
+});
+
+it("captures a regular file at skills as inert evidence", async () => {
+  const path = join(root, "wrong-kind");
+  await mkdir(path);
+  await writeFile(join(path, "skills"), "inert");
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" }));
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({
+    ok: true, value: {
+      files: expect.arrayContaining([{ path: "skills", text: "inert" }]),
+      diagnostics: [{ group: "lost", path: "skills" }],
+      components: { skills: [] },
+    },
+  });
+});
+
+it("rejects traversal in archive directory records before considering components", async () => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  zip.addFile("zz/notes/", Buffer.alloc(0));
+  const bytes = zip.toBuffer();
+  for (let pos = bytes.indexOf("zz/notes/"); pos !== -1; pos = bytes.indexOf("zz/notes/", pos + 9)) {
+    bytes.write("../notes/", pos);
+  }
+  const path = join(root, "unsafe.zip");
+  await writeFile(path, bytes);
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
+});
+
+it("refuses ZIP bytes when the selection and opened identities differ", async () => {
+  const path = join(root, "package.zip");
+  const other = join(root, "other.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  await writeFile(path, zip.toBuffer());
+  await writeFile(other, zip.toBuffer());
+  const { lstat } = await vi.importActual<typeof fs>("node:fs/promises");
+  const selected = await lstat(other, { bigint: true });
+  let archiveLookups = 0;
+  const lookup = async (...args: Parameters<typeof lstat>) => {
+    if (args[0] === path && ++archiveLookups !== 2) return selected;
+    return lstat(...args);
+  };
+  vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+  try {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
+      ok: false, message: expect.stringContaining("is not the file the walk saw"),
+    });
+  } finally {
+    vi.mocked(fs.lstat).mockReset();
+  }
+});
+
+it.each([
+  ["depth", ["x/".repeat(33)]],
+  ["path length", [`${"x".repeat(1024)}/`]],
+  ["entry count", Array.from({ length: 1028 }, (_, index) => `notes-${index}/`)],
+] as const)("refuses archives over the directory %s limit", async (_limit, directories) => {
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  for (const path of directories) zip.addFile(path, Buffer.alloc(0));
+  const path = join(root, "package.zip");
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
+    ok: false, message: expect.stringMatching(/Archive exceeds.*limit/u),
   });
 });

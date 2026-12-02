@@ -361,3 +361,30 @@ describe("skill_load — approval key domains", () => {
     }
   });
 });
+
+it("requires approved loading before reading a digit-led portable skill in the same conversation", async () => {
+  const { createSkillLoadTool } = await import("../skill-load.js");
+  const { deriveAgentPluginComponents } = await import("../../marketplace/content/agent-plugin-components.js");
+  const store = new SkillStore();
+  const files = [
+    { path: "plugin.json", data: Buffer.from(JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "1.team" })) },
+    { path: "skills/2-review/SKILL.md", data: Buffer.from("---\nname: 2-review\ndescription: Review\nallowed-tools: read\n---\nBody") },
+    { path: "skills/2-review/references/guide.md", data: Buffer.from("APPROVED GUIDANCE") },
+  ];
+  store.setInstalledAgentPlugins([{ name: "1.team", version: "1.0.0",
+    content: { kind: "agent-plugin", files, components: deriveAgentPluginComponents(files) } }]);
+  const overlay = new SkillOverlay();
+  const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
+  const load = createSkillLoadTool({ store, overlay,
+    approvals: { isApproved: async () => false, approve: async () => {} } as never,
+    approvalGate: { requestAndWait } as never, emit: () => {},
+  });
+  const read = createSkillReadTool({ store, overlay });
+  const skillName = "agent-plugin:1.team:2-review";
+  const input = { skillName, resourcePath: "references/guide.md" };
+  expect((await read.execute(input, ctx())).isError).toBe(true);
+  expect((await load.execute({ skillName }, ctx())).isError).toBe(false);
+  expect(requestAndWait).toHaveBeenCalledOnce();
+  expect(await read.execute(input, ctx())).toMatchObject({ isError: false, output: expect.stringContaining("APPROVED GUIDANCE") });
+  expect((await read.execute(input, ctx("other"))).isError).toBe(true);
+});

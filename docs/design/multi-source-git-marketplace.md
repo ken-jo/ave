@@ -1467,7 +1467,7 @@ lists, the entry with the same identity when the spelling differs (case, an
 entry is `link-to-skipped`, and a path naming one finds nothing. A hard
 link is a regular file and is read like one. A file is opened without following a final
 link, its `fstat` must be the file `lstat` saw, and after each read the
-chain of directories from the root is checked again; a difference is
+named file and its chain of directories from the root are checked again; a difference is
 `SOURCE_LOCAL_UNREADABLE` `changed-during-read`. A swap that is undone
 before that check is a stated residual: it needs a concurrent change on this
 computer, and it is not defended. `.git/`, `.DS_Store`,
@@ -3806,8 +3806,8 @@ recording fake.
   `dev`/`ino` that the walk's `lstat` saw.
 - **Detecting persistent swaps.** The walk records each directory's
   `dev`/`ino` when it enumerates it. After each file is read, it re-`lstat`s
-  the directory chain from the canonical root to that file's directory and
-  compares every entry; it compares the `fstat` of the file as well. Any
+  the directory chain from the canonical root through the named file and
+  compares every entry with the captured identities. Any
   mismatch fails the read with `SOURCE_LOCAL_UNREADABLE` reason
   `changed-during-read`, and the bytes are discarded. A swap that is still in
   place when the file has been read is therefore caught.
@@ -3815,11 +3815,11 @@ recording fake.
   traversal anchored to held directory handles (`openat`), and this design
   does not promise one. A process with write access to the source tree that
   replaces an intermediate directory with a link and restores it between
-  the walk's checks can redirect a read. The bytes captured are bytes of a
-  file the user could already read, and they can reach the package. On
-  Windows, where Node's open follows reparse points, the same window can make
-  Ave contact a UNC server. This residual needs a concurrent local writer
-  in a folder the user chose as a source, and it is stated, not defended.
+  the walk's checks can redirect a path-based open. The final file and ancestor
+  checks discard bytes when they observe a different object. Windows Studio
+  intake lists and reads through native handles held across the operation.
+  The folder-source path uses the path-based reader, where Windows opens can
+  follow reparse points during a concurrent change.
   *Show in Finder* has the same kind of boundary between its last
   classification and the shell call (§7.7, reveal boundary).
 - Skipped silently at any depth, never read, digested or installed: `.git/`,
@@ -5230,9 +5230,9 @@ The E2E flows named below run in `test/e2e/ui/`.
       outside directory after `root/d` is enumerated and before
       `root/d/file` is opened, and keeps it replaced. The re-`lstat` of the
       parent chain reports `changed-during-read`, and no byte of the outside
-      file reaches the package (revert: drop the parent-chain recheck). The
-      same swap restored before the recheck is recorded as the documented
-      residual: the test asserts the read completes and names the case;
+      file reaches the package (revert: drop the parent-chain recheck). If
+      the original ancestor is restored before the recheck, the named file's
+      identity still differs from the opened object's identity and the read fails;
     - `.git/` and `.DS_Store` are skipped;
     - NFD digests as NFC, and NFC-equal names are refused.
   - `folder-identity.test.ts`, with a fake case-sensitive volume holding

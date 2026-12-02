@@ -470,3 +470,19 @@ describe("process-entry rules, per released version (§9.7 P4)", () => {
     }]);
   });
 });
+
+it("refuses invalid authored skill metadata even when the descriptor omits that skill", () => {
+  const files = validFiles();
+  const path = "agent-plugins/team-kit";
+  const components = { skills: [], mcpServers: {}, agents: [], prompts: [], routineTemplates: [], hooks: [] };
+  index(files).packages.push({ kind: "agent-plugin", name: "team-kit", path, latest: "1.0.0", versions: [version({ components })] });
+  files.set(`${path}/plugin.json`, {
+    $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "team-kit", version: "1.0.0", description: "Team tools",
+  });
+  files.set(`${path}/ave-package.json`, descriptor("agent-plugin", "team-kit", {
+    manifest: "plugin.json", components,
+  }));
+  expect(check(files)).toEqual([]);
+  files.set(`${path}/skills/check/SKILL.md`, "---\nname: check\ndescription: Check\nmetadata: {build: 42}\n---\nBody");
+  expect(check(files)).toEqual([{ subject: "agent-plugin/team-kit", message: "skills/check/SKILL.md: invalid SKILL.md frontmatter" }]);
+});

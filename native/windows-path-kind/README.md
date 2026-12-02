@@ -327,6 +327,19 @@ each echoed operand before using the facts.
 Build both facts modes with `bun run build:windows-path-kind`
 and run `scripts/test-windows-path-kind.mjs` and the shared facts Vitest suite.
 
+## Folder capture
+
+`--dir-capture-list <path> <volume> <index>` and
+`--dir-capture-read <path> <volume> <index> <limit>` pin an ordinary entry and
+its ancestors on a local NTFS volume. The volume serial and file index are
+decimal values from the expected object. The helper compares them on the
+opened handle before listing or reading and checks the held chain again
+before returning. Reparse points and identity mismatches are refused.
+
+Listing returns NUL-terminated UTF-16LE names, up to 8 MiB. Reading returns
+raw bytes, up to one byte beyond the caller's limit so the caller can detect
+overflow. The largest read limit is 16 MiB.
+
 ## Held working directory
 
 `ave-path-kind.exe --hold <directory>` pins the directory and every ancestor
