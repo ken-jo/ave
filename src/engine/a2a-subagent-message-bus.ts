@@ -307,10 +307,10 @@ export class A2ASubAgentMessageBus {
           : "budget-exhausted";
       return this.drop(input, reason);
     }
-    this.audit("info", deliveryInput, "stored");
+    this.auditDelivery("info", deliveryInput, "stored");
     if (canonical.emptyBody) {
       // Audit empty producer reports even when the codec supplies a host-composed body.
-      this.audit("warn", deliveryInput, "empty-body-fallback");
+      this.auditDelivery("warn", deliveryInput, "empty-body-fallback");
     }
 
     if (address.ephemeralMessageId !== undefined) {
@@ -345,15 +345,15 @@ export class A2ASubAgentMessageBus {
                   this.wakeDirty.delete(entry.parentSessionId);
                 }
               }
-              this.audit(
+              this.auditDelivery(
                 removed === 1 ? "info" : "warn",
                 deliveryInput,
                 removed === 1 ? "injected" : "ack-failed",
               );
             })
-            .catch(() => this.audit("warn", deliveryInput, "ack-failed")),
+            .catch(() => this.auditDelivery("warn", deliveryInput, "ack-failed")),
           onDropped: (reason) => {
-            this.audit("warn", deliveryInput, "deferred", reason);
+            this.auditDelivery("warn", deliveryInput, "deferred", reason);
             // Turn cleanup will drain this token through its settlement notification.
             if (reason === "joined-limit") {
               // Undeliverable queued guidance must spend its token through the lease-aware wake handler.
@@ -365,7 +365,7 @@ export class A2ASubAgentMessageBus {
       if (queued === "queued") {
         return { ok: true, disposition: "queued", messageId: canonical.message.messageId };
       }
-      this.audit("warn", deliveryInput, "deferred", queued);
+      this.auditDelivery("warn", deliveryInput, "deferred", queued);
     }
 
     return this.drain(input.parentSessionId)
@@ -389,7 +389,7 @@ export class A2ASubAgentMessageBus {
     const blocking = refusals.filter((reason) => reason !== "turn-active");
     if (blocking.length > 0) {
       // Audit hard refusals; retain their token for re-evaluation on the next trigger.
-      this.audit(
+      this.auditDelivery(
         blocking.every((reason) => SOFT_WAKE_REFUSALS.has(reason)) ? "info" : "warn",
         input,
         "refused", refusals.join(":"), "wake",
@@ -404,8 +404,8 @@ export class A2ASubAgentMessageBus {
     this.wakeInFlight.add(parentSessionId);
     try {
       void handler(parentSessionId)
-        .then(() => this.audit("info", input, "finished", undefined, "wake"))
-        .catch(() => this.audit("warn", input, "failed", undefined, "wake"))
+        .then(() => this.auditDelivery("info", input, "finished", undefined, "wake"))
+        .catch(() => this.auditDelivery("warn", input, "failed", undefined, "wake"))
         .finally(() => {
           this.wakeInFlight.delete(parentSessionId);
           this.drain(parentSessionId);
@@ -414,7 +414,7 @@ export class A2ASubAgentMessageBus {
       // Synchronous handler throws must clear in-flight state or every future drain is blocked.
       this.wakeInFlight.delete(parentSessionId);
       this.wakeDirty.set(parentSessionId, input);
-      this.audit("warn", input, "failed", undefined, "wake");
+      this.auditDelivery("warn", input, "failed", undefined, "wake");
       return false;
     }
     return true;
@@ -484,14 +484,25 @@ export class A2ASubAgentMessageBus {
     }, outcome, reasonCode);
   }
 
-  private audit(
-    type: "info" | "warn", input: DeliveryAuditInput, outcome: string, reasonCode?: string, operation: "delivery" | "wake" = "delivery",
+  private auditDelivery(
+    type: "info" | "warn", input: DeliverToParentInput, outcome: string, reasonCode?: string, operation: "delivery" | "wake" = "delivery",
   ): void {
+    this.audit(type, {
+      parentSessionId: input.parentSessionId,
+      childSessionId: input.childSessionId,
+      messageId: input.message.messageId,
+    }, outcome, reasonCode, operation, "bound");
+  }
+
+  private audit(
+    type: "info" | "warn", input: DeliveryAuditInput, outcome: string, reasonCode?: string, operation: "delivery" | "wake" = "delivery", identity?: "bound",
+  ): void {
+    const sessionFormat = identity === "bound" ? "session" : undefined;
     logPermissionEvent("subagent_message_delivery", {
-      sessionId: permissionLogId(input.parentSessionId),
-      childSessionId: permissionLogId(input.childSessionId),
+      sessionId: permissionLogId(input.parentSessionId, sessionFormat),
+      childSessionId: permissionLogId(input.childSessionId, sessionFormat),
       operation, outcome,
-      ...(input.messageId === undefined ? {} : { messageId: permissionLogId(input.messageId) }),
+      ...(input.messageId === undefined ? {} : { messageId: permissionLogId(input.messageId, identity === "bound" ? "uuid" : undefined) }),
       ...(reasonCode === undefined ? {} : { reasonCode: permissionLogReasonCode(reasonCode) }),
     }, type);
   }

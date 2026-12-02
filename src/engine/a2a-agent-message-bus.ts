@@ -512,7 +512,7 @@ export class A2AAgentMessageBus {
         senderChildSessionId: stage.sender.childSessionId,
         recipient: A2A_PARENT_RECIPIENT,
         messageId: message.messageId,
-      }, "delivered", "parent");
+      }, "delivered", "parent", "session");
       return {
         ok: true,
         disposition: "parent",
@@ -527,7 +527,7 @@ export class A2AAgentMessageBus {
       senderChildSessionId: stage.sender.childSessionId,
       recipient: A2A_PARENT_RECIPIENT,
       messageId: message.messageId,
-    }, "delivered", "foreground-return");
+    }, "delivered", "foreground-return", "session");
     return {
       ok: true,
       disposition: "foreground-return",
@@ -656,7 +656,7 @@ export class A2AAgentMessageBus {
       senderChildSessionId: sender.childSessionId,
       recipient: A2A_PARENT_RECIPIENT,
       messageId: message.messageId,
-    }, "delivered", "parent");
+    }, "delivered", "parent", "session");
     return {
       ok: true,
       disposition: "parent",
@@ -735,7 +735,7 @@ export class A2AAgentMessageBus {
         sender.originSessionId,
       );
     }
-    this.auditEntry("info", entry, "stored");
+    this.auditEntry("info", entry, "stored", undefined, "session");
     if (idle) {
       return {
         ok: true,
@@ -774,10 +774,12 @@ export class A2AAgentMessageBus {
             removed === 1 ? "info" : "warn",
             entry,
             removed === 1 ? "injected" : "ack-failed",
+            undefined,
+            "session",
           ))
-          .catch(() => this.auditEntry("warn", entry, "ack-failed"));
+          .catch(() => this.auditEntry("warn", entry, "ack-failed", undefined, "session"));
       },
-      onDropped: (reason) => this.auditEntry("warn", entry, "deferred", reason),
+      onDropped: (reason) => this.auditEntry("warn", entry, "deferred", reason, "session"),
     };
     const queued = loop.queueGuidanceWithDisposition(entry.formattedText, disposition);
     if (queued === "queued") {
@@ -811,7 +813,7 @@ export class A2AAgentMessageBus {
       refreshed = { ok: false, reason: "unknown-recipient" };
     }
     if (refreshed.ok && refreshed.recipient.taskState === A2ATaskState.INPUT_REQUIRED) {
-      this.auditEntry("warn", entry, "deferred", queued);
+      this.auditEntry("warn", entry, "deferred", queued, "session");
       return {
         ok: true,
         disposition: "mailbox",
@@ -924,13 +926,14 @@ export class A2AAgentMessageBus {
     entry: A2AAgentMailboxEntry,
     outcome: string,
     reasonCode?: string,
+    sessionFormat?: "session",
   ): void {
     this.audit(type, {
       originSessionId: entry.envelope.originSessionId,
       senderChildSessionId: entry.envelope.senderChildSessionId,
       recipient: entry.envelope.recipientChildSessionId,
       messageId: entry.message.messageId,
-    }, outcome, reasonCode);
+    }, outcome, reasonCode, sessionFormat);
   }
 
   private audit(
@@ -943,9 +946,10 @@ export class A2AAgentMessageBus {
     },
     outcome: string,
     reasonCode?: string,
+    sessionFormat?: "session",
   ): void {
     logPermissionEvent("agent_message_delivery", {
-      sessionId: permissionLogId(input.originSessionId || "unknown"),
+      sessionId: permissionLogId(input.originSessionId || "unknown", sessionFormat),
       operation: "delivery", outcome,
       ...(reasonCode === undefined ? {} : { reasonCode: permissionLogReasonCode(reasonCode) }),
     }, type);

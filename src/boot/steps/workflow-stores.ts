@@ -240,7 +240,7 @@ export async function setupWorkflowStores(
               waitDisclosure: waitForHostTerminalDisclosure,
             },
             auditMismatch: (mismatch) => {
-              logPermissionEvent("workflow_transcript_mismatch", { sessionId: permissionLogId(mismatch.sessionId ?? "unknown") }, "warn");
+              logPermissionEvent("workflow_transcript_mismatch", { sessionId: permissionLogId(mismatch.sessionId ?? "unknown", "session") }, "warn");
             },
           },
           browser: {

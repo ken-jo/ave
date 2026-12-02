@@ -844,7 +844,7 @@ async function runTurnInSpan(
         ?? (result.usage && result.vendorProvider && result.vendorModel
           ? `${result.vendorProvider}/${result.vendorModel}`
           : routeResult.route);
-      logPermissionEvent("conversation_turn_finished", { sessionId: permissionLogId(self.sessionId), route: permissionLogId(auditRoute) });
+      logPermissionEvent("conversation_turn_finished", { sessionId: permissionLogId(self.sessionId, "session"), route: permissionLogId(auditRoute) });
       self.deps.idleScheduler?.signalConversation();
     }
     transcriptPersistedAfterLoop = true;

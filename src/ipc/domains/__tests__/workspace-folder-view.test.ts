@@ -46,6 +46,7 @@ vi.mock("../../../main/windows-path-kind-launcher.js", async (original) => {
 });
 
 import { registerWorkspaceHandlers } from "../workspace.js";
+import * as permissionLog from "../../../lib/permission-log.js";
 import * as fileAccessPolicy from "../../../tools/file-access-policy.js";
 import { localFs } from "../../../shared/local-path-io.js";
 import { linkChainVerdict } from "../../../main/external-open-target.js";
@@ -763,6 +764,22 @@ describe("workspace.openPath", () => {
     const entry = permissionEvents().find((value) => value.event === "workspace_root_action" && value.channel === CHANNELS.workspace.openPath);
     expect(JSON.stringify(entry)).not.toContain(root);
     expect(entry).toMatchObject({ outcome: "ok" });
+  });
+
+  it("omits a UUID-shaped operation label containing PII from the audit event", async ({ onTestFinished }) => {
+    const operationLabel = "aaaaaaaa-aaaa-4010-8123-4567bbbbbbbb";
+    const sanitize = permissionLog.permissionLogId;
+    const spy = vi.spyOn(permissionLog, "permissionLogId").mockImplementation((value, ...options) =>
+      sanitize(value === "workspace-open-path" ? operationLabel : value, ...options),
+    );
+    onTestFinished(() => spy.mockRestore());
+
+    const target = join(root, "settlement.sqlite");
+    expect(await openPath({ projectRoot: root, path: target, intent: GESTURE })).toEqual({ ok: true });
+    const entry = permissionEvents().find((value) => value.event === "workspace_root_action" && value.channel === CHANNELS.workspace.openPath);
+    expect(entry).toMatchObject({ outcome: "ok" });
+    expect(entry?.sessionId).toBeUndefined();
+    expect(spy).toHaveBeenCalledWith("workspace-open-path");
   });
 
   it("opens a large presentation document for the person and refuses a confirmed key", async () => {

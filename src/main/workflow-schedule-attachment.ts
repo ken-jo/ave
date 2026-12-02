@@ -45,7 +45,7 @@ export async function attachWorkflowSchedule(
       if (created) {
         try { await remove(); }
         catch {
-          logPermissionEvent("template_schedule_cleanup_failed", { sessionId: permissionLogId(`work-board:${templateId}`) }, "warn");
+          logPermissionEvent("template_schedule_cleanup_failed", { sessionId: permissionLogId(`work-board:${templateId}`, "session") }, "warn");
         }
       }
       throw error;

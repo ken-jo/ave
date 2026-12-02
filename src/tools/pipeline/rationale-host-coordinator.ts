@@ -1435,8 +1435,8 @@ export class RationaleHostCoordinator implements RationaleHostRuntime, Rationale
 
   #logProjection(sessionId: string, projection: RationaleUiAuditProjection): void {
     logPermissionEvent("rationale_projection", {
-      sessionId: permissionLogId(sessionId),
-      ticketId: permissionLogId(projection.ticketId),
+      sessionId: permissionLogId(sessionId, "session"),
+      ticketId: permissionLogId(projection.ticketId, "uuid"),
       toolName: permissionLogId(projection.toolName),
       reviewerOutcome: projection.reviewerOutcome,
       rationaleStatus: projection.rationaleStatus,

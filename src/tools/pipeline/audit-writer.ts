@@ -133,8 +133,8 @@ export class AuditWriter {
   ): Promise<void> {
     logPermissionEvent("permission_decision", {
       tool: permissionLogId(toolName), correlationId: audit?.correlationId,
-      sessionId: permissionLogId(sessionId ?? permission.pipelineRequest?.sessionId),
-      requestId: permissionLogId(permission.reviewer?.requestId),
+      sessionId: permissionLogId(sessionId ?? permission.pipelineRequest?.sessionId, "session"),
+      requestId: permissionLogId(permission.reviewer?.requestId, "uuid"),
       attempt: audit?.attempt ?? 1, source, category, decision: "ask",
       reasonCode: permissionLogId(permission.reasonCode),
       trustOrigin: auditTrustOrigin(permissionContext),
@@ -175,7 +175,7 @@ export class AuditWriter {
       audit,
     });
     const fields = {
-      sessionId: permissionLogId(sessionId),
+      sessionId: permissionLogId(sessionId, "session"),
       isError,
       trust,
       elapsedMs: Date.now() - startTime,
@@ -183,7 +183,7 @@ export class AuditWriter {
       reasonCode: permissionLogId(permission.reasonCode),
       requestId: permissionLogId(permission.provenance.kind === "answered"
         ? answeredProvenanceRecord(permission.provenance).requestId
-        : permission.reviewer?.requestId),
+        : permission.reviewer?.requestId, "uuid"),
       terminationReason,
       operation: permissionLogId(audit?.governedOperation),
     };

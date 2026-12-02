@@ -87,7 +87,7 @@ export function registerWorkflowTemplateHandlers(
     if (!routines) throw new TemplateStoreUnavailableError();
     const { attachment: result } = await attachWorkflowSchedule(store, routines, request,
       createToolEffectResolver(deps.toolRegistry), () => mintHostDecisionProof("local-desktop"));
-    logPermissionEvent("template_schedule_attached", { sessionId: permissionLogId(`work-board:${result.templateId}`) });
+    logPermissionEvent("template_schedule_attached", { sessionId: permissionLogId(`work-board:${result.templateId}`, "session") });
     return result;
   });
   handle(WORK_BOARD.templateDetachSchedule, async (store, event, id, ...args) => {
@@ -100,7 +100,7 @@ export function registerWorkflowTemplateHandlers(
     if (!routines) throw new TemplateStoreUnavailableError();
     return routines.withTemplateSchedule(attachment.scheduleId, async (remove) => {
       if (!await store.detachSchedule(id, proof)) return false;
-      logPermissionEvent("template_schedule_detached", { sessionId: permissionLogId(`work-board:${attachment.templateId}`), attachmentId: permissionLogId(id) });
+      logPermissionEvent("template_schedule_detached", { sessionId: permissionLogId(`work-board:${attachment.templateId}`, "session"), attachmentId: permissionLogId(id, "uuid") });
       await remove();
       return true;
     });
@@ -118,7 +118,7 @@ export function registerWorkflowTemplateHandlers(
     }
     const result = await store.confirmDraft(id, input, { who: "user", origin: "local-desktop" }, createToolEffectResolver(deps.toolRegistry));
     const { version } = result;
-    logPermissionEvent("template_confirmed", { proposalId: permissionLogId(proposalId), templateId: permissionLogId(version.templateId),
+    logPermissionEvent("template_confirmed", { proposalId: permissionLogId(proposalId, "workflow-proposal"), templateId: permissionLogId(version.templateId, "uuid"),
       version: version.version, graphHash: permissionLogId(version.graphHash), origin: "local-desktop", });
     return result;
   });

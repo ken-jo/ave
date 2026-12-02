@@ -216,7 +216,7 @@ export async function createA2ALoopbackRuntime(
   const handlerIds = new Set(snapshots.map(({ handlerId }) => handlerId));
   if (handlerIds.size !== snapshots.length) throw new Error("a2a-handler-id-collision");
 
-  const sessionId = permissionLogId(options.auditSessionId ?? "a2a-loopback");
+  const sessionId = permissionLogId(options.auditSessionId ?? "a2a-loopback", "session");
   const scope = permissionLogId(options.auditScope ?? "a2a");
   const store = new A2ATaskStore({
     namespace: options.namespace ?? openFeatureNamespace(A2A_TASK_FEATURE, undefined, { role: "ordinary" }),

@@ -1124,7 +1124,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       ? group.loop.queueUserGuidance(effective) : group.loop.queueGuidance(effective);
     if (queueResult === "queued") {
       // Audit guide acceptance as a mutation, recording metadata without user text.
-      logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(group.loop.getSessionId()) });
+      logPermissionEvent("chat_utterance_queued", { sessionId: permissionLogId(group.loop.getSessionId(), "session") });
       return { ok: true };
     }
     return { ok: false, error: queueResult };
@@ -1161,7 +1161,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     const sessionId = groupOf(e, chatGroupId, CHANNELS.chat.controlShellTask).loop.getSessionId();
     if (sessionId !== expectedSessionId) return { ok: false, error: "session-changed" };
     const result = controlShellTask(sessionId, action, shellId as string | undefined);
-    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId), action: permissionLogId(action), ok: result.ok });
+    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
     return result;
   });
 
@@ -1424,10 +1424,10 @@ export function registerChatHandlers(deps: IpcDeps): void {
           extraAllowedDirectories: conversationLoop.getTurnAdditionalDirectories(),
         }));
         if (!restored.ok) {
-          logPermissionEvent("code_checkpoint_refused", { sessionId: permissionLogId(sessionId) }, "warn");
+          logPermissionEvent("code_checkpoint_refused", { sessionId: permissionLogId(sessionId, "session") }, "warn");
           return restored;
         }
-        logPermissionEvent("code_checkpoint_restored", { sessionId: permissionLogId(sessionId) });
+        logPermissionEvent("code_checkpoint_restored", { sessionId: permissionLogId(sessionId, "session") });
         if (mode === "code") return { ok: true, text: "" };
       }
       // Prune boundaries discarded by this rewind, not those absent after earlier compactions.
@@ -1766,7 +1766,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
 
     const newSessionId = createDlpSafeUuid();
     await memoryManager.sessions.saveImportedSession(newSessionId, validated.messages);
-    logPermissionEvent("chat_imported", { sessionId: permissionLogId(newSessionId) });
+    logPermissionEvent("chat_imported", { sessionId: permissionLogId(newSessionId, "session") });
     return { ok: true, sessionId: newSessionId, messageCount: validated.messages.length };
   });
 
@@ -2038,7 +2038,11 @@ export function registerChatHandlers(deps: IpcDeps): void {
     ) {
       return { ok: false, error: "invalid-args" };
     }
-    logPermissionEvent("chat_feedback", { sessionId: permissionLogId(sessionId), messageIndex, rating }, "warn");
+    const holder = groupHolding(sessionId);
+    const loggedSessionId = holder && isNativeGroupFrame(e) && groupTargetContents(holder.owner) === e.sender
+      ? permissionLogId(holder.loop.getSessionId(), "session")
+      : permissionLogId(sessionId);
+    logPermissionEvent("chat_feedback", { sessionId: loggedSessionId, messageIndex, rating }, "warn");
     if (rating === "up" && starredStore) {
       const existing = starredStore.list().find(
         (s) => s.sessionId === sessionId && s.messageIndex === messageIndex,

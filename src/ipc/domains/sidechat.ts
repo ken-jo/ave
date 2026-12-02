@@ -58,7 +58,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     const sessionId = shellTaskSession(e.sender, expectedSessionId);
     if (sessionId === null) return { ok: false, error: "session-changed" };
     const result = controlShellTask(sessionId, action, shellId as string | undefined);
-    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId), action: permissionLogId(action), ok: result.ok });
+    logPermissionEvent("shell_task_control", { sessionId: permissionLogId(sessionId, "session"), action: permissionLogId(action), ok: result.ok });
     return result;
   });
 

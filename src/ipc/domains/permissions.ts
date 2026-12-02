@@ -488,7 +488,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const { restoreWatchedQuarantine } = await import("../../permissions/windows-watched-rows.js");
     try {
       const { restored } = await restoreWatchedQuarantine(slot, index);
-      logPermissionEvent("watched_quarantine_restored", { slot: permissionLogId(slot), index });
+      logPermissionEvent("watched_quarantine_restored", { slot: permissionLogId(slot, "quarantine-slot"), index });
       return { ok: true as const, restored };
     } catch (error) {
       return { ok: false as const, error: "watched-quarantine-restore-failed", message: errorMessage(error) };
@@ -1003,7 +1003,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const history = conversationLoop.permissionManager?.getRecentlyDenied();
     if (!history) return { ok: false, error: "rerun-unavailable" };
     const result = await history.rerun(body.id);
-    logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(body.id) });
+    logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(body.id, "uuid") });
     return result;
   });
 
@@ -1160,7 +1160,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       const manager = conversationLoop.permissionManager;
       const logRuleSaved = (rule: Extract<Awaited<ReturnType<typeof saveApprovalCardRule>>, { ok: true }>): void => {
         logPermissionEvent("approval_remembered", {
-          sessionId: permissionLogId(snapshot.sessionId), requestId: permissionLogId(requestId),
+          sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"),
           tool: permissionLogId(snapshot.toolName), source: snapshot.source, decision: rule.action,
           scope: rule.scope, store: "rules", edited: rule.edited,
         });
@@ -1258,7 +1258,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       const store = async (guard: ApprovalPersistenceGuard, beginSave?: () => void): Promise<void> => {
         if (readjudicate) {
           logPermissionEvent("approval_readjudication", {
-            sessionId: permissionLogId(snapshot.sessionId), requestId: permissionLogId(requestId),
+            sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"),
             tool: permissionLogId(snapshot.toolName), scope, rawVerdict: "high", effectiveVerdict: "medium",
           });
         }
@@ -1282,7 +1282,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         }, guard);
       };
       const remembered = (): void => {
-        if (!readjudicate) logPermissionEvent("approval_remembered", { sessionId: permissionLogId(snapshot.sessionId), requestId: permissionLogId(requestId), tool: permissionLogId(snapshot.toolName), source: snapshot.source, decision, scope, store: "exact" });
+        if (!readjudicate) logPermissionEvent("approval_remembered", { sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"), tool: permissionLogId(snapshot.toolName), source: snapshot.source, decision, scope, store: "exact" });
         // User-approval store mutation; outside PermissionManager, so emit the broadcast explicitly to keep the Active Approvals view in multi-window PermissionsTab fresh.
         broadcastPermissionConfigChanged(deps);
       };

@@ -45,7 +45,7 @@ export function redactForLLM(text: string, turnId?: string): RedactResult {
 
   const totalCount = Object.values(counts).reduce((a, b) => a + b, 0);
   if (totalCount > 0) {
-    logPermissionEvent("dlp_redaction", { turnId: permissionLogId(turnId), totalRedactions: totalCount });
+    logPermissionEvent("dlp_redaction", { turnId: permissionLogId(turnId, "uuid"), totalRedactions: totalCount });
   }
   return { redacted: out, counts, totalCount };
 }
