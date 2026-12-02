@@ -1397,7 +1397,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
 
   function logProjectFileAction(channel: string, sessionId: string, error: string | null): void {
     logPermissionEvent("workspace_root_action", {
-      sessionId: permissionLogId(sessionId), channel, outcome: error === null ? "ok" : "failed",
+      sessionId: permissionLogId(sessionId, "session"), channel, outcome: error === null ? "ok" : "failed",
       reasonCode: permissionLogId(error),
     });
   }

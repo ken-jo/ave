@@ -950,7 +950,7 @@ export async function executeAuthorizedToolInvocation(
     tool.resolveHostCeilingMs !== undefined
     && effectiveCeilingMs > TOOL_TIMEOUT_POLICY.globalCeilingMs
   ) {
-    logPermissionEvent("tool_reclassified", { sessionId: permissionLogId(sessionId ?? "unknown"), tool: permissionLogId(tool.name), source: tool.source });
+    logPermissionEvent("tool_reclassified", { sessionId: permissionLogId(sessionId ?? "unknown", "session"), tool: permissionLogId(tool.name), source: tool.source });
   }
   // Every allow source reaches this gate. Reviewer-bound requests paused by
   // the breaker require fresh native consent; existing grants keep their scope.
@@ -1826,7 +1826,7 @@ export async function executeAuthorizedToolInvocation(
   const dlpResult = maskExecutionOutput(content, settledToolDetail, pii);
   if (dlpResult.detections.length > 0) {
     displayContent = dlpResult.masked;
-    logPermissionEvent("dlp_masked", { sessionId: permissionLogId(sessionId ?? "unknown"), tool: permissionLogId(toolUse.name), correlationId: services.invocationTerminal.correlationId, detectionCount: dlpResult.detections.length });
+    logPermissionEvent("dlp_masked", { sessionId: permissionLogId(sessionId ?? "unknown", "session"), tool: permissionLogId(toolUse.name), correlationId: services.invocationTerminal.correlationId, detectionCount: dlpResult.detections.length });
   }
 
   // ── Step 8: Audit + Result (항상 실행) ──────────

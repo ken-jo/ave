@@ -1,12 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { isStructuralUuid } from "../shared/dlp-safe-id.js";
 import { maskSensitiveData } from "../shared/dlp.js";
+import { UUID_PATTERN } from "../shared/uuid.js";
 import { createLogger } from "./logger.js";
 
 const CORRELATION_ID_DIGITS = "ghijklmnop";
+const LOG_ID_MAX_LENGTH = 128;
+const LOG_ID_TOKEN_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+const COMPACT_STAGE_UUID_PATTERN = /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/;
+const QUARANTINE_SLOT_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{12}-$/;
 let log: ReturnType<typeof createLogger> | undefined;
 
 type PermissionLogFields = Readonly<Record<string, string | number | boolean | undefined>>;
 type PermissionLogLevel = "info" | "warn";
+type PermissionLogIdFormat = "uuid" | "session" | "workflow-stage" | "workflow-proposal" | "quarantine-slot";
 
 export function createPermissionCorrelationId(): string {
   // Keep UUID entropy while avoiding numeric PII matches in logs and exports.
@@ -26,11 +33,35 @@ export function logPermissionEvent(
   }
 }
 
-export function permissionLogId(value: unknown): string | undefined {
-  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(value)
-    && maskSensitiveData(value).detections.length === 0
-    ? value
-    : undefined;
+function matchesSessionFormat(value: string): boolean {
+  if (isStructuralUuid(value)) return true;
+  const [scope, itemOrTemplate, runId, invocationId, ...extra] = value.split(":");
+  if (scope === "work-board") {
+    return itemOrTemplate !== undefined && runId === undefined && UUID_PATTERN.test(itemOrTemplate);
+  }
+  return scope === "workflow-output" && extra.length === 0
+    && itemOrTemplate !== undefined && /^[1-9][0-9]*$/.test(itemOrTemplate)
+    && Number.isSafeInteger(Number(itemOrTemplate))
+    && runId !== undefined && UUID_PATTERN.test(runId)
+    && invocationId !== undefined && UUID_PATTERN.test(invocationId);
+}
+
+function matchesLogIdFormat(value: string, format: PermissionLogIdFormat): boolean {
+  switch (format) {
+    case "uuid": return UUID_PATTERN.test(value);
+    case "session": return matchesSessionFormat(value);
+    case "workflow-stage": return COMPACT_STAGE_UUID_PATTERN.test(value);
+    case "workflow-proposal": return value.startsWith("proposal-") && UUID_PATTERN.test(value.slice("proposal-".length));
+    case "quarantine-slot": return QUARANTINE_SLOT_PREFIX_PATTERN.test(value.slice(0, -36)) && UUID_PATTERN.test(value.slice(-36));
+  }
+}
+
+export function permissionLogId(value: unknown, format?: PermissionLogIdFormat): string | undefined {
+  if (typeof value !== "string" || value.length > LOG_ID_MAX_LENGTH || /\s/.test(value)) return undefined;
+  const structural = format !== undefined && matchesLogIdFormat(value, format);
+  if (!structural && !LOG_ID_TOKEN_PATTERN.test(value)) return undefined;
+  // Bound identifiers can contain incidental PII matches. Credentials still require scanning.
+  return maskSensitiveData(value, { pii: !structural }).detections.length === 0 ? value : undefined;
 }
 
 export function permissionLogReasonCode(value: string): string | undefined {

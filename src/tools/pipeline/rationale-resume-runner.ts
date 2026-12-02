@@ -296,12 +296,12 @@ export async function startRationaleResume(
     authorized.runtime.consumeHumanApprovalWait?.(authorized.request);
     logPermissionEvent("rationale_invocation", {
       state: "authorized",
-      ticketId: permissionLogId(authorized.request.control.ticketId),
+      ticketId: permissionLogId(authorized.request.control.ticketId, "uuid"),
       correlationId,
     });
     logPermissionEvent("rationale_invocation", {
       state: "started",
-      ticketId: permissionLogId(authorized.request.control.ticketId),
+      ticketId: permissionLogId(authorized.request.control.ticketId, "uuid"),
       correlationId,
     });
     return { ok: true, value: { ...authorized, authorityEntry, correlationId } };
@@ -336,7 +336,7 @@ export async function finishRationaleResume(
     started.runtime.onInvocationFinished?.(terminal.ticketId);
     logPermissionEvent("rationale_invocation", {
       state: terminal.state,
-      ticketId: permissionLogId(terminal.ticketId),
+      ticketId: permissionLogId(terminal.ticketId, "uuid"),
       correlationId: started.correlationId,
     });
     return true;

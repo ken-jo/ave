@@ -400,15 +400,15 @@ export async function resolveJudge(
   const safeRationale = redactJudgeText(rationale, 2_000);
   for (const stage of stages) {
     logPermissionEvent("permission_judge_stage", {
-      invocationId: permissionLogId(request.invocationId),
+      invocationId: permissionLogId(request.invocationId, "uuid"),
       stageId: permissionLogId(stage.id), provider: stage.provider, outcome: stage.outcome,
       decision: stage.decision ?? undefined, fallback: stage.fallback ?? undefined,
       confidence: stage.confidence ?? undefined, latencyMs: stage.latencyMs,
     });
   }
   logPermissionEvent("permission_judge", {
-    sessionId: permissionLogId(request.sessionId),
-    invocationId: permissionLogId(request.invocationId),
+    sessionId: permissionLogId(request.sessionId, "session"),
+    invocationId: permissionLogId(request.invocationId, "uuid"),
     tool: permissionLogId(request.invocation.toolName),
     category: request.invocation.category,
     lane: request.lane, mode, decision, applied, source, fallback, breakerTripped, pause,

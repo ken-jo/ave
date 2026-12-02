@@ -173,7 +173,7 @@ export class PostTurnHookChain {
         && maskSensitiveData(model).detections.length === 0
         ? `${providerId}/${model}`
         : permissionLogId(ctx.route);
-      logPermissionEvent("post_turn_hook_finished", { sessionId: permissionLogId(ctx.sessionId), route });
+      logPermissionEvent("post_turn_hook_finished", { sessionId: permissionLogId(ctx.sessionId, "session"), route });
     } catch (err) {
       log.warn("turn completion logging failed: %s", err);
     }

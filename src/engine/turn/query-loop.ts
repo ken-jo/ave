@@ -1484,7 +1484,7 @@ export async function queryLoop(
           // Publish session activation before dispatching remaining tools so delegate checks see it.
           // Use the same effective session ID as async context; never persist enabled state.
           self.deps.pluginRuntime?.setSessionActivated?.(effectiveSessionId, activated);
-          logPermissionEvent("session_disabled_plugin_used", { sessionId: permissionLogId(effectiveSessionId) });
+          logPermissionEvent("session_disabled_plugin_used", { sessionId: permissionLogId(effectiveSessionId, "session") });
         }
       }
 
@@ -1776,7 +1776,7 @@ export async function queryLoop(
                       effectiveSessionId,
                       activated,
                     );
-                    logPermissionEvent("session_disabled_plugin_used", { sessionId: permissionLogId(effectiveSessionId) });
+                    logPermissionEvent("session_disabled_plugin_used", { sessionId: permissionLogId(effectiveSessionId, "session") });
                   }
                 }
 
@@ -2739,7 +2739,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       const content =
         "Authorization required: this cross-agent meta operation requires local approval, "
         + "but this host has no approval surface. The turn has stopped and will not retry automatically.";
-      logPermissionEvent("cross_agent_authorization_required", { sessionId: permissionLogId(sessionId) }, "warn");
+      logPermissionEvent("cross_agent_authorization_required", { sessionId: permissionLogId(sessionId, "session") }, "warn");
       denied.push({
         toolUseId: toolUse.id,
         toolName: toolUse.name,
@@ -2791,7 +2791,7 @@ export async function gateCrossAgentInterceptedMetaTools(
     if (failure === undefined) {
       approved.push(toolUse);
     } else {
-      logPermissionEvent("cross_agent_approval_failed", { sessionId: permissionLogId(sessionId), tool: toolUse.name, outcome: failure }, "warn");
+      logPermissionEvent("cross_agent_approval_failed", { sessionId: permissionLogId(sessionId, "session"), tool: toolUse.name, outcome: failure }, "warn");
       denied.push({
         toolUseId: toolUse.id,
         toolName: toolUse.name,

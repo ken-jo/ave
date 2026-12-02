@@ -22,7 +22,7 @@ export function hookContextForControl(control: object): readonly string[] {
 export function recordHookExecutionAudit(sessionId: string, results: readonly ScriptHookInvocationResult[]): void {
   for (const hook of results) {
     logPermissionEvent("hook_executed", {
-      sessionId: permissionLogId(sessionId),
+      sessionId: permissionLogId(sessionId, "session"),
       hookType: hook.hookType,
       hookSource: hook.hookSource ?? (hook.pluginOwner ? "plugin" : "user"),
       handlerType: hook.handlerType ?? "command",

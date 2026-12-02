@@ -1453,7 +1453,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
       const runner = deps.getRunner();
       if (!runner) throw new Error("sub-agent runner not available");
       if (toolchainReadRoots) logPermissionEvent("unattended_stage_toolchain_reads", {
-        runId: permissionLogId(state.runId), stageId, roots: JSON.stringify(toolchainReadRoots),
+        runId: permissionLogId(state.runId, "uuid"), stageId, roots: JSON.stringify(toolchainReadRoots),
       });
       const agentName = stage.agentName;
       const profile = agentName ? await beforeDeadline(() => deps.getAgentProfile?.(agentName) ?? Promise.resolve(null)) : null;
