@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { posix } from "node:path";
+import type { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -34,7 +35,7 @@ import {
 import { classifySandboxDependencyErrors } from "../sandbox-start-failure.js";
 
 const boundary = vi.hoisted(() => ({
-  initialize: vi.fn<() => Promise<void>>(),
+  initialize: vi.fn<typeof SandboxManager.initialize>(),
   reset: vi.fn<() => Promise<void>>(),
   openListener: vi.fn(),
   closeListener: vi.fn(),
@@ -174,6 +175,7 @@ describe("shared sandbox runtime lifecycle", () => {
     expect(buildSandboxConfig({})).toMatchObject(expected);
     child.emit("close", 0, null);
     expect((await startup).isCurrent()).toBe(true);
+    expect(boundary.initialize.mock.lastCall?.[0]).toMatchObject(expected);
   });
 
   it("omits Linux launcher programs from the macOS configuration", () => {
