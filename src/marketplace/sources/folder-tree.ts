@@ -62,6 +62,12 @@ interface Resolved {
   stat: FolderStat;
 }
 
+interface CapturedDirectoryListing {
+  segments: readonly string[];
+  /** Sorted raw names, including entries excluded from the payload. */
+  names: readonly string[];
+}
+
 export interface FolderTreeOptions {
   fs: FolderFs;
   platform: NodeJS.Platform;
@@ -299,6 +305,19 @@ export class FolderTree implements SourceTree {
     }
   }
 
+  private async verifyDirectoryListings(listings: readonly CapturedDirectoryListing[]): Promise<void> {
+    for (const { segments, names } of listings) {
+      // list uses the identity first recorded for this path. Check the chain
+      // around it, including on adapters whose listing is path-based.
+      await this.recheckChain(segments);
+      const current = [...await this.list(segments, true)].sort();
+      await this.recheckChain(segments);
+      if (current.length !== names.length || current.some((name, index) => name !== names[index])) {
+        throw this.changed(segments, "Directory entries changed during package capture");
+      }
+    }
+  }
+
   async ensure(): Promise<void> {}
 
   async readFile(path: string, maxBytes: number, directoryAsMissing = true): Promise<Buffer | null> {
@@ -403,6 +422,7 @@ export class FolderTree implements SourceTree {
     const identities = new Set<string>();
     const index = evidence && new PackageEntryIndex();
     const observed: Array<{ segments: string[]; stat: FolderStat }> = [];
+    const listings: CapturedDirectoryListing[] = [];
     const visited = new Set<string>();
     let total = 0;
     const shown = (relative: readonly string[]) => [path, ...relative].filter(Boolean).join("/");
@@ -446,8 +466,9 @@ export class FolderTree implements SourceTree {
         });
       }
       visited.add(key);
-      const names = await this.list(segments, true);
-      for (const name of [...names].sort()) {
+      const names = [...await this.list(segments, true)].sort();
+      if (evidence) listings.push({ segments, names });
+      for (const name of names) {
         if (isSkippedFolderEntry(name)) continue;
         const childSegments = [...segments, name];
         const childRelative = [...relative, name];
@@ -506,7 +527,6 @@ export class FolderTree implements SourceTree {
     };
     await walkDir(base.segments, base.stat, []);
     if (evidence) {
-      await this.recheckChain([]);
       for (const { segments, stat } of observed) {
         await this.recheckChain(segments.slice(0, -1));
         const current = await this.lstat(segments);
@@ -514,6 +534,7 @@ export class FolderTree implements SourceTree {
           throw this.changed(segments, "Component location changed during package capture");
         }
       }
+      await this.verifyDirectoryListings(listings);
     }
     files.sort((a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")));
     return { files, notInstalled: notInstalled.sort() };

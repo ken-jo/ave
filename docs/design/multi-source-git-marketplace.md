@@ -1476,6 +1476,21 @@ two names equal after NFC or ignoring case are `case-collision`; a device, socke
 the executable bit is kept. No git command ever runs against a folder, and
 git's `file` transport stays `never`.
 
+**Studio folder capture.** Before returning preview evidence, Studio lists
+every traversed directory again against its original identity and compares
+the exact child names from the first listing. This includes empty
+directories and names excluded from the payload. A mismatch fails the
+capture with `SOURCE_LOCAL_UNREADABLE` and `changed-during-read`. Changes
+restored between observations or made after a directory's final listing
+may go unseen.
+Installation uses the retained preview bytes.
+
+**Installed content layout.** Content generations contain regular files
+and the directories those files require. The store checks this layout
+before publishing an install and when reopening it. It derives the
+expected directory paths from the files covered by the receipt digest,
+including for older receipts.
+
 **Revision and sync.** A folder's pin is its revision: `local-` and the
 sha256 over the files the snapshot read and one tree digest (§6.4) per
 package, so editing any file a package installs changes it. The snapshot is

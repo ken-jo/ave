@@ -405,7 +405,10 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   await writeFile(join(path, "skills", "z-valid", "SKILL.md"), "Changed since review");
   expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
   expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: false });
-  const { loaded, broken } = await content.load();
+  const reopened = await ContentStore.open({ root: join(root, "packages"), activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  const { loaded, broken } = await reopened.load();
   expect(broken).toEqual([]);
   expect(loaded[0]).toMatchObject({
     entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
@@ -414,6 +417,42 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
       expect.objectContaining({ path: "skills/README", data: Buffer.from("inert notes") }),
     ]) },
   });
+});
+
+it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {
+  const path = join(root, "source");
+  await mkdir(join(path, "skills", "review"), { recursive: true });
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" }));
+  await writeFile(join(path, "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review\n---\nBody");
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  const channels = CHANNELS.pluginStudio;
+  const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+  expect(preview.ok).toBe(true);
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+
+  const storeRoot = join(root, "packages");
+  const open = () => ContentStore.open({ root: storeRoot, activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  const [installed] = (await content.load()).loaded;
+  if (!installed) throw new Error("Studio fixture did not install");
+  if (legacy) {
+    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, ...origin } = installed.entry.origin;
+    const entry = { ...installed.entry, origin };
+    await fs.rename(installed.dir, content.packageDir(entry));
+    await writeFile(join(storeRoot, "ledger.json"), JSON.stringify({ version: 1, packages: [entry] }));
+  }
+  await rm(path, { recursive: true });
+  const baseline = await (await open()).load();
+  expect(baseline.broken).toEqual([]);
+  expect(baseline.loaded).toHaveLength(1);
+
+  const [reloaded] = baseline.loaded;
+  if (!reloaded) throw new Error("Studio fixture did not reload");
+  await mkdir(join(reloaded.dir, "skills", "late", "SKILL.md"), { recursive: true });
+  const after = await (await open()).load();
+  expect(after.loaded).toEqual([]);
+  expect(after.broken).toEqual([expect.objectContaining({ problem: expect.stringContaining("skills/late") })]);
 });
 
 it.each([false, true])("finds wrong-kind SKILL.md in archives with explicit directory record %s", async (explicit) => {
