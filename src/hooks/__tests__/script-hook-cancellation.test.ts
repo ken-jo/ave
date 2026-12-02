@@ -11,7 +11,10 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { runOneHookScript, type RunnableHook } from "../script-hook-runner.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import type { ScriptHookStdin } from "../script-hook-types.js";
+import { DEFAULT_HOOK_TIMEOUT_MS, type ScriptHookStdin } from "../script-hook-types.js";
+
+// Leave time for the ownership checks and caller abort before the runner can kill a hook.
+const HOOK_READINESS_TIMEOUT_MS = Math.floor(DEFAULT_HOOK_TIMEOUT_MS * 0.8);
 
 const resources = new PermissionTestResources();
 afterEach(() => resources.cleanup());
@@ -29,18 +32,34 @@ function waitingHook(pidPath: string): RunnableHook {
   };
 }
 
-async function waitForHookPid(
-  pidPath: string,
-  ready: Promise<void>,
-  run: ReturnType<typeof runOneHookScript>,
-): Promise<number> {
-  await Promise.race([
-    ready,
-    run.then(result => { throw new Error(`Hook settled before writing its PID: ${result.reason}`); }),
-  ]);
-  const pid = Number(readFileSync(pidPath, "utf8"));
-  expect(pid).toBeGreaterThan(0);
-  return pid;
+function startHookReadinessDeadline() {
+  const expiresAt = performance.now() + HOOK_READINESS_TIMEOUT_MS;
+  const expired = deferred<void>();
+  const timer = setTimeout(() => expired.resolve(), HOOK_READINESS_TIMEOUT_MS);
+
+  return {
+    async waitForPid(
+      childName: "first" | "second",
+      pidPath: string,
+      ready: Promise<void>,
+      run: ReturnType<typeof runOneHookScript>,
+    ): Promise<number> {
+      const failReadiness = (): never => {
+        throw new Error(`hook children did not become ready within ${HOOK_READINESS_TIMEOUT_MS / 1_000}s: ${childName} child`);
+      };
+      await Promise.race([
+        ready,
+        expired.promise.then(failReadiness),
+        run.then(result => { throw new Error(`${childName} hook settled before writing its PID: ${result.reason}`); }),
+      ]);
+      // The stdout callback can run before an overdue timer callback.
+      if (performance.now() >= expiresAt) failReadiness();
+      const pid = Number(readFileSync(pidPath, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      return pid;
+    },
+    clear: () => clearTimeout(timer),
+  };
 }
 
 describe("script hook caller cancellation", () => {
@@ -66,12 +85,13 @@ describe("script hook caller cancellation", () => {
       return child;
     });
     syncBuiltinESMExports();
+    const readiness = startHookReadinessDeadline();
     const firstRun = runOneHookScript(waitingHook(firstPath), payload, { cwd: root, abortSignal: first.signal });
     const secondRun = runOneHookScript(waitingHook(secondPath), payload, { cwd: root, abortSignal: second.signal });
     try {
       const [firstPid, secondPid] = await Promise.all([
-        waitForHookPid(firstPath, firstReady.promise, firstRun),
-        waitForHookPid(secondPath, secondReady.promise, secondRun),
+        readiness.waitForPid("first", firstPath, firstReady.promise, firstRun),
+        readiness.waitForPid("second", secondPath, secondReady.promise, secondRun),
       ]);
       expect(firstArmedAtSpawn).toBe(true);
       expect(() => process.kill(firstPid, 0)).not.toThrow();
@@ -80,10 +100,30 @@ describe("script hook caller cancellation", () => {
       expect(() => process.kill(firstPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       expect(() => process.kill(secondPid, 0)).not.toThrow();
     } finally {
+      readiness.clear();
       first.abort();
       second.abort();
       try { await Promise.all([firstRun, secondRun]); }
       finally { observed.mockRestore(); syncBuiltinESMExports(); }
+    }
+  });
+
+  it("names the child that never signals readiness at the startup deadline", async () => {
+    const root = resources.makeTmpDir("ave-hook-readiness-");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const readiness = startHookReadinessDeadline();
+    const silent = deferred<void>();
+    const running = deferred<Awaited<ReturnType<typeof runOneHookScript>>>();
+    try {
+      const waiting = readiness.waitForPid("second", join(root, "second.pid"), silent.promise, running.promise);
+      const failure = expect(waiting).rejects.toThrow(
+        `hook children did not become ready within ${HOOK_READINESS_TIMEOUT_MS / 1_000}s: second child`,
+      );
+      await vi.advanceTimersByTimeAsync(HOOK_READINESS_TIMEOUT_MS);
+      await failure;
+    } finally {
+      readiness.clear();
+      vi.useRealTimers();
     }
   });
 
