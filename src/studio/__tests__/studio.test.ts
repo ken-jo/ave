@@ -10,10 +10,13 @@ import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { parseFrontmatter } from "../../main/skill-store.js";
 import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const originalHome = process.env.AVE_HOME;
 let root: string;
 let home: string;
+
+withSourceHostResources();
 
 async function put(base: string, path: string, text: string): Promise<void> {
   const full = join(base, path);

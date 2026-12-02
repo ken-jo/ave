@@ -186,7 +186,7 @@ describe("loadInstalledContent", () => {
     { phase: "initial load", ruleSource: "acme" },
     { phase: "feed-triggered reload", ruleSource: "other-source" },
     { phase: "feed-triggered reload", ruleSource: "acme" },
-  ])("checks the $ruleSource revocation against the installed source on $phase", async ({ phase, ruleSource }) => {
+  ])("refuses a version revoked by $ruleSource on $phase", async ({ phase, ruleSource }) => {
     const { revocationSink } = await import("../domains/git-marketplace.js");
     const rule: RevocationRule = { kind: "skill", name: "review", sourceId: ruleSource, versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
@@ -203,11 +203,13 @@ describe("loadInstalledContent", () => {
         await revocationSink(async () => loaded, vi.fn()).apply({ rules: [rule], unreadable: [] });
       }
 
-      const revoked = ruleSource === entry.origin.sourceId;
-      expect(loaded.service.installed().broken).toEqual(revoked
-        ? [{ kind: "skill", name: "review", problem: "revoked by acme: Withdrawn" }]
-        : []);
-      expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith(revoked ? [] : installedSkills);
+      expect({
+        broken: loaded.service.installed().broken,
+        activeSkills: skillStore.setInstalledPackages.mock.lastCall?.[0],
+      }).toEqual({
+        broken: [{ kind: "skill", name: "review", problem: `revoked by ${ruleSource}: Withdrawn` }],
+        activeSkills: [],
+      });
     } finally {
       revocationRegistry.resetForTesting();
     }

@@ -19,13 +19,13 @@ import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routi
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
 
-function revocationReason(kind: ContentKind, name: string, version: string, sourceId: string, authoredVersion?: string | null): string | null {
-  const decision = revocationRegistry.evaluate(kind, name, version, sourceId, authoredVersion);
+function revocationReason(kind: ContentKind, name: string, version: string, authoredVersion?: string | null): string | null {
+  const decision = revocationRegistry.evaluate(kind, name, version, undefined, authoredVersion);
   return decision.kind === "block" ? `revoked by ${decision.sourceId}: ${decision.reason}` : null;
 }
 
 export function installedContentRevocation(entry: LedgerEntry, revoked = revocationReason): string | null {
-  return entry.origin.sourceId === null ? null : revoked(entry.kind, entry.name, entry.version, entry.origin.sourceId, entry.origin.authoredVersion);
+  return entry.origin.sourceId === null ? null : revoked(entry.kind, entry.name, entry.version, entry.origin.authoredVersion);
 }
 
 export interface ServedContentFile {
