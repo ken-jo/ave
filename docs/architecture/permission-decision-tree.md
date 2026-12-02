@@ -35,16 +35,20 @@ flowchart TD
   T -->|통과| H{"입장 검사 · 본인 계정 일치·인증·세션 연결 · 훅 · deny 규칙"}
   H -->|차단| DENY["거부"]
   H -->|신뢰한 훅 입력 변경: 전체 결정 재시작, 최대 3회| T
-  H -->|"통과 (무인 실행: 격리 증명·봉투 존재 포함)"| F{"질문† 대상? 보호 경로 · 위험 삭제 · 탈출 · 다른 주체 턴 · 셸 분석 한도 초과 · 격리를 요청했지만 이 시작에 대해 증명할 수 없음(셸 · 훅 · 확장 시작 · 터미널)"}
-  F -->|"검증된 Windows MXC 스테이징·보호 이름 제약만 해당 (구현 대기)"| WT{"독립 확장 시작 · 로컬 데스크톱 소유자 참석 · 호스트 시작 적격?"}
+  H -->|"통과 (무인 실행: 격리 증명·봉투 존재 포함)"| F{"Windows 확장 시작이 검증된 MXC 스테이징·보호 이름 제약 유형에 해당? (구현 대기)"}
+  F -->|"판정 불가 (U3)"| DENY
+  F -->|예| WT{"해당 제약만 차단 · 독립 확장 시작 · 로컬 데스크톱 소유자 참석 · 호스트 시작 적격?"}
   WT -->|아니오| DENY
-  WT -->|"유효한 정확한 정의 신뢰 기록"| WLIVE
-  WT -->|"신뢰 기록 없음 · 불일치 · 철회"| WASK["로컬 데스크톱 질문 · 이번 한 번 실행 / 이 정의 신뢰 / 거부"]
-  WASK -->|"이번 한 번 실행 · 이 정의 신뢰"| WLIVE
-  WASK -->|"거부 · 사람 없음"| DENY
-  F -->|"그 외 질문†"| ASKF["질문† = ask-human (이번 한 번, 사람 없으면 거부; 격리 미증명 바닥만 적용되는 셸·호스트 훅·에이전트 터미널 명령은 이 세션 동안도 허용 가능; 확장 시작은 한 번만 승인)"]
-  F -->|"사람 있음 · 격리 미증명 바닥만 적용 · 부팅 홈 보호 확인 · 정확히 일치하는 저장된 호스트 규칙: 바닥 통과"| UN
-  F -->|아니오| UN{"예약이 시작한 템플릿 실행의 단계 세션?"}
+  WT -->|예| WTRUST{"정확한 정의와 일치하는 유효한 신뢰 기록?"}
+  WTRUST -->|확인 불가| DENY
+  WTRUST -->|예| WLIVE
+  WTRUST -->|"없음 · 불일치 · 철회"| WASK["로컬 데스크톱 질문 · 이번 한 번 실행 / 이 정의 신뢰 / 거부"]
+  WASK -->|"로컬 데스크톱 소유자: 이번 한 번 실행 · 이 정의 신뢰"| WLIVE
+  WASK -->|"거부 · 사람 없음 · 취소"| DENY
+  F -->|"해당 없음"| FF{"질문† 대상? 보호 경로 · 위험 삭제 · 탈출 · 다른 주체 턴 · 셸 분석 한도 초과 · 격리를 요청했지만 이 시작에 대해 증명할 수 없음(셸 · 훅 · 확장 시작 · 터미널)"}
+  FF -->|"그 외 질문†"| ASKF["질문† = ask-human (이번 한 번, 사람 없으면 거부; 격리 미증명 바닥만 적용되는 셸·호스트 훅·에이전트 터미널 명령은 이 세션 동안도 허용 가능; 확장 시작은 한 번만 승인)"]
+  FF -->|"적격 셸·호스트 훅·에이전트 터미널 명령 · 사람 있음 · 격리 미증명 바닥만 적용 · 부팅 홈 보호 확인 · 정확히 일치하는 저장된 호스트 규칙: 바닥 통과"| UN
+  FF -->|아니오| UN{"예약이 시작한 템플릿 실행의 단계 세션?"}
   UN -->|아니오| U{"사용자 소유 브라우저 · 호스트 터미널?"}
   U -->|아니오| R{"ask / allow 규칙 · 기억된 승인 (이번 실행 허용 포함)"}
   U -->|예| UH{"사람 있음?"}
@@ -86,10 +90,10 @@ flowchart TD
   EA -->|"아니오: 실행·저장 거부"| DENY
   LIVE -->|예| ALLOW
   LIVE -->|아니오| DENY
-  WLIVE{"실행 직전 적격성 · 정의 · 실제 작업 디렉터리 · 권한 · 입장 검사 · deny 규칙 · 취소 재확인"}
-  WLIVE -->|"변경 · 확인 불가 · 거부 · 취소"| DENY
-  WLIVE -->|"MXC 격리 증명"| AUTO
-  WLIVE -->|"유효 · 해당 제약만 계속 적용: 일회용 시작 권한 사용"| WHOST["격리 없이 실행 (데스크톱 사용자 권한)"]
+  WLIVE{"실행 직전 적격성 · 정의 · 신원 · 실제 작업 디렉터리 · 출처 · 권한 · 입장 검사 · deny 규칙 · 취소 재확인"}
+  WLIVE -->|"재확인 실패: 변경 · 확인 불가 · 차단 · 취소"| DENY
+  WLIVE -->|"재확인 통과 · MXC 격리 증명"| AUTO
+  WLIVE -->|"재확인 통과 · 해당 제약만 계속 적용: 일회용 시작 권한 사용"| WHOST["격리 없이 실행 (데스크톱 사용자 권한)"]
   ASK -->|"거절 · 부재 중 자동 스킵(옵션)"| DENY
   ASKF -->|승인| LIVE
   ASKF -->|"거절 · 사람 없음"| DENY
@@ -98,7 +102,7 @@ flowchart TD
   ALLOW -.->|"허용된 단계의 하위 에이전트 생성 (단계가 켠 경우, 깊이 1만)"| GC["단계 하위 에이전트: 단계의 승인 표면 상속 · 카드에 단계·하위 에이전트 표시 · 재생성 불가"]
   GC --> H
   H -->|"무인 실행인데 격리 미증명 · 봉투 없음"| DENY
-  F -->|"예 · 예약이 시작한 실행의 단계 세션: 묻지 않고 거부"| DENY
+  FF -->|"예 · 예약이 시작한 실행의 단계 세션: 묻지 않고 거부"| DENY
   UN -->|예| EV{"봉투 안? (도구·경로·도메인·명령, 그래프 해시에 결속)"}
   EV -->|"밖 · ask 규칙 · 유출 신호 · 사용자 소유 표면 · 호스트 셸"| DENY
   EV -->|안| KU{"도구 종류 (무인)"}
@@ -141,7 +145,7 @@ Notes that are part of the contract:
 - **Unattended template runs (owner decision 2026-11-16):** a schedule may start a template run, only through its schedule attachment. The routine-creation source does not cover template runs. Human gates park in the board's Needs review, with no timeout, and can be decided locally or over the Tailnet. A parked gate is a work approval, not a tool ask, so the headless rule below is unchanged: a tool ask with nobody present is still denied. Authority and tool calls of a schedule-started run follow the schedule attachment and unattended lane notes below.
 - **Model-judged pass conditions (owner decision 2026-11-16):** a stage's pass condition may be model-judged, for example "the reviewer stage says OK". It is labelled as a model judgement, and the verdict is the stage's own structured ending. It is still a scheduler predicate, not a node of this tree. It never answers, skips or pre-fills a permission card.
 - **Schedule attachment (owner decision 2026-11-16):** a schedule runs a template only through a new work approval that attaches it to an exact `(templateId, version, graphHash)`, decided locally or over the Tailnet. It is the fourth source on the `ALLOW -.-> CHILD` edge, and it is the source for schedule-started runs. The `routine_schedule` tool cannot create it. The existing routine-creation source keeps its meaning and does not cover template runs. A scheduled fire is not a `Create and run` gesture. It may create only the stage children of the pinned version, and a hash mismatch refuses to start. Confirming v2 does not move a schedule.
-- **Unattended lane (owner decision 2026-11-16):** stage sessions of a schedule-started run never ask. After `F` they take `UN → EV → KU` instead of `U`, so admission, deny rules, hooks and every 질문† floor still come first. A 질문† target in a schedule-started stage session is denied and never asked: the `F → DENY` edge, not `ASKF`. `H` requires a stage envelope and, when the version requires isolation, proven isolation. Calls are checked against the version-confirmed envelope and any required isolation profile, with scheduled host write and listing targets resolved at the decision and same-user swaps before the operation a known limit (owner decision 2026-11-28, "판정 시 해석 + 경쟁은 한계"). Local reads are limited to the stage workspace and declared read roots. Anything else is denied with "do not retry". It is never asked and never queued. The lane ignores ambient mode, allow rules, remembered grants and run-scoped grants. Deny rules and ask rules still apply; an ask rule that matches means deny. An exfil signal, a user-owned surface and a host shell deny. The lane is keyed on how the run started, not on whether someone is reachable. Grandchildren inherit the stage's envelope and budget and cannot widen them. A template whose stages are all read-only runs without the isolation proof; any other template needs it (O2 owner decision, 2026-11-27). The proof-free route allows only fixed-category local readers named in the envelope and has no egress.
+- **Unattended lane (owner decision 2026-11-16):** stage sessions of a schedule-started run never ask. After `FF` they take `UN → EV → KU` instead of `U`, so admission, deny rules, hooks and every 질문† floor still come first. A 질문† target in a schedule-started stage session is denied and never asked: the `FF → DENY` edge, not `ASKF`. `H` requires a stage envelope and, when the version requires isolation, proven isolation. Calls are checked against the version-confirmed envelope and any required isolation profile, with scheduled host write and listing targets resolved at the decision and same-user swaps before the operation a known limit (owner decision 2026-11-28, "판정 시 해석 + 경쟁은 한계"). Local reads are limited to the stage workspace and declared read roots. Anything else is denied with "do not retry". It is never asked and never queued. The lane ignores ambient mode, allow rules, remembered grants and run-scoped grants. Deny rules and ask rules still apply; an ask rule that matches means deny. An exfil signal, a user-owned surface and a host shell deny. The lane is keyed on how the run started, not on whether someone is reachable. Grandchildren inherit the stage's envelope and budget and cannot widen them. A template whose stages are all read-only runs without the isolation proof; any other template needs it (O2 owner decision, 2026-11-27). The proof-free route allows only fixed-category local readers named in the envelope and has no egress.
 - **Envelope contents (owner decision and lead ruling 2026-11-16):** the envelope only narrows. An envelope may declare, per stage, network domains, and MCP or plugin tools without `readOnlyHint`, provided their effect is local generation or fetching. These are confirmed explicitly. Each declared tool carries a data-sent flag, inside the graph hash, that says whether its prompts and inputs leave the machine. The confirm screen shows the flag for each tool, and names the service for a tool flagged as sending. The flag is disclosure only: it grants no permission and no exception to the publishing ban or to the deny, exfil and effect checks. Network domains and declared tools are empty unless the owner fills them in at confirmation. A tool whose effect is outward publishing can never be declared in an envelope. An envelope cannot list a host shell, a 질문† target, a secret file or a user-owned surface. Local and private-network destinations are refused even when an envelope lists them. Windows container shells use the [invocation relay described in the architecture](architecture.md#windows-agent-shells-in-microsoft-execution-containers). The relay holds the command port on both loopback addresses and refuses startup when another process holds either. A platform qualifies when its shell runs in the container and raw-IP egress is measured blocked. Everything else that the unattended review (§5.7) forbids stays forbidden, whatever the envelope says. That includes unattended changes to settings, rules, permissions, plugins, MCP servers, templates, schedules or routines, device or OAuth sign-in, a new origin in the agent browser, keychain and host credential stores, escalation and the unsandboxed retry. Neither confirmation nor a reviewer result can override these.
 - **Unattended reviewer (owner decision 2026-11-16):** inside the envelope, the reviewer checks unproven or destructive sandboxed shell commands and declared tool calls, and can only deny. Low or medium continues. High, an error or an open breaker denies. There is no model choice, no resubmission and no card. The reviewer can never allow something outside the envelope.
 - **Requested outputs (owner decision 2026-11-16):** nothing leaves an unattended run. Outward effects (publish, upload, post, send, push, merge, purchase) are requested outputs: data bound to `outputHash` that the host executes only after a human gate approves them, locally or over the Tailnet. The host executes them with the approver present, through the ordinary tree. This is not a deferred queue: no tool call is parked and nothing is replayed.

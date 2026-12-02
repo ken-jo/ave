@@ -314,14 +314,16 @@ admission now succeeds. Each host spawn spends a new one-use authorization,
 including a start based on exact trust.
 
 The host process runs unconfined with the desktop account's OS permissions.
-Use the immutable admitted generation root for a plugin entry child, the
-configured admitted local directory or existing per-server root or a dedicated
-host-managed server data directory for MCP, and the existing resolved config
-directory for a command hook, with the approved workspace context kept
-separately. Each cwd is explicit. The inherited host cwd, Ave config or home
-root, and MXC staging are excluded as defaults. Use a minimal environment,
-trusted executable resolution, explicit argv and stdio, handle discipline,
-controlled process lifetime and cancellation. Reuse existing supervision where
+Use the immutable admitted generation root for a plugin entry child. For MCP,
+use the configured local directory if it passes admission. If a configured
+directory fails admission, refuse the start. If no directory is configured,
+use the existing per-server root or a dedicated host-managed server data
+directory. Use the existing resolved config directory for a command hook and
+keep the approved workspace context separately. Each cwd is explicit. The
+inherited host cwd, Ave config or home root, and MXC staging are excluded as
+defaults. Use a minimal environment, trusted executable resolution, explicit
+argv and stdio, handle discipline, controlled process lifetime and
+cancellation. Reuse existing supervision where
 it meets that lifecycle. A Job Object may manage cleanup, subject to
 verification under the owner token and across parent shutdown.
 
