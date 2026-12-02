@@ -313,11 +313,14 @@ export class BareRepo {
     }
 
     let record: ReturnType<typeof registerEntry>;
+    let archiveEnded = false;
+    let stdoutBytes = 0;
     function drainParser(): void {
       for (let event = parser.next(); event; event = parser.next()) {
         if (event.type === "entry") record = registerEntry(event.entry);
         if (event.type === "body" && record) record.data.push(event.data);
         if (event.type === "entryEnd") record = undefined;
+        if (event.type === "end") archiveEnded = true;
       }
     }
 
@@ -327,8 +330,16 @@ export class BareRepo {
       timeoutMs: GIT_TIMEOUTS_MS.export,
       ...(signal ? { signal } : {}),
       onStdout: (chunk) => {
-        parser.push(chunk);
-        drainParser();
+        const chunkOffset = stdoutBytes;
+        stdoutBytes += chunk.length;
+        if (!archiveEnded) {
+          parser.push(chunk);
+          drainParser();
+        }
+        // The parser stops at the first zero block. Only zero padding may follow it.
+        if (archiveEnded && chunk.subarray(Math.max(0, parser.offset - chunkOffset)).some((byte) => byte !== 0)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Nonzero archive data after the terminal block");
+        }
       },
     });
     parser.end();

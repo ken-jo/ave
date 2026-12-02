@@ -329,6 +329,18 @@ describe("archive rejection after a completed valid member", () => {
     await rejectsFollowing(Buffer.concat([pax("linkpath", "first"), member({ path: "linked" })]), "unsupported-entry");
   });
 
+  it("rejects a global PAX link count masked by a local link count", async () => {
+    await rejectsFollowing(Buffer.concat([
+      pax("SCHILY.nlink", "2", "g"),
+      pax("SCHILY.nlink", "1"),
+      member({ path: "linked" }),
+    ]), "unsupported-entry");
+  });
+
+  it("rejects nonzero raw link target padding after a NUL", async () => {
+    await rejectsFollowing(member({ path: "bad-link-padding", link: "\0\n" }));
+  });
+
   it("rejects malformed byte lengths, incomplete records, invalid UTF-8 and line injection", async () => {
     const correct = paxRecord("path", "target");
     const malformed = [

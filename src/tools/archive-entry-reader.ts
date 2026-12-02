@@ -241,11 +241,13 @@ export async function consumeTarArchive(
     if (!directory && header.type !== "File" && header.type !== "OldFile") {
       throw new FileTransferError("unsupported-entry", "Archive entry type is not supported");
     }
-    if (header.linkpath) throw invalid("Archive member declares a link target");
+    // Ordinary members require an empty raw link field, including bytes after its first NUL.
+    if (!isZero(block.subarray(157, 257))) throw invalid("Archive member declares a link target");
     const entry = new EntryData(header, extended, globalExtended);
     if (entry.linkpath || extended?.linkpath || globalExtended?.linkpath ||
         (entry.nlink !== undefined && entry.nlink > 1) ||
-        (extended?.nlink !== undefined && extended.nlink > 1)) {
+        (extended?.nlink !== undefined && extended.nlink > 1) ||
+        (globalExtended?.nlink !== undefined && globalExtended.nlink > 1)) {
       throw new FileTransferError("unsupported-entry", "Linked archive entries are not supported");
     }
     if ((globalExtended?.size ?? extended?.size ?? size) !== size) {
