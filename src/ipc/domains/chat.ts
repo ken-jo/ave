@@ -2038,7 +2038,11 @@ export function registerChatHandlers(deps: IpcDeps): void {
     ) {
       return { ok: false, error: "invalid-args" };
     }
-    logPermissionEvent("chat_feedback", { sessionId: permissionLogId(sessionId, "session"), messageIndex, rating }, "warn");
+    const holder = groupHolding(sessionId);
+    const loggedSessionId = holder && isNativeGroupFrame(e) && groupTargetContents(holder.owner) === e.sender
+      ? permissionLogId(holder.loop.getSessionId(), "session")
+      : permissionLogId(sessionId);
+    logPermissionEvent("chat_feedback", { sessionId: loggedSessionId, messageIndex, rating }, "warn");
     if (rating === "up" && starredStore) {
       const existing = starredStore.list().find(
         (s) => s.sessionId === sessionId && s.messageIndex === messageIndex,

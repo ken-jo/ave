@@ -1070,4 +1070,33 @@ describe("ave:chat:* across several main windows", () => {
       .resolves.toMatchObject({ ok: true });
     expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(secondary.window.webContents);
   });
+
+  it("retains a phone-bearing feedback ID only for the sender's bound session", async () => {
+    const capture = collectPermissionEvents();
+    onTestFinished(capture.restore);
+    const appState = await import("../../../main/app-state.js");
+    const primary = fakeMainWindow(1);
+    const secondary = fakeMainWindow(2);
+    appState.registerMainWindow(primary.window as never, "primary");
+    appState.registerMainWindow(secondary.window as never, "secondary");
+    const { main } = await registerWithGroups(primary.window);
+    const handler = handlers.get(CHANNELS.feedback.submit);
+    if (!handler) throw new Error("Feedback handler was not registered");
+    const sessionId = "aaaaaaaa-aaaa-4010-8123-4567bbbbbbbb";
+    const submit = (sender: typeof primary.window.webContents, messageIndex: number) =>
+      handler({ sender, senderFrame: sender.mainFrame }, {
+        sessionId, messageIndex, rating: "down",
+      });
+
+    await expect(submit(primary.window.webContents, 0)).resolves.toEqual({ ok: true });
+    main.replaceSession(sessionId);
+    await expect(submit(secondary.window.webContents, 1)).resolves.toEqual({ ok: true });
+    await expect(submit(primary.window.webContents, 2)).resolves.toEqual({ ok: true });
+
+    expect(capture.events.filter((event) => event.event === "chat_feedback")).toStrictEqual([
+      { event: "chat_feedback", sessionId: undefined, messageIndex: 0, rating: "down" },
+      { event: "chat_feedback", sessionId: undefined, messageIndex: 1, rating: "down" },
+      { event: "chat_feedback", sessionId, messageIndex: 2, rating: "down" },
+    ]);
+  });
 });

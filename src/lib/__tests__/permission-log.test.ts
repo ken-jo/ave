@@ -1,8 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { fixtureSecret } from "../../audit/__tests__/secret-fixtures.js";
 import { redactForLLM } from "../../audit/dlp-filter.js";
-import { maskSensitiveData } from "../../shared/dlp.js";
+import * as dlp from "../../shared/dlp.js";
 import { createPermissionCorrelationId, permissionLogId } from "../permission-log.js";
 
 const CARD_UUID = "c8de5e75-4faf-4483-9442-006329248094";
@@ -10,6 +10,7 @@ const PHONE_UUID = "aaaaaaaa-aaaa-4010-8123-4567bbbbbbbb";
 const COMPACT_STAGE_ID = "aaaaaaaaaaaa401081234567bbbbbbbb";
 const PROPOSAL_ID = `proposal-${CARD_UUID}`;
 const CREDENTIAL = fixtureSecret("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123456789");
+const { maskSensitiveData } = dlp;
 const events = trackPermissionEvents();
 
 it.each([
@@ -64,6 +65,16 @@ it.each([
   ["overlength value", "session", "x".repeat(129)],
 ] as const)("omits %s", (_label, format, value) => {
   expect(permissionLogId(value, format)).toBeUndefined();
+});
+
+it("omits a structural ID when the credential scan detects a secret", () => {
+  const credentialResult = maskSensitiveData(CREDENTIAL, { pii: false });
+  expect(credentialResult.detections).toHaveLength(1);
+  const scan = vi.spyOn(dlp, "maskSensitiveData").mockReturnValueOnce(credentialResult);
+  onTestFinished(() => scan.mockRestore());
+
+  expect(permissionLogId(CARD_UUID, "uuid")).toBeUndefined();
+  expect(scan).toHaveBeenCalledWith(CARD_UUID, { pii: false });
 });
 
 it("keeps strict labels and safe tokens subject to the original rules", () => {
