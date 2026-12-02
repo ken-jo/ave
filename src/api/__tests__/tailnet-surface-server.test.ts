@@ -27,7 +27,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { untilAsserted, within } from "../../__tests__/support/signal-wait.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unknownToolEffects } from "../../__tests__/support/tool-effect-resolver.js";
-import { listenFetchLoopback } from "../../shared/fetch-loopback-listener.js";
+import * as fetchLoopback from "../../shared/fetch-loopback-listener.js";
 import { openEgressRelay, startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
@@ -45,7 +45,7 @@ import { _resetAveHomePrivacyForTest, aveHome } from "../../shared/ave-home.js";
 import { RoutinesStore } from "../../main/routines-store.js";
 import { createTailnetObserverConfigService } from "../../main/tailnet-observer-config-service.js";
 import { createTailnetOwnerIdentityPolicy } from "../../main/tailnet-owner-policy.js";
-import { maybeStartTailnetObserverServer, resetTailnetObserverServerForTests, stopTailnetObserverServer, type TailnetObserverConfigFile } from "../../main/tailnet-surface-server.js";
+import { chooseObserverPort, maybeStartTailnetObserverServer, resetTailnetObserverServerForTests, stopTailnetObserverServer, type TailnetObserverConfigFile } from "../../main/tailnet-surface-server.js";
 import type { TailnetPairedSharingRuntime } from "../../main/tailnet-paired-sharing-runtime.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import { createTailnetWorkDecisions } from "../../main/tailnet-work-decisions.js";
@@ -112,7 +112,7 @@ async function fixture(options: FixtureOptions = {}) {
   const server = await startTailnetSurfaceServer({
     probeOwnerIdentity: options.probeOwnerIdentity ?? (async () => ({ revision: 1, ownerLogin: "owner@example.com" })),
     ownerIdentityError: options.ownerIdentityError ?? (() => null),
-    port: options.port ?? await reservePort(),
+    port: options.port ?? await selectFixturePort(),
     authorization: options.authorization ?? APP_CAPABILITY,
     projectionStore: store,
     getCurrentConversationId: options.conversationId ?? (() => CONVERSATION_ID),
@@ -321,11 +321,18 @@ async function openWebSession(
 }
 
 
-async function reservePort(): Promise<number> {
+async function selectFixturePort(): Promise<number> {
   const probe = createNetServer();
-  const port = await listenFetchLoopback(probe);
+  const port = await fetchLoopback.listenFetchLoopback(probe);
   await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
-  return port;
+  const isAllowed = await tailnetListenerPolicy.readTailnetListenerPortPolicy();
+  if (isAllowed(port)) return port;
+
+  const selected = await chooseObserverPort(port, { explicit: false, listeningPort: null });
+  if (selected === null || fetchLoopback.FETCH_BAD_PORTS.includes(selected)) {
+    throw new Error("No eligible Tailnet fixture port available for Fetch");
+  }
+  return selected;
 }
 
 async function readUntil(
@@ -385,8 +392,29 @@ describe("Tailnet observer authorization", () => {
 });
 
 describe("Tailnet observer HTTP boundary", () => {
+  it("selects an eligible fixture port when the ephemeral probe lands in the confined-worker range", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const range = vi.spyOn(sandbox, "getWindowsProxyPortRange");
+    const listen = fetchLoopback.listenFetchLoopback;
+    const ephemeral = vi.spyOn(fetchLoopback, "listenFetchLoopback").mockImplementationOnce(async probe => {
+      const port = await listen(probe);
+      range.mockReturnValue([port, port]);
+      return port;
+    });
+    try {
+      const { server } = await fixture();
+      expect(ephemeral).toHaveBeenCalledOnce();
+      expect(server.port).not.toBe(await ephemeral.mock.results[0]?.value);
+      expect((await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() })).status).toBe(200);
+    } finally {
+      ephemeral.mockRestore();
+      range.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
   it("refuses to bind inside the effective confined-worker loopback range", async () => {
-    const port = await reservePort();
+    const [port] = sandbox.DEFAULT_WINDOWS_PROXY_PORT_RANGE;
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const range = vi.spyOn(sandbox, "getWindowsProxyPortRange").mockReturnValue([port, port]);
     try {
@@ -403,7 +431,7 @@ describe("Tailnet observer HTTP boundary", () => {
     stores.push(store);
     const options = {
       probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), ownerIdentityError: () => null,
-      port: await reservePort(),
+      port: await selectFixturePort(),
       authorization: APP_CAPABILITY,
       projectionStore: store,
       getCurrentConversationId: () => CONVERSATION_ID,
@@ -1865,7 +1893,7 @@ describe("local owner identity boundary", () => {
     const timeline = createPlatformConversationTimeline();
     const store = createSharedConversationProjectionStore(timeline);
     stores.push(store);
-    const options = { port: await reservePort(), authorization: APP_CAPABILITY, projectionStore: store, getCurrentConversationId: () => CONVERSATION_ID, isConversationBusy: () => false, probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), ownerIdentityError: () => null };
+    const options = { port: await selectFixturePort(), authorization: APP_CAPABILITY, projectionStore: store, getCurrentConversationId: () => CONVERSATION_ID, isConversationBusy: () => false, probeOwnerIdentity: async () => ({ revision: 1, ownerLogin: "owner@example.com" }), ownerIdentityError: () => null };
     await expect(startTailnetSurfaceServer({ ...options, controller: { commandPort: { submit: vi.fn(), execute: vi.fn() } as unknown as ConversationCommandPort, receiptStore: createReceiptStore() } })).rejects.toThrow("tailnet-controller-owner-pairing-required");
     await expect(startTailnetSurfaceServer({ ...options, ownerIdentityError: undefined as never })).rejects.toThrow("tailnet-owner-identity-policy-unavailable");
     await expect(startTailnetSurfaceServer({ ...options, pairedSharing: { ...pairedSharing({ observe: true, control: true }).authorizer, ownerIdentityError: undefined as never } })).rejects.toThrow("tailnet-owner-identity-policy-unavailable");
@@ -2485,7 +2513,7 @@ it("retracts an unaccepted item after restart during workspace opening", async (
 
 it("reports the port as applied when manual enable binds a fileless observer", async () => {
   const env = {};
-  const port = await reservePort();
+  const port = await selectFixturePort();
   let file: TailnetObserverConfigFile | null = null;
   const readConfigFile = async () => file;
   const projection = createSharedConversationProjectionStore(createPlatformConversationTimeline());
@@ -2528,7 +2556,7 @@ it.each([
 ])("replaces the live authorization key for $row (pin matches save: $pinMatchesSave)", async ({
   enableOverride, pinMatchesSave,
 }) => {
-  const port = await reservePort();
+  const port = await selectFixturePort();
   const savedPort = pinMatchesSave ? port : port === 28_173 ? 28_174 : 28_173;
   const env = { AVE_TAILNET_OBSERVER: enableOverride, AVE_TAILNET_OBSERVER_PORT: String(port) };
   const nextCapability = `${CAPABILITY}-next`;
@@ -2591,7 +2619,7 @@ it.each([
   { row: "A06", changesPort: false, outcome: "saved" },
   { row: "A07", changesPort: true, outcome: "restart-needed" },
 ])("keeps the running observer grant requirement for $row", async ({ changesPort, outcome }) => {
-  const port = await reservePort();
+  const port = await selectFixturePort();
   const proposedPort = changesPort ? (port === 28_173 ? 28_174 : 28_173) : port;
   const env = { AVE_TAILNET_OBSERVER: "1" };
   let file: TailnetObserverConfigFile = { enabled: true, port, authorization: APP_CAPABILITY };
@@ -2648,7 +2676,7 @@ it.each([
 
 it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction to the paired forced-on listener", async reduction => {
   const env = { AVE_TAILNET_OBSERVER: "1" };
-  const port = await reservePort();
+  const port = await selectFixturePort();
   let saved: TailnetObserverConfigFile = {
     enabled: true, authorization: APP_CAPABILITY, port, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: true, webOrigin: WEB_ORIGIN,
   };
