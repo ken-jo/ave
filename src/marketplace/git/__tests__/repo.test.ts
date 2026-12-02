@@ -1,9 +1,10 @@
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { Header } from "tar/core/raw";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MarketplaceError } from "../../errors.js";
 import { normalizeSourceUrl } from "../../net/source-url.js";
@@ -210,6 +211,37 @@ describe("BareRepo", () => {
       bare.exportPath(remote, second, "plugins/alpha", mkdtempSync(join(scratch, "export-")), { maxFiles: 10, maxBytes: 8 }),
       "CONTENT_RULE_VIOLATION",
     );
+  });
+
+  it.each([false, true])("rejects a damaged header after a zero block before writing (split stdout=%s)", async (splitStdout) => {
+    const file = Buffer.alloc(512);
+    new Header({ path: "export/file", type: "File", mode: 0o644, size: 0 }).encode(file);
+    const damaged = Buffer.from(file);
+    damaged[0] = 0x58;
+    const archive = Buffer.concat([file, Buffer.alloc(512), damaged, Buffer.alloc(1024)]);
+    const chunks = splitStdout
+      ? [archive.subarray(0, 700), archive.subarray(700, 1024), archive.subarray(1024)]
+      : [archive];
+    const runner: GitCommands = {
+      async run(args, options) {
+        switch (args[0]) {
+          case "ls-tree":
+            return { stdout: Buffer.from(`100644 blob ${first}\tfile\0`), stderr: "" };
+          case "rev-list":
+            return { stdout: Buffer.alloc(0), stderr: "" };
+          case "archive":
+            if (!options.onStdout) throw new Error("Expected streamed archive output");
+            for (const chunk of chunks) options.onStdout(chunk);
+            return { stdout: Buffer.alloc(0), stderr: "" };
+          default:
+            throw new Error(`Unexpected command: ${args[0]}`);
+        }
+      },
+    };
+    const bare = new BareRepo(runner, localRepoDir());
+    const dest = mkdtempSync(join(scratch, "export-"));
+    await expectCode(bare.exportPath(remote, first, "", dest, LIMITS), "CONTENT_RULE_VIOLATION");
+    expect(readdirSync(dest)).toEqual([]);
   });
 
   it("refuses paths that would reach git as options or escape", async () => {
