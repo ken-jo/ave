@@ -3,12 +3,12 @@
 import { readFile, readdir, realpath, stat, open } from "node:fs/promises";
 import { closeSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { resolve, join, relative, isAbsolute, dirname, basename, sep } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, parseDocument } from "yaml";
 import { createLogger } from "../lib/logger.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { aveHome } from "../shared/ave-home.js";
 import { readAveHomeEntrySync } from "../shared/ave-home-trust.js";
-import { AGENT_PLUGIN_SKILL_SELECTOR_PATTERN, parseAgentPluginSkillSelector, PLUGIN_SKILL_SELECTOR_PATTERN } from "../shared/plugin-skill-selector.js";
+import { AGENT_PLUGIN_SKILL_SELECTOR_PATTERN, isPortableSkillName, parseAgentPluginSkillSelector, PLUGIN_SKILL_SELECTOR_PATTERN } from "../shared/plugin-skill-selector.js";
 import type { InstalledAgentPlugin } from "../marketplace/content/service.js";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import type { MaterializedPluginContribution } from "../plugins/plugin-contributions.js";
@@ -250,8 +250,10 @@ export interface FrontmatterBlock {
 }
 
 // Return both scalar fields for simple headers and verbatim frontmatter for structured mappings such as metadata.
-export function parseFrontmatterBlock(raw: string): FrontmatterBlock {
-  const fmRegex = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?/;
+export function parseFrontmatterBlock(raw: string, mode?: "portable"): FrontmatterBlock {
+  const fmRegex = mode === "portable"
+    ? /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u
+    : /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?/;
   const match = raw.match(fmRegex);
   const fields = new Map<string, string>();
   if (!match) {
@@ -293,17 +295,23 @@ export function parseFrontmatter(raw: string): {
   fm: SkillFrontmatter;
   body: string;
 } {
-  const { fields, block, body } = parseFrontmatterBlock(raw);
+  const header = parseFrontmatterBlock(raw);
+  const parsed: unknown = header.block.length > 0 ? parseYaml(header.block) : undefined;
+  return { fm: isSkillMapping(parsed) ? projectSkillFrontmatter(parsed, header.fields) : { name: "" }, body: header.body };
+}
+
+function isSkillMapping(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function projectSkillFrontmatter(doc: Record<string, unknown>, fields?: ReadonlyMap<string, string>): SkillFrontmatter {
   const fm: SkillFrontmatter = { name: "" };
-  const parsed: unknown = block.length > 0 ? parseYaml(block) : undefined;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { fm, body };
-  const doc = parsed as Record<string, unknown>;
 
   const scalar = (key: string): string | undefined => {
     const value = doc[key];
     if (typeof value !== "string") return undefined;
     const trimmed = value.trim();
-    warnOnShortenedScalar(key, fields.get(key), trimmed, doc.name);
+    warnOnShortenedScalar(key, fields?.get(key), trimmed, doc.name);
     return trimmed;
   };
 
@@ -322,7 +330,53 @@ export function parseFrontmatter(raw: string): {
   // The schema spells this key `allowed-tools`; the TS field is camel-cased because the rest of this record is, and the hyphen is not addressable.
   const allowedTools = scalar("allowed-tools");
   if (allowedTools !== undefined) fm.allowedTools = allowedTools;
-  return { fm, body };
+  return fm;
+}
+
+type PortableSkillRefusal = "invalid-skill-format" | "invalid-skill-frontmatter" | "invalid-skill-body";
+
+export function parsePortableSkill(bytes: Buffer, name: string):
+  { ok: true; fm: SkillFrontmatter & { description: string }; body: string } |
+  { ok: false; reason: PortableSkillRefusal } {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { ok: false, reason: "invalid-skill-format" };
+  }
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject binary control characters in skill text.
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) {
+    return { ok: false, reason: "invalid-skill-format" };
+  }
+  const header = parseFrontmatterBlock(text, "portable");
+  if (!header.block) return { ok: false, reason: "invalid-skill-format" };
+  const yaml = parseDocument(header.block);
+  if (yaml.errors.length || yaml.warnings.length) return { ok: false, reason: "invalid-skill-format" };
+  let mapping: unknown;
+  try {
+    mapping = yaml.toJS({ mapAsMap: true });
+  } catch (error) {
+    if (!(error instanceof ReferenceError)) throw error;
+    return { ok: false, reason: "invalid-skill-format" };
+  }
+  if (!(mapping instanceof Map) || [...mapping.keys()].some((key) => typeof key !== "string")) {
+    return { ok: false, reason: "invalid-skill-frontmatter" };
+  }
+  const doc: Record<string, unknown> = Object.fromEntries(mapping);
+  const metadata = doc.metadata;
+  if (doc.name !== name || !isPortableSkillName(name)
+    || typeof doc.description !== "string" || !doc.description.trim() || [...doc.description].length > 1024
+    || doc.license !== undefined && typeof doc.license !== "string"
+    || doc.compatibility !== undefined && (typeof doc.compatibility !== "string" || !doc.compatibility.trim() || [...doc.compatibility].length > 500)
+    || metadata !== undefined && (!(metadata instanceof Map) || [...metadata].some(([key, value]) => typeof key !== "string" || typeof value !== "string"))
+    || doc["allowed-tools"] !== undefined && typeof doc["allowed-tools"] !== "string") {
+    return { ok: false, reason: "invalid-skill-frontmatter" };
+  }
+  const body = header.body.trim();
+  if (!body || Buffer.byteLength(body, "utf8") > SKILL_MAX_BODY_BYTES) return { ok: false, reason: "invalid-skill-body" };
+  if (metadata instanceof Map) doc.metadata = Object.fromEntries(metadata);
+  return { ok: true, fm: { ...projectSkillFrontmatter(doc), description: doc.description.trim() }, body };
 }
 
 // Warn when YAML truncates an unquoted scalar at a comment marker; retain YAML’s authoritative value and skip comparisons for quoted scalars.
@@ -383,16 +437,17 @@ export class SkillStore {
     const nextResources = new Map<string, ReadonlyMap<string, Buffer>>();
     for (const { name: packageName, version, content } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
+      if (files.size !== content.files.length) throw new Error("Duplicate installed agent plugin file");
       for (const component of content.components.skills) {
         const selector = `agent-plugin:${packageName}:${component.name}`;
         const root = `skills/${component.name}/`;
         const entry = files.get(`${root}SKILL.md`);
         if (!entry) throw new Error(`installed agent plugin skill ${selector} is missing SKILL.md`);
-        const { fm, body } = parseFrontmatter(entry.toString("utf8"));
-        if (fm.name !== component.name || !fm.description || !body.trim()
-          || Buffer.byteLength(body.trim(), "utf8") > SKILL_MAX_BODY_BYTES) {
-          throw new Error(`installed agent plugin skill ${selector} has invalid frontmatter`);
+        const parsed = parsePortableSkill(entry, component.name);
+        if (!parseAgentPluginSkillSelector(selector) || !parsed.ok) {
+          throw new Error(`installed agent plugin skill ${selector} is invalid`);
         }
+        const { fm, body } = parsed;
         const resources = new Map<string, Buffer>();
         const refs: SkillResourceRef[] = [];
         for (const [path, data] of files) {

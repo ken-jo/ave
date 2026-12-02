@@ -7,8 +7,9 @@ import { marketplaceRefusal, nodeFolders, writeFolderFiles } from "../../__tests
 import { folderService } from "../../__tests__/fixtures/folder-service.js";
 import type { InstalledRecord } from "../../app/ports.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
-import type { FolderFs } from "../folder-fs.js";
+import { createNodeFolderFs, type FolderFs } from "../folder-fs.js";
 import { FolderTree } from "../folder-tree.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 const SKILL = "---\nname: note\ndescription: A note skill\n---\nWrite notes.\n";
 const AUTHORITY = { capabilities: ["notes:read"], requires: { minAppVersion: "0.12.0", hostProtocol: "5" } };
@@ -263,4 +264,25 @@ describe("portable manifest folder admission", () => {
         minAppVersion: "0.12.0", payload: { manifest: "plugin.json", components: { skills: [], mcpServers: {}, prompts: [], agents: [], routines: [], hooks: [] } } }) });
     await expect(previewOf(folder)).rejects.toMatchObject({ code: "SOURCE_INDEX_INVALID", message: expect.stringContaining("/name") });
   });
+});
+
+withSourceHostResources();
+
+it.runIf(windows)("enumerates a pinned Windows directory and refuses a junction to the same directory", async () => {
+  const path = join(scratch, "ordinary");
+  const junction = join(scratch, "junction");
+  writeFolderFiles(path, { "notes.txt": "notes" });
+  linkDirectory(junction, path);
+  const fs = createNodeFolderFs({ platform: "win32", proveWindowsKind: true, queryDosDevice: async () => null });
+  const expected = await fs.lstat(path);
+  await expect(fs.readdir(path, expected)).resolves.toEqual(["notes.txt"]);
+  await expect(fs.readdir(junction, expected)).rejects.toThrow();
+
+  const original = join(path, "notes.txt");
+  const selected = await fs.lstat(original);
+  const { readPinnedFile } = fs;
+  if (!readPinnedFile) throw new Error("Windows file capture requires the pinned reader");
+  await expect(readPinnedFile(original, selected, 10)).resolves.toEqual(Buffer.from("notes"));
+  await expect(readPinnedFile(original, { ...selected, ino: selected.ino + 1n }, 10)).rejects.toMatchObject({ code: "ESTALE" });
+  await expect(readPinnedFile(join(junction, "notes.txt"), selected, 10)).rejects.toMatchObject({ code: "ESTALE" });
 });

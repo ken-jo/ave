@@ -1,16 +1,24 @@
-/** Catalog minting, skill tools, and the turn-scope gate must share this selector grammar. */
+import portableSchema from "../../schemas/agent-plugins-manifest.schema.json" with { type: "json" };
 
-/** Unanchored so allow-list alternations can embed the same grammar. */
+/** Catalog minting, skill tools, and the turn-scope gate must share this selector grammar. */
 export const PLUGIN_SKILL_SELECTOR_PATTERN =
   "plugin:([a-z][a-z0-9-]{2,127}):([a-zA-Z_][a-zA-Z0-9_]*)";
 
+const PACKAGE_NAME_SCHEMA = portableSchema.properties.name;
+const PACKAGE_NAME_PATTERN = PACKAGE_NAME_SCHEMA.pattern.slice(1, -1);
+const PORTABLE_SKILL_NAME_PATTERN = "(?=[a-z0-9-]{1,64}(?![a-z0-9-]))[a-z0-9]+(?:-[a-z0-9]+)*";
+const PORTABLE_SKILL_NAME = new RegExp(`^${PORTABLE_SKILL_NAME_PATTERN}(?![\\s\\S])`, "u");
+
+export function isPortableSkillName(name: string): boolean {
+  return PORTABLE_SKILL_NAME.test(name);
+}
+
 export const AGENT_PLUGIN_SKILL_SELECTOR_PATTERN =
-  "agent-plugin:([a-z][a-z0-9-]{0,62}):([a-z][a-z0-9-]{0,62})";
+  `agent-plugin:((?=[a-z0-9.-]{1,${PACKAGE_NAME_SCHEMA.maxLength}}:)${PACKAGE_NAME_PATTERN}):(${PORTABLE_SKILL_NAME_PATTERN})(?![\\s\\S])`;
 
 const PLUGIN_SKILL_SELECTOR = new RegExp(`^${PLUGIN_SKILL_SELECTOR_PATTERN}$`);
 const AGENT_PLUGIN_SKILL_SELECTOR = new RegExp(`^${AGENT_PLUGIN_SKILL_SELECTOR_PATTERN}$`);
 
-/** Returns null for user skills or malformed selectors; acceptance must match the plugin arm of SKILL_SELECTOR_ALLOWLIST. */
 export function parsePluginSkillSelector(
   skillName: string,
 ): { pluginId: string; localId: string } | null {

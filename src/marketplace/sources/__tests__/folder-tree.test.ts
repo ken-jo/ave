@@ -80,6 +80,21 @@ describe("swaps during a read (§18.4.5)", () => {
     expect(await failure(tree.readFile("marketplace.json", 1024))).toMatchObject({ code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" } });
   });
 
+  it("rechecks the named file after reading the matching handle", async () => {
+    const path = "/m/plugin.json";
+    const volume = new FakeVolume("linux").file(path, "{}");
+    const tree = await treeOf(volume, "/m");
+    const read = volume.read.bind(volume);
+    volume.read = async (handle, maxBytes) => {
+      const bytes = await read(handle, maxBytes);
+      volume.remove(path).file(path, "replacement");
+      return bytes;
+    };
+    expect(await failure(tree.readFile("plugin.json", 1024))).toMatchObject({
+      detail: { reason: "changed-during-read" },
+    });
+  });
+
   it("catches an ancestor swap still in place after the read, and no byte of the outside file reaches the package", async () => {
     const volume = new FakeVolume("linux")
       .file("/m/skills/note/SKILL.md", "inside skill\n")
@@ -100,7 +115,7 @@ describe("swaps during a read (§18.4.5)", () => {
     expect(JSON.stringify(error)).not.toContain("OUTSIDE SECRET");
   });
 
-  it("records the residual: the same swap restored before the recheck lets the read complete (§18.4.5, stated, not defended)", async () => {
+  it("refuses a distinct file when the original ancestor is restored before the recheck", async () => {
     const volume = new FakeVolume("linux")
       .file("/m/skills/note/SKILL.md", "inside skill\n")
       .file("/outside/note/SKILL.md", "OUTSIDE\n");
@@ -116,10 +131,8 @@ describe("swaps during a read (§18.4.5)", () => {
       }
     };
     volume.alias("/m/.restore", "/m/skills/note");
-    const pkg = await tree.packageAt("skills/note", "skill");
+    expect(await failure(tree.packageAt("skills/note", "skill"))).toMatchObject({ detail: { reason: "changed-during-read" } });
     expect(phase).toBe("restored");
-    // A concurrent local writer that restores the original identity can redirect one read undetected.
-    expect(text(pkg.files)["SKILL.md"]).toBe("OUTSIDE\n");
   });
 });
 
@@ -233,5 +246,59 @@ describe("paths on another computer beneath the root (§18.4.1 stage 4)", () => 
     const tree = await treeOf(volume, "/net/files/m", true);
     expect(await failure(tree.packageAt("", "skill"))).toMatchObject({ detail: { reason: "link-to-network", path: "notes.md", target: "../../other/notes.md" } });
     expect(volume.calls.filter((call) => call.path.startsWith("/net/other"))).toEqual([]);
+  });
+});
+
+describe("local agent plugin folder evidence", () => {
+  const localTree = async (volume: FakeVolume, path: string) => new FolderTree({
+    fs: volume, platform: volume.platform, root: await resolveFolderRoot(path, volume.platform, volume, false),
+    readAt: AT, limits: TEST_FOLDER_LIMITS, networkConsented: false, rejectLinks: true,
+  });
+
+  it("captures an empty entry directory and omits links without opening targets", async () => {
+    const volume = new FakeVolume("linux")
+      .file("/m/plugin.json", "{}")
+      .file("/m/skills/z/SKILL.md", "body")
+      .dir("/m/skills/a/SKILL.md")
+      .link("/m/skills/b", "z")
+      .link("/m/skills/c/SKILL.md", "/outside/sentinel")
+      .link("/m/skills/z/references/no.md", "missing")
+      .file("/outside/sentinel", "outside");
+    const { files, evidence } = await (await localTree(volume, "/m")).readLocalAgentPluginFiles();
+    expect(text(files)).toEqual({ "plugin.json": "{}", "skills/z/SKILL.md": "body" });
+    expect(evidence).toEqual({
+      directories: ["skills", "skills/a", "skills/a/SKILL.md", "skills/c", "skills/z"],
+      omissions: [
+        { path: "skills/b", kind: "link" },
+        { path: "skills/c/SKILL.md", kind: "link" },
+        { path: "skills/z/references/no.md", kind: "link" },
+      ],
+    });
+    expect(volume.paths("readlink")).toEqual([]);
+    expect(volume.paths("open").sort()).toEqual(["/m/plugin.json", "/m/skills/z/SKILL.md"]);
+  });
+
+  it("records both fixed locations on the Windows folder-kind seam", async () => {
+    const volume = new FakeVolume("win32", { drives: { "C:": "\\Device\\HarddiskVolume3" } })
+      .file("C:\\m\\plugin.json", "{}")
+      .link("C:\\m\\skills", "C:\\elsewhere")
+      .dir("C:\\m\\mcp.json");
+    const { evidence } = await (await localTree(volume, "C:\\m")).readLocalAgentPluginFiles();
+    expect(evidence).toEqual({ directories: ["mcp.json"], omissions: [{ path: "skills", kind: "link" }] });
+    expect(volume.paths("readlink")).toEqual([]);
+    expect(volume.paths("open")).toEqual(["C:\\m\\plugin.json"]);
+  });
+
+  it.each([["Review", "review"], ["café", "cafe\u0301"]])("refuses aliases before accepting omitted entries (%s, %s)", async (a, b) => {
+    const volume = new FakeVolume("linux").link(`/m/skills/${a}`, "/outside")
+      .file(`/m/skills/${b}/SKILL.md`, "body");
+    await expect((await localTree(volume, "/m")).readLocalAgentPluginFiles()).rejects.toThrow("collides");
+    expect(volume.paths("readlink")).toEqual([]);
+  });
+
+  it("keeps manifest links fatal", async () => {
+    const volume = new FakeVolume("linux").link("/m/plugin.json", "/outside");
+    await expect((await localTree(volume, "/m")).readLocalAgentPluginFiles()).rejects.toThrow("Symbolic link");
+    expect(volume.paths("readlink")).toEqual([]);
   });
 });

@@ -61,7 +61,8 @@ import { ConfirmationRequiredError, MarketplaceError, isMarketplaceError, type E
 import { BareRepo, type ExportLimits } from "../git/repo.js";
 import type { GitCommands, GitRemote } from "../git/run-git.js";
 import type { CatalogSource, NetworkGate } from "../net/network-gate.js";
-import { classifyFolder, normalizeSourceInput, resolveFolderRoot, type FolderIdentity, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
+import { classifyFolder, normalizeSourceInput, resolveFolderRoot, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
+import type { FolderIdentity } from "../sources/folder-fs.js";
 import { normalizeSourceHost, type NormalizedSourceUrl } from "../net/source-url.js";
 import { candidateVersion, planPackage, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
 import { classifyInstall, comparePackageVersions, updateFor, type InstalledPackage } from "../resolve/identity.js";

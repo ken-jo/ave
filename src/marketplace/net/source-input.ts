@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { ConfirmationRequiredError, MarketplaceError, type MarketplaceErrorDetail } from "../errors.js";
-import type { FolderFs, FolderStat } from "../sources/folder-fs.js";
+import type { FolderFs, FolderIdentity, FolderStat } from "../sources/folder-fs.js";
 import { isFolderPathInput, normalizeSourceUrl, type NormalizedSourceUrl } from "./source-url.js";
 import { MARKETPLACE_INDEX_FILE } from "../catalog/types.js";
 
@@ -13,12 +13,6 @@ export type SourceInput =
   | { kind: "folder"; path: string; input: string };
 
 export type FolderNetwork = { network: false } | { network: true; server: string | null };
-
-/** A directory's identity: `dev` and `ino`, zero where the filesystem reports none. */
-export interface FolderIdentity {
-  dev: bigint;
-  ino: bigint;
-}
 
 /** Ancestor identities detect nested sources through aliases, not just lexical paths. */
 export interface FolderRoot extends FolderIdentity {
@@ -278,11 +272,18 @@ export function fenceFolderFs(fs: FolderFs, platform: NodeJS.Platform, consent: 
       { warning: "network-folder", host: at.server, address: consent.address },
     ]);
   };
+  const readPinnedFile = fs.readPinnedFile?.bind(fs);
   return {
     ...classifier,
     lstat: async (path) => (await check(path), fs.lstat(path)),
     readlink: async (path) => (await check(path), fs.readlink(path)),
-    readdir: async (path) => (await check(path), fs.readdir(path)),
+    readdir: async (path, expected) => (await check(path), fs.readdir(path, expected)),
+    ...(readPinnedFile && {
+      readPinnedFile: async (path, expected, maxBytes) => {
+        await check(path);
+        return readPinnedFile(path, expected, maxBytes);
+      },
+    }),
     open: async (path) => (await check(path), fs.open(path)),
     fstat: (handle) => fs.fstat(handle),
     read: (handle, maxBytes) => fs.read(handle, maxBytes),
@@ -392,7 +393,7 @@ async function shortNameSpelling(entries: readonly string[], name: string, at: s
 
 /** Walk with fenced lstat calls to recover spelling and identity without ungated realpath access.
  * Network link targets are rejected before access; marketplace.json selects its parent directory. */
-export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean): Promise<FolderRoot> {
+export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink: boolean }): Promise<FolderRoot> {
   const fs = fenceFolderFs(unfenced, platform, { consented: networkConsented, address: path });
   const start = splitFolderPath(path, platform);
   let current: SplitPath = { root: start.root, segments: [] };
@@ -413,7 +414,7 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
     const dir = joinFolderPath(current, platform);
     let entries: string[];
     try {
-      entries = await fs.readdir(dir);
+      entries = await fs.readdir(dir, last);
     } catch (error) {
       throw folderUnreadable(path, error);
     }
@@ -422,6 +423,9 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
     const candidate = joinFolderPath(next, platform);
     const entry = await lstatAt(candidate);
     if (entry.kind === "link") {
+      if (options?.rejectRootLink && queue.length === 0) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Selected package folder is a symbolic link or reparse point");
+      }
       links += 1;
       if (links > MAX_LINKS_PER_RESOLUTION) throw unreadable("io", path, `more than ${MAX_LINKS_PER_RESOLUTION} links: a link loop`);
       let text: string;

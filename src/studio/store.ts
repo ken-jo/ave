@@ -16,6 +16,7 @@ import { exportPortableMcp, parsePortableMcp, projectPortableMcp, type BundledMc
 import { lintStudioFiles } from "./lint.js";
 import { importStudioArchive, type ImportedStudioPackage } from "./import.js";
 import { studioFileText } from "./package.js";
+import { checkStudioEntryPathLimits } from "./archive.js";
 import { portableStudioConnector, verifyStudioConnectorPreview } from "./connector.js";
 import { clearedImportedHooks } from "../hooks/hook-import-export.js";
 
@@ -297,7 +298,7 @@ function validateFiles(draft: StudioDraft, files: readonly { path: string; data:
 }
 
 function preflightImport(imported: ImportedStudioPackage): void {
-  for (const file of imported.files) filePath(file.path);
+  for (const file of imported.files) filePath(checkStudioEntryPathLimits(file.path));
   checkContentFiles("agent-plugin", imported.files);
   const manifestBytes = imported.files.find((file) => file.path === "plugin.json")?.data;
   if (!manifestBytes) throw new Error("Imported plugin.json is missing");
@@ -364,6 +365,7 @@ export class PluginStudioStore {
 
   async writeDraft(input: StudioWriteRequest, sessionId?: string, copiedFiles: readonly { path: string; data: Buffer; origin: StudioOrigin }[] = []): Promise<StudioDraftView> {
     const name = draftName(input.name);
+    for (const file of [...(input.files ?? []), ...copiedFiles]) checkStudioEntryPathLimits(file.path);
     const old = await readDraftRecord(name);
     const wasPending = old?.writeState === "pending";
     const suppliedMutation = input.version !== undefined || input.description !== undefined

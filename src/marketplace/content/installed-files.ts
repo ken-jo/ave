@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ContentFile } from "./kinds.js";
 
 export async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
+  if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
   const files: ContentFile[] = [];
   const walk = async (current: string, prefix: string): Promise<void> => {
     const entries = await readdir(current, { withFileTypes: true });

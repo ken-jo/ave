@@ -411,3 +411,34 @@ describe("SkillStore — bundled resources (stage-3)", () => {
     ).toThrow();
   }));
 });
+
+it("loads portable selector names alongside user and extension skills", withTempDirectory("ave-skill-namespaces-", async (dir) => {
+  const store = new SkillStore({ userDir: dir });
+  const wide = "a".repeat(64);
+  writeFileSync(join(dir, "checkin.md"), "---\nname: checkin\ndescription: User guidance\n---\nuser");
+  store.publishPluginGeneration(pluginGeneration("plugin-one", "g1", "extension"));
+  const makePackage = (name: string, skills: string[]) => ({
+    name, version: "1.0.0",
+    content: {
+      kind: "agent-plugin" as const,
+      files: skills.map((id) => ({
+        path: `skills/${id}/SKILL.md`,
+        data: Buffer.from(`---\nname: ${id}\ndescription: Package guidance\n---\n${name}`),
+      })),
+      components: { skills: skills.map((id) => ({ name: id, hasScripts: false, digest: "a".repeat(64) })),
+        mcpServers: {}, hooks: [], prompts: [], agents: [], routineTemplates: [] },
+    },
+  });
+  const one = makePackage("1.team", ["checkin", "2-review", wide]);
+  const two = makePackage("second", ["checkin"]);
+  store.setInstalledAgentPlugins([one, two]);
+  await expect(store.load("agent-plugin:1.team:2-review")).resolves.toMatchObject({ body: "1.team" });
+  await expect(store.load(`agent-plugin:1.team:${wide}`)).resolves.toMatchObject({ body: "1.team" });
+  await expect(store.load("checkin")).resolves.toMatchObject({ body: "user" });
+  await expect(store.load("plugin:plugin-one:checkin")).resolves.toMatchObject({ body: "extension" });
+  await expect(store.load("agent-plugin:1.team:checkin")).resolves.toMatchObject({ body: "1.team" });
+  await expect(store.load("agent-plugin:second:checkin")).resolves.toMatchObject({ body: "second" });
+  expect(() => store.setInstalledAgentPlugins([one, one])).toThrow("duplicate installed agent plugin skill");
+  expect(() => store.setInstalledAgentPlugins([{ ...two, name: "invalid--package" }])).toThrow("is invalid");
+  await expect(store.load("agent-plugin:second:checkin")).resolves.toMatchObject({ body: "second" });
+}));

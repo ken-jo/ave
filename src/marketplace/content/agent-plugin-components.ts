@@ -1,8 +1,12 @@
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { parseAgentFrontmatter } from "../../main/agent-profile-store.js";
-import { parseFrontmatter, parseFrontmatterBlock } from "../../main/skill-store.js";
+import { parsePortableSkill, parseFrontmatterBlock } from "../../main/skill-store.js";
 import { parsePortableMcp, projectPortableMcp, type BundledMcpAuth } from "../../mcp/portable-mcp.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
+import { isPortableSkillName } from "../../shared/plugin-skill-selector.js";
+import { isAgentPluginComponentLocation, type AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
+import { PackageEntryIndex } from "./package-entry-index.js";
+import { isStraySkillFile } from "./rules.js";
 import type { AgentPluginComponents } from "../catalog/types.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { MarketplaceError } from "../errors.js";
@@ -23,7 +27,7 @@ export interface AgentPluginFile {
 const COMPONENT_NAME = /^[a-z][a-z0-9-]{0,62}$/u;
 const PROMPT_PATH = /^ai\.agent-connector\.ave\/prompts\/([a-z][a-z0-9-]{0,62})\.md$/u;
 const AGENT_PATH = /^ai\.agent-connector\.ave\/agents\/([a-z][a-z0-9-]{0,62})\/AGENTS\.md$/u;
-const SKILL_PATH = /^skills\/([a-z][a-z0-9-]{0,62})\//u;
+
 
 function fail(path: string, reason: string): never {
   throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path}: ${reason}`);
@@ -230,11 +234,91 @@ function hookComponents(bytes: Buffer, files: ReadonlyMap<string, Buffer>, execu
   });
 }
 
-/** Read only package bytes. Installation roots and activation ids never enter a digest. */
-export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], expected: AgentPluginManifestIdentity = {}): AgentPluginComponents {
+const COMPONENT_MESSAGES = {
+  "wrong-kind": "Component location has the wrong kind",
+  "excluded-link": "Component link was excluded",
+  "excluded-special": "Component entry is not materializable",
+  "stray-skill-file": "File is directly under skills/ and was ignored during discovery",
+  "invalid-skill-format": "invalid SKILL.md encoding or YAML",
+  "invalid-skill-frontmatter": "invalid SKILL.md frontmatter",
+  "invalid-skill-body": "invalid SKILL.md body",
+} as const;
+
+interface ComponentDiagnostic {
+  reason: keyof typeof COMPONENT_MESSAGES;
+  stage: "capture" | "discovery";
+  subject: string;
+  packageName: string;
+  severity: "warning";
+}
+
+export function agentPluginDiagnosticMessage(diagnostic: ComponentDiagnostic): string {
+  return COMPONENT_MESSAGES[diagnostic.reason];
+}
+
+function discoverSkills(
+  files: readonly AgentPluginFile[],
+  map: ReadonlyMap<string, Buffer>,
+  evidence: AgentPluginFolderEvidence | undefined,
+  report: (subject: string, reason: ComponentDiagnostic["reason"], stage?: ComponentDiagnostic["stage"]) => void,
+): AgentPluginComponents["skills"] {
+  const directories = new Set(evidence?.directories);
+  const candidates = new Set<string>();
+  for (const { path } of files) {
+    const match = /^skills\/([^/]+)\/SKILL\.md(?:\/|$)/u.exec(path);
+    if (!match?.[1]) continue;
+    candidates.add(match[1]);
+    if (match[0].endsWith("/")) directories.add(match[0].slice(0, -1));
+  }
+  for (const path of directories) {
+    const match = /^skills\/([^/]+)\/SKILL\.md$/u.exec(path);
+    if (match?.[1]) candidates.add(match[1]);
+  }
+  const skills: AgentPluginComponents["skills"] = [];
+  let ordinal = 0;
+  for (const name of [...candidates].sort()) {
+    ordinal += 1;
+    const root = `skills/${name}/`;
+    const path = `${root}SKILL.md`;
+    const subject = isPortableSkillName(name) ? path : `skills/#${ordinal}/SKILL.md`;
+    if (directories.has(path)) {
+      report(subject, "wrong-kind");
+      continue;
+    }
+    const entry = map.get(path);
+    if (!entry) throw new Error("Discovered skill entry is missing from the package");
+    const parsed = parsePortableSkill(entry, name);
+    if (!parsed.ok) {
+      report(subject, parsed.reason);
+      continue;
+    }
+    const group = files.filter((file) => file.path.startsWith(root))
+      .map((file) => ({ path: file.path.slice(root.length), data: file.data }));
+    skills.push({ name, hasScripts: group.some((file) => file.path.startsWith("scripts/")), digest: fileDigest(group) });
+  }
+  return skills;
+}
+
+/** Strict entry point for authored or pinned packages. */
+export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], expected: AgentPluginManifestIdentity = {}, evidence?: AgentPluginFolderEvidence): AgentPluginComponents {
+  const result = discoverAgentPluginComponents(files, expected, evidence);
+  const first = result.diagnostics[0];
+  if (first) fail(first.subject, agentPluginDiagnosticMessage(first));
+  return result.components;
+}
+
+/** Read only captured package bytes and their structural evidence. */
+export function discoverAgentPluginComponents(
+  files: readonly AgentPluginFile[],
+  expected: AgentPluginManifestIdentity = {},
+  evidence?: AgentPluginFolderEvidence,
+): { components: AgentPluginComponents; diagnostics: ComponentDiagnostic[] } {
+  const index = new PackageEntryIndex();
+  for (const path of evidence?.directories ?? []) index.add(path, "directory");
+  for (const { path } of evidence?.omissions ?? []) index.add(path, "excluded");
+  for (const { path } of files) index.add(path, "file");
   const map = new Map(files.map((file) => [file.path, file.data]));
   const executable = new Set(files.filter((file) => file.executable === true).map((file) => file.path));
-  if (map.size !== files.length) fail("plugin.json", "duplicate package path");
   const manifestBytes = map.get("plugin.json");
   if (!manifestBytes) fail("plugin.json", "is missing");
   let manifest: ReturnType<typeof parseAgentPluginManifest>;
@@ -242,25 +326,27 @@ export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], e
   catch (error) { fail("plugin.json", (error as Error).message); }
   const own = manifest.extensions?.["ai.agent-connector.ave"];
   const auth = (own?.mcpAuth ?? {}) as BundledMcpAuth;
-  const skills: AgentPluginComponents["skills"] = [];
-  const names = new Set<string>();
-  for (const file of files) {
-    const match = SKILL_PATH.exec(file.path);
-    if (match) names.add(match[1]!);
+  const diagnostics: ComponentDiagnostic[] = [];
+  const report = (subject: string, reason: ComponentDiagnostic["reason"], stage: ComponentDiagnostic["stage"] = "discovery") => {
+    diagnostics.push({ subject, reason, stage, packageName: manifest.name, severity: "warning" });
+  };
+  for (const [ordinal, { path, kind }] of (evidence?.omissions ?? []).entries()) {
+    if (!isAgentPluginComponentLocation(path)) throw new Error("Excluded entry is outside the component locations");
+    const [, child, entry] = path.split("/");
+    const subject = path.startsWith("skills/")
+      ? child && isPortableSkillName(child)
+        ? `skills/${child}${entry === "SKILL.md" ? "/SKILL.md" : ""}`
+        : `skills/#${ordinal + 1}`
+      : path === "skills" ? path : "mcp.json";
+    report(subject, kind === "link" ? "excluded-link" : "excluded-special", "capture");
   }
-  for (const name of [...names].sort()) {
-    const root = `skills/${name}/`;
-    const group = files.filter((file) => file.path.startsWith(root)).map((file) => ({ path: file.path.slice(root.length), data: file.data }));
-    const entry = map.get(`${root}SKILL.md`);
-    if (!entry) fail(root, "SKILL.md is missing");
-    try {
-      const parsed = parseFrontmatter(entry.toString("utf8"));
-      if (parsed.fm.name !== name || !parsed.fm.description || !parsed.body.trim()
-        || Buffer.byteLength(parsed.body.trim(), "utf8") > 8 * 1024) fail(root, "invalid SKILL.md frontmatter or body");
-    } catch (error) {
-      fail(root, `invalid SKILL.md: ${(error as Error).message}`);
-    }
-    skills.push({ name, hasScripts: group.some((file) => file.path.startsWith("scripts/")), digest: fileDigest(group) });
+  if (map.has("skills")) report("skills", "wrong-kind");
+  const skills = discoverSkills(files, map, evidence, report);
+  for (const [index, path] of files.map((file) => file.path).filter(isStraySkillFile).sort().entries()) {
+    report(path.length <= 128 ? path : `skills/#${index + 1}`, "stray-skill-file");
+  }
+  if (evidence?.directories.includes("mcp.json") || files.some(({ path }) => path.startsWith("mcp.json/"))) {
+    report("mcp.json", "wrong-kind");
   }
   const prompts: AgentPluginComponents["prompts"] = [];
   const agents: AgentPluginComponents["agents"] = [];
@@ -294,10 +380,13 @@ export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], e
   const routineBytes = map.get("ai.agent-connector.ave/routines.json");
   const hookBytes = map.get("ai.agent-connector.ave/hooks.json");
   return {
-    skills, mcpServers,
-    ...(Object.keys(auth).length > 0 ? { mcpAuth: auth } : {}),
-    prompts, agents,
-    routineTemplates: routineBytes ? routineTemplates(routineBytes) : [],
-    hooks: hookBytes ? hookComponents(hookBytes, map, executable) : [],
+    diagnostics,
+    components: {
+      skills, mcpServers,
+      ...(Object.keys(auth).length > 0 ? { mcpAuth: auth } : {}),
+      prompts, agents,
+      routineTemplates: routineBytes ? routineTemplates(routineBytes) : [],
+      hooks: hookBytes ? hookComponents(hookBytes, map, executable) : [],
+    },
   };
 }

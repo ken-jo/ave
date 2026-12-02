@@ -1,5 +1,5 @@
 /** Fence every path, reject escaping/network links and verify file and ancestor identities after reads.
- * A writer restoring an intermediate directory between checks can still redirect one read. */
+ * Path-based readers still depend on intermediate directories remaining stable between checks. */
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -20,7 +20,9 @@ import {
   type FolderRoot,
 } from "../net/source-input.js";
 import { treeDigest } from "../resolve/tree-digest.js";
-import type { FolderFs, FolderStat } from "./folder-fs.js";
+import { isAgentPluginComponentEntry, isAgentPluginComponentLocation, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
+import { PackageEntryIndex } from "../content/package-entry-index.js";
+import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
 import { packageInstalls, type SourceTree } from "./source-tree.js";
 
 /** Skip metadata at every depth, case-insensitively; never read, digest or install it. */
@@ -71,7 +73,7 @@ export interface FolderTreeOptions {
   rejectLinks?: boolean;
 }
 
-function identity(stat: FolderStat): string {
+function identity(stat: FolderIdentity): string {
   return `${stat.dev}:${stat.ino}`;
 }
 
@@ -137,7 +139,10 @@ export class FolderTree implements SourceTree {
     const at = this.abs(segments);
     let listing = fresh ? undefined : this.listings.get(at);
     if (!listing) {
-      listing = this.fs.readdir(at).catch((error: unknown) => {
+      const expected = this.dirs.get(segments.join("/"));
+      if (!expected) throw new Error("The walk did not record the directory before listing it");
+      listing = this.fs.readdir(at, expected).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ESTALE") throw this.changed(segments, "Directory changed before it could be listed");
         throw folderUnreadable(at, error);
       });
       this.listings.set(at, listing);
@@ -233,8 +238,30 @@ export class FolderTree implements SourceTree {
     }
   }
 
-  /** Match opened file identity to the walk, then recheck every ancestor after the bounded read. */
-  private async readRegular(segments: readonly string[], seen: FolderStat, maxBytes: number, shown: string, limit = `${maxBytes} bytes per file`): Promise<Buffer> {
+  /** Match the opened file before reading, then recheck its name and ancestors. */
+  private async readRegular(segments: readonly string[], seen: FolderIdentity, maxBytes: number, shown: string, limit = `${maxBytes} bytes per file`): Promise<Buffer> {
+    const at = this.abs(segments);
+    const fs = this.fs;
+    const bytes = fs.readPinnedFile
+      ? await fs.readPinnedFile(at, seen, maxBytes).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ESTALE") throw this.changed(segments, `${shown} is not the file the walk saw`);
+        throw folderUnreadable(at, error);
+      })
+      : await this.readOpenedFile(segments, seen, maxBytes, shown);
+    if (bytes.length > maxBytes) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} is larger than ${maxBytes} bytes`, {
+        detail: { reason: "limit", path: shown, limit },
+      });
+    }
+    await this.recheckChain(segments.slice(0, -1));
+    const named = await this.lstat(segments);
+    if (named?.kind !== "file" || identity(named) !== identity(seen)) {
+      throw this.changed(segments, `${shown} changed while it was read`);
+    }
+    return bytes;
+  }
+
+  private async readOpenedFile(segments: readonly string[], seen: FolderIdentity, maxBytes: number, shown: string): Promise<Buffer> {
     const at = this.abs(segments);
     const fs = this.fs;
     let handle;
@@ -244,27 +271,19 @@ export class FolderTree implements SourceTree {
       if ((error as NodeJS.ErrnoException).code === "ELOOP") throw this.changed(segments, `${shown} became a link during the read`);
       throw folderUnreadable(at, error);
     }
-    let bytes: Buffer;
     try {
       const opened = await fs.fstat(handle);
       if (opened.kind !== "file" || opened.dev !== seen.dev || opened.ino !== seen.ino) {
         throw this.changed(segments, `${shown} is not the file the walk saw`);
       }
       try {
-        bytes = await fs.read(handle, maxBytes);
+        return await fs.read(handle, maxBytes);
       } catch (error) {
         throw folderUnreadable(at, error);
       }
     } finally {
       await fs.close(handle);
     }
-    if (bytes.length > maxBytes) {
-      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} is larger than ${maxBytes} bytes`, {
-        detail: { reason: "limit", path: shown, limit },
-      });
-    }
-    await this.recheckChain(segments.slice(0, -1));
-    return bytes;
   }
 
   /** `lstat` every directory from the root to `segments` again; one replaced or turned into a link fails the read. */
@@ -288,6 +307,14 @@ export class FolderTree implements SourceTree {
     return bytes;
   }
 
+  /** A host file selection supplies the identity the opened handle must match. */
+  async readSelectedFile(path: string, selected: FolderIdentity, maxBytes: number): Promise<Buffer> {
+    if (!this.options.rejectLinks) throw new Error("Selected file capture requires strict folder link policy");
+    const found = await this.resolve(path);
+    if (found?.stat.kind !== "file") throw this.changed(path.split("/"), "Selected file is no longer a regular file");
+    return this.readRegular(found.segments, selected, maxBytes, path);
+  }
+
   private async readOnce(path: string, maxBytes: number, directoryAsMissing = true): Promise<Buffer | null> {
     const found = await this.resolve(path);
     if (!found) return null;
@@ -301,6 +328,14 @@ export class FolderTree implements SourceTree {
   async readFiles(path: string, limits = this.options.limits): Promise<FolderFile[]> {
     const { files } = await this.walk(path, null, limits, true);
     return files;
+  }
+
+  /** Host-selected local packages retain component evidence from this exact walk. */
+  async readLocalAgentPluginFiles(): Promise<{ files: FolderFile[]; evidence: AgentPluginFolderEvidence }> {
+    if (!this.options.rejectLinks) throw new Error("Local package capture requires strict folder link policy");
+    const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
+    const { files } = await this.walk("", null, this.options.limits, true, evidence);
+    return { files, evidence };
   }
 
   async exportPath(path: string, dest: string, limits: ExportLimits): Promise<ExportedFile[]> {
@@ -362,10 +397,12 @@ export class FolderTree implements SourceTree {
   }
 
   /** Read only installed payload when kind is specified; abort at the first resource limit. */
-  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
+  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false, evidence?: AgentPluginFolderEvidence): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
     const files: FolderFile[] = [];
     const notInstalled: string[] = [];
     const identities = new Set<string>();
+    const index = evidence && new PackageEntryIndex();
+    const observed: Array<{ segments: string[]; stat: FolderStat }> = [];
     const visited = new Set<string>();
     let total = 0;
     const shown = (relative: readonly string[]) => [path, ...relative].filter(Boolean).join("/");
@@ -416,6 +453,32 @@ export class FolderTree implements SourceTree {
         const childRelative = [...relative, name];
         let entry = await this.lstat(childSegments);
         if (!entry) throw this.changed(childSegments, `${shown(childRelative)} disappeared during the read`);
+        if (evidence && index) {
+          const logicalPath = childRelative.map((part) => part.normalize("NFC")).join("/");
+          if (sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
+            throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
+          }
+          if (logicalPath === MARKETPLACE_DESCRIPTOR_FILE && entry.kind !== "file") {
+            throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package descriptor is not a regular file");
+          }
+          index.add(logicalPath, entry.kind === "file" || entry.kind === "directory" ? entry.kind : "excluded");
+          const componentLocation = isAgentPluginComponentLocation(logicalPath);
+          if (componentLocation && (entry.kind === "link" || entry.kind === "special")) {
+            evidence.omissions.push({ path: logicalPath, kind: entry.kind });
+            observed.push({ segments: childSegments, stat: entry });
+            if (evidence.omissions.length > limits.maxFiles) {
+              throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many excluded package entries");
+            }
+            continue;
+          }
+          if (entry.kind === "directory" && isAgentPluginComponentEntry(logicalPath)) {
+            evidence.directories.push(logicalPath);
+            observed.push({ segments: childSegments, stat: entry });
+            if (evidence.directories.length > limits.maxFiles) {
+              throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many component directories");
+            }
+          }
+        }
         let at = childSegments;
         if (entry.kind === "link") {
           const target = await this.resolve(childSegments.join("/"));
@@ -442,6 +505,16 @@ export class FolderTree implements SourceTree {
       }
     };
     await walkDir(base.segments, base.stat, []);
+    if (evidence) {
+      await this.recheckChain([]);
+      for (const { segments, stat } of observed) {
+        await this.recheckChain(segments.slice(0, -1));
+        const current = await this.lstat(segments);
+        if (!current || current.kind !== stat.kind || identity(current) !== identity(stat)) {
+          throw this.changed(segments, "Component location changed during package capture");
+        }
+      }
+    }
     files.sort((a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")));
     return { files, notInstalled: notInstalled.sort() };
   }

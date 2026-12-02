@@ -19,7 +19,8 @@ import { MarketplaceError } from "../errors.js";
 import { readDescriptorAtVersion, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
 import { classifyInstall, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
 import { treeDigest } from "../resolve/plugin-ladder.js";
-import { deriveAgentPluginComponents } from "./agent-plugin-components.js";
+import { discoverAgentPluginComponents } from "./agent-plugin-components.js";
+import type { AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
@@ -54,6 +55,7 @@ export interface StagedContent {
   /** Null for local agent plugins without a declared minimum. */
   minAppVersion: string | null;
   hostProtocol: string | null;
+  diagnostics?: ReturnType<typeof discoverAgentPluginComponents>["diagnostics"];
 }
 
 export function stagedConsent(staged: StagedContent): ConsentFingerprint {
@@ -63,21 +65,26 @@ export function stagedConsent(staged: StagedContent): ConsentFingerprint {
   return contentConsent(staged.plan.kind as Exclude<ContentKind, "agent-plugin">, staged.minAppVersion, staged.files);
 }
 
-export function stageLocalAgentPlugin(files: readonly ContentFile[], descriptorMinimum?: string | null): StagedContent & { authoredVersion: string | null } {
-  checkContentFiles("agent-plugin", files);
+export function stageLocalAgentPlugin(
+  files: readonly ContentFile[],
+  descriptorMinimum?: string | null,
+  evidence?: AgentPluginFolderEvidence,
+): StagedContent & { authoredVersion: string | null; content: Extract<ParsedContent, { kind: "agent-plugin" }> } {
+  checkContentFiles("agent-plugin", files, { localAgentPlugin: true });
   const manifest = files.find((file) => file.path === "plugin.json");
   if (!manifest) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "plugin.json is missing");
   const parsed = parseAgentPluginManifest(manifest.data);
   const contentSha256 = digestOf(files);
   const version = localAgentPluginVersion(parsed.version, contentSha256);
-  const components = deriveAgentPluginComponents(files);
-  const content: ParsedContent = { kind: "agent-plugin", components, files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })) };
+  const { components, diagnostics } = discoverAgentPluginComponents(files, {}, evidence);
+  const captured = files.map((file) => ({ ...file, data: Buffer.from(file.data) }));
+  const content = { kind: "agent-plugin" as const, components, files: captured };
   return {
     plan: { kind: "agent-plugin", name: parsed.name, version, sourceId: null,
       sourceOrigin: null, snapshotCommit: null, packagePath: "",
       ...(!isStableAgentPluginVersion(parsed.version) ? { authoredVersion: parsed.version ?? null } : {}) },
-    files: files.map((file) => ({ path: file.path, data: Buffer.from(file.data) })),
-    contentSha256, content, authoredVersion: parsed.version ?? null,
+    files: captured,
+    contentSha256, content, diagnostics, authoredVersion: parsed.version ?? null,
     minAppVersion: descriptorMinimum ?? parsed.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null, hostProtocol: null,
   };
 }
@@ -302,6 +309,7 @@ export class ContentStore {
     assertAveHomeAcceptsInstalls();
     return this.mutate(async () => {
       const { plan } = staged;
+      for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
       this.ledger.assertNoPendingInstall(plan.kind, plan.name);
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
@@ -601,20 +609,26 @@ export class ContentStore {
     try {
       const dir = this.packageDir(entry);
       const files = await readInstalledFiles(dir);
-      checkContentFiles(entry.kind, files);
+      checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
       if (digestOf(files) !== entry.origin.contentSha256) throw new Error("the installed files changed after install");
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
       const local = entry.origin.sourceId === null
         || (entry.origin.sourceOrigin === "direct" && entry.origin.commit !== null && isFolderRevision(entry.origin.commit));
-      const content = parseContent(entry.kind, files, {
+      const context = {
         name: entry.name,
         version: entry.version,
         ...(local ? { requirePublishedMetadata: false } : {}),
         ...(entry.origin.authoredVersion !== undefined
           ? { localTreeSha256: entry.origin.contentSha256 } : {}),
         payload: null,
-        sourceOrigin: entry.origin.sourceOrigin === null ? "direct" : entry.origin.sourceOrigin,
-      });
+        sourceOrigin: entry.origin.sourceOrigin ?? "direct" as const,
+      };
+      if (entry.kind === "agent-plugin" && entry.origin.sourceId === null) {
+        const { components, diagnostics } = discoverAgentPluginComponents(files, context);
+        for (const item of diagnostics) log.warn(item, "Agent plugin component refused");
+        return { entry, content: { kind: "agent-plugin", components, files }, dir };
+      }
+      const content = parseContent(entry.kind, files, context);
       return { entry, content, dir };
     } catch (error) {
       return { entry, problem: errorMessage(error) };

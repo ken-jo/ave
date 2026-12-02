@@ -21,7 +21,8 @@ import {
   type MarketplaceErrorDetail,
 } from "../errors.js";
 import { assertRepoPath } from "../git/repo.js";
-import { normalizeFolderPath, splitFolderPath, type FolderIdentity } from "../net/source-input.js";
+import { normalizeFolderPath, splitFolderPath } from "../net/source-input.js";
+import type { FolderIdentity } from "./folder-fs.js";
 import { normalizeSourceHost, normalizeSourceUrl, sameSourceRepository, type NormalizedSourceUrl } from "../net/source-url.js";
 import {
   OFFICIAL_MARKETPLACE,
