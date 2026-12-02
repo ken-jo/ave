@@ -2,13 +2,14 @@
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { assertNotRequiredByPolicy } from "../boot-installs/run.js";
@@ -203,8 +204,32 @@ function assertInstalledDirectoryLayout(files: readonly ContentFile[], directori
   for (const path of expected) throw new Error(`Missing installed directory: ${path}`);
 }
 
-async function readInstalledFiles(dir: string, contentSha256: string): Promise<ContentFile[]> {
-  if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
+function installedExecutable(mode: number): boolean {
+  return process.platform !== "win32" && (mode & 0o111) !== 0;
+}
+
+function installFileMode(file: ContentFile): number {
+  return file.executable === true ? 0o700 : 0o600;
+}
+
+async function assertInstalledDirectory(dir: string): Promise<void> {
+  if (process.platform !== "win32") {
+    if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
+    return;
+  }
+  const [facts] = pinWindowsPaths([resolve(dir)]);
+  if (facts?.exists !== true || !facts.directory || facts.volumeSerialNumber === null || facts.fileIndex === null
+    || admitWindowsReparse(facts) !== true) {
+    throw new Error("Installed package root failed Windows path evidence");
+  }
+  const stat = await lstat(dir, { bigint: true });
+  if (!stat.isDirectory() || stat.dev !== BigInt(facts.volumeSerialNumber) || stat.ino !== BigInt(facts.fileIndex)) {
+    throw new Error("Installed package root changed after Windows path evidence");
+  }
+}
+
+async function readInstalledFiles(dir: string, expectedDigest: string): Promise<ContentFile[]> {
+  await assertInstalledDirectory(dir);
   const files: ContentFile[] = [];
   const directories = new Set<string>();
   const walk = async (current: string, prefix: string): Promise<void> => {
@@ -216,12 +241,12 @@ async function readInstalledFiles(dir: string, contentSha256: string): Promise<C
       if (entry.isDirectory()) {
         directories.add(path);
         await walk(full, path);
-      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: ((await lstat(full)).mode & 0o111) !== 0 });
+      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: installedExecutable((await lstat(full)).mode) });
       else throw new Error(`${path} is not a regular file`);
     }
   };
   await walk(dir, "");
-  if (digestOf(files) !== contentSha256) throw new Error("the installed files changed after install");
+  if (digestOf(files) !== expectedDigest) throw new Error("the installed files changed after install");
   assertInstalledDirectoryLayout(files, directories);
   return files;
 }
@@ -309,13 +334,18 @@ export class ContentStore {
       };
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
+      // The receipt identifies the staged tree. The install readback compares
+      // the file attributes that can survive the write on this platform.
+      const readbackDigest = process.platform === "win32"
+        ? digestOf(staged.files.map((file) => ({ ...file, executable: installedExecutable(installFileMode(file)) })))
+        : entry.origin.contentSha256;
       try {
         for (const file of staged.files) {
           const target = join(dir, ...file.path.split("/"));
           await this.#files.mkdir(dirname(target), { recursive: true });
-          await this.#files.write(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
+          await this.#files.write(target, file.data, { mode: installFileMode(file) });
         }
-        await readInstalledFiles(dir, entry.origin.contentSha256);
+        await readInstalledFiles(dir, readbackDigest);
         await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
         try {
