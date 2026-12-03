@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import type { ApprovalRequestInput } from "../approval-gate.js";
+import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setExtensionStartAsker } from "../extension-start-consent.js";
 import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
@@ -304,6 +306,22 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         "/password", "[redacted]", "/token=[redacted]", "/verbose",
       ] }),
     })], expect.anything());
+  });
+
+  it("keeps the split value of a dotted Windows credential option out of the serialized card", async () => {
+    const value = "opaqueFixtureValue42";
+    const requestAndWait = vi.fn(async (_request: ApprovalRequestInput) => ({ choice: "deny-once" as const }));
+    setExtensionStartAsker(createExtensionStartAsker({
+      approvalGate: { requestAndWait },
+      reason: () => "Windows extension start",
+      notify: () => {},
+    }));
+
+    await expect(begin({ ...input(), args: ["/client.secret", value] })).rejects.toThrow();
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(requestAndWait.mock.calls[0]?.[0].args);
+    expect(serialized).not.toContain(value);
+    expect(serialized).toContain(JSON.stringify(["/client.secret", "[redacted]"]));
   });
 
   it("blocks a duplicate and quarantines an unconfirmed job", async () => {
