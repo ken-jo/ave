@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIMULATED_MXC_RUNTIME_ROOT, SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
 import { assertSandboxWindowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
+import type { MxcConfinedChildSpec } from "../../permissions/confined-child.js";
+import type { MxcProtectedNameProof } from "../../permissions/mxc-extension-errors.js";
 
 const HELPER_STATE = "C:\\helper\\sandbox-runtime";
 const STAGING_PATH_PREFIX = `${SYNTHETIC_MXC_STAGING_PARENT}\\`;
@@ -220,7 +222,8 @@ const { MXC_RELEASE_GATE_EVIDENCE } = await import("../../__tests__/support/mxc-
 const { prepareMxcPluginChildLaunch } = await import("../../plugins/isolation/mxc-plugin-child-launch.js");
 const { resolvePluginHostStorageDir } = await import("../../plugins/plugin-storage-layout.js");
 const { planWindowsExtensionHolder } = await import("../../permissions/mxc-extension-readiness.js");
-const { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError } = await import("../../permissions/mxc-extension-errors.js");
+const { MxcCapabilityUnavailableError, MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError }
+  = await import("../../permissions/mxc-extension-errors.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 const { WorkerTransportUnsupportedError, MxcNativeEntryRequiredError, MxcExtensionReadinessRefusedError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
 const { PluginChildTerminationUnverifiedError } = await import("../../plugins/isolation/plugin-child-transport.js");
@@ -858,6 +861,30 @@ describe("teardown", () => {
     await expect(spawnMxcBundledHolder(input())).rejects.toBeInstanceOf(MxcProcessContractError);
     const removed = (state.spawn.mock.calls[1]![0] as Spec).home;
     expect(state.dirs.has(removed)).toBe(false);
+  });
+
+  it("retains the second protected-name preflight staging through its create-gate check", async () => {
+    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
+    const assertPreflight = vi.fn();
+    const retain = vi.fn<(proof: MxcProtectedNameProof) => void>();
+    state.spawn.mockImplementationOnce(async ({ onProtectedNamePreflight }: MxcConfinedChildSpec) => {
+      onProtectedNamePreflight?.(assertPreflight);
+      throw limitation;
+    });
+    await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true, retainProtectedNameProof: retain }))).rejects.toBe(limitation);
+    const { home } = lastSpec();
+    expect(state.dirs.has(home)).toBe(true);
+    const proof = retain.mock.calls[0]![0];
+    try {
+      expect(proof.assertCurrent).not.toThrow();
+      expect(assertPreflight).toHaveBeenCalledOnce();
+      state.contents.set(`${winPath.dirname(home)}.owner`.toLowerCase(), "changed marker");
+      expect(proof.assertCurrent).toThrow("Container staging is no longer admitted");
+      expect(assertPreflight).toHaveBeenCalledOnce();
+    } finally {
+      await proof.release();
+    }
+    expect(state.dirs.has(home)).toBe(false);
   });
 });
 

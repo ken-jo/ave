@@ -21,7 +21,6 @@ interface HostBindings {
   readonly backendLossEpoch: () => number;
   readonly limitationBackendLossEpoch?: number;
   readonly probeCurrent: (releasedPredecessor: boolean) => boolean;
-  readonly assertStaticPayloadCurrent?: () => void;
 }
 
 export interface WindowsExtensionAttempt {
@@ -31,7 +30,7 @@ export interface WindowsExtensionAttempt {
   assertPrepare(route: Route, canHandoff?: boolean): void;
   needsHandoff(route: Route): boolean;
   handoff(route: Route): Promise<void>;
-  assertCreate(route: Route): void;
+  assertCreate(route: Route, assertPreflightCurrent?: () => void): void;
   live(retire?: Retire): void;
   closing(): void;
   settle(outcome: Settlement): void;
@@ -129,7 +128,6 @@ export function openWindowsExtensionAttempt(
   const isCredentialCurrent = () => !credential
     || (credential.revision >= 0 && windowsExtensionCredentialRevision(credential.key) === credential.revision);
   const isHostCurrent = () => tokenCurrent?.() === true;
-  let assertStaticPayloadCurrent: HostBindings["assertStaticPayloadCurrent"];
   return {
     enterHost(bindings) {
       assertAvailable();
@@ -140,7 +138,6 @@ export function openWindowsExtensionAttempt(
       const generation = bindings.sandboxGeneration();
       const capabilityGeneration = bindings.capabilityGeneration();
       const backendLossEpoch = bindings.backendLossEpoch();
-      assertStaticPayloadCurrent = bindings.assertStaticPayloadCurrent;
       authorityCurrent = () => bindings.policyEpoch() === epoch
         && bindings.backendLossEpoch() === backendLossEpoch
         && (bindings.limitationBackendLossEpoch === undefined || bindings.limitationBackendLossEpoch === backendLossEpoch)
@@ -200,7 +197,7 @@ export function openWindowsExtensionAttempt(
       entry.state = "gated";
       gatedRoute = route;
     },
-    assertCreate(route) {
+    assertCreate(route, assertPreflightCurrent) {
       assertAvailable();
       if (entry.state === "closing" || entry.state === "quarantined") throw refusal();
       if (entry.route !== undefined && entry.route !== route) throw refusal();
@@ -209,7 +206,7 @@ export function openWindowsExtensionAttempt(
       if (route === "mxc" && tokenCurrent && !isCredentialCurrent()) throw refusal();
       const others = predecessors();
       if (others.length && strict(route, others)) throw refusal();
-      if (route === "host") assertStaticPayloadCurrent?.();
+      if (route === "host") assertPreflightCurrent?.();
       entry.route = route;
       if (!isCommitted(entry)) entry.state = "creating";
       clearPending();

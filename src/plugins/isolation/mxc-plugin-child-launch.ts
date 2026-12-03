@@ -32,6 +32,7 @@ export async function prepareMxcPluginChildLaunch(intent: {
     assertCurrent: () => {
       if (!isMxcExtensionBackendSelected()) throw new MxcProcessContractError("Plugin child container backend is no longer selected");
     },
+    assertPreflightCurrent: start.assertCurrent,
     release: start.release,
   };
 }

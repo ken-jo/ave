@@ -21,6 +21,7 @@ import {
   appOwnedSandboxTempRoot,
   appOwnedTerminalHandoffRoot,
   runWithSandboxWritePreflight,
+  runWithSandboxWritePreflightSync,
   userDenyInsidePierceNotices,
   wrapWorkerCommand,
   type SandboxTempPrincipal,
@@ -78,6 +79,7 @@ import {
 import { buildLauncherEnvironment, prepareSandboxTargetLaunch, type SandboxTargetLaunch } from "./launcher-environment.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { canonicalStringify } from "../shared/canonical-json.js";
 import { mainDir } from "../main/main-paths.js";
 import {
   assertRelayRequest,
@@ -201,6 +203,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly assertRequest?: (request: ContainerRequest, admittedCwd: string) => void;
   /** This caller can consider a trusted host start after a qualifying Windows MXC refusal. */
   readonly allowProtectedNameLimitation?: boolean;
+  /** Retain a synchronous re-proof for the host create gate while the adapter owns staging. */
+  readonly onProtectedNamePreflight?: (assertCurrent: () => void) => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
@@ -365,8 +369,11 @@ function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
   const userHookOwner = spec.egressOwner.role === "hook" && spec.egressOwner.pluginId === undefined;
-  assertExtensionStartAllowed(process.platform === "darwin" && userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
-  assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
+  const assertRoleAdmission = (): void => {
+    assertExtensionStartAllowed(process.platform === "darwin" && userHookOwner ? { backend: "mxc", userHook: true } : { backend: "mxc" });
+    assertMxcWorkerTransport(spec.egressOwner, spec.workerTransport);
+  };
+  assertRoleAdmission();
   const plan = getExtensionBackendPlan();
   // One orchestration on every container platform; the platform supplies its filesystem admission and native start.
   const darwin = process.platform === "darwin";
@@ -486,7 +493,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
   const backendLossEpoch = getWindowsContainerBackendLossEpoch();
-  const { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
+  const composeFilesystem = (logNotices: boolean) => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
     let rankedPolicy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] } | undefined;
@@ -536,7 +543,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }
     assertWritesInsideEnvelope(grants, spec.filesystemOwnership);
     // The plugin runtime emits this notice once its child has started.
-    if (spec.egressOwner.role !== "plugin-child") {
+    if (logNotices && spec.egressOwner.role !== "plugin-child") {
       boundary.run(() => {
         for (const notice of userDenyInsidePierceNotices(spec.floorPierces ?? [])) log.warn(notice);
       });
@@ -571,7 +578,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       command: forms([spec.command]),
     });
     return { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy };
-  })));
+  });
+  const prepared = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => composeFilesystem(true)));
+  const { admitted, grants, ownRoots, protectedNameLimitation } = prepared;
   const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
   // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
   const measureIdentity = !posixHolder ? measureExecutableIdentity
@@ -580,46 +589,70 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         .update([command, ...interpreted].map(measurePosixExecutableIdentity).join("\0")).digest("hex");
   const assertNesting = (): void => assertNoCoHolderNesting(ownRoots);
   assertNesting();
-  if (!spec.holder || typeof spec.holder !== "object" || admittedNativeHolderIdentities.has(spec.holder)) {
-    throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
-  }
-  const windowsFootprint = () => [...footprintPaths.keys(), ...[...footprintPaths.values()].filter((target): target is string => target !== undefined)];
+  const assertHolderIdentity = (): void => {
+    if (!spec.holder || typeof spec.holder !== "object" || admittedNativeHolderIdentities.has(spec.holder)) {
+      throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
+    }
+  };
+  assertHolderIdentity();
+  const windowsFootprint = ({ footprintPaths } = prepared) => [...footprintPaths.keys(), ...[...footprintPaths.values()].filter((target): target is string => target !== undefined)];
   // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
   // See the PR description's F-admission refusal enumeration.
-  const admitWindowsRequest = (proxyUrl: string, signal: AbortSignal | undefined, limitation?: typeof protectedNameLimitation) => withLocalityDecision(() => {
+  const admitWindowsRequest = (proxyUrl: string, signal: AbortSignal | undefined, filesystem = prepared,
+    checkProtectedName = false) => withLocalityDecision(() => {
     const bootPlan = isMacExtensionPlan(plan) ? undefined : plan;
     if (bootPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
     signal?.throwIfAborted();
     spec.assertStillValid?.();
     assertParent();
-    if (limitation === undefined) admitted.assertStillValid();
-    else assertWindowsPolicy?.();
+    if (checkProtectedName) filesystem.assertWindowsPolicy?.();
+    else filesystem.admitted.assertStillValid();
     if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
 
     const cwd = windowsCwd().realpath;
-    const request = buildMxcConfinedChildRequest({ ...spec, cwd, grants: grants as MxcFilesystemGrants, proxyUrl });
-    assertNesting();
+    const request = buildMxcConfinedChildRequest({ ...spec, cwd, grants: filesystem.grants as MxcFilesystemGrants, proxyUrl });
+    assertNoCoHolderNesting(filesystem.ownRoots);
     const admissionInput = { request, holder: spec.holder, executableIdentity: measureIdentity(spec.command), bootPlan };
     spec.assertRequest?.(structuredClone(request), cwd);
     const admission = createMxcExtensionAdmission(admissionInput);
-    if (limitation !== undefined) {
+    if (checkProtectedName) {
       // Recheck all independent refusals before exposing a host-eligible result.
       if (getWindowsContainerBackendLossEpoch() !== backendLossEpoch || requireMxcContainerStartRoot() !== runtimeRoot) {
         throw new MxcProcessContractError("Extension backend changed before admission");
       }
-      assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint());
+      assertMxcExtensionSupervisorPreflight(request, runtimeRoot, windowsFootprint(filesystem));
       assertManagedChildProcessAdmissionOpen(spec.label);
       assertMxcHolderLifetimeAdmissionOpen();
       assertHomeOutsideState();
       assertCwd();
-      if (grants.watched !== undefined) assertMxcWatchedRowsCurrent(grants.watched);
-      throw limitation;
+      if (filesystem.grants.watched !== undefined) assertMxcWatchedRowsCurrent(filesystem.grants.watched);
     }
     return { request, admissionInput, admission };
   });
   if (protectedNameLimitation !== undefined) {
     // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
-    admitWindowsRequest("http://127.0.0.1:65535", spec.signal, protectedNameLimitation);
+    const assertRequestPreflight = (filesystem: typeof prepared) =>
+      admitWindowsRequest("http://127.0.0.1:65535", spec.signal, filesystem, true);
+    assertRequestPreflight(prepared);
+    spec.onProtectedNamePreflight?.(() => {
+      assertRoleAdmission();
+      assertMxcReleaseGateEvidence();
+      assertIssuedContainerHomeInPlace(spec.home);
+      assertHomeOutsideState();
+      assertCwd();
+      assertHolderIdentity();
+      runWithSandboxWritePreflightSync(spec.signal, () => createAveHomeBoundarySnapshot().run(() => {
+        prepared.assertWindowsPolicy?.();
+        if (prepared.grants.watched !== undefined) assertMxcWatchedRowsCurrent(prepared.grants.watched);
+        const current = composeFilesystem(false);
+        assertRequestPreflight(current);
+        if (current.protectedNameLimitation === undefined
+          || canonicalStringify(current.protectedNameLimitation.scope) !== canonicalStringify(protectedNameLimitation.scope)) {
+          throw new MxcProcessContractError("Protected-name limitation changed before creation");
+        }
+      }));
+    });
+    throw protectedNameLimitation;
   }
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;

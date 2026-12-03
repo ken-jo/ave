@@ -3,7 +3,7 @@
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
-import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
@@ -374,10 +374,11 @@ export async function runOneHookScript(
   if (process.platform === "win32" && userHook && admittedPlan?.mode === "asrt" && !containedRoute && !provisionedHookRoute) {
     return deny("sandbox unavailable: Windows container route is unavailable for the admitted hook");
   }
+  const assertMxcShellFlavor = () => assertMxcHolderNotBashForm(spawnCmd, shellFlavor);
   if (containedRoute && process.platform === "win32") {
     // Git Bash cannot start in a Windows container; refuse before admission, never switch this hook to another backend.
     try {
-      assertMxcHolderNotBashForm(spawnCmd, shellFlavor);
+      assertMxcShellFlavor();
     } catch (error) {
       if (!(error instanceof MxcBashIncompatibleError)) throw error;
       return deny(`sandbox unavailable: ${error.message}`);
@@ -442,7 +443,7 @@ export async function runOneHookScript(
     // hook, each beside a private staging HOME/temp. The cwd is a workspace for the executable and concurrency rules.
     try {
       await refreshCommandAllowed?.();
-      const startMxc = async () => {
+      const startMxc = async (retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void) => {
         attempt?.assertPrepare("mxc");
         const holder = await spawnMxcBundledHolder({
         label: `hook:${confinement?.pluginId ?? "user"}`,
@@ -456,6 +457,13 @@ export async function runOneHookScript(
         ownedReadRoots: confinement ? [confinement.generationRoot] : [],
         egressOwner: hookEgressOwner,
         ...(extensionPluginId !== undefined && process.platform === "win32" ? { allowProtectedNameLimitation: true } : {}),
+        ...(retainProtectedNameProof ? { retainProtectedNameProof: (proof: MxcProtectedNameProof) => retainProtectedNameProof({
+          ...proof,
+          assertCurrent: () => {
+            assertMxcShellFlavor();
+            proof.assertCurrent();
+          },
+        }) } : {}),
         workspaceRoots: confinement ? [] : [projectDir],
         assertStillValid: phase => {
           assertHookStillAdmitted();

@@ -2,7 +2,7 @@ import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { assertTrustedWindowsStdioEligible, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionCredentialBinding, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -1893,8 +1893,9 @@ class StdioTransport implements McpTransport {
 
     // A selected container backend runs the server as its own extension holder through the native entry; the legacy
     // wrap below would be refused by the start guard (`native-entry-required`).
-    const startMxc = (assertFallbackCurrent?: (phase?: "create") => void) =>
-      this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, assertFallbackCurrent);
+    const startMxc = (assertFallbackCurrent?: (phase?: "create") => void,
+      retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void) =>
+      this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, assertFallbackCurrent, retainProtectedNameProof);
     let limitation: MxcProtectedNameLimitationError | undefined;
     if (isMxcExtensionBackendSelected()) {
       try {
@@ -1937,10 +1938,10 @@ class StdioTransport implements McpTransport {
           this.windowsLifecycle?.assertHostApprovalCurrent?.();
         },
         ...(limitation ? { limitation } : {}),
-      }, () => startMxc(phase => {
+      }, retainProtectedNameProof => startMxc(phase => {
         this.windowsLifecycle?.assertHostApprovalCurrent?.();
         if (phase === "create") this.marketplacePackage?.assertCurrent();
-      }));
+      }, retainProtectedNameProof));
       this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));
       if (start.route === "ordinary-windows" && this.closedExternally) {
         await this.close(true);
@@ -2133,6 +2134,7 @@ class StdioTransport implements McpTransport {
     baseEnv: NodeJS.ProcessEnv,
     holderEnv: Record<string, string>,
     assertFallbackCurrent?: (phase?: "create") => void,
+    retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void,
   ): Promise<MxcBundledHolder> {
     // The per-server sandbox root is persistent and already write-granted, so it is the default working directory; the
     // private staging HOME (removed with every incarnation) is the default only for a server without one.
@@ -2162,6 +2164,14 @@ class StdioTransport implements McpTransport {
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(process.platform === "win32" ? {
         allowProtectedNameLimitation: true,
+        ...(retainProtectedNameProof ? { retainProtectedNameProof: (proof: MxcProtectedNameProof) => retainProtectedNameProof({
+          ...proof,
+          assertCurrent: () => {
+            if (terminatingContainedMcpServers.has(id)) throw new MxcProcessContractError("MCP holder release is pending");
+            this.assertContainedNotQuarantined();
+            proof.assertCurrent();
+          },
+        }) } : {}),
         assertStillValid: (phase) => {
           this.admitStart?.();
           assertFallbackCurrent?.(phase);

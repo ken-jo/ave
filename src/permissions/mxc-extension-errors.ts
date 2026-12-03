@@ -41,6 +41,12 @@ export class MxcProtectedNameLimitationError extends MxcWritableDenyAncestorErro
   }
 }
 
+/** The second preflight hands staging ownership to the host launcher until its final synchronous gate. */
+export interface MxcProtectedNameProof {
+  assertCurrent(): void;
+  release(): Promise<void>;
+}
+
 export class MxcProcessCleanupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

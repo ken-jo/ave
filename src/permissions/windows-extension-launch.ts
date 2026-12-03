@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
 import { readFileSync } from "node:fs";
+import { createLogger } from "../lib/logger.js";
 import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
@@ -9,13 +10,15 @@ import { explicitMcpScriptArgument } from "../mcp/portable-launcher.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isCredentialKey, maskSensitiveData, scrubDiagnosticSecrets } from "../shared/dlp.js";
+import { errorMessage } from "../shared/error-message.js";
+import { openLocalityDecision, withLocalityDecision } from "../shared/local-path-io.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type ProtectedNameScope } from "./mxc-extension-errors.js";
-import { assertMxcExtensionSupervisorArtifacts, assertMxcSupervisorPayloadStatic } from "./mxc-extension-process.js";
+import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type MxcProtectedNameProof, type ProtectedNameScope } from "./mxc-extension-errors.js";
+import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
@@ -76,6 +79,7 @@ interface WindowsExtensionDesktop {
 }
 
 let desktop: WindowsExtensionDesktop | undefined;
+const log = createLogger("windows-extension-launch");
 const trust = new WindowsExtensionTrust();
 export function revokeWindowsExtensionTrust(): void {
   trust.revokeAll();
@@ -272,7 +276,7 @@ export function assertTrustedWindowsStdioEligible(limitation: MxcProtectedNameLi
  * See docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch and docs/design/windows-extensions-mxc.md. */
 export async function startTrustedWindowsExtension<T>(
   input: WindowsExtensionStart,
-  startMxc: () => Promise<T>,
+  startMxc: (retainProtectedNameProof: (proof: MxcProtectedNameProof) => void) => Promise<T>,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
   const { attempt } = input;
   const limitation = input.limitation;
@@ -310,7 +314,6 @@ export async function startTrustedWindowsExtension<T>(
       backendLossEpoch: getWindowsContainerBackendLossEpoch,
       ...(limitation === undefined ? {} : {
         limitationBackendLossEpoch: limitation.backendLossEpoch,
-        assertStaticPayloadCurrent: assertMxcSupervisorPayloadStatic,
       }),
       probeCurrent: retiring => probeCurrent(retiring),
     });
@@ -415,6 +418,7 @@ export async function startTrustedWindowsExtension<T>(
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
     });
     if (!permit) throw refusal();
+    let protectedNameProof: MxcProtectedNameProof | undefined;
     try {
       if (cause.kind === "unsupported-isolation-backend" && !containerReady()) {
         const proof = await proveUnsupported();
@@ -424,12 +428,13 @@ export async function startTrustedWindowsExtension<T>(
       if (input.limitation !== undefined || containerReady()) {
         if (!permit.isCurrent()) throw refusal();
         try {
-          const confined = await startMxc();
+          const confined = await startMxc(proof => { protectedNameProof = proof; });
           return { route: "mxc", process: confined };
         } catch (error) {
           if (!(error instanceof MxcProtectedNameLimitationError)
             || limitation === undefined || error.backendLossEpoch !== limitation.backendLossEpoch
-            || canonicalStringify(error.scope) !== canonicalStringify(limitation.scope)) throw error;
+            || canonicalStringify(error.scope) !== canonicalStringify(limitation.scope)
+            || protectedNameProof === undefined) throw error;
         }
       }
       const launched = await startWindowsExtensionJob({
@@ -441,7 +446,8 @@ export async function startTrustedWindowsExtension<T>(
           if (attempt.needsHandoff("host")) await attempt.handoff("host");
         },
         assertCreate: () => {
-          attempt.assertCreate("host");
+          const proof = protectedNameProof;
+          attempt.assertCreate("host", proof && (() => withLocalityDecision(() => proof.assertCurrent(), openLocalityDecision())));
           if (!ordinaryCurrent() || !permit.spend()) throw refusal();
         },
       });
@@ -452,6 +458,8 @@ export async function startTrustedWindowsExtension<T>(
       return { route: "ordinary-windows", process: launched };
     } finally {
       permit.discard();
+      if (protectedNameProof) void protectedNameProof.release().catch((error: unknown) =>
+        log.warn("Protected-name preflight staging release failed: %s", errorMessage(error)));
     }
   } catch (error) {
     attempt.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");

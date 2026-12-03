@@ -2,7 +2,7 @@ import { windowsExtensionJobTransport } from "../../permissions/windows-extensio
 import { getConfiguredHostResources } from "../../main/host-resources.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
-import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
@@ -988,7 +988,7 @@ export function createOutOfProcessPluginFactory(
           withdrawConfinement?.();
           registration?.terminating();
         };
-        const startMxc = async () => {
+        const startMxc = async (retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void) => {
           const prepare = spec.prepareMxcChild ?? (isMxcExtensionBackendSelected() ? prepareMxcPluginChildLaunch : undefined);
           if (!prepare) throw new MxcProcessContractError("Container plugin launch plan is unavailable");
           attempt.assertPrepare("mxc");
@@ -1007,7 +1007,7 @@ export function createOutOfProcessPluginFactory(
             ...intent,
             envelope,
             floorPierces,
-          }, terminating).catch((error: unknown) => {
+          }, terminating, retainProtectedNameProof).catch((error: unknown) => {
             // Once the adapter reports unverified cleanup, a host offer cannot release this attempt.
             if (error instanceof PluginChildTerminationUnverifiedError) attempt.settle("unconfirmed");
             throw error;

@@ -22,6 +22,8 @@ import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension } from "../windows-extension-launch.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 
 const state = vi.hoisted(() => ({
   plan: { selectedBackend: "mxc", readiness: "ready" },
@@ -35,6 +37,7 @@ const state = vi.hoisted(() => ({
   nativeRoot: undefined as string | undefined,
   missing: new Set<string>(),
   resolveSupervisor: vi.fn(),
+  startHostJob: vi.fn(),
   spawn: vi.fn(), close: vi.fn(), admit: vi.fn(), validate: vi.fn(), allowed: vi.fn(), lease: vi.fn(),
   pierceNotices: vi.fn(() => []),
   // The runtime root start-up proved, or the refusal of one that was not.
@@ -67,8 +70,10 @@ vi.mock("../asrt-sandbox.js", () => ({
   assertExtensionStartAllowed: () => state.allowed(),
   admitMxcExtensionFilesystem: (...args: unknown[]) => ({ configuredWriteDenies: [], ...state.admit(...args) }),
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
+  runWithSandboxWritePreflightSync: (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
   userDenyInsidePierceNotices: state.pierceNotices,
   getDefaultSensitiveReadDenyPaths: () => ["C:\\private"], getDefaultSensitiveWriteDenyEntries: () => ["D:\\work\\.git"],
+  getUserReadDenies: () => [], getUserWriteDenies: () => [], userReadDenyCovering: () => () => undefined,
   appOwnedSandboxHomeRoot: () => "C:\\ave\\sandbox\\home", appOwnedSandboxTempRoot: () => "C:\\ave\\sandbox\\temp",
   appOwnedTerminalHandoffRoot: () => "C:\\ave\\sandbox\\handoff",
 }));
@@ -80,7 +85,22 @@ vi.mock("../sandbox-capability.js", async (original) => {
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
+  assertMxcExtensionSupervisorArtifacts: () => {},
+  assertMxcSupervisorPayloadStatic: () => {},
   assertMxcExtensionSupervisorPreflight: (...args: unknown[]) => state.resolveSupervisor(...args),
+}));
+vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
+vi.mock("../windows-extension-job.js", async original => ({
+  ...await original<typeof import("../windows-extension-job.js")>(),
+  startWindowsExtensionJob: (...args: unknown[]) => state.startHostJob(...args),
+}));
+vi.mock("../extension-start-consent.js", async original => ({
+  ...await original<typeof import("../extension-start-consent.js")>(),
+  authorizeTrustedWindowsStart: async () => ({ isCurrent: () => true, spend: () => true, discard: () => {} }),
+}));
+vi.mock("../windows-extension-trust.js", async original => ({
+  ...await original<typeof import("../windows-extension-trust.js")>(),
+  prepareWindowsExtensionTrustStorage: async () => {},
 }));
 vi.mock("../admitted-obligation.js", async (original) => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
@@ -114,7 +134,11 @@ vi.mock("node:fs", async (original) => {
     return { isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
       size: 8n, mtimeNs: state.executableMtime, birthtimeNs: 1n };
   };
-  return { ...actual, existsSync: () => true, realpathSync, lstatSync };
+  return {
+    ...actual, existsSync: () => true, realpathSync, lstatSync,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => args[0] === "C:\\runtime\\runtime.exe"
+      ? Buffer.from("fixture executable") : actual.readFileSync(...args),
+  };
 });
 
 vi.mock("../../shared/windows-path-facts.js", async original => {
@@ -145,7 +169,7 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
     }
     return { ...facts(path), ancestors };
   });
-  return { ...actual, pinWindowsPaths };
+  return { ...actual, pinWindowsPaths, readWindowsDacls: () => [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }] };
 });
 
 import { liveMxcHolderWritableRoots, spawnConfinedChild, spawnMxcConfinedChild, type MxcConfinedChildSpawn, type MxcConfinedChildSpec } from "../confined-child.js";
@@ -434,6 +458,95 @@ describe("native confined holder admission", () => {
     });
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the live footprint of an MXC co-holder at helper readiness", async () => {
+    const deny = "D:\\work\\.ave\\commands";
+    state.missing.add(deny);
+    const protectedPolicy = () => state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    protectedPolicy();
+    const registerProof = vi.fn<(assertCurrent: () => void) => void>();
+    await expect(spawnMxcConfinedChild({
+      ...spec(), allowProtectedNameLimitation: true, egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+      onProtectedNamePreflight: registerProof,
+    })).rejects.toBeInstanceOf(MxcProtectedNameLimitationError);
+    const assertCurrent = registerProof.mock.calls[0]![0];
+    const root = "D:\\work\\co-holder";
+    admitWrites(root);
+    const coHolder = await spawnMxcConfinedChild({
+      ...spec(), cwd: root, home: `${root}\\home`, temp: `${root}\\temp`, allowWrite: [root],
+      holder: Object.freeze({ incarnation: "co-holder" }),
+      filesystemOwnership: { readRoots: [], writeRoots: [root], hostStorageRoots: [] },
+    });
+    try {
+      protectedPolicy();
+      const create = vi.fn();
+      expect(() => { assertCurrent(); create(); }).toThrow(/another live holder's writable root/u);
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      await coHolder.release();
+    }
+    protectedPolicy();
+    expect(assertCurrent).not.toThrow();
+  });
+
+  it("sends no create instruction when MXC registers a co-holder at helper readiness", async () => {
+    const candidate: MxcConfinedChildSpec = {
+      ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+      allowProtectedNameLimitation: true,
+    };
+    const deny = "D:\\work\\.ave\\commands";
+    state.missing.add(deny);
+    const protectedPolicy = () => state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    protectedPolicy();
+    const limitation: unknown = await spawnMxcConfinedChild(candidate).catch((error: unknown) => error);
+    if (!(limitation instanceof MxcProtectedNameLimitationError)) throw limitation;
+    const create = vi.fn();
+    const release = vi.fn(async () => {});
+    const root = "D:\\work\\co-holder";
+    state.startHostJob.mockImplementationOnce(async (gate: { beforeCreate(): Promise<void>; assertCreate(): void }) => {
+      await gate.beforeCreate();
+      admitWrites(root);
+      const coHolder = await spawnMxcConfinedChild({
+        ...spec(), cwd: root, home: `${root}\\home`, temp: `${root}\\temp`, allowWrite: [root],
+        holder: Object.freeze({ incarnation: "co-holder" }),
+        filesystemOwnership: { readRoots: [], writeRoots: [root], hostStorageRoots: [] },
+      });
+      try {
+        protectedPolicy();
+        gate.assertCreate();
+        create();
+        throw new Error("Reached fixture create");
+      } finally {
+        await coHolder.release();
+      }
+    });
+    const surface = {};
+    configureWindowsExtensionDesktop({
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture policy",
+    });
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", "sample", "entry"));
+    const start = () => startTrustedWindowsExtension({
+      kind: "plugin-child", componentId: "sample", generation: "fixture", source: candidate.cwd, attempt,
+      command: candidate.command, cwd: candidate.cwd, args: [], environment: {}, assertCurrent: () => {}, limitation,
+    }, async retain => {
+      protectedPolicy();
+      return spawnMxcConfinedChild({
+        ...candidate,
+        onProtectedNamePreflight: assertCurrent => retain?.({ assertCurrent, release }),
+      });
+    });
+    await expect(runWithWindowsExtensionDesktopOwner("local", undefined, start)).rejects.toThrow(/another live holder's writable root/u);
+    expect(state.startHostJob).toHaveBeenCalledOnce();
+    expect(state.spawn).toHaveBeenCalledOnce();
+    expect(create).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it("reports the ordinary ranked deny-ancestor refusal when process isolation is required", async () => {

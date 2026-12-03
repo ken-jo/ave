@@ -31,8 +31,9 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, mcpStdioStartKey, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type MxcProtectedNameProof } from "../mxc-extension-errors.js";
 import { isMcpServerWrapped } from "../sandbox-capability.js";
+import { assertMxcSupervisorPayloadStatic } from "../mxc-extension-process.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
@@ -231,7 +232,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   let signal: AbortController;
   let policyEpoch: string;
   const owner = {};
-  const startMxc = vi.fn(async () => "confined");
+  const startMxc = vi.fn(async (_retain?: (proof: MxcProtectedNameProof) => void) => "confined");
   const input = () => ({
     kind: "mcp-stdio" as const, componentId: cwd, source: "fixture", generation: "fixture",
     command, args: [], cwd, environment: {}, isolation: "optional" as const,
@@ -1468,7 +1469,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
     ], getWindowsContainerBackendLossEpoch());
-    startMxc.mockRejectedValue(limitation);
+    startMxc.mockImplementation(async retain => {
+      retain?.({ assertCurrent: assertMxcSupervisorPayloadStatic, release: async () => {} });
+      throw limitation;
+    });
     return limitation;
   }
 
@@ -1672,8 +1676,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.verifySdk.mockImplementation(modules => {
       if (readdirSync(modules).length) throw inventoryError;
     });
-    startMxc.mockImplementationOnce(async () => {
+    startMxc.mockImplementationOnce(async retain => {
       runtime.verifySdk(nodeModules);
+      retain?.({ assertCurrent: assertMxcSupervisorPayloadStatic, release: async () => {} });
       throw limitation;
     });
     const create = vi.fn();

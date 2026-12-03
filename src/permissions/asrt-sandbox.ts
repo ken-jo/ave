@@ -1,4 +1,5 @@
 import { getWindowsNoRecordPolicy } from "./windows-extension-release-gate.js";
+import { queryWindowsDocumentsDirectorySync } from "../main/windows-path-kind-launcher.js";
 
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { MxcExtensionReadinessRefusedError, MxcNativeEntryRequiredError, MxcProcessContractError, WorkerTransportUnsupportedError } from "./mxc-extension-errors.js";
@@ -519,6 +520,16 @@ export async function runWithSandboxWritePreflight<T>(signal: AbortSignal | unde
   const resolvePath = await resolveWindowsDocumentsPath(session.queryWindowsDocumentsPath, signal);
   assertWindowsSession(session);
   return windowsDocumentsPathScope.run({ session, resolvePath }, compose);
+}
+
+/** Final host-create proof must use a new Documents answer in the same synchronous turn as policy composition. */
+export function runWithSandboxWritePreflightSync<T>(signal: AbortSignal | undefined, compose: () => T): T {
+  signal?.throwIfAborted();
+  const session = sandboxSession;
+  if (session?.queryWindowsDocumentsPath === undefined) return compose();
+  const path = queryWindowsDocumentsDirectorySync();
+  assertWindowsSession(session);
+  return windowsDocumentsPathScope.run({ session, resolvePath: () => path }, compose);
 }
 
 function assertWindowsDenyProtection(): void {
