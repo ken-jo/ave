@@ -3,7 +3,7 @@ mod recovery;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 
-use crate::pin::{child_name, components, pin_local, redirects, verify};
+use crate::pin::{CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects, verify_capture};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -847,28 +847,147 @@ fn sweep(args: &[Arg]) -> Outcome<u8> {
     Ok(done(&format!("swept {count}")))
 }
 
+fn refuse_capture(reason: CaptureRefusal) -> u8 {
+    diagnose(match reason {
+        CaptureRefusal::StaleObject => "capture path no longer matches",
+        CaptureRefusal::MappingChanged => "capture drive mapping changed",
+        CaptureRefusal::VolumeEvidence => "capture volume evidence unavailable",
+        CaptureRefusal::RemoteTarget => "capture target is remote",
+    });
+    reason as u8
+}
+
+fn stale_capture() -> u8 {
+    refuse_capture(CaptureRefusal::StaleObject)
+}
+
+fn publish_capture(capture: &CapturePath, bytes: &[u8]) -> Outcome<u8> {
+    publish_checked(capture, bytes, dos_device_mapping, |bytes| {
+        write_all(unsafe { GetStdHandle(STDOUT) }, bytes)
+    })
+}
+
+fn publish_checked(
+    capture: &CapturePath,
+    bytes: &[u8],
+    mapping: impl Fn(&[u16]) -> Result<Vec<u16>, u32>,
+    emit: impl FnOnce(&[u8]) -> Result<(), u32>,
+) -> Outcome<u8> {
+    verify_capture_binding(capture, mapping)?;
+    emit(bytes).map_err(failed)?;
+    Ok(0)
+}
+
+fn verify_capture_binding(
+    capture: &CapturePath,
+    mapping: impl Fn(&[u16]) -> Result<Vec<u16>, u32>,
+) -> Outcome<()> {
+    let verified = verify_capture(&capture.pinned);
+    if !capture.still_bound_with(mapping) {
+        return Err(refuse_capture(CaptureRefusal::MappingChanged));
+    }
+    if !verified {
+        return Err(stale_capture());
+    }
+    Ok(())
+}
+
+fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
+    let capture = pin_capture(&args[0], &args[1..]).map_err(refuse_capture)?;
+    let facts = &capture.pinned.facts;
+    let last = facts.last().ok_or_else(stale_capture)?;
+    if facts[..facts.len() - 1].iter().any(|part| part.tag.attributes & REPARSE != 0) {
+        return Err(stale_capture());
+    }
+    if last.exists == Some(false) {
+        return Err(5);
+    }
+    let kind = if last.tag.attributes & REPARSE != 0 { "link" }
+        else if last.tag.attributes & DIRECTORY != 0 { "directory" }
+        else { "file" };
+    // A regular selection can be read on this very handle. A folder walk
+    // reopens its entries, so missing IDs must be rejected at metadata admission.
+    if last.id.bytes == [0; 16] && !(hold && kind == "file") {
+        return Err(refuse_capture(CaptureRefusal::VolumeEvidence));
+    }
+    let size = (u64::from(last.legacy.size_high) << 32) | u64::from(last.legacy.size_low);
+    let index = u128::from_le_bytes(last.id.bytes);
+    if !hold {
+        publish_capture(&capture, format!("{kind} {} {index} {size}\n", last.id.volume).as_bytes())?;
+        return Ok(0);
+    }
+    // A held selection also reports its on-disk name, read from the held handle.
+    let held = capture.pinned.handles.last().ok_or_else(stale_capture)?.raw();
+    let name: String = final_name(held).map_err(failed)?.iter()
+        .flat_map(|unit| unit.to_le_bytes()).map(|byte| format!("{byte:02x}")).collect();
+    publish_capture(&capture, format!("{kind} {} {index} {size} {name}\n", last.id.volume).as_bytes())?;
+
+    // Keep the selection pinned without delete sharing until the parent
+    // acknowledges it or asks for a bounded read on the held regular file.
+    let mut command = [0];
+    read_exact(input(), &mut command).map_err(failed)?;
+    match command[0] {
+        1 => verify_capture_binding(&capture, dos_device_mapping).map(|()| 0),
+        2 if kind == "file" => {
+            let mut limit = [0; 4];
+            read_exact(input(), &mut limit).map_err(failed)?;
+            let limit = u32::from_le_bytes(limit) as usize;
+            if limit > MAX_CAPTURE_BYTES {
+                return Err(2);
+            }
+            let handle = capture.pinned.handles.last().ok_or_else(stale_capture)?.raw();
+            let bytes = capture_file_bytes(handle, limit)?;
+            publish_checked(&capture, &bytes, dos_device_mapping, |bytes| {
+                let output = unsafe { GetStdHandle(STDOUT) };
+                write_all(output, &(bytes.len() as u32).to_le_bytes())?;
+                write_all(output, bytes)
+            })?;
+            read_exact(input(), &mut command).map_err(failed)?;
+            if command != [1] {
+                return Err(stale_capture());
+            }
+            verify_capture_binding(&capture, dos_device_mapping).map(|()| 0)
+        }
+        _ => Err(stale_capture()),
+    }
+}
+
+fn capture_file_bytes(handle: Raw, limit: usize) -> Outcome<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; CAPTURE_CHUNK.min(limit + 1)];
+    while bytes.len() <= limit {
+        let available = chunk.len().min(limit + 1 - bytes.len());
+        let count = read(handle, &mut chunk[..available]).map_err(failed)?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    Ok(bytes)
+}
+
 fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
-    let volume = number(&args[1]).filter(|value| *value != 0).ok_or(2_u8)?;
-    let index = number(&args[2]).filter(|value| *value != 0).ok_or(2_u8)?;
-    let pinned = pin_local(&args[0], true).ok_or_else(|| refused("capture path"))?;
-    let facts = pinned.facts.last().ok_or_else(|| refused("capture path"))?;
+    let volume = number(&args[1]).ok_or(2_u8)?;
+    let index = String::from_utf16(&args[2]).ok().and_then(|text| text.parse::<u128>().ok()).ok_or(2_u8)?;
+    let capture = pin_capture(&args[0], &args[if directory { 3 } else { 4 }..]).map_err(refuse_capture)?;
+    let pinned = &capture.pinned;
+    let facts = pinned.facts.last().ok_or_else(stale_capture)?;
     if facts.exists != Some(true)
-        || facts.filesystem != ascii("NTFS")
         || pinned
             .facts
             .iter()
             .any(|part| part.tag.attributes & REPARSE != 0)
         || (facts.tag.attributes & DIRECTORY != 0) != directory
-        || u64::from(facts.legacy.volume) != volume
-        || facts.legacy.index() != index
     {
-        return Err(refused("capture path"));
+        return Err(stale_capture());
     }
-    let handle = pinned
-        .handles
-        .last()
-        .ok_or_else(|| refused("capture path"))?
-        .raw();
+    if index == 0 || facts.id.bytes == [0; 16] {
+        return Err(refuse_capture(CaptureRefusal::VolumeEvidence));
+    }
+    if facts.id.volume != volume || u128::from_le_bytes(facts.id.bytes) != index {
+        return Err(stale_capture());
+    }
+    let handle = pinned.handles.last().ok_or_else(stale_capture)?.raw();
     let mut bytes = Vec::new();
     if directory {
         list(handle, false, |entry| {
@@ -885,21 +1004,9 @@ fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
         let limit = number(&args[3])
             .filter(|limit| *limit <= MAX_CAPTURE_BYTES as u64)
             .ok_or(2_u8)? as usize;
-        let mut chunk = vec![0; CAPTURE_CHUNK.min(limit + 1)];
-        while bytes.len() <= limit {
-            let available = chunk.len().min(limit + 1 - bytes.len());
-            let count = read(handle, &mut chunk[..available]).map_err(failed)?;
-            if count == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&chunk[..count]);
-        }
+        bytes = capture_file_bytes(handle, limit)?;
     }
-    if !verify(&pinned) {
-        return Err(refused("capture path"));
-    }
-    write_all(unsafe { GetStdHandle(STDOUT) }, &bytes).map_err(failed)?;
-    Ok(0)
+    publish_capture(&capture, &bytes)
 }
 
 pub fn run(mode: &str, args: &[Arg]) -> u8 {
@@ -910,8 +1017,10 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         "--dir-remove" if count >= 4 => remove_download(args),
         "--dir-stamp" if count == 4 => stamp_name(args),
         "--dir-sweep" if count >= 3 => sweep(args),
-        "--dir-capture-list" if count == 3 => capture(args, true),
-        "--dir-capture-read" if count == 4 => capture(args, false),
+        "--dir-capture-stat" if count >= 1 => capture_stat(args, false),
+        "--dir-capture-hold" if count >= 1 => capture_stat(args, true),
+        "--dir-capture-list" if count >= 3 => capture(args, true),
+        "--dir-capture-read" if count >= 4 => capture(args, false),
         "--dir-list-records" if count == 3 => list_records(args),
         "--dir-read" if count == 5 => record(args, RecordMode::Read),
         "--dir-write-record" if count == 5 => record(args, RecordMode::Write),
@@ -926,4 +1035,53 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         }
     };
     result.unwrap_or_else(|status| status)
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::pin::pin_capture_with;
+    use std::cell::{Cell, RefCell};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn final_capture_pass_queries_every_binding_and_suppresses_output() {
+        let executable = std::env::current_exe().unwrap();
+        let path: Vec<_> = executable.as_os_str().encode_wide().collect();
+        let terminal = ascii(&String::from_utf16(&path[..2]).unwrap().to_ascii_uppercase());
+        let alias = if terminal == ascii("X:") { ascii("Y:") } else { ascii("X:") };
+        let rebound = Cell::new(false);
+        let final_queries = RefCell::new(vec![]);
+        let mapping = |drive: &[u16]| {
+            if rebound.get() {
+                final_queries.borrow_mut().push(drive.to_vec());
+            }
+            if drive == alias {
+                if rebound.get() {
+                    Ok(ascii(r"\Device\Mup\example\share"))
+                } else {
+                    Ok([ascii(r"\??\"), path.clone()].concat())
+                }
+            } else {
+                dos_device_mapping(drive)
+            }
+        };
+        // Model a drive prefix pointing to the executable's parent directory.
+        let split = path.iter().rposition(|unit| *unit == 92).unwrap();
+        let selection = [alias.clone(), path[split..].to_vec()].concat();
+        let resolve = |drive: &[u16]| mapping(drive).map(|target| {
+            if drive == alias && !rebound.get() {
+                target[..4 + split].to_vec()
+            } else {
+                target
+            }
+        });
+        let capture = pin_capture_with(&selection, |drive| resolve(drive).map_err(|_| CaptureRefusal::MappingChanged)).unwrap();
+        let mut bytes = [0; 2];
+        read_exact(capture.pinned.handles.last().unwrap().raw(), &mut bytes).unwrap();
+        assert_eq!(&bytes, b"MZ");
+        rebound.set(true);
+        assert_eq!(publish_checked(&capture, &bytes, resolve, |_| panic!("stale bytes emitted")), Err(6));
+        assert_eq!(*final_queries.borrow(), [alias, terminal]);
+    }
 }

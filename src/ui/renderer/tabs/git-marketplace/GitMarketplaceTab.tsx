@@ -28,11 +28,11 @@ import { SettingsPageHeader, SettingsSection } from "../../components/PageShell.
 import { isIpcErrorResult, type AveApi } from "../../types.js";
 import { AddSourceDialog } from "./AddSourceDialog.js";
 import { DirectInstallView } from "./DirectInstallView.js";
-import { KIND_ORDER, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, updateStateLabel } from "./labels.js";
+import { KIND_ORDER, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, studioErrorText, updateStateLabel } from "./labels.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { PackageSheet } from "./PackageSheet.js";
 import { LocalPluginPackageSheet, PluginStudioView } from "./PluginStudioView.js";
-import type { StudioLocalPreview } from "../../../../shared/plugin-studio.js";
+import { isStudioCaptureErrorCode, type StudioErrorCode, type StudioLocalPreview } from "../../../../shared/plugin-studio.js";
 import { SourceBadges, SourcesView } from "./SourcesView.js";
 import { UpdatesCard, type AutoUpdateSwitchChange } from "./UpdatesCard.js";
 import { onUpdateReview, takeUpdateReview } from "./update-review-request.js";
@@ -140,7 +140,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
   const [catalog, setCatalog] = useState<CatalogView | null>(null);
   const [failure, setFailure] = useState<GitMarketplaceFailure | null>(null);
   /** A plugin-file action that failed outside the marketplace's codes: its sentence, and the raw text behind *Copy details*. */
-  const [actionFailure, setActionFailure] = useState<{ action: "open"; details: string } | { action: "export"; name: string; details: string } | null>(null);
+  const [actionFailure, setActionFailure] = useState<{ action: "open"; code: StudioErrorCode; details: string } | { action: "export"; name: string; details: string } | null>(null);
   const [kind, setKind] = useState<PackageKind | null>(initialKind);
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [installedOnly, setInstalledOnly] = useState(false);
@@ -396,8 +396,15 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
     setActionFailure(null);
     const result = await api.pluginStudio.previewInstallFromFile();
     if (result.ok && result.value) setLocalPreview(result.value);
-    else if (!result.ok) setActionFailure({ action: "open", details: `${result.code}\n${result.message}` });
+    else if (!result.ok) setActionFailure({
+      action: "open",
+      code: result.code,
+      details: isStudioCaptureErrorCode(result.code) ? "" : `${result.code}\n${result.message}`,
+    });
   };
+  const captureFailureText = actionFailure?.action === "open" && isStudioCaptureErrorCode(actionFailure.code)
+    ? studioErrorText(t, actionFailure.code)
+    : undefined;
   const exportInstalled = async (name: string, projection: boolean) => {
     setActionFailure(null);
     const result = await api.pluginStudio.exportInstalled(name, projection);
@@ -444,8 +451,9 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
         {actionFailure && (
           <MarketplaceProblem
             tone="error"
-            text={actionFailure.action === "open" ? t("gitMarketplace.local.openFailed") : t("gitMarketplace.local.exportFailed", { name: actionFailure.name })}
-            details={actionFailure.details}
+            text={actionFailure.action === "export" ? t("gitMarketplace.local.exportFailed", { name: actionFailure.name })
+              : captureFailureText ?? t("gitMarketplace.local.openFailed")}
+            details={captureFailureText ?? actionFailure.details}
             className="mt-2"
             testId="git-marketplace:action-error"
           />
