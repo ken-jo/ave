@@ -232,6 +232,29 @@ export async function materializePluginContributions(
   const inventory = await inventoryInstalledRoot(pluginRoot, manifest.id);
   const declarations = validatePluginContributionInventory(manifest, inventory);
   const filePaths = inventory.filter((member) => member.kind === "file").map((member) => member.path);
+  return materializeContributions(manifest, declarations, filePaths, (path) => readFile(resolve(pluginRoot, path)));
+}
+
+export async function materializeCapturedPluginText(
+  manifest: ContributionManifest,
+  files: readonly { path: string; data: Buffer }[],
+): Promise<readonly MaterializedPluginContribution[]> {
+  const declarations = validatePluginContributionInventory(manifest, files.map(({ path }) => ({ path, kind: "file" })));
+  const byPath = new Map(files.map(({ path, data }) => [path, data]));
+  return materializeContributions(manifest, declarations.filter(({ kind }) => kind === "skill" || kind === "prompt"),
+    [...byPath.keys()], (path) => {
+      const bytes = byPath.get(path);
+      if (!bytes) throw new Error(`Captured contribution file is missing: ${path}`);
+      return bytes;
+    });
+}
+
+async function materializeContributions(
+  manifest: ContributionManifest,
+  declarations: readonly ResolvedPluginContribution[],
+  filePaths: readonly string[],
+  readBytes: (path: string) => Buffer | Promise<Buffer>,
+): Promise<readonly MaterializedPluginContribution[]> {
   const output: MaterializedPluginContribution[] = [];
   for (const declaration of declarations) {
     const selected = declaration.kind === "skill"
@@ -239,7 +262,7 @@ export async function materializePluginContributions(
       : [declaration.path];
     const files: MaterializedContributionFile[] = [];
     for (const path of selected.sort()) {
-      const bytes = await readFile(resolve(pluginRoot, path));
+      const bytes = await readBytes(path);
       if (declaration.kind === "prompt") {
         const basename = path.split("/").at(-1)?.replace(/\.md$/u, "");
         if (!path.endsWith(".md") || !basename) fail("invalid_prompt_path", manifest.id, `prompt:${declaration.localId}`, path);

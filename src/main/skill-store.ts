@@ -1,4 +1,4 @@
-import type { LocalContentOrigin } from "../marketplace/content/local-content-origin.js";
+import type { LocalContentOrigin, LocalExtensionText } from "../marketplace/content/local-content-origin.js";
 // Flat and directory skills share the skillComponent contract in schemas/skill-package.schema.json. Both standalone and plugin-bundled delivery must
 // preserve its fields; seeded skills remain user-editable.
 import { readFile, readdir, realpath, stat, open } from "node:fs/promises";
@@ -127,10 +127,7 @@ export interface SkillFrontmatter {
   allowedTools?: string;
 }
 
-function materializedSkill(
-  generation: ActivePluginGeneration,
-  contribution: MaterializedPluginContribution,
-): LoadedSkill {
+function materializedSkillText(contribution: MaterializedPluginContribution) {
   const entryPath = `${contribution.path}/SKILL.md`;
   const entry = contribution.files.find((file) => file.path === entryPath);
   if (!entry) throw new Error(`materialized Skill '${contribution.localId}' is missing SKILL.md`);
@@ -139,14 +136,6 @@ function materializedSkill(
   if (Buffer.byteLength(trimmedBody, "utf-8") > SKILL_MAX_BODY_BYTES) {
     throw new Error(`materialized Skill '${contribution.localId}' exceeds ${SKILL_MAX_BODY_BYTES} bytes`);
   }
-  const owner: PluginSkillOwner = Object.freeze({
-    pluginId: generation.pluginId,
-    pluginVersion: generation.pluginVersion,
-    generationId: generation.generationId,
-    localId: contribution.localId,
-    fingerprint: contribution.fingerprint,
-  });
-  const selector = `plugin:${owner.pluginId}:${owner.localId}`;
   // Stage-3 manifest, derived with ZERO filesystem access: the generation's files are already materialized + sha256-verified in memory, so the manifest is
   // metadata over trusted bytes. `SKILL.md` itself is never a resource.
   const prefix = `${contribution.path}/`;
@@ -160,15 +149,31 @@ function materializedSkill(
     if (bytes > SKILL_RESOURCE_MAX_BYTES) continue;
     resources.push(Object.freeze({ path: relPath, bytes }));
   }
-  return Object.freeze({
-    name: selector,
+  return {
     description: fm.description ?? "",
     ...skillComponentFields(fm),
     body: trimmedBody,
+    resources: Object.freeze(resources),
+  };
+}
+
+function materializedSkill(
+  generation: ActivePluginGeneration,
+  contribution: MaterializedPluginContribution,
+): LoadedSkill {
+  const owner: PluginSkillOwner = Object.freeze({
+    pluginId: generation.pluginId,
+    pluginVersion: generation.pluginVersion,
+    generationId: generation.generationId,
+    localId: contribution.localId,
+    fingerprint: contribution.fingerprint,
+  });
+  return Object.freeze({
+    ...materializedSkillText(contribution),
+    name: `plugin:${owner.pluginId}:${owner.localId}`,
     filePath: `plugin://${owner.pluginId}/${owner.localId}/SKILL.md`,
     approvalKey: [owner.pluginId, owner.pluginVersion, owner.generationId, owner.localId, owner.fingerprint].join("|"),
     pluginOwner: owner,
-    resources: Object.freeze(resources),
   });
 }
 
@@ -464,11 +469,15 @@ export class SkillStore {
     return this.prepareAgentPluginSkills(packages);
   }
 
-  prepareLocalContent(packages: readonly InstalledAgentPlugin[], standalone: readonly LocalStandaloneSkill[]): () => void {
-    return this.prepareAgentPluginSkills(packages, standalone);
+  prepareLocalContent(
+    packages: readonly InstalledAgentPlugin[], standalone: readonly LocalStandaloneSkill[], extensions: readonly LocalExtensionText[] = [],
+  ): () => void {
+    return this.prepareAgentPluginSkills(packages, standalone, extensions);
   }
 
-  private prepareAgentPluginSkills(packages: readonly InstalledAgentPlugin[], standalone?: readonly LocalStandaloneSkill[]): () => void {
+  private prepareAgentPluginSkills(
+    packages: readonly InstalledAgentPlugin[], standalone?: readonly LocalStandaloneSkill[], extensions: readonly LocalExtensionText[] = [],
+  ): () => void {
     const next = new Map<string, LoadedSkill>();
     const nextResources = new Map<string, ReadonlyMap<string, Buffer>>();
     for (const { name: authoredName, version, content, localOrigin } of packages) {
@@ -525,6 +534,35 @@ export class SkillStore {
       }));
       const included = new Set(resources.map(({ path }) => path));
       nextResources.set(selector, new Map(files.filter(({ path }) => included.has(path)).map(({ path, data }) => [path, data])));
+    }
+    for (const { origin, version, contributions } of extensions) {
+      for (const contribution of contributions) {
+        if (contribution.kind !== "skill") continue;
+        const { localId, fingerprint } = contribution;
+        const name = isPortableSkillName(localId) && !localId.startsWith("skill-")
+          ? localId : `skill-${sha256Hex(localId).slice(0, 32)}`;
+        const selector = `local:${origin.id}:${name}`;
+        if (next.has(selector)) throw new Error(`Duplicate local extension skill: ${localId}`);
+        let text: ReturnType<typeof materializedSkillText>;
+        try {
+          text = materializedSkillText(contribution);
+        } catch (error) {
+          log.warn({ error, localId }, "Invalid local extension skill skipped");
+          continue;
+        }
+        next.set(selector, Object.freeze({
+          ...text, name: selector, localOrigin: origin,
+          filePath: `local://${origin.id}/${name}/SKILL.md`,
+          approvalKey: `${selector}|${version}|${fingerprint}`,
+          agentPluginOwner: { packageName: origin.id, version, digest: fingerprint },
+        }));
+        const prefixLength = contribution.path.length + 1;
+        const included = new Set(text.resources.map(({ path }) => path));
+        nextResources.set(selector, new Map(contribution.files.flatMap(({ path, content }) => {
+          const relativePath = path.slice(prefixLength);
+          return included.has(relativePath) ? [[relativePath, Buffer.from(content)] as const] : [];
+        })));
+      }
     }
     return () => {
       if (standalone) {

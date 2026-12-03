@@ -131,6 +131,67 @@ describe("local content capture", () => {
 });
 
 describe("local content publication", () => {
+  it("publishes scoped extension skills and prompts at idle from captured bytes", async () => {
+    const home = join(fixture, "profile");
+    const workspace = join(fixture, "project");
+    const root = join(workspace, "build");
+    const skill = join(root, "review");
+    const promptFile = join(root, "check.md");
+    vi.stubEnv("AVE_HOME", home);
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(root, "entry.js"), "export default {}");
+    await writeFile(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "with-text", version: "1.0.0", description: "Example",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: {
+        displayName: "With Text", entry: "entry.js", tools: [],
+        skills: [{ id: "review", path: "review" }], prompts: [{ id: "check", path: "check.md" }],
+      } },
+    }));
+    const save = (body: string) => Promise.all([
+      writeFile(join(skill, "SKILL.md"), `---\nname: review\ndescription: Review builds\n---\n${body}`),
+      writeFile(join(skill, "guide.md"), body),
+      writeFile(promptFile, `---\nname: check\nkind: template\ndescription: Check the build\n---\n${body}`),
+    ]);
+    const activity = createConversationActivityCoordinator();
+    const skills = new SkillStore({ userDir: join(home, "skills") });
+    const prompts = new PersonaPromptStore({ userDir: join(home, "prompts") });
+    const runtime = new LocalContent({
+      activity, skills, prompts, agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+      policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+      workspaceAllowed: (path) => path === workspace,
+    });
+    try {
+      await save("First");
+      const source = await runtime.add(root, "plugins", { workspace });
+      const selector = skills.listCatalogSync(workspace)[0]?.name;
+      if (!selector) throw new Error(source.warning ?? "Extension skill was not published");
+      const initial = await skills.load(selector, workspace);
+      if (!initial?.agentPluginOwner) throw new Error("Extension skill has no owner");
+      expect(initial.body).toBe("First");
+      expect(await skills.load(selector, fixture)).toBeNull();
+      expect(prompts.listTemplates(fixture)).toEqual([]);
+      const template = prompts.listTemplates(workspace)[0];
+      expect(template?.body).toBe("First");
+      let finish!: () => void;
+      const turn = activity.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      await save("Second");
+      await runtime.reload(workspace);
+      expect((await skills.load(selector, workspace))?.body).toBe("First");
+      expect((await prompts.getLocalTemplate(template!.id, workspace))?.body).toBe("First");
+      finish();
+      await turn;
+      expect((await skills.load(selector, workspace))?.body).toBe("Second");
+      expect((await prompts.getLocalTemplate(template!.id, workspace))?.body).toBe("Second");
+      const detach = runtime.detach(source.id);
+      expect(await skills.load(selector, workspace)).toBeNull();
+      expect(await prompts.getLocalTemplate(template!.id, workspace)).toBeNull();
+      await detach;
+    } finally {
+      runtime.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps the running turn on its captured text and closes reads at unlink", async () => {
     const home = join(fixture, "profile");
     vi.stubEnv("AVE_HOME", home);

@@ -12,6 +12,8 @@ import { FolderTree } from "../sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import { validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
+import { flattenAgentPluginsManifest } from "../../plugins/public-contract.js";
+import { materializeCapturedPluginText } from "../../plugins/plugin-contributions.js";
 
 const CAPTURE_LIMITS = { maxFiles: 257, maxBytes: 8 * 1024 * 1024 + 256 * 1024 };
 
@@ -115,8 +117,10 @@ export async function captureLocalExtensionBuild(folder: FolderTree) {
   if (!executable) return null;
   if (!projected.version) throw new Error("An extension build needs a manifest version");
   const files = await folder.readExtensionBuildFiles("");
+  const manifest = flattenAgentPluginsManifest(projected);
+  const contributions = await materializeCapturedPluginText(manifest, files);
   if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
-  return { kind: "extension" as const, name: projected.name, version: projected.version, files, digest: treeDigest(files) };
+  return { kind: "extension" as const, name: projected.name, version: projected.version, files, contributions, digest: treeDigest(files) };
 }
 
 export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolderKind) {

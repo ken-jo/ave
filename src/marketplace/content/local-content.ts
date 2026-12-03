@@ -24,7 +24,7 @@ import { MarketplaceError } from "../errors.js";
 import { folderPolicyBlock, type PolicySource } from "../sources/policy.js";
 import type { FolderTree } from "../sources/folder-tree.js";
 import { captureLocalCandidate, localFolderIsCurrent, localFolderRegistrationIdentity, openLocalFolder, type LocalFolderKind } from "./local-content-capture.js";
-import type { LocalContentOrigin } from "./local-content-origin.js";
+import type { LocalContentOrigin, LocalExtensionText } from "./local-content-origin.js";
 import type { InstalledAgentPlugin } from "./service.js";
 import { stageAgentPluginRecord } from "./store.js";
 import type { LocalApprovedComponent, LocalContentSourceView } from "../../shared/plugin-studio.js";
@@ -135,7 +135,7 @@ export async function forgetRemovedWorkspaceReceipts(intent: PendingWorkspaceRoo
 
 async function forgetSavedReceipts(sources: ReadonlySet<string>): Promise<void> {
   if (!sources.size) return;
-  for (const kind of ["hook", "mcpServer"] as const) {
+  for (const kind of ["hook", "mcpServer", "extensionEntry"] as const) {
     const store = new PluginContributionTrustStore(kind, await contributionTrustPath(kind, true));
     store.reconcileLocalReceipts(({ sourceId }) => !sources.has(sourceId));
   }
@@ -696,13 +696,15 @@ export class LocalContent {
   private preparePublication(): Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }> {
     const candidates: Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }> = [];
     const plugins: InstalledAgentPlugin[] = [];
+    const extensions: LocalExtensionText[] = [];
     const skills: LocalStandaloneSkill[] = [];
     for (const source of this.sources.values()) for (const [key, { folder, capture }] of source.candidates) {
       const root = source.root;
       if (!root) throw new Error("Captured local content has no source root");
       const origin: LocalContentOrigin = {
         id: localId(`${source.id}\0${key}`),
-        label: capture.kind === "plugin" ? capture.record.descriptor().name : basename(folder.root.path),
+        label: capture.kind === "plugin" ? capture.record.descriptor().name
+          : capture.kind === "extension" ? capture.name : basename(folder.root.path),
         refreshPolicy: this.checkPolicy,
         isCurrent: (workspace) => this.sources.get(source.id) === source
           && (!source.registration?.workspace || (projectRootEquals(workspace, source.registration.workspace.path)
@@ -713,7 +715,9 @@ export class LocalContent {
       };
       if (capture.kind === "skill") {
         skills.push({ ...capture, localOrigin: origin });
-      } else if (capture.kind === "plugin") {
+      } else if (capture.kind === "extension") {
+        extensions.push({ origin, version: capture.version, contributions: capture.contributions });
+      } else {
         const { plan, content } = stageAgentPluginRecord(capture.record);
         const plugin = { name: plan.name, version: plan.version, content, localOrigin: origin };
         plugins.push(plugin);
@@ -732,9 +736,9 @@ export class LocalContent {
         } });
       }
     }
-    const publishSkills = this.options.skills.prepareLocalContent(plugins, skills);
+    const publishSkills = this.options.skills.prepareLocalContent(plugins, skills, extensions);
     const publishAgents = this.options.agents.prepareInstalledAgentPlugins(plugins, true);
-    const publishPrompts = this.options.prompts.prepareInstalledAgentPlugins(plugins, true);
+    const publishPrompts = this.options.prompts.prepareLocalContent(plugins, extensions);
     this.pending = () => {
       publishSkills();
       publishAgents();
