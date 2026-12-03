@@ -499,8 +499,8 @@ describe("PluginConfigTab", () => {
     {
       kind: "process-entry-unconfined" as const,
       title: "Ave가 실행하지 않는 익스텐션",
-      detail: /Ave 자체 익스텐션 런타임만 받는 컨테이너에서 시작됩니다\. OS 도구 샌드박스 설정을 바꾸거나 다시 설치해도 해결되지 않습니다\.$/,
-      remedy: /Ave 런타임에서 동작하는 버전의 익스텐션을 사용하세요\./,
+      detail: /프로세스를 격리할 수 있는 OS 샌드박스가 필요합니다\.$/,
+      remedy: /지원되는 격리 환경이나 Ave 익스텐션 런타임용 빌드를 사용하세요\./,
     },
   ])("shows a localized Doctor diagnosis for a process-entry extension refused as $kind", async ({ kind, title, detail, remedy }) => {
     const broken = makePluginCard({
@@ -629,11 +629,12 @@ describe("PluginConfigTab", () => {
     expect(market.planInstall).not.toHaveBeenCalled();
   });
 
-  it("opens the reviewed folder install in every build, and the unreviewed one only in dev", async () => {
+  it("opens the reviewed folder install in a development build", async () => {
     const navigate = vi.fn();
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: { get: mockGet, set: mockSet },
+        env: { isDev: true },
       },
       writable: true,
       configurable: true,
