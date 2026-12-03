@@ -1,3 +1,4 @@
+import type { ContainerBackend } from "./container-platform.js";
 import type { PreviewTableDocument } from "./preview-document.js";
 import type { PreviewAnyFormat, PreviewDocumentFor, PreviewPageDocument, PreviewDocumentElement } from "./preview-page-document.js";
 import type { EgressGrantScope } from "./egress-grant-scopes.js";
@@ -66,6 +67,11 @@ export interface TerminalObservationDecision {
 }
 
 export type TerminalOutputAvailability = "streaming" | "on-completion" | "withheld-user-input";
+
+export type CommandRoute =
+  | { readonly kind: "contained"; readonly backend: ContainerBackend }
+  | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "no-confinement" | "platform-unsupported" }
+  | { readonly kind: "not-run"; readonly reason: "denied" | "container-refused" | "cancelled-before-start" };
 
 export interface TerminalObservedCommand {
   id: string;

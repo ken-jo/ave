@@ -1,3 +1,5 @@
+import type { CommandRoute } from "../shared/agent-observation.js";
+import { commandRouteOf } from "../shared/shell-execution-environment.js";
 // Path-string ACL grants cannot make one-shot filesystem leases reparse-safe; until handle-bound/no-follow grants exist, the plain-host Windows route requires per-invocation consent.
 
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -70,6 +72,7 @@ export interface HostShellExecutionPlan {
 export interface HostShellExecutionPlanAuditProjection {
   readonly version: typeof HOST_SHELL_EXECUTION_PLAN_VERSION;
   readonly identity: string;
+  readonly route: CommandRoute;
   readonly platform: NodeJS.Platform;
   readonly requestedSandbox: boolean;
   // Explicit per-invocation request, separate from sandbox availability.
@@ -108,6 +111,7 @@ export function getHostShellExecutionPlanAuditProjection(
   const projection = Object.freeze({
     version: plan.version,
     identity: plan.identity,
+    route: Object.freeze(commandRouteOf(plan, "selected")),
     platform: plan.platform,
     requestedSandbox: plan.requestedSandbox,
     executionRequest: plan.executionRequest,
