@@ -395,3 +395,14 @@ describe("ordinary host commands without an approver", () => {
     expect(decidePermission({ ...saved, userOwnedSurface: { kind: "host-terminal", choice: "allow" } })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
   });
 });
+
+describe("verified ordinary host reads", () => {
+  it.each(MODES)("uses native read proof before the ordinary mode in %s", mode => {
+    const host = request({ tool: SHELL, mode, shell: {
+      ...SAFE_SHELL, sandboxed: false, ordinaryHost: true, verifiedHostRead: true,
+    } });
+    expect(decidePermission(host)).toMatchObject({ outcome: "allow", reasonCode: mode === "allow" ? "allow-mode" : "verified-host-read" });
+    expect(decidePermission({ ...host, headless: true })).toMatchObject({ outcome: "deny", reasonCode: "headless-host-rule-required" });
+    expect(decidePermission({ ...host, rules: { ask: "Ask." } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
+  });
+});

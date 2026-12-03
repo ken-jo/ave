@@ -78,7 +78,7 @@ export type { PowerShellAstSummary } from "./powershell-ast.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "./powershell-launch.js";
 import { createPowerShellParserResponse } from "./powershell-parser-response.js";
-import { verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
+import { hasVerifiedHostRead, verifiedShellEnvironment, verifiedShellExecution, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../shared/powershell-startup-policy.js";
 import {
@@ -1973,6 +1973,13 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       return { output: "spawn failed: shell preparation does not match this invocation.", isError: true };
     }
     const verifiedIdentity: VerifiedShellIdentity = { command: input.command, dialect: "bash", cwd: resolvedCwd };
+    if (ctx.verifiedHostRead) {
+      if (!ctx.hostShellExecutionPermit || !hasVerifiedHostRead(ctx.verifiedShellCommand, verifiedIdentity, hostShellPlan)) {
+        return { output: "Verified host read lost its execution proof.", isError: true };
+      }
+      const refusal = await verifiedShellResultRefusal(ctx.verifiedShellCommand, verifiedIdentity);
+      if (refusal !== undefined) return { output: refusal, isError: true };
+    }
     const holdsOutput = verifiedShellRequiresResultCheck(ctx.verifiedShellCommand, verifiedIdentity);
     // Checked native reads release only bounded final output after reinspection.
     const outputCapture = holdsOutput ? undefined : captureFactoryFromContext(ctx);
@@ -1989,6 +1996,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (
       commandPathViolation &&
       !(commandPathViolation.kind === "analysis-limit" && ctx.shellAnalysisLimitAdmitted === true) &&
+      !(commandPathViolation.kind === "recursive-traversal" && ctx.verifiedHostRead) &&
       !disposableGrantRelaxesPathPolicy(executionAuthority, commandPathViolation.kind)
     ) {
       return { output: commandPathViolation.reason, isError: true };
@@ -3877,6 +3885,13 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (execution === undefined) return { output: "PowerShell spawn failed: verified shell command does not match this invocation.", isError: true };
       verified = { ...execution, identity: verifiedIdentity, handle: ctx.verifiedShellCommand };
     }
+    if (ctx.verifiedHostRead) {
+      if (!ctx.hostShellExecutionPermit || !hasVerifiedHostRead(ctx.verifiedShellCommand, verifiedIdentity, hostShellPlan)) {
+        return { output: "Verified host read lost its execution proof.", isError: true };
+      }
+      const refusal = await verifiedShellResultRefusal(ctx.verifiedShellCommand, verifiedIdentity);
+      if (refusal !== undefined) return { output: refusal, isError: true };
+    }
     const holdsOutput = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
     const outputCapture = holdsOutput ? undefined : captureFactoryFromContext(ctx);
     const outputProgress = holdsOutput ? undefined : toolOutputProgressFromMetadata(ctx.metadata);
@@ -4349,6 +4364,7 @@ async function parsePowerShellAstInMxc(command: string, cwd: string, identity: S
 
 interface VerifiedPowerShellExecution {
   readonly command: string;
+  readonly powerShellExecutable?: string;
   readonly executable: string;
   readonly identity: VerifiedShellIdentity;
   readonly handle: VerifiedShellCommand;
@@ -5095,7 +5111,7 @@ async function spawnPowerShell(
 ): Promise<ToolExecutionResult> {
   const waitForClose = verified !== undefined && verifiedShellRequiresResultCheck(verified.handle, verified.identity);
   signal?.throwIfAborted();
-  const executable = resolvePowerShellExecutable();
+  const executable = verified?.powerShellExecutable ?? resolvePowerShellExecutable();
   const prelude = spawnAuthorization === undefined ? undefined : hostShellWorkingDirectoryPrelude(spawnAuthorization.cwdIdentity, "powershell", process.platform);
   let launchHold: HostShellSpawnDirectoryHold | undefined;
   const launch = (): Promise<ToolExecutionResult> => new Promise((resolve) => {

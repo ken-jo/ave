@@ -2,8 +2,14 @@ import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js"
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import * as hostGit from "../../shared/host-git-executable.js";
+import { isSupportedGitVersion } from "../../permissions/rules/git-readonly-argv.js";
+import * as gitInspector from "../../permissions/rules/git-repository-inspection-client.js";
+import { inspectGitRepository } from "../../permissions/rules/git-repository-inputs.js";
+import { inspectGitStatusIndex } from "../../permissions/rules/git-status-inputs.js";
 import { join } from "node:path";
 
 import {
@@ -20,11 +26,14 @@ import {
   setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { BashTool } from "../shell-tools.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
+
+vi.mock("node:fs", { spy: true });
 
 withSourceHostResources();
 
@@ -436,5 +445,87 @@ describe("headless saved shell rules", () => {
     expect(saved.cards).toHaveLength(0);
     expect(saved.result.is_error).toBeUndefined();
     expect(saved.result.content).toContain("saved-rule");
+  });
+});
+
+describe.skipIf(process.platform !== "darwin")("verified local reads through the native host shell", () => {
+  it.each([
+    ["pwd -P", "ave-unsandboxed-rules"],
+    ["echo literal", "literal"],
+    ["ls -1 .", "input.txt"],
+    ["cat -n input.txt", "one"],
+    ["head -n 1 input.txt", "one"],
+    ["tail -n 1 input.txt", "two"],
+    ["wc -l input.txt", "2"],
+    ["grep -F -e 'two' input.txt", "two"],
+    ["find . -maxdepth 1 -name '*.txt' -print", "./input.txt"],
+  ])("executes %s without a card or reviewer", async (command, output) => {
+    writeFileSync(join(dir, "input.txt"), "one\ntwo\n");
+    const result = await run({ substrate: "sandbox-off", rules: [], command, executionMode: "default", answer: "deny-once" });
+    expect(result.decision).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
+    expect(result.cards).toHaveLength(0);
+    expect(result.review).not.toHaveBeenCalled();
+    expect(result.result.is_error).toBeUndefined();
+    expect(result.result.content).toContain(output);
+  });
+
+  it("runs verified host status against the real index without refreshing it", async ({ skip, onTestFinished }) => {
+    if (!isSupportedGitVersion(execFileSync("git", ["--version"], { encoding: "utf8" }))) {
+      return skip("Native Git is below the recipe version floor");
+    }
+    const git = realpathSync(execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim());
+    // Use the native engine even when its installed path cannot qualify as a protected production candidate.
+    const resolveOriginalGit = hostGit.resolveHostGit;
+    function resolveFixtureGit(policy: "verified"): Promise<string | null>;
+    function resolveFixtureGit(policy: { packaged: boolean }): ReturnType<typeof hostGit.resolveHostGit>;
+    function resolveFixtureGit(policy: "verified" | { packaged: boolean }): Promise<string | null> | ReturnType<typeof hostGit.resolveHostGit> {
+      return policy === "verified" ? Promise.resolve(git) : resolveOriginalGit(policy);
+    }
+    const resolver = vi.spyOn(hostGit, "resolveHostGit").mockImplementation(resolveFixtureGit);
+    stabilizeFixtureAncestorStats(dir);
+    const inspector = vi.spyOn(gitInspector, "inspectGitRepositoryAsync").mockImplementation(async cwd => inspectGitRepository(cwd));
+    onTestFinished(() => {
+      resolver.mockRestore();
+      inspector.mockRestore();
+      vi.mocked(lstatSync).mockRestore();
+    });
+    const options = { cwd: dir, env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } };
+    execFileSync(git, ["init", "--quiet", "--template="], options);
+    writeFileSync(join(dir, "staged.txt"), "staged");
+    execFileSync(git, ["add", "staged.txt"], options);
+    writeFileSync(join(dir, "staged.txt"), "changed");
+    writeFileSync(join(dir, "untracked.txt"), "untracked");
+    const metadata = join(dir, ".git");
+    const indexBefore = await inspectGitStatusIndex(metadata);
+    expect(indexBefore?.fingerprint).toBeDefined();
+
+    const status = await run({ substrate: "sandbox-off", rules: [], command: "git status --porcelain=v1",
+      executionMode: "default", answer: "deny-once" });
+    expect(status.decision).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
+    expect(status.cards).toHaveLength(0);
+    expect(status.review).not.toHaveBeenCalled();
+    expect(status.result.is_error, String(status.result.content)).toBeUndefined();
+    expect(status.result.content).toContain("AM staged.txt");
+    expect(status.result.content).toContain("?? untracked.txt");
+    expect((await inspectGitStatusIndex(metadata))?.fingerprint).toBe(indexBefore?.fingerprint);
+    expect(existsSync(join(metadata, "index.lock"))).toBe(false);
+  });
+
+  it("refuses a verified read whose input changed before the native handler", async () => {
+    const path = join(dir, "input.txt");
+    writeFileSync(path, "approved content");
+    const result = await run({ substrate: "sandbox-active", rules: [], command: "cat input.txt", executionMode: "host", answer: "deny-once",
+      beforeExecute: () => { writeFileSync(path, "changed content"); } });
+    expect(result.decision).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
+    expect(result.result.is_error).toBe(true);
+    expect(result.result.content).toContain("inspected inputs changed");
+    expect(result.result.content).not.toContain("changed content");
+  });
+
+  it("retains the ordinary mode when shell syntax or a recipe cannot be proved", async () => {
+    const result = await run({ substrate: "sandbox-off", rules: [], command: "echo literal | cat", executionMode: "default", answer: "deny-once" });
+    expect(result.decision).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
+    expect(result.cards).toHaveLength(1);
+    expect(result.execute).not.toHaveBeenCalled();
   });
 });

@@ -478,8 +478,8 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
     const dir = mkdtempSync(join(tmpdir(), "ave-shell-approval-"));
     try {
       const permMgr = new PermissionManager(join(dir, "permissions.json"));
-      const firstInput = { command: "echo safe", timeoutSeconds: 1 };
-      const secondInput = { command: "echo different", timeoutSeconds: 1 };
+      const firstInput = { command: "printf safe", timeoutSeconds: 1 };
+      const secondInput = { command: "printf different", timeoutSeconds: 1 };
       const firstApprovalCacheKey = approvalCacheKeyFor(
         bash,
         firstInput,
@@ -505,7 +505,7 @@ describe("ToolExecutor — sensitive-path and provenance authorization", () => {
       expect(grantOnly[0].is_error).toBeUndefined();
       expect(grantOnly[0].content).toContain("safe");
 
-      await permMgr.addRulePersist({ pattern: "Bash(echo safe)", action: "allow" }, { kind: "user" });
+      await permMgr.addRulePersist({ pattern: "Bash(printf safe)", action: "allow" }, { kind: "user" });
       const first = await run("tu-shell-1", firstInput);
       expect(first[0].is_error).toBeUndefined();
       expect(first[0].content).toContain("safe");

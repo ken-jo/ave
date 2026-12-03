@@ -1,4 +1,4 @@
-import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, VERIFIED_HOST_READ_REASON_CODE } from "../permissions/decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -1471,7 +1471,7 @@ export async function authorizeToolInvocation(
 
   const ruleProofStands = hostShellAllowRuleDecision !== undefined && permissionResult === hostShellAllowRuleDecision;
   const boundCard = processCwd !== undefined && "directory" in processCwd && processCwd.directory.held;
-  if (hostShellExecutionPermitBinding !== undefined && (hostShellRequiresExplicitApproval || boundCard) &&
+  if (hostShellExecutionPermitBinding !== undefined && (hostShellRequiresExplicitApproval || boundCard || permissionResult?.reasonCode === VERIFIED_HOST_READ_REASON_CODE) &&
       hostShellAnswer === undefined && !(personAsked && hostShellRequiresExplicitApproval) && !ruleProofStands && permissionResult?.reasonCode !== HEADLESS_HOST_RULE_REASON_CODE &&
       permissionResult?.decision === "allow") {
     recordHostShellPolicyAuthorization(hostShellExecutionPermitBinding, humanApproved);

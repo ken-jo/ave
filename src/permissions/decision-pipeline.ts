@@ -40,7 +40,7 @@ export interface PermissionDecisionRequest {
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true; verifiedHostRead?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -64,6 +64,7 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 // An exact saved rule passed the no-confinement floor; the reason names the rule.
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
 
+export const VERIFIED_HOST_READ_REASON_CODE = "verified-host-read";
 export const HEADLESS_HOST_RULE_REASON_CODE = "headless-host-saved-rule";
 export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
 export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";
@@ -195,6 +196,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     if (shell?.sandboxed && !shell.escalated && !shell.unproven && !shell.destructive) {
       if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
       if (request.mode !== "strict") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
+    }
+    if (!request.headless && request.mode !== "allow" && shell?.ordinaryHost && shell.verifiedHostRead) {
+      return { outcome: "allow", reasonCode: VERIFIED_HOST_READ_REASON_CODE, reason: "The native launch is a verified local read." };
     }
     return applyMode(request, "shell-approval", "This shell action requires approval.");
   }

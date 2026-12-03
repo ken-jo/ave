@@ -79,6 +79,7 @@ const LAUNCH_FILES = [
   "permissions/seatbelt-holder-launch.ts", // macOS holder chain: /bin/sh launch gate, /usr/bin/sandbox-exec, the admitted command
   "permissions/srt-win-integrity.ts",
   "permissions/verified-shell-command.ts",
+  "permissions/rules/verified-read-inputs.ts", // Fixed system mount query with an owned environment
   "permissions/windows-acl-grant-holder.ts",
   "permissions/windows-process-start-time.ts",
   "permissions/worker-spawn.ts",

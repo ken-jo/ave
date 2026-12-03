@@ -5,7 +5,7 @@ import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-pl
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { isReadOnlyCommand } from "./reviewer/host-risk-inspector.js";
 import { wrapperCommand } from "./rules/shell-prefix-policy.js";
-import { verifiedShellParsed } from "./verified-shell-command.js";
+import { hasVerifiedHostRead, verifiedShellParsed } from "./verified-shell-command.js";
 import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import type { HostTerminalCommandScope } from "../tools/terminal-run.js";
@@ -2029,6 +2029,9 @@ export class PermissionManager {
     }
     const bound = ruleSubject?.cwd !== undefined && command !== undefined && !analysisLimited
       ? verifiedShellParsed(context.verifiedShellCommand, { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }) : undefined;
+    const verifiedHostRead = ordinaryHost && !headless && hostPlan && isCurrentIssuedHostShellExecutionPlan(hostPlan) &&
+      ruleSubject?.cwd !== undefined && command !== undefined && !analysisLimited && hasVerifiedHostRead(context.verifiedShellCommand,
+        { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }, hostPlan);
     const parsed = command !== undefined && ruleSubject?.dialect === "bash" && !analysisLimited
       ? bound && "analysis" in bound ? bound : parseShellFloorCommand(floorInput?.parsed ?? command) : undefined;
     const parsedPowerShell = command !== undefined && ruleSubject?.dialect === "powershell" && !analysisLimited
@@ -2196,7 +2199,7 @@ export class PermissionManager {
     }
     const request: PermissionDecisionRequest = {
       ...(askRuleSubject === undefined ? {} : { askRuleSubject,
-        ...(this.sessionRules.get(context.sessionId!)?.askSubjects.has(askRuleSubject) ? { askRuleGranted: true as const } : {}) }),
+        ...(context.sessionId !== undefined && this.sessionRules.get(context.sessionId)?.askSubjects.has(askRuleSubject) ? { askRuleGranted: true as const } : {}) }),
       ruleAnalysisAsk,
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
@@ -2221,7 +2224,7 @@ export class PermissionManager {
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy ? { fileWrite: { ...context.fileWritePolicy, checkpointAvailable: context.fileWritePolicy.checkpointAvailable === true } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(ordinaryHost ? { ordinaryHost: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
     if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
