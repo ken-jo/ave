@@ -174,16 +174,22 @@ export function isChatSendRequestId(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= MAX_SEND_REQUEST_ID_LENGTH;
 }
 
-export interface ChatSendPayload {
-  input: string;
+export interface ChatSendOptions {
+  interrupt?: boolean;
+  /** Template the user picked in host chrome; main resolves it against installed templates. */
+  pluginPromptId?: string;
   /** Correlates the owner's send with its accepted prelude. */
   sendRequestId?: string;
+  /** Session that owns the draft captured by the tile. */
+  expectedSessionId?: string;
+}
+
+export interface ChatSendPayload extends Omit<ChatSendOptions, "interrupt"> {
+  input: string;
   attachments?: unknown;
   inputOrigin: ChatSendInputOrigin;
   userActivation?: boolean;
   personaPromptId?: string;
-  /** Template the user picked in host chrome; main resolves it against installed templates. */
-  pluginPromptId?: string;
 }
 
 /** External payloads omit actual provenance; the host adds it at the command boundary. */

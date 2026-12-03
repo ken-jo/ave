@@ -83,6 +83,7 @@ import { matchesShortcut } from "./hooks/use-shortcuts.js";
 /** Chat state comes from context; user-action callbacks remain explicit props. */
 export interface ChatViewProps {
   api: AveApi;
+  sessionChangePending: boolean;
   appDraftSuggestion?: AppDraftBannerProps;
   onAsk: (
     q: string,
@@ -166,7 +167,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ api, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onRefreshProjects, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ api, sessionChangePending, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onGuide, onGuideError, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, onNewChatForProject, onRefreshProjects, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -207,6 +208,7 @@ export function ChatView({ api, appDraftSuggestion, onAsk, onRunMcpPrompt, onRun
   );
   // Offer new-chat controls only after readiness settles, with no pending request or suggestion ghost.
   const emptyConversation =
+    !sessionChangePending &&
     hasAskQuestions === false &&
     visibleEntries.length === 0 &&
     hasApiKey !== null &&
@@ -689,8 +691,8 @@ export function ChatView({ api, appDraftSuggestion, onAsk, onRunMcpPrompt, onRun
     onAsk,
     guide: messageQueueGuide,
     onAbort,
-    interceptSubmit: approvalSentenceInterceptSubmit,
-    chatSubmitBlocked,
+    interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
+    chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
   });
 
   // Clear queued messages only after the host confirms a conversation rewind.
@@ -979,6 +981,7 @@ export function ChatView({ api, appDraftSuggestion, onAsk, onRunMcpPrompt, onRun
         setAttachments={setAttachments}
         attachmentNCounter={attachmentNCounter}
         onComposerSend={handleComposerSend}
+        sessionChangePending={sessionChangePending}
         composerSubmitBlocked={chatSubmitBlocked && !canSubmitApprovalSentence}
         suggestedReplies={suggestedReplies}
         commandActions={commandActions}

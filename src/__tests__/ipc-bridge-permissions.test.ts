@@ -78,6 +78,8 @@ function makeServices(pm: ReturnType<typeof makeMockPM>, gate = makeMockGate()) 
       listUiExtensions: vi.fn(() => []),
       // The runtime reuses each incarnation's manifest to classify secret config keys.
       getPluginManifest: vi.fn(() => defaultPluginManifest),
+      getRuntimeGenerationProjection: vi.fn(() => undefined),
+      resolvePluginId: vi.fn((id: string) => id),
     } as any,
     pluginMarketplace: { list: vi.fn(), install: vi.fn(), uninstall: vi.fn() } as any,
     settingsService: {
@@ -396,6 +398,7 @@ describe("ave:plugins:config:*", () => {
       "ave:plugins:config:set",
       { senderFrame: { url: "https://evil.example.com/" } },
       "meeting",
+      "installed",
       { apiKey: "secret" },
     );
 
@@ -414,7 +417,7 @@ describe("ave:plugins:config:*", () => {
     const services = makeServices(pm);
     registerIpcHandlers(services, () => null);
 
-    const result = await invokeRegisteredHandler(handlers, "ave:plugins:config:set", "meeting", { apiKey: "secret" }) as {
+    const result = await invokeRegisteredHandler(handlers, "ave:plugins:config:set", "meeting", "installed", { apiKey: "secret" }) as {
       ok: boolean;
       config: unknown;
     };
@@ -438,7 +441,7 @@ describe("ave:plugins:config:*", () => {
     const services = makeServices(pm);
     registerIpcHandlers(services, () => null);
 
-    const result = await invokeRegisteredHandler(handlers, "ave:plugins:config:set", "meeting", { volume: 5 }) as {
+    const result = await invokeRegisteredHandler(handlers, "ave:plugins:config:set", "meeting", "installed", { volume: 5 }) as {
       ok: boolean;
     };
 
@@ -477,6 +480,7 @@ describe("ave:plugins:config:*", () => {
     const result = await invokeRegisteredHandler(handlers,
       "ave:plugins:config:set",
       "meeting",
+      "installed",
       { endpoint: "https://api.example.com", apiKey: "sk-LEAK" },
     ) as { ok: boolean; config: unknown };
 
@@ -510,6 +514,7 @@ describe("ave:plugins:config:*", () => {
     const result = await invokeRegisteredHandler(handlers,
       "ave:plugins:config:secret:set",
       "meeting",
+      "installed",
       "apiKey",
       "sk-LIVE",
     ) as { ok: boolean };
@@ -545,6 +550,7 @@ describe("ave:plugins:config:*", () => {
     const result = await invokeRegisteredHandler(handlers,
       "ave:plugins:config:secret:set",
       "meeting",
+      "installed",
       "endpoint",
       "leak",
     ) as { ok: boolean; error?: string };

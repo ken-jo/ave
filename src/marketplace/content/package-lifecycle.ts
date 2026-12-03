@@ -1,37 +1,37 @@
 import type { LedgerEntry } from "./ledger.js";
 
-type LifecycleOutcome =
-  | { state: "settled"; generation: LedgerEntry; pendingRollback?: true; standalone?: never }
-  | { state: "settled"; standalone: Pick<RepairTarget, "kind" | "name">; generation?: never; pendingRollback?: never }
-  | { state: "replacing"; target: RepairTarget }
-  | { state: "withheld-ambiguous" | "repairing"; target: RepairTarget }
+type LifecycleOutcome<Generation, Target extends RepairTarget<string>> =
+  | { state: "settled"; generation: Generation; pendingRollback?: true; standalone?: never }
+  | { state: "settled"; standalone: Pick<Target, "kind" | "name">; generation?: never; pendingRollback?: never }
+  | { state: "replacing"; target: Target }
+  | { state: "withheld-ambiguous" | "repairing"; target: Target }
   | { state: "removed" };
 
-export type PackageLifecycle = LifecycleOutcome & { retained: readonly LedgerEntry[] };
+export type PackageLifecycle<Generation = LedgerEntry, Target extends RepairTarget<string> = RepairTarget> =
+  LifecycleOutcome<Generation, Target> & { retained: readonly Generation[] };
 
-export interface RepairTarget {
-  kind: LedgerEntry["kind"];
+export interface RepairTarget<Kind extends string = LedgerEntry["kind"]> {
+  kind: Kind;
   name: string;
   canRepair: boolean;
   version?: string;
 }
 
-interface LifecycleEvidence {
-  target: RepairTarget;
-  retained: readonly LedgerEntry[];
+interface LifecycleEvidence<Generation, Target extends RepairTarget<string>> {
+  target: Target;
+  retained: readonly Generation[];
   unavailable: boolean;
-  repair?: { selected: LedgerEntry | undefined; beforeMatches: boolean };
-  journal?: { predecessor?: LedgerEntry; abortToAbsence: boolean };
+  repair?: { selected: Generation | undefined; beforeMatches: boolean };
+  journal?: { predecessor?: Generation; abortToAbsence: boolean };
   held: boolean;
-  selected?: LedgerEntry;
+  selected?: Generation;
   standalone: boolean;
+  isRemoved?: (generation: Generation) => boolean;
 }
 
-function selectedState(generation: LedgerEntry | undefined): LifecycleOutcome {
-  return generation && !generation.settingsBinding?.removed ? { state: "settled", generation } : { state: "removed" };
-}
-
-function outcome(evidence: LifecycleEvidence): LifecycleOutcome {
+function outcome<Generation, Target extends RepairTarget<string>>(evidence: LifecycleEvidence<Generation, Target>): LifecycleOutcome<Generation, Target> {
+  const selectedState = (generation: Generation | undefined): LifecycleOutcome<Generation, Target> =>
+    generation !== undefined && !evidence.isRemoved?.(generation) ? { state: "settled", generation } : { state: "removed" };
   const { target, repair, journal } = evidence;
   if (evidence.unavailable) return { state: "withheld-ambiguous", target: { ...target, canRepair: false } };
   if (repair) {
@@ -46,6 +46,8 @@ function outcome(evidence: LifecycleEvidence): LifecycleOutcome {
   return selectedState(evidence.selected);
 }
 
-export function resolvePackageLifecycle(evidence: LifecycleEvidence): PackageLifecycle {
+export function resolvePackageLifecycle<Generation, Target extends RepairTarget<string>>(
+  evidence: LifecycleEvidence<Generation, Target>,
+): PackageLifecycle<Generation, Target> {
   return { ...outcome(evidence), retained: evidence.retained };
 }

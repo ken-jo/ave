@@ -13,6 +13,7 @@ describe("App new-chat draft requests", () => {
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
 
     await act(async () => {
+      api.chatGetHistory.mockResolvedValueOnce({ sessionId: "sess-prepared-draft", messages: [] });
       requestNewChatDraft("Migrate the Ave extension \"Meeting\" (meeting) to host protocol 5.");
     });
 

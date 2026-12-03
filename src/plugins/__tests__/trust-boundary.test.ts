@@ -361,6 +361,8 @@ describe("Phase 1 — plugin trust boundary", () => {
       for (const name of ENV_NAMES) delete process.env[name];
       setIsPackaged(false);
       expect(isDevModeUnlocked()).toBe(false);
+      process.env.AVE_DEV_RELOAD = "1";
+      expect(isDevModeUnlocked()).toBe(false);
       process.env.AVE_DEV = "1";
       expect(isDevModeUnlocked()).toBe(true);
     });

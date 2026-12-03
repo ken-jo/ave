@@ -184,9 +184,8 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["settings", CHANNELS.settings.setApiKey, ["anthropic", "k"]],
   ["settings", CHANNELS.shell.openExternal, ["https://example.com/"]],
   // Plugin management — the host settings screen, not the plugin bridge.
-  ["plugins", CHANNELS.plugins.installLocal, []],
   ["plugins", CHANNELS.plugins.uninstall, ["p"]],
-  ["plugins", CHANNELS.plugins.configSecretSet, ["p", "k", "v"]],
+  ["plugins", CHANNELS.plugins.configSecretSet, ["p", "installed", "k", "v"]],
   ["plugins", CHANNELS.runtime.counts, []],
   ["plugins", CHANNELS.mcp.servers, []],
   ["plugins", CHANNELS.mcp.authenticate, ["server-a"]],
@@ -355,7 +354,7 @@ beforeEach(async () => {
   registerDevHandlers(deps);
   registerWindowHandlers(deps);
   registerAlertsHandlers(deps, async () => ({} as never));
-  registerPluginStudioHandlers(deps, async () => null);
+  registerPluginStudioHandlers(deps, async () => null, async () => { throw new Error("Marketplace is unavailable"); });
   // Its other channels build the marketplace on the first request; this table drives only the scheduler's.
   registerGitMarketplaceHandlers(deps, async () => null, async () => {
     throw new Error("the git marketplace is not built in this suite");

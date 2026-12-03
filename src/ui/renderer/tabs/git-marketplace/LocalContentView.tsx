@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { LocalPluginPackageSheet } from "./PluginStudioView.js";
-import type { LocalApprovedComponent, LocalExecutionReview, LocalContentSourceView, PluginStudioApi } from "../../../../shared/plugin-studio.js";
+import type { LocalApprovedComponent, LocalExecutionReview, LocalContentSourceView, LocalExtensionConsent, LocalExtensionReview, PluginStudioApi } from "../../../../shared/plugin-studio.js";
 import type { AveApi } from "../../types.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
@@ -57,6 +57,17 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
       setBusy(false);
     }
   };
+  const decideExtension = async (build: LocalExtensionReview, action: LocalExtensionConsent["action"]) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const result = await api.approveLocalExecution(build.id, [{ kind: "extension", digest: build.digest, action }]);
+      if (result.ok) setSources(result.value);
+      else setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
   return <div className="space-y-3">
     <div className="flex flex-wrap gap-2">
       <Button size="sm" disabled={busy} onClick={() => void update("link")}>{t("pluginStudio.linkFolder")}</Button>
@@ -89,6 +100,18 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
         </div>)}
         {source.reviews.map((pending) => <Button key={pending.previewId} size="sm" variant="outline" disabled={busy}
           onClick={() => setReview(pending)}>{t("pluginStudio.reviewLocalExecution")} · {pending.name}</Button>)}
+        {source.extensionBuilds?.map((build) => <div key={build.id} className="flex items-center justify-between gap-2">
+          <span>{t("pluginStudio.localDevelopment")} · {build.name} {build.version}</span>
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" disabled={busy}
+              onClick={() => void decideExtension(build, build.active ? "restore" : "use")}>
+              {t(build.active ? "pluginStudio.stopUsingLocalBuild" : "pluginStudio.useLocalBuild")}
+            </Button>
+            {build.active && <Button size="sm" variant="outline" disabled={busy} onClick={() => void decideExtension(build, "revoke")}>
+              {t("pluginConfigTab.contributionTrustRevoke")}
+            </Button>}
+          </div>
+        </div>)}
         {source.warning && <p role="status">{source.warning}</p>}
       </li>)}
     </ul>

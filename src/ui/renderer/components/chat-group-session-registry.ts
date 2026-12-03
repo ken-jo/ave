@@ -23,13 +23,21 @@ const NO_SESSION_IDS: ReadonlySet<string> = new Set();
 
 /** Window conversation controls resolve through the focused group registry; conversation-local operations stay in their
  * tiles. */
-/** What a new chat opens with: composer text, and for "Ave 에게 고치기" the memory it is about. */
-export interface NewChatOpening {
+/** Composer text, and for "Ave 에게 고치기" the memory it is about. */
+export type NewChatOpening = {
   draft: string;
   /** App-authored opening text retains its source through creation and draft parking. */
   appSource?: string;
   fixMemory?: MemoryFixTarget;
-}
+} | {
+  /** The user chose to run a suggestion as the first turn of the new chat. */
+  insertion: {
+    prompt: string;
+    mode: "app-message" | "trigger-import";
+    onAccepted: () => void;
+    onRefused: () => void;
+  };
+};
 
 export interface ChatGroupSessionHandle {
   /** The transcript. Its IDENTITY is the store's change signal, so it must be held as state and replaced only when the
@@ -103,7 +111,6 @@ export interface ChatGroupSessionHandle {
    * refused `chatNew` (the tile has said why). The tile then still shows
    * what its loop still holds.
    */
-  /** `opening.draft` fills the new conversation's composer and `fixMemory` names the memory it is for; nothing is sent. */
   startNewChat: (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => Promise<boolean>;
 }
 

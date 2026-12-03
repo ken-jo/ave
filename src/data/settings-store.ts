@@ -41,6 +41,7 @@ import {
   sanitizePluginConfig,
   sanitizePluginConfigKey,
   sanitizePluginConfigPluginId,
+  sanitizePluginConfigStorageId,
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
 import type { AlertSettings, RetiredPluginConfigRecord } from "../shared/alerts-types.js";
@@ -1921,12 +1922,12 @@ export class SettingsService {
   }
 
   getPluginConfig(pluginId: string): PluginConfigRecord {
-    const safePluginId = sanitizePluginConfigPluginId(pluginId);
+    const safePluginId = sanitizePluginConfigStorageId(pluginId);
     return structuredClone(this.settings.pluginConfigs[safePluginId] ?? {});
   }
 
   async setPluginConfig(pluginId: string, config: unknown): Promise<PluginConfigRecord> {
-    const safePluginId = sanitizePluginConfigPluginId(pluginId);
+    const safePluginId = sanitizePluginConfigStorageId(pluginId);
     const sanitizedConfig = sanitizePluginConfig(config);
     this.settings.pluginConfigs = {
       ...this.settings.pluginConfigs,

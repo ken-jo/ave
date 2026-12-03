@@ -4,6 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+
+vi.mock("../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 // Use the real retry ladder with injected sleep; assert cleanup, not elapsed time.
 vi.mock("../../lib/transient-fs-lock-retry.js", async (importOriginal) => {
@@ -52,10 +57,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 import {
   ArtifactRollbackError,
+  assertRetainedLocalCapture,
   assertSafeArtifactSlug,
+  type RetainedLocalCapture,
 } from "../plugin-artifact-store.js";
+import { assertLocalExtensionStart, PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
+import { verifyInstallReceiptRaw } from "../plugin-install-receipt.js";
+import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "../plugin-contributions.js";
 import { PLUGIN_SOCKET_DISCARD_DIR_NAME } from "../plugin-storage-layout.js";
 import * as installedEntryFs from "../installed-entry-fs.js";
 import { cleanupTmpDir, makeStore, makeTmpDir } from "./artifact-store-test-helpers.js";
@@ -67,6 +77,120 @@ import {
   readPluginDataFixture,
   seedPluginDataFixture,
 } from "./test-helpers.js";
+
+withSourceHostResources();
+
+describe("Local capture stages", () => {
+  const manifest = Buffer.from(JSON.stringify(agentPluginsDocument({
+    id: "acme", version: "1.0.0", name: "Acme", entry: "dist/main.js", tools: [],
+  })));
+
+  it.each(["host", "win32"] as const)("requires a retained artifact and the current exact local consent on %s", async (platform) => {
+    const tmp = makeTmpDir();
+    const previousPlatform = process.platform;
+    let capture: RetainedLocalCapture | undefined;
+    try {
+      if (platform === "win32") setProcessPlatform("win32");
+      const store = makeStore(tmp);
+      const sourceBinding = "a".repeat(64);
+      const retained = await store.retainLocalCapture("acme", {
+        sourceBinding, files: [{ path: "plugin.json", data: manifest }, { path: "dist/main.js", data: Buffer.from("first") }],
+      });
+      capture = retained;
+      const trust = new PluginContributionTrustStore("extensionEntry");
+      const owner = {
+        pluginId: sourceBinding, pluginVersion: "1.0.0", localId: "entry",
+        generationId: retained.generationId, fingerprint: retained.receipt.artifactSha256,
+        localExecution: { sourceId: "sample-source", receiptScope: { child: "", physicalPath: tmp } },
+      };
+      const revoked = new AbortController();
+      const assertSource = vi.fn();
+      expect(() => assertRetainedLocalCapture({ ...retained })).toThrow("was not retained");
+      expect(() => trust.bindLocalExtensionStart(owner, retained, revoked.signal, assertSource)).toThrow("consent is no longer valid");
+      trust.approveLocal(owner, retained.receipt.artifactSha256);
+      const binding = trust.bindLocalExtensionStart(owner, retained, revoked.signal, assertSource);
+      expect(() => assertLocalExtensionStart({ ...binding })).toThrow("no bound consent");
+      expect(() => assertLocalExtensionStart(binding)).not.toThrow();
+      expect(assertSource).toHaveBeenCalled();
+      trust.reconcileLocalReceipts(() => false);
+      expect(() => assertLocalExtensionStart(binding)).toThrow("consent is no longer valid");
+      trust.approveLocal(owner, retained.receipt.artifactSha256);
+      revoked.abort(new Error("source was revoked"));
+      expect(() => assertLocalExtensionStart(binding)).toThrow("source was revoked");
+      await retained.release();
+      expect(existsSync(retained.pluginRoot)).toBe(false);
+    } finally {
+      if (capture && existsSync(capture.pluginRoot)) await capture.release();
+      setProcessPlatform(previousPlatform);
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it("checks staged bytes and rejects the capture as registry provenance", async () => {
+    const tmp = makeTmpDir();
+    try {
+      const store = makeStore(tmp);
+      const sourceBinding = "a".repeat(64);
+      await store.withLocalCapture("acme", {
+        sourceBinding,
+        files: [{ path: "plugin.json", data: manifest }, { path: "dist/main.js", data: Buffer.from("first") }],
+      }, async ({ pluginRoot, receipt, receiptRaw }) => {
+        expect(receipt).toMatchObject({ installSource: "local-capture", signerKeyId: null, admission: null, sourceBinding });
+        await expect(verifyInstallReceiptRaw(receiptRaw, "acme", pluginRoot)).resolves.toEqual({
+          ok: false, reason: "local capture cannot authorize a registry install",
+        });
+        await expect(verifyInstallReceiptRaw(receiptRaw, "acme", pluginRoot, { ...receipt, sourceBinding: "b".repeat(64) }))
+          .resolves.toMatchObject({ ok: false, reason: "local capture receipt has invalid provenance" });
+        await expect(verifyInstallReceiptRaw(JSON.stringify({ ...receipt, version: "2.0.0" }), "acme", pluginRoot, receipt))
+          .resolves.toMatchObject({ ok: false, reason: "local capture receipt has invalid provenance" });
+        await writeFile(resolve(pluginRoot, "dist/main.js"), "second");
+        await expect(verifyInstallReceiptRaw(receiptRaw, "acme", pluginRoot, receipt))
+          .resolves.toMatchObject({ ok: false, reason: "receipt hash mismatch: dist/main.js" });
+      });
+      expect(await readdir(resolve(store.installDirFor("acme"), ".."))).toEqual([]);
+    } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it("removes the stage when activation is cancelled", async () => {
+    const tmp = makeTmpDir();
+    try {
+      const store = makeStore(tmp);
+      await expect(store.withLocalCapture("acme", {
+        sourceBinding: "a".repeat(64), files: [{ path: "plugin.json", data: manifest }],
+      }, async () => { throw new Error("Reload cancelled"); })).rejects.toThrow("Reload cancelled");
+      expect(await readdir(resolve(store.installDirFor("acme"), ".."))).toEqual([]);
+    } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it.each(["host", "win32"] as const)("retains a sealed generation with its capture binding on %s", async (platform) => {
+    const tmp = makeTmpDir();
+    const cache = resolve(tmp, "cache");
+    const generation = "b".repeat(64);
+    const previousPlatform = process.platform;
+    try {
+      if (platform === "win32") setProcessPlatform("win32");
+      const store = makeStore(tmp);
+      const retained = await store.withLocalCapture("acme", {
+        sourceBinding: "a".repeat(64),
+        files: [{ path: "plugin.json", data: manifest }, { path: "dist/main.js", data: Buffer.from("first") }],
+      }, async ({ pluginRoot, receipt, receiptRaw }) => {
+        await expect(materializePluginGenerationRoot(pluginRoot, cache, "acme", generation, receiptRaw))
+          .rejects.toThrow("local capture cannot authorize a registry install");
+        return materializePluginGenerationRoot(pluginRoot, cache, "acme", generation, receiptRaw, "acme", receipt);
+      });
+      expect(await readFile(resolve(retained, "dist/main.js"), "utf8")).toBe("first");
+      await removeRetainedPluginGeneration(cache, "acme", generation);
+      expect(existsSync(retained)).toBe(false);
+    } finally {
+      setProcessPlatform(previousPlatform);
+      await cleanupTmpDir(tmp);
+    }
+  });
+});
 
 it("leaves a partially created stage alone when stage creation fails", async () => {
   const tmp = makeTmpDir();

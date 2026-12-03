@@ -238,6 +238,10 @@ export class PluginMarketplaceService {
     });
   }
 
+  retainLocalCapture(...args: Parameters<PluginArtifactStore["retainLocalCapture"]>) {
+    return this.artifactStore.retainLocalCapture(...args);
+  }
+
   async uninstall(
     pluginId: string,
     options?: { removeBundleMembers?: boolean },

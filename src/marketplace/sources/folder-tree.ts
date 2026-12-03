@@ -27,6 +27,8 @@ import {
 import { treeDigest } from "../resolve/tree-digest.js";
 import { isAgentPluginComponentEntry, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "../content/package-entry-index.js";
+import { includesExtensionBuildPath } from "../../plugins/sideload-filter.js";
+import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../plugins/marketplace-artifact-limits.js";
 import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES } from "../content/rules.js";
 import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
 import { packageInstalls, type SourceTree } from "./source-tree.js";
@@ -39,6 +41,10 @@ export function isSkippedFolderEntry(name: string): boolean {
 
 function folded(name: string): string {
   return name.normalize("NFC").toLowerCase();
+}
+
+function includesExtensionPayload(path: readonly string[]): boolean {
+  return !path.some(isSkippedFolderEntry) && includesExtensionBuildPath(path);
 }
 
 /** Descriptors are read separately and excluded from payload and left-out lists. */
@@ -94,6 +100,7 @@ interface CaptureScope {
 
 interface PackageWalk {
   agentPlugin?: true;
+  include?: (path: readonly string[]) => boolean;
   base: Resolved;
   scope: CaptureScope;
   evidence: AgentPluginFolderEvidence;
@@ -830,7 +837,7 @@ export class FolderTree implements SourceTree {
     return data;
   }
 
-  private async readSlot(base: Resolved, slot: string, maxBytes: number): Promise<CapturedSlot | null> {
+  private async readSlot(base: Resolved, slot: string, maxBytes: number, build = false): Promise<CapturedSlot | null> {
     const scope: CaptureScope = { fence: base.segments, links: new Map() };
     const listed: string[] = [];
     const path = [...base.segments, slot].join("/");
@@ -852,6 +859,9 @@ export class FolderTree implements SourceTree {
     if (found.stat.kind !== "file" || listed.length === 0) {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${slot}: required metadata is not a readable regular file`);
     }
+    if (build && !includesExtensionPayload(found.segments.slice(base.segments.length))) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${slot} resolves to excluded build content`);
+    }
     const data = await this.readCapturedFile(found.segments, found.stat, maxBytes, slot, undefined, scope).catch((error: unknown) => {
       if (omit(error)) return null;
       throw error;
@@ -861,11 +871,12 @@ export class FolderTree implements SourceTree {
     return { listedPath: listed.join("/"), data, executable: found.stat.executable, target: found, scope };
   }
 
-  private slotAt(base: Resolved, slot: string, maxBytes: number): Promise<CapturedSlot | null> {
-    const key = [...base.segments, slot].join("/");
+  private slotAt(base: Resolved, slot: string, maxBytes: number, build = false): Promise<CapturedSlot | null> {
+    const path = [...base.segments, slot].join("/");
+    const key = build ? `build\0${path}` : path;
     let read = this.slotReads.get(key);
     if (!read) {
-      read = this.readSlot(base, slot, maxBytes);
+      read = this.readSlot(base, slot, maxBytes, build);
       this.slotReads.set(key, read);
     }
     return read;
@@ -899,6 +910,11 @@ export class FolderTree implements SourceTree {
     return (await this.slotAt(base, slot, maxBytes))?.data ?? null;
   }
 
+  async readExtensionBuildManifest(path: string): Promise<Buffer | null> {
+    const { base } = await this.resolvePackageRoot(path);
+    return (await this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT, true))?.data ?? null;
+  }
+
   async readPolicySlot(slot: string): Promise<Buffer | null> {
     const captured = await this.slotAt({ segments: [], stat: this.rootStat }, slot, REVOCATIONS_FILE_LIMIT);
     this.reads.set(slot, captured ? sha256Hex(captured.data) : "absent");
@@ -906,9 +922,22 @@ export class FolderTree implements SourceTree {
   }
 
   async readAgentPluginPackage(path: string): Promise<AgentPluginFolderCapture> {
+    return this.capturePackage(path, "agent-plugin");
+  }
+
+  /** Read a linked extension build with the same identity checks as an Agent Plugin capture. */
+  async readExtensionBuildFiles(path: string): Promise<FolderFile[]> {
+    const capture = await this.capturePackage(path, "plugin");
+    if (!capture.manifest) throw this.changed([], "Extension manifest disappeared during capture");
+    return capture.files;
+  }
+
+  private async capturePackage(path: string, kind: "agent-plugin" | "plugin"): Promise<AgentPluginFolderCapture> {
     const { base, scope: rootScope } = await this.resolvePackageRoot(path);
     const descriptor = await this.slotAt(base, MARKETPLACE_DESCRIPTOR_FILE, DESCRIPTOR_ALLOWANCE_BYTES);
-    const manifest = await this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT);
+    const manifestSlot = [...base.segments, "plugin.json"].join("/");
+    const manifest = await (this.slotReads.get(`build\0${manifestSlot}`)
+      ?? this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT, kind === "plugin"));
     const metadata = new Map<string, CapturedSlot | null>();
     const retained = [descriptor, manifest];
     if (descriptor) metadata.set(descriptor.listedPath, null);
@@ -923,15 +952,18 @@ export class FolderTree implements SourceTree {
         }
       }
     }
-    const rule = CONTENT_RULES["agent-plugin"];
     const metadataFiles = retained.filter((slot): slot is CapturedSlot => slot !== null && slot !== manifest);
     const metadataBytes = metadataFiles.reduce((size, slot) => size + slot.data.length, 0);
     if (metadataBytes > this.options.limits.maxBytes || metadataFiles.length > this.options.limits.maxFiles) {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package metadata exceeds the source capture limit");
     }
-    const limits = {
-      maxFiles: Math.min(this.options.limits.maxFiles - metadataFiles.length, rule.maxFiles),
-      maxBytes: Math.min(this.options.limits.maxBytes - metadataBytes, rule.maxBytes),
+    const sourceLimits = kind === "plugin" ? {
+      maxFiles: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxEntryCount,
+      maxBytes: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxTotalUncompressedBytes,
+    } : this.options.limits;
+    const limits = kind === "plugin" ? sourceLimits : {
+      maxFiles: Math.min(sourceLimits.maxFiles - metadataFiles.length, CONTENT_RULES[kind].maxFiles),
+      maxBytes: Math.min(sourceLimits.maxBytes - metadataBytes, CONTENT_RULES[kind].maxBytes),
     };
     const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
     for (const [path, reason] of this.refusedStudioSlots) {
@@ -941,7 +973,10 @@ export class FolderTree implements SourceTree {
     const directories: string[] = [];
     const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: true };
     const bytes = new Map<string, CapturedBytes>();
-    const { files } = await this.walk(path, null, limits, true, { agentPlugin: true, base, scope, evidence, directories, metadata, bytes });
+    const { files } = await this.walk(path, null, limits, true, {
+      ...(kind === "agent-plugin" ? { agentPlugin: true as const } : { include: includesExtensionPayload }),
+      base, scope, evidence, directories, metadata, bytes,
+    });
     await this.verifyLinks(scope);
     if (!this.options.studioWindows) await this.verifyCapturedFiles(bytes);
     for (const slot of retained) {
@@ -1074,7 +1109,9 @@ export class FolderTree implements SourceTree {
       }
       const remaining = Math.max(limits.maxBytes - total, 0);
       const data = manifest?.data ?? (packageWalk || studio
-        ? await this.readCapturedFile(segments, stat, remaining, shown(relative), packageWalk?.bytes, links)
+        ? await this.readCapturedFile(segments, stat, packageWalk?.include
+          ? Math.min(remaining, DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxEntryUncompressedBytes)
+          : remaining, shown(relative), packageWalk?.bytes, links)
         : await this.readRegular(segments, stat, remaining, shown(relative), `${limits.maxBytes} bytes in ${shown([]) || "the folder"}`));
       if (data.length > remaining) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package exceeds the capture byte limit");
@@ -1122,6 +1159,10 @@ export class FolderTree implements SourceTree {
         }
         if (!entry) throw this.changed(childSegments, `${shown(childRelative)} disappeared during the read`);
         listing?.entries.push({ name, stat: entry });
+        if (packageWalk?.include && !packageWalk.include(childRelative)) {
+          index?.add(logicalPath, "excluded");
+          continue;
+        }
         let at = childSegments;
         const metadataSlot = packageWalk?.metadata.get([...base.segments, ...childRelative].join("/"));
         if ((packageWalk || studio) && ++entries > limits.maxFiles * 16 + POLICY_FILES.length + 2) {
@@ -1130,7 +1171,7 @@ export class FolderTree implements SourceTree {
         if (evidence && index && sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
         }
-        if (packageWalk?.agentPlugin && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
+        if (packageWalk && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
           throw this.changed(childSegments, "Package metadata appeared during capture");
         }
         if (metadataSlot) {
@@ -1177,6 +1218,12 @@ export class FolderTree implements SourceTree {
           if (!target) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown(childRelative)} links to something that does not exist`);
           entry = target.stat;
           at = target.segments;
+        }
+        if (followed && packageWalk?.include) {
+          const target = at.slice(base.segments.length);
+          if (!packageWalk.include(target)) {
+            throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown(childRelative)} resolves to excluded build content`);
+          }
         }
         if (entry.kind === "special" && evidence) omission = "special";
         index?.add(logicalPath, omission ? "excluded" : entry.kind === "directory" ? "directory" : "file");

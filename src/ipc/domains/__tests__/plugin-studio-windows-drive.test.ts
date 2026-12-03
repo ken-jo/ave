@@ -40,7 +40,7 @@ it("requires host resources to preview a plugin folder on a Windows drive", asyn
     await actualFs.writeFile(join(selected, "plugin.json"), JSON.stringify({
       $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0", description: "Notes",
     }));
-    registerPluginStudioHandlers({} as never, async () => null);
+    registerPluginStudioHandlers({} as never, async () => null, async () => { throw new Error("Marketplace is unavailable"); });
     const registration = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CHANNELS.pluginStudio.previewInstallFromFile);
     if (!registration) throw new Error("Studio preview handler was not registered");
     const [, preview] = registration;

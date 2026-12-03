@@ -22,6 +22,7 @@ import {
   sanitizePluginConfig,
   sanitizePluginConfigKey,
   sanitizePluginConfigPluginId,
+  sanitizePluginConfigStorageId,
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
 import {
@@ -1243,7 +1244,7 @@ export function sanitizeStoredPluginConfigs(input: unknown): Record<string, Plug
   const out: Record<string, PluginConfigRecord> = {};
   for (const [pluginId, config] of Object.entries(input)) {
     try {
-      const safePluginId = sanitizePluginConfigPluginId(pluginId);
+      const safePluginId = sanitizePluginConfigStorageId(pluginId);
       out[safePluginId] = sanitizePluginConfig(config);
     } catch (err) {
       log.warn(

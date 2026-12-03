@@ -73,8 +73,8 @@ An entry carries the manifest path and its sha256, `enabled`,
 (`PluginRegistryEntryInstallSource` in `src/plugins/types.ts`):
 
 - `user`: an ordinary install.
-- `local-dev`: a build folder installed from Settings in a development build
-  ([Local Extension Development](../guides/local-plugin-development.md)).
+- `local-dev`: a legacy development install. Readers retain the record so
+  existing profiles can reopen and retire it.
 - `admin`: legacy value; it grants nothing.
 
 Older values are migrated when the registry is read (`dev-link` becomes
@@ -112,9 +112,43 @@ elsewhere fails the same check.
    committed. The previous generation is retired through the retirement
    journal.
 
-A local build-folder install (`installLocal` in `src/plugins/marketplace.ts`)
-uses the same staged transaction. It requires development mode and refuses a
-`process` extension.
+## Linked Build Capture
+
+The folder reader captures extension build payloads through the same guarded
+file and directory walk used for local content. It follows contained links
+using ordinary path admission on each platform. Recognition and capture share
+the manifest read. A change to a directory entry or file during capture
+invalidates the attempt. Linked folders and discovered plugin directories
+report captured extension candidates through the local content list.
+
+Extension build captures use the artifact ceiling of 200 MiB per file and
+total, with at most 10,000 payload files. The artifact store verifies the
+captured manifest and stages the captured bytes.
+A local capture receipt binds the file hashes, version and source identity.
+Retained generation sealing requires the expected local capture binding.
+Registry boot and marketplace activation require their own install receipts.
+This capture path carries no signer or marketplace admission.
+
+The desktop owner approves the captured execution definition and its source.
+Before publication and dispatch, the host rechecks scope and live consent.
+An explicit switch can replace the active runtime for an installed ID. The
+installed artifact and receipt remain available for restoration, and the
+linked build uses source-qualified storage and host authority. The switch
+shares the marketplace package lock for that extension ID. The package
+lifecycle resolver uses registry evidence to withhold a switch while the
+installed copy needs recovery. A staged local build does not claim a
+marketplace install or prevent a same-ID install.
+
+Capture cleanup removes only operation-owned staging or drained retained
+payloads through the content removal proof. Unlink revokes the source
+and its receipts through conditional authority writes. The original folder
+remains available to its owner.
+
+JavaScript entries use the existing child route. A process-kind build starts
+through the confined holder on macOS or Linux. This admission requires the
+verified local capture and exact consent in addition to the usual holder
+checks. The [permission decision tree](permission-decision-tree.md) owns the
+per-start question where it applies.
 
 ## Load-Time Checks
 

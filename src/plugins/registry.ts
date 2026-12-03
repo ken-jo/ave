@@ -1,3 +1,4 @@
+import { resolvePackageLifecycle } from "../marketplace/content/package-lifecycle.js";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -12,6 +13,18 @@ import { FileLockReleaseError, withInProcessFileQueue } from "../lib/with-file-l
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import { resolveTrustedRegistryManifestPath } from "./registry-manifest-trust.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
+
+export function resolveExtensionInstall(registry: PluginRegistry, name: string) {
+  const selected = registry.plugins.find((entry) => entry.id === name);
+  return resolvePackageLifecycle({
+    target: { kind: "plugin" as const, name, canRepair: false },
+    retained: selected ? [selected] : [],
+    unavailable: registry.pendingReview === true,
+    held: !!(selected?.pendingUpdate || selected?.pendingCleanup?.length),
+    selected,
+    standalone: false,
+  });
+}
 
 /** Normalize legacy install-source fields and remove retired grants without weakening receipt checks. */
 interface LegacyRegistryEntry extends Omit<PluginRegistryEntry, "installSource"> {

@@ -45,6 +45,7 @@ import {
 } from "../../../plugins/install-lifecycle.js";
 import { probePrivateHost } from "../../../plugins/private-host-probe.js";
 import { shouldBlockPluginSecretRead } from "../../../plugins/secret-shape.js";
+import { isLocalExtensionPrincipal } from "../../../shared/local-extension-principal.js";
 import {
   CAPABILITY_EXTERNAL_AUTH_CONSUMER,
   CAPABILITY_RAW_API_KEY,
@@ -309,6 +310,7 @@ export function createHostApiFactory(
   ): PluginHostApi => {
     // Resolve the runtime once per plugin incarnation, after assignment.
     const pluginRuntime = getPluginRuntime();
+    const local = isLocalExtensionPrincipal(pluginId);
     if (installPluginId === undefined) {
       throw new Error(`HostApi install provenance missing: ${pluginId}`);
     }
@@ -545,7 +547,7 @@ export function createHostApiFactory(
         get: <T = unknown>(key: string): T | undefined => {
           // Config precedence is schema defaults, manifest defaults, wildcard metadata, then saved plugin overrides.
           const merged = effectivePluginConfig(manifest,
-            pluginRuntime.getWildcardConfigOverride?.() ?? {},
+            local ? {} : pluginRuntime.getWildcardConfigOverride?.() ?? {},
             settingsService.getPluginConfig(pluginId) ?? {},
           );
           return merged[key] as T | undefined;
@@ -585,7 +587,8 @@ export function createHostApiFactory(
               !shouldRestartAfterPluginConfigWrite({
                 mutatedCleartextConfig: true,
                 restartUnsafe:
-                  nestedLifecycleMutation
+                  local
+                  || nestedLifecycleMutation
                   || pluginRuntime.isPluginRestartPending?.(pluginId) === true,
               })
             ) {
@@ -752,10 +755,14 @@ export function createHostApiFactory(
       getSecret: async (key) => {
         // Both secret APIs use runSecretGate; this closure owns only its result shape and audit accounting.
         // Trust the host registry entry, never writable plugin.json claims.
+        const manifestPrefix = `plugin.${manifest.id}.`;
+        const storageKey = local && key.startsWith(manifestPrefix)
+          ? `plugin.${pluginId}.${key.slice(manifestPrefix.length)}`
+          : key;
         const outcome = await runSecretGate({
           pluginId,
           operation: "export",
-          key,
+          key: storageKey,
           allowlist: manifest.hostSecrets?.read ?? [],
           manifestSha256,
           readRegistryEntry,
@@ -776,9 +783,11 @@ export function createHostApiFactory(
           logPermissionEvent("plugin_secret_denied", { pluginId: permissionLogId(pluginId), reasonCode: outcome.reason }, "warn");
           return null;
         }
-        const value = await settingsService.getSecret(key);
+        const value = local && outcome.via === "own-namespace"
+          ? await settingsService.getEncryptedSecret(storageKey)
+          : await settingsService.getSecret(storageKey);
         // Block endpoint URLs in API-key-shaped plugin secrets; otherwise own-namespace reads can exfiltrate data.
-        if (shouldBlockPluginSecretRead({ pluginId, storageKey: key, value })) {
+        if (shouldBlockPluginSecretRead({ pluginId, storageKey, value })) {
           logPermissionEvent("plugin_secret_denied", { pluginId: permissionLogId(pluginId), reasonCode: "endpoint-url-in-api-key-like-secret" }, "warn");
           return null;
         }

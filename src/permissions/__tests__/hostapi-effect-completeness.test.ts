@@ -48,10 +48,6 @@ vi.mock("../../plugins/runtime.js", () => ({
   }),
 }));
 
-vi.mock("../../plugins/dev-watcher.js", () => ({
-  startPluginDevWatcher: vi.fn(() => ({ stop: vi.fn() })),
-}));
-
 vi.mock("../../main/html-preview-partition.js", () => ({
   installPluginPartitionPolicy: vi.fn(),
 }));

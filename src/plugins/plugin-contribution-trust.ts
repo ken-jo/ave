@@ -1,9 +1,11 @@
+import { replaceContentDocumentIf } from "../marketplace/content/removal.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { dirname, isAbsolute, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import type { RetainedLocalCapture } from "./plugin-artifact-store.js";
 
 export interface LocalReceiptScope {
   child: string;
@@ -20,11 +22,27 @@ export interface LocalContributionReceipt {
 
 export type LocalReceiptSelector = (receipt: LocalContributionReceipt) => boolean;
 
-export type PluginContributionTrustKind = "hook" | "mcpServer";
+export interface LocalExtensionStartBinding {
+  readonly capture: RetainedLocalCapture;
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  assertDispatch(workspace?: string): void;
+  refreshPolicy(): Promise<void>;
+}
+
+const localExtensionStarts = new WeakSet<LocalExtensionStartBinding>();
+
+export function assertLocalExtensionStart(binding: LocalExtensionStartBinding): void {
+  if (!localExtensionStarts.has(binding)) throw new Error("Local extension start has no bound consent");
+  binding.signal.throwIfAborted();
+  binding.assertCurrent();
+}
+
+export type PluginContributionTrustKind = "hook" | "mcpServer" | "extensionEntry";
 
 export async function contributionTrustPath(kind: PluginContributionTrustKind, local = false): Promise<string> {
   const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" })
-    .childDir(kind === "hook" ? "hooks" : "mcp");
+    .childDir(kind === "hook" ? "hooks" : kind === "mcpServer" ? "mcp" : "extensions");
   return join(dir, local ? "local-approvals.json" : "approvals.json");
 }
 
@@ -203,9 +221,8 @@ export class PluginContributionTrustStore {
   bindLocalGeneration(owner: LocalContributionOwner, digest: string | null): void {
     const identity = localContributionReceiptIdentity(owner);
     const receipt = this.record(identity);
-    if (!receipt) return;
     const scope = owner.localExecution?.receiptScope;
-    if (digest === null || receipt.approvalDigest !== digest || !scope
+    if (!receipt || digest === null || receipt.approvalDigest !== digest || !scope
       || receipt.localScope?.child !== scope.child || receipt.localScope.physicalPath !== scope.physicalPath) {
       this.forgetLocalGeneration(owner);
       return;
@@ -215,6 +232,35 @@ export class PluginContributionTrustStore {
 
   localRecord(owner: LocalContributionOwner): Readonly<PluginContributionTrustRecord> | undefined {
     return this.localGenerations.get(key(owner));
+  }
+
+  bindLocalExtensionStart(
+    owner: LocalContributionOwner,
+    capture: RetainedLocalCapture,
+    signal: AbortSignal,
+    assertSourceCurrent: () => void,
+    assertDispatch: (workspace?: string) => void = assertSourceCurrent,
+    refreshPolicy: () => Promise<void> = async () => {},
+  ): LocalExtensionStartBinding {
+    if (this.kind !== "extensionEntry" || !owner.localExecution
+      || owner.generationId !== capture.generationId || owner.pluginVersion !== capture.receipt.version
+      || owner.pluginId !== capture.receipt.sourceBinding || owner.fingerprint !== capture.receipt.artifactSha256) {
+      throw new Error("Local extension consent does not match its retained capture");
+    }
+    const scopedOwner = Object.freeze({
+      ...identityOf(owner), localExecution: Object.freeze({
+        sourceId: owner.localExecution.sourceId, receiptScope: Object.freeze({ ...owner.localExecution.receiptScope }),
+      }),
+    });
+    const assertCurrent = () => {
+      assertSourceCurrent();
+      this.bindLocalGeneration(scopedOwner, capture.receipt.artifactSha256);
+      if (!this.localRecord(scopedOwner)) throw new Error("Local extension consent is no longer valid");
+    };
+    const binding = Object.freeze({ capture, signal, assertCurrent, assertDispatch, refreshPolicy });
+    localExtensionStarts.add(binding);
+    assertLocalExtensionStart(binding);
+    return binding;
   }
 
   forgetLocalGeneration(owner: LocalContributionOwner): void {
@@ -243,11 +289,11 @@ export class PluginContributionTrustStore {
       })) next.delete(id);
     }
     if (next.size === this.approvals.size) return;
-    this.persist(next);
+    this.persist(next, true);
     this.approvals = next;
   }
 
-  private persist(approvals: ReadonlyMap<string, PluginContributionTrustRecord>): void {
+  private persist(approvals: ReadonlyMap<string, PluginContributionTrustRecord>, removing = false): void {
     if (!this.path) return;
     const path = this.path;
     bindAveHomeFilesSync(path).mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -256,7 +302,18 @@ export class PluginContributionTrustStore {
       kind: this.kind,
       approvals: [...approvals.values()],
     };
-    writeAveHomeAuthorityFile(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    const encoded = `${JSON.stringify(body, null, 2)}\n`;
+    if (removing) {
+      const before = readAveHomeInputSync(path, { requireRegularFile: true });
+      const approvalsBefore = this.approvals;
+      const replaced = before.status === "trusted" && replaceContentDocumentIf(path, encoded, () => {
+        const current = readAveHomeInputSync(path, { requireRegularFile: true });
+        return this.approvals === approvalsBefore && current.status === "trusted" && current.bytes.equals(before.bytes);
+      });
+      if (!replaced) throw new Error("Local component receipts changed before removal");
+    } else {
+      writeAveHomeAuthorityFile(path, encoded, 0o600);
+    }
   }
 }
 

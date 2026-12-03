@@ -67,7 +67,7 @@ beforeEach(async () => {
   } });
   registerPluginStudioHandlers({ mcpManager: {
     getStudioStoredCredentialValues: async () => [],
-  } } as never, async () => ({ store: content, reload } as never));
+  } } as never, async () => ({ store: content, reload } as never), unavailableMarketplace);
 });
 afterEach(async () => {
   setAppRelaunchRequested(false);
@@ -78,6 +78,10 @@ afterEach(async () => {
   else process.env.AVE_HOME = originalHome;
   await rm(root, { recursive: true, force: true });
 });
+
+async function unavailableMarketplace(): Promise<never> {
+  throw new Error("Marketplace is unavailable");
+}
 
 async function invoke(channel: string, event: unknown, ...args: unknown[]): Promise<unknown> {
   const handler = handlers.get(channel);
@@ -301,7 +305,7 @@ describe("plugin Studio IPC", () => {
       getConfigs: vi.fn(async () => [{ id: "sample", transport: "stdio" as const, command: "node", auth: "api-key" as const, apiKeyEnv: "SAMPLE_KEY" }]),
       getStudioConnectorSummary: vi.fn(async () => ({ digest: (await previewStudioConnector(manager as never, "sample")).specDigest, argsCount: 1, envCount: 1 })) };
     registerPluginStudioHandlers({ mcpManager: manager } as never,
-      async () => ({ store: content, reload } as never));
+      async () => ({ store: content, reload } as never), unavailableMarketplace);
     const draft = await invoke(CHANNELS.pluginStudio.writeDraft, hostFrameEvent(), { name: "team-kit", version: "1.0.0",
       description: "A team plugin", references: [{ kind: "connector", name: "sample" }] });
     expect(draft).toMatchObject({ ok: true });
@@ -321,7 +325,7 @@ describe("plugin Studio IPC", () => {
     const key = "stored-\"-credential";
     registerPluginStudioHandlers({ mcpManager: {
       getStudioStoredCredentialValues: async () => [key],
-    } } as never, async () => ({ store: content, reload } as never));
+    } } as never, async () => ({ store: content, reload } as never), unavailableMarketplace);
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "mcp.json", text: JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",

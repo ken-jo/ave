@@ -1176,6 +1176,7 @@ export class ContentLedger {
       || (selector !== undefined && !selected && !held);
     return resolvePackageLifecycle({
       target, retained, unavailable, held, selected,
+      isRemoved: (entry) => entry.settingsBinding?.removed === true,
       standalone: owned && settings?.status === "verified" && selector === undefined && settings.declaredKeys?.includes(key) === true,
       repair: intent && {
         selected: !held && settings?.status === "verified"

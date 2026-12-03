@@ -101,9 +101,6 @@ vi.mock("../../../plugins/runtime.js", () => ({
   }),
 }));
 
-vi.mock("../../../plugins/dev-watcher.js", () => ({
-  startPluginDevWatcher: vi.fn(() => ({ stop: vi.fn() })),
-}));
 
 vi.mock("../../../permissions/worker-spawn.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../permissions/worker-spawn.js")>(),
@@ -295,6 +292,7 @@ function makeSettingsService(store: Map<string, Record<string, unknown>>) {
       return undefined;
     }),
     getSecret: vi.fn((_key: string): string | undefined => undefined),
+    getEncryptedSecret: vi.fn(async (_key: string): Promise<string | null> => null),
     getPluginConfig: vi.fn((pluginId: string) => store.get(pluginId) ?? {}),
     setPluginConfig: vi.fn(
       async (pluginId: string, record: Record<string, unknown>) => {
@@ -687,6 +685,28 @@ describe("HostApi.config.set round-trip", () => {
 });
 
 describe("HostApi incarnation authority", () => {
+  it("reads a local build's own credential through its source-qualified slot", async () => {
+    const pluginId = "meeting";
+    const slot = `+local-builds+/${"a".repeat(64)}`;
+    const settings = makeSettingsService(new Map([
+      [pluginId, { mode: "installed" }],
+      [slot, { mode: "local" }],
+    ]));
+    settings.getEncryptedSecret.mockImplementation(async (key) => key === `plugin.${slot}.token` ? "local-credential" : null);
+    const createHostApi = await initAndGetFactory(settings);
+    const api = createHostApi(
+      slot,
+      { id: pluginId, config: {} },
+      pluginDataDirIn(tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-local-host-config-")))),
+      activeIncarnation(),
+      null,
+    );
+
+    expect(api.config.get("mode")).toBe("local");
+    expect(await api.getSecret(`plugin.${pluginId}.token`)).toBe("local-credential");
+    expect(settings.getSecret).not.toHaveBeenCalled();
+  });
+
   it("uses the raw registry install identity for canonical alias HostApi provenance", async () => {
     const installAlias = "marketplace-install-alias";
     // The registry alias must not change grant provenance.

@@ -216,7 +216,6 @@ export const CHANNELS = {
   plugins: {
     uninstall: "ave:plugins:uninstall",
     setEnabled: "ave:plugins:set-enabled",
-    installLocal: "ave:plugins:install-local",
     uiList: "ave:plugins:ui:list",
     cards: "ave:plugins:cards",
     configGet: "ave:plugins:config:get",

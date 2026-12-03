@@ -8,7 +8,6 @@ const TECHNICAL_LITERALS: Record<string, readonly string[]> = {
   "routinePanel.pluginsPartlyMissing": ["{plugins}"],
   "workApprovals.routinePluginsMissing": ["{plugins}"],
   "mainDialog.pluginPickFolderTitle": ["{plugin}"],
-  "mainDialog.installLocalPluginMessage": ["plugin.json"],
   "approvalAttribution.pluginRequest": ["{plugin}"],
   "gitMarketplace.authority.pluginAccess": ["{plugin}"],
   "workBoard.proposalSourceLabel": ["{plugin}"],

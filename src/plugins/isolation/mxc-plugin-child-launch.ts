@@ -4,13 +4,15 @@ import { resolvePluginHostStorageDir } from "../plugin-storage-layout.js";
 import type { DelegatedWorkerConfinement } from "./host-api-dispatcher.js";
 import type { MxcPluginChildLaunch } from "./mxc-plugin-child.js";
 
-/** The production planner for a Windows plugin child's container start. It lays out what the MCP and hook holder
+/** The production planner for a plugin child's container start. It lays out what the MCP and hook holder
  * adapter lays out: a fresh `<runtime root>staging<opaque-id>` HOME/temp added to the captured write roots. With no
  * registered release-gate evidence it throws, and the caller starts nothing. The command,
  * grants, floor pierces and egress owner stay the adapter's; the egress lease is row 2's. */
 export async function prepareMxcPluginChildLaunch(intent: {
   readonly pluginId: string;
   readonly command: string;
+  readonly interpretedFiles?: readonly string[];
+  readonly processEnv?: Readonly<Record<string, string>>;
   /** The plugin's generation root. */
   readonly cwd: string;
   readonly pluginDataDir: string;
@@ -18,7 +20,7 @@ export async function prepareMxcPluginChildLaunch(intent: {
   readonly envelope: DelegatedWorkerConfinement;
 }): Promise<MxcPluginChildLaunch> {
   const start = prepareMxcHolderStart({ label: `plugin-child:${intent.pluginId}`, executable: intent.command, baseEnv: intent.baseEnv,
-    allowWrite: intent.envelope.write });
+    allowWrite: intent.envelope.write, interpretedFiles: intent.interpretedFiles });
   return {
     home: start.home,
     temp: start.temp,
