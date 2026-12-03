@@ -220,6 +220,25 @@ export class FolderTree implements SourceTree {
           return { stack: [...fence], remaining: mapped.segments.slice(prefix.length) };
         }
       }
+      const { root, segments } = this.rootSplit;
+      const prefix = mapped.segments.slice(0, segments.length);
+      if (mapped.root === root && this.rootStat.dev !== 0n && this.rootStat.ino !== 0n &&
+        segments.every((name, depth) => prefix[depth]?.toLowerCase() === name.toLowerCase()) &&
+        fence.every((name, depth) => mapped.segments[segments.length + depth] === name)) {
+        await this.recheckChain(fence);
+        for (const [depth, name] of prefix.entries()) {
+          if (name === segments[depth]) continue;
+          const parent = joinFolderPath({ root, segments: segments.slice(0, depth) }, platform);
+          const listed = await listedWindowsChild(this.fs, parent, name);
+          if (listed?.kind !== "directory" || listed.name !== segments[depth]) return this.outsideLink(link);
+          const expected = this.root.ancestors[depth + 1] ?? this.rootStat;
+          if (expected.dev === 0n || expected.ino === 0n) return this.outsideLink(link);
+          // Probe only this casing variant of an admitted component. Traverse descendants using the admitted spelling.
+          const alias = await this.lstatAt(joinFolderPath({ root, segments: [...segments.slice(0, depth), name] }, platform));
+          if (alias?.kind !== "directory" || alias.dev !== expected.dev || alias.ino !== expected.ino) return this.outsideLink(link);
+        }
+        return { stack: [...fence], remaining: mapped.segments.slice(segments.length + fence.length) };
+      }
       return this.outsideLink(link);
     }
     if (target === null || await linkUsesAnotherVolume(this.rootSplit.root, target.root, platform, this.fs)) {

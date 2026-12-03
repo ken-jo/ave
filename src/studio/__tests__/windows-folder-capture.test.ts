@@ -310,6 +310,28 @@ windows.each(caseCases)("checks $sample in $entry", async ({ capture, caseSensit
   }, noId, caseSensitive);
 });
 
+const absoluteRootCases = [
+  { label: "case-insensitive", targetRoot: "C:\\SELECTED", follows: true, noId: false, caseSensitive: false },
+  { label: "case-sensitive", targetRoot: "C:\\SELECTED", follows: false, noId: false, caseSensitive: true },
+  { label: "zero-ID", targetRoot: "C:\\SELECTED", follows: false, noId: true, caseSensitive: false },
+  { label: "unrelated", targetRoot: "C:\\unrelated", follows: false, noId: false, caseSensitive: false },
+].flatMap(fixture => folderCaptures.map(([entry, capture]) => ({ ...fixture, entry, capture })));
+
+windows.each(absoluteRootCases)("checks a $label root prefix on an absolute junction in $entry", async ({
+  targetRoot, follows, noId, caseSensitive, capture,
+}) => {
+  await withVolume(async volume => {
+    volume.file(`${ROOT}\\server\\notes\\inside.txt`, "contained notes")
+      .file("C:\\unrelated\\server\\notes\\inside.txt", "outside notes")
+      .link(`${ROOT}\\server\\alias`, `${targetRoot}\\server\\notes`);
+    const result = await capture(ROOT);
+    const alias = result.files.find(file => file.path === "server/alias/inside.txt");
+    expect(alias?.data.toString()).toBe(follows ? "contained notes" : undefined);
+    if (!caseSensitive) expect(volume.paths("lstat").includes(targetRoot)).toBe(follows);
+    expect(volume.paths().some(path => path.startsWith(`${targetRoot}\\`))).toBe(false);
+  }, noId, caseSensitive);
+});
+
 windows("omits a refused legacy MCP declaration and keeps an independent one", async () => {
   await withVolume(async volume => {
     volume.remove(`${ROOT}\\plugin.json`)
