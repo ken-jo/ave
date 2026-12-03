@@ -74,7 +74,7 @@ vi.mock("../sandbox-capability.js", async (original) => {
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
-  resolveMxcExtensionSupervisor: () => state.resolveSupervisor(),
+  assertMxcExtensionSupervisorArtifacts: () => state.resolveSupervisor(),
 }));
 vi.mock("../admitted-obligation.js", async (original) => ({
   ...await original<typeof import("../admitted-obligation.js")>(),

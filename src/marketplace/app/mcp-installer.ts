@@ -351,8 +351,12 @@ export async function verifyInstalledMcpFiles(
     const installDir = join(root, payload ?? record.name);
     const digest = record.origin?.filesTree;
     if (typeof digest !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
-    const assertCurrent = () => assertSelectedTree(serverId, installDir, digest);
-    assertCurrent();
+    assertSelectedTreeDigest(serverId, installDir, digest);
+    assertSelectedTreeEntries(serverId, await readdir(installDir));
+    const assertCurrent = () => {
+      assertSelectedTreeDigest(serverId, installDir, digest);
+      assertSelectedTreeEntries(serverId, readdirSync(installDir));
+    };
     return { root: installDir, digest, assertCurrent };
   }
   let installDir: string;
@@ -391,13 +395,15 @@ export async function verifyInstalledMcpFiles(
   if (actual !== expected && actual !== installingTrees.get(serverId)) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
 }
 
-function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): void {
-  if (typeof expected !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
+function assertSelectedTreeDigest(serverId: string, installDir: string, expected: string): void {
   let actual: string;
   try { actual = readAveHomeTreeDigestSync(join(installDir, SERVER_FILES_DIRECTORY)); }
   catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }
   if (actual !== expected) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
-  for (const name of readdirSync(installDir)) {
+}
+
+function assertSelectedTreeEntries(serverId: string, entries: readonly string[]): void {
+  for (const name of entries) {
     if (name !== SERVER_FILES_DIRECTORY && name !== "sandbox") throw new McpInstalledFilesError(serverId, "unexpected file in its install folder");
   }
 }

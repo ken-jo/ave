@@ -233,6 +233,7 @@ export class McpManager {
   private readonly bundledOAuthClients = new Map<McpClient, McpOAuthSession>();
   private readonly bundledClientLeases = new Map<McpClient, { count: number; onDrain?: () => Promise<void> }>();
   private readonly retiredBundledClients = new WeakSet<McpClient>();
+  private readonly retiredUserClients = new WeakSet<McpClient>();
   private oauthStoreWork: Promise<void> = Promise.resolve();
   /** Unreadable credential indexes pause cleanup until a successful rebuild. */
   private oauthIndexUnreadable = false;
@@ -830,12 +831,7 @@ export class McpManager {
         : managedConfig;
 
     const admitStart = stageWindows ? () => {
-      if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       this.admitConfigEffect();
-      if (approval && connectConfig.transport === "stdio" &&
-        !this.governance.scopedRuntimeApproval(approval).validateServer(connectConfig).valid) {
-        throw new Error("MCP startup is refused by current policy");
-      }
       if (selected) {
         if (mcpLaunchFingerprint(connectConfig) !== launchFingerprint) throw new Error("MCP launch is no longer selected");
         this.assertSelectedLaunchCurrent(config, selected);
@@ -871,10 +867,19 @@ export class McpManager {
     const candidateGovernance = approval ? this.governance.scopedRuntimeApproval(approval) : this.governance;
     const windowsLifecycle = stageWindows && config.transport === "stdio" ? {
       ...(credential ? { credential } : {}),
+      assertHostApprovalCurrent: () => {
+        if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
+        if (approval && !this.governance.scopedRuntimeApproval(approval).validateServer(connectConfig).valid) {
+          throw new Error("MCP startup is refused by current policy");
+        }
+      },
       retire: async (): Promise<void> => {
         if (this.clients.get(config.id) !== client) throw new Error("MCP connection retired");
         await client.disconnect(true);
-        if (this.clients.get(config.id) === client) this.clients.delete(config.id);
+        if (this.clients.get(config.id) === client) {
+          this.retiredUserClients.add(client);
+          this.clients.delete(config.id);
+        }
       },
     } : undefined;
     const client = new McpClient(
@@ -911,9 +916,7 @@ export class McpManager {
       }
       if (stageWindows) {
         oauthSession?.assertCandidateCurrent();
-        const current = this.clients.get(config.id);
-        if (current !== undefined && current !== existing) throw new Error("MCP connection retired");
-        existing = current;
+        if (existing && this.retiredUserClients.has(existing)) existing = undefined;
         finalizePublication = this.publishUserConnection(config, client, existing, registry, approval, () => {
           let saved: Promise<void> | undefined;
           if (stageOAuth) {

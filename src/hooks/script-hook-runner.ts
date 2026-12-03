@@ -380,13 +380,7 @@ export async function runOneHookScript(
       return deny(`sandbox unavailable: ${error.message}`);
     }
   }
-  let platformCandidate: boolean;
-  try {
-    platformCandidate = !containedRoute && extensionPluginId !== undefined
-      && windowsExtensionPlatformCandidate();
-  } catch (error) {
-    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
-  }
+  const platformCandidate = !containedRoute && extensionPluginId !== undefined && windowsExtensionPlatformCandidate();
   if (extensionPluginId !== undefined && !containedRoute && !platformCandidate) {
     try {
       try {

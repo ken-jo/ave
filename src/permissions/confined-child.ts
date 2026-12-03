@@ -46,7 +46,7 @@ import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
-import { resolveMxcExtensionSupervisor, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
+import { assertMxcExtensionSupervisorArtifacts, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
 import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "./mxc-ranked-holder-filesystem.js";
 import {
   MxcExtensionReadinessRefusedError,
@@ -583,7 +583,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   if (protectedNameLimitation !== undefined) {
     if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
     assertMxcReleaseGateEvidence();
-    resolveMxcExtensionSupervisor();
+    assertMxcExtensionSupervisorArtifacts();
     measureIdentity(spec.command);
     spec.assertStillValid?.();
     assertManagedChildProcessAdmissionOpen(spec.label);

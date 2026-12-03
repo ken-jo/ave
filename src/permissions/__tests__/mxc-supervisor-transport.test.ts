@@ -8,7 +8,7 @@ import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
 import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
-import { _spawnMxcExtensionProcessForTest, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
+import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
@@ -442,7 +442,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), unadmitted)).rejects.toThrow(/requires row-2 admission/);
   });
 
-  it.runIf(process.platform === "win32")("refuses the ranked writable ancestor before the production or diagnostic supervisor starts", async () => {
+  it.runIf(process.platform === "win32")("checks artifacts only in trusted-host classification and keeps ordinary supervisor launch ordering", async () => {
     const request = createMxcExtensionRequest();
     const { workingDirectory: grant, filesystem } = request;
     ok(grant && filesystem);
@@ -485,6 +485,7 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       () => spawnMxcExtensionProcessForDiagnostics(request, { onLifecycle }),
     ];
     try {
+      expect(() => assertMxcExtensionSupervisorArtifacts()).toThrow("Native extension supervisor is unavailable");
       for (const start of launch) {
         await expect(start()).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant });
       }

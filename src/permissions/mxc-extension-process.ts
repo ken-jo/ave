@@ -367,16 +367,20 @@ export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> 
     LOCALAPPDATA: stateDirectory, ELECTRON_RUN_AS_NODE: "1" };
 }
 
-export function resolveMxcExtensionSupervisor() {
+function resolveMxcExtensionSupervisor() {
   if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
   const { isPackaged, resourcePath } = getHostResources();
   if (!isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
   const nodeModules = join(resourcePath, "app.asar.unpacked", "node_modules");
   const entry = join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  return { resourcePath, nodeModules, entry };
+}
+
+export function assertMxcExtensionSupervisorArtifacts(): void {
+  const { entry, nodeModules } = resolveMxcExtensionSupervisor();
   if (!statSync(entry, { throwIfNoEntry: false })?.isFile() || !statSync(nodeModules, { throwIfNoEntry: false })?.isDirectory()) {
     throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
   }
-  return { resourcePath, nodeModules, entry };
 }
 
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
