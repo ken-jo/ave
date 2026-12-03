@@ -13,7 +13,7 @@ import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
-import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError, type ExtensionStartUnconfinedCause } from "./extension-start-consent.js";
+import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { resolveMxcExtensionSupervisor } from "./mxc-extension-process.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
@@ -34,43 +34,33 @@ export type TrustedHostCause =
 
 type WindowsExtensionRefusal = "live-deny" | "isolation-required" | "ineligible-host-start" | "backend-unverified";
 
-export type WindowsExtensionAdmission<PreparedMxcStart, PreparedAccountStart, ExactLaunchDefinition> =
-  | { readonly route: "mxc"; readonly plan: PreparedMxcStart }
-  | { readonly route: "srt-win"; readonly plan: PreparedAccountStart }
-  | { readonly route: "ordinary-windows"; readonly cause: TrustedHostCause; readonly definition: ExactLaunchDefinition }
-  | { readonly route: "legacy-u2"; readonly cause: ExtensionStartUnconfinedCause }
+export type WindowsExtensionAdmission<Definition> =
+  | { readonly route: "ordinary-windows"; readonly cause: TrustedHostCause; readonly definition: Definition }
   | { readonly route: "deny"; readonly cause: WindowsExtensionRefusal };
 
-type BackendAdmission<PreparedMxcStart, PreparedAccountStart> =
-  | { readonly kind: "mxc"; readonly plan: PreparedMxcStart }
-  | { readonly kind: "srt-win"; readonly plan: PreparedAccountStart }
+type BackendAdmission =
   | { readonly kind: "unsupported"; readonly cause: Extract<TrustedHostCause, { kind: "unsupported-isolation-backend" }>; readonly current: boolean; readonly helperHealthy: boolean }
-  | { readonly kind: "mxc-limitation"; readonly cause: Extract<TrustedHostCause, { kind: "verified-mxc-limitation" }>; readonly current: boolean; readonly helperHealthy: boolean }
-  | { readonly kind: "legacy-u2"; readonly cause: ExtensionStartUnconfinedCause }
-  | { readonly kind: "refused" };
+  | { readonly kind: "mxc-limitation"; readonly cause: Extract<TrustedHostCause, { kind: "verified-mxc-limitation" }>; readonly current: boolean; readonly helperHealthy: boolean };
 
-export interface WindowsExtensionAdmissionInput<PreparedMxcStart, PreparedAccountStart, ExactLaunchDefinition> {
-  readonly definition: ExactLaunchDefinition;
+export interface WindowsExtensionAdmissionInput<Definition> {
+  readonly definition: Definition;
   readonly ownerPresent: boolean;
   readonly origin: "local-desktop" | "headless" | "scheduled" | "remote" | "unattended";
   readonly isolation: "required" | "optional";
   readonly component: "plugin-child" | "mcp-stdio" | "plugin-hook" | "worker" | "process-kind";
   readonly confinedAncestor: boolean;
   readonly liveDeny: boolean;
-  readonly backend: BackendAdmission<PreparedMxcStart, PreparedAccountStart>;
+  readonly backend: BackendAdmission;
 }
 
 /** H → F in docs/architecture/permission-decision-tree.md. A typed F limitation has no legacy U2 exit. */
-export function admitWindowsExtensionStart<PreparedMxcStart, PreparedAccountStart, ExactLaunchDefinition>(
-  input: WindowsExtensionAdmissionInput<PreparedMxcStart, PreparedAccountStart, ExactLaunchDefinition>,
-): WindowsExtensionAdmission<PreparedMxcStart, PreparedAccountStart, ExactLaunchDefinition> {
+export function admitWindowsExtensionStart<Definition>(
+  input: WindowsExtensionAdmissionInput<Definition>,
+): WindowsExtensionAdmission<Definition> {
   const { backend } = input;
   if (input.liveDeny) return { route: "deny", cause: "live-deny" };
-  if (backend.kind === "mxc") return { route: "mxc", plan: backend.plan };
-  if (backend.kind === "srt-win") return { route: "srt-win", plan: backend.plan };
   if (input.isolation === "required" || input.confinedAncestor) return { route: "deny", cause: "isolation-required" };
-  if (backend.kind === "legacy-u2") return { route: "legacy-u2", cause: backend.cause };
-  if (backend.kind === "refused" || !backend.current || !backend.helperHealthy) return { route: "deny", cause: "backend-unverified" };
+  if (!backend.current || !backend.helperHealthy) return { route: "deny", cause: "backend-unverified" };
   // Eligibility and the reason code are part of the exact trust decision.
   // See docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch and docs/design/windows-extensions-mxc.md.
   if (!input.ownerPresent || input.origin !== "local-desktop" || input.component === "worker" || input.component === "process-kind") {

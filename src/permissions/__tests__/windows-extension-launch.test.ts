@@ -26,7 +26,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, mcpStdioStartKey, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { isMcpServerWrapped } from "../sandbox-capability.js";
@@ -47,7 +47,7 @@ const optionalLocalStart = {
   confinedAncestor: false,
   liveDeny: false,
   backend: { kind: "unsupported", cause: platformCause, current: true, helperHealthy: true },
-} satisfies WindowsExtensionAdmissionInput<unknown, unknown, typeof definition>;
+} satisfies WindowsExtensionAdmissionInput<typeof definition>;
 
 describe("Windows extension start admission", () => {
   it("admits exact host approval for a completed supported incompatibility code", () => {
@@ -60,14 +60,13 @@ describe("Windows extension start admission", () => {
     { ownerPresent: false }, { liveDeny: true },
     { backend: { ...optionalLocalStart.backend, current: false } },
     { backend: { ...optionalLocalStart.backend, helperHealthy: false } },
-    { backend: { kind: "refused" } },
   ] as const)("refuses ordinary launch with %j", override => {
     expect(admitWindowsExtensionStart({ ...optionalLocalStart, ...override }).route).toBe("deny");
   });
 
-  it("keeps a proven MXC plan ahead of host approval", () => {
-    const plan = Object.freeze({ holder: "fixture" });
-    expect(admitWindowsExtensionStart({ ...optionalLocalStart, backend: { kind: "mxc", plan } })).toEqual({ route: "mxc", plan });
+  it("accepts only typed host admission candidates", () => {
+    expectTypeOf<Parameters<typeof admitWindowsExtensionStart>[0]["backend"]["kind"]>()
+      .toEqualTypeOf<"unsupported" | "mxc-limitation">();
   });
 });
 
