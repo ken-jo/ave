@@ -178,7 +178,7 @@ Notes that are part of the contract:
   A replacement involving a trusted host launch requires verified predecessor exit before creation. Known limits follow.
 
   - account/legacy "verified exit" means the direct child closed
-  - a second invocation of a hook is refused while a trusted-host invocation of it is live or waiting
+  - a second invocation of a hook, or of another hook of the same plugin and event, is refused while a trusted-host invocation of either is live or waiting on its card
 - 질문† (ask-human) triggers, listed once here: protected paths (files the host runs later outside confinement: .git .vscode .idea .husky .cargo .devcontainer .yarn
   .mvn .config/git .bashrc .zshrc .zprofile .profile .envrc .gitconfig .npmrc .mcp.json; of agent folders only .agents
   and Ave's own config/home dirs, not other agents' folders such as .claude or .codex — owner decision 2026-11-25), critical delete, project escape, other-principal turn, the no-confinement floor, and the shell analysis-limit floor.

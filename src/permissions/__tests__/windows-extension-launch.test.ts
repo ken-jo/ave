@@ -707,11 +707,11 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     vi.spyOn(trust, "isApproved").mockReturnValue(true);
     manager.registerGenerationLeaseSource(pluginId, async () => ({ release: () => {} }));
     const publish = (activationId: string, generationId = "installed", level = "strict", entryId = "pre",
-      entries = [{ id: entryId, matcher: undefined as string | undefined }]) => {
+      entries = [{ id: entryId, matcher: undefined as string | undefined }], args: string[] = []) => {
       manager.publishPluginGeneration([{
         owner: { pluginId, pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
         entries: entries.map(({ id, matcher }) => ({
-          id, event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config",
+          id, event: "pre", command: [command, ...args], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config",
           ...(matcher === undefined ? {} : { matcher }),
         })),
         confinement: { kind: "bundled", pluginId, dataDir: cwd, generationRoot: cwd },
@@ -803,7 +803,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       await Promise.race([started.promise, first]);
       expect(runtime.spawn).toHaveBeenCalledOnce();
       runtime.ready = route === "MXC";
-      publish("second activation", "second generation", "strict", "PreToolUse#1.0");
+      publish("second activation", "second generation", "changed", "PreToolUse#1.0", undefined, ["--changed"]);
       manager.removePluginGeneration(pluginId, "first activation");
       await expect(run("second session")).resolves.toMatchObject({
         decision: "deny", reason: expect.stringContaining("Trusted Windows extension start was refused"),
@@ -826,7 +826,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
-  it("allows a same-command hook with a different matcher beside a live trusted hook", async () => {
+  it.each(["live", "pending", "MXC"] as const)("applies the plugin and event concurrency limit with a %s hook", async phase => {
     const { manager, publish, run } = pluginHookFixture("distinct-hook-matchers");
     publish("matching hooks", "installed", "strict", "pre", [
       { id: "PreToolUse#0.0", matcher: "fs_write" },
@@ -837,27 +837,62 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const started = deferred<void>();
     incumbent.job.stdin.once("data", () => started.resolve());
     const secondCreated = vi.fn();
-    runtime.spawn.mockImplementationOnce(({ assertCreate }: { assertCreate(): void }) => {
+    const create = ({ assertCreate }: { assertCreate(): void }) => {
       assertCreate();
       return incumbent.job;
-    }).mockImplementationOnce(({ assertCreate }: { assertCreate(): void }) => {
+    };
+    const createSecond = ({ assertCreate }: { assertCreate(): void }) => {
       assertCreate();
       secondCreated();
       const second = hostJobFixture();
       second.job.stdout.end("{}");
       second.verifyExit();
       return second.job;
-    });
-    answer("yes");
+    };
+    if (phase === "MXC") {
+      runtime.ready = true;
+      const holder = (job: ReturnType<typeof hostJobFixture>["job"]) => ({
+        confinement: "windows-mxc", release: async () => {},
+        process: { ...job, completion: job.exit.then(({ code }) => ({ exitCode: code, timedOut: false })) },
+      });
+      const fromSpec = (spec: { assertStillValid(phase: "create"): void }) => ({ assertCreate: () => spec.assertStillValid("create") });
+      runtime.spawnHolder.mockImplementationOnce(spec => holder(create(fromSpec(spec))))
+        .mockImplementationOnce(spec => holder(createSecond(fromSpec(spec))));
+    } else {
+      runtime.spawn.mockImplementationOnce(create).mockImplementationOnce(createSecond);
+    }
+    const cardDone = deferred<void>();
+    const secondCard = deferred<"second card">();
+    let cardCount = 0;
+    if (phase === "pending") {
+      setExtensionStartAsker({
+        ask: async ([request]) => {
+          if (!request) throw new Error("Expected hook card");
+          if (++cardCount === 1) started.resolve();
+          else secondCard.resolve("second card");
+          await cardDone.promise;
+          return new Map([[request.key, "no"]]);
+        },
+        notify: () => {},
+      });
+    } else {
+      answer("yes");
+    }
 
     const first = run("write session");
     const earlySettlement = () => { throw new Error("First hook settled before its job was live"); };
     try {
       await Promise.race([started.promise, first.then(earlySettlement, earlySettlement)]);
-      await expect(run("read session", "read session", "fs_read")).resolves.toMatchObject({ decision: "allow" });
-      expect(secondCreated).toHaveBeenCalledOnce();
+      const second = run("read session", "read session", "fs_read");
+      if (phase === "pending") {
+        await expect(Promise.race([second, secondCard.promise])).resolves.toMatchObject({ decision: "deny" });
+      } else {
+        await expect(second).resolves.toMatchObject({ decision: phase === "MXC" ? "allow" : "deny" });
+      }
+      expect(secondCreated).toHaveBeenCalledTimes(phase === "MXC" ? 1 : 0);
       expect(incumbent.job.stop).not.toHaveBeenCalled();
     } finally {
+      cardDone.resolve();
       incumbent.job.stdout.end("{}");
       incumbent.verifyExit();
       await first;

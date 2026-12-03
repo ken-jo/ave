@@ -51,7 +51,7 @@ import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
 import { runHttpHook, type HttpHookDefinition, type HttpHookRuntime } from "./http-hook-runner.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
@@ -345,15 +345,7 @@ export async function runOneHookScript(
     if (process.platform === "win32" && extensionPluginId !== undefined) {
       const source = runnable.pluginOwner?.localExecution?.sourceId;
       const owner = source === undefined ? extensionPluginId : JSON.stringify([source, extensionPluginId]);
-      // Projected entry IDs include array positions. Paths inside the generation move as a unit on activation.
-      const root = confinement?.generationRoot ?? cwd;
-      const projectValue = (value: string) => isAbsolute(value) && isPathWithin(caseFoldForMatch(root), caseFoldForMatch(value))
-        ? { relativePath: relative(root, value) } : value;
-      const command = runnable.command.map(projectValue);
-      const environment = runnable.env ?? {};
-      const environmentProjection = Object.keys(environment).sort().map(name => [name, projectValue(environment[name]!)]);
-      const component = sha256Hex(JSON.stringify([runnable.hookType, command, runnable.matcher, environmentProjection]));
-      attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-hook", owner, component));
+      attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-hook", owner, hookEventName(runnable.hookType)));
     }
   } catch (error) {
     return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
