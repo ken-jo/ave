@@ -42,17 +42,24 @@ describe("local content capture", () => {
     expect(second.record.installFiles().find((file) => file.path.endsWith("SKILL.md"))?.data.toString()).toContain("Second edit");
   });
 
-  it("captures a standalone skill through a directory link and refuses escaping resources", async () => {
+  it("enforces the platform link rules for standalone skills", async () => {
     const root = join(fixture, "review");
     await mkdir(root);
     await writeFile(join(root, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nReview changes");
     const alias = join(fixture, "alias");
     await symlink(root, alias, "junction");
-    const captured = await captureLocalCandidate(await openLocalFolder(alias), "skills");
+    const windows = process.platform === "win32";
+    if (windows) await expect(openLocalFolder(alias)).rejects.toThrow(/reparse point/u);
+    const selected = windows ? root : alias;
+    const captured = await captureLocalCandidate(await openLocalFolder(selected), "skills");
     expect(captured).toMatchObject({ kind: "skill", body: "Review changes", name: "review" });
-    await writeFile(join(fixture, "outside.md"), "Outside");
-    await symlink(join(fixture, "outside.md"), join(root, "escape.md"), "file");
-    await expect(captureLocalCandidate(await openLocalFolder(alias), "skills")).rejects.toThrow(/outside|symbolic/u);
+    const outside = join(fixture, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "guide.md"), "Outside");
+    await symlink(outside, join(root, "escape"), "junction");
+    await expect(captureLocalCandidate(await openLocalFolder(selected), "skills")).rejects.toThrow(
+      windows ? /reparse point/u : /outside|symbolic/u,
+    );
   });
 });
 

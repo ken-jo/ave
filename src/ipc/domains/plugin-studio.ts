@@ -20,10 +20,11 @@ import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
+import { MarketplaceError } from "../../marketplace/errors.js";
 import { classifyInstall } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
-import type { StudioConnectorConfirmation, StudioLocalPreview, StudioResult, StudioWriteRequest } from "../../shared/plugin-studio.js";
+import { StudioCaptureError, type StudioConnectorConfirmation, type StudioLocalPreview, type StudioResult, type StudioWriteRequest } from "../../shared/plugin-studio.js";
 import { PluginStudioStore } from "../../studio/store.js";
 import { assertNoStoredCredentials, readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
 import { listStudioParts, resolveStudioReferences } from "../../studio/references.js";
@@ -55,10 +56,16 @@ function writeRequest(value: unknown): StudioWriteRequest {
 }
 
 function result<T>(run: () => Promise<T>): Promise<StudioResult<T>> {
-  return run().then((value) => ({ ok: true as const, value }), (error: unknown) => ({ ok: false as const,
-    code: error instanceof Error && /Connector (?:source|preview) changed before confirmation/u.test(error.message) ? "connector-changed" as const
-      : error instanceof Error && /invalid|must|missing|changed|review|exceed|unsupported|cannot|needs|does not|conflict/i.test(error.message) ? "invalid-request" as const : "unavailable" as const,
-    message: error instanceof Error ? error.message : "Studio operation failed" }));
+  return run().then((value) => ({ ok: true as const, value }), (error: unknown) => {
+    const capture = error instanceof MarketplaceError ? error.cause : error;
+    if (capture instanceof StudioCaptureError) {
+      return { ok: false as const, code: capture.code, message: "Package capture failed" };
+    }
+    return { ok: false as const,
+      code: error instanceof Error && /Connector (?:source|preview) changed before confirmation/u.test(error.message) ? "connector-changed" as const
+        : error instanceof Error && /invalid|must|missing|changed|review|exceed|unsupported|cannot|needs|does not|conflict/i.test(error.message) ? "invalid-request" as const : "unavailable" as const,
+      message: error instanceof Error ? error.message : "Studio operation failed" };
+  });
 }
 
 export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promise<InstalledContentRuntime | null>) {

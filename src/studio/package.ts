@@ -1,12 +1,13 @@
 import AdmZip from "adm-zip";
 import { lstat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { basename, dirname, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { queryDosDevice } from "../main/windows-path-kind-launcher.js";
-import { createNodeFolderFs } from "../marketplace/sources/folder-fs.js";
-import { FolderTree } from "../marketplace/sources/folder-tree.js";
+import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
+import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
+import { windowsFolderStatIdentities } from "../marketplace/sources/folder-stat-identity.js";
+import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../marketplace/sources/agent-plugin-package-record.js";
-import { resolveFolderRoot } from "../marketplace/net/source-input.js";
+import { normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
@@ -22,7 +23,8 @@ import { sanitizeZipEntryPath } from "../plugins/zip-entry-path.js";
 import type { AgentPluginFile } from "../marketplace/content/agent-plugin-components.js";
 import { parseHookConfig } from "#hooks/hook-config";
 import { exportLegacyHooks, exportPlaceholder } from "../hooks/hook-import-export.js";
-import type { StudioDiagnostic } from "../shared/plugin-studio.js";
+import { StudioCaptureError, type StudioDiagnostic } from "../shared/plugin-studio.js";
+import { ConfirmationRequiredError } from "../marketplace/errors.js";
 import { containsStoredCredential } from "../mcp/studio-credential-guard.js";
 import { checkStudioEntryPathLimits, readStudioArchiveEntries } from "./archive.js";
 
@@ -156,9 +158,109 @@ export async function openStudioFolder(path: string, selected: { dev: bigint; in
   const platform = process.platform;
   const fs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: true });
   const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
-  if (root.dev !== selected.dev || root.ino !== selected.ino) throw new Error("Selected package folder changed before it was read");
+  const identity = platform === "win32" ? windowsFolderStatIdentities(root).at(-1) : root;
+  if (!identity || identity.dev !== selected.dev || identity.ino !== selected.ino) throw new Error("Selected package folder changed before it was read");
   return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
     limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
+}
+
+/** Windows selections bind drive mappings once and are classified before the first path access. */
+async function bindStudioPath(entered: string) {
+  const platform = process.platform;
+  const bindings = new Map<string, string | null>();
+  const windowsBindings = () => [...bindings].map(([drive, mapping]) => `${drive}${mapping ?? ""}`);
+  const fs = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, async queryDosDevice(drive) {
+    if (!bindings.has(drive)) bindings.set(drive, await queryDosDevice(drive));
+    return bindings.get(drive) ?? null;
+  } });
+  const path = normalizeFolderPath(entered, platform, "");
+  // Classify both spellings using one binding snapshot.
+  const resolvedPath = (candidate: string): string => {
+    let resolved = candidate;
+    const seen = new Set<string>();
+    while (true) {
+      const drive = resolved.slice(0, 2).toUpperCase();
+      const mapping = bindings.get(drive);
+      const target = mapping && windowsSubstTarget(mapping);
+      if (!target) return resolved;
+      if (seen.has(drive)) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping contains a loop");
+      seen.add(drive);
+      resolved = normalizeFolderPath(win32.join(`${target.drive}\\`, target.prefix, resolved.slice(3)), platform, "");
+    }
+  };
+  const checkBindings = async () => {
+    let changed = false;
+    for (const [drive, mapping] of bindings) {
+      const matches = await queryDosDevice(drive).then(current => current === mapping, () => false);
+      if (!matches) changed = true;
+    }
+    if (changed) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping changed");
+  };
+  await requireLocalStudioFolder(path, platform, fs, path);
+  await requireLocalStudioFolder(resolvedPath(path), platform, fs, path);
+  return { fs, path, platform, windowsBindings, checkBindings };
+}
+
+async function requireLocalStudioFolder(...args: Parameters<typeof requireLocalFolder>): Promise<void> {
+  try {
+    await requireLocalFolder(...args);
+  } catch (error) {
+    if (error instanceof ConfirmationRequiredError) {
+      throw new StudioCaptureError("capture-remote-target", "Selected package is on a network location", { cause: error });
+    }
+    throw error;
+  }
+}
+
+async function studioFolder({ fs, platform }: Awaited<ReturnType<typeof bindStudioPath>>, path: string, selected: { dev: bigint; ino: bigint }) {
+  const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
+  if (root.dev !== selected.dev || root.ino !== selected.ino) throw new StudioCaptureError("capture-stale-object", "Selected package folder changed before it was read");
+  return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
+    limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
+}
+
+/** Install preview applies the metadata exclusion to the entered name and the held handle's on-disk name. */
+function requireWindowsPackageName(path: string, held: { name: string }): void {
+  if (isSkippedFolderEntry(win32.basename(path)) || isSkippedFolderEntry(held.name)) {
+    throw new StudioCaptureError("capture-metadata-file", "Selected package file is filesystem metadata");
+  }
+}
+
+export interface StudioSelection {
+  path: string;
+  stat: FolderStat;
+  openFolder(): Promise<FolderTree>;
+  statEntry(path: string): Promise<FolderStat>;
+  readZip(maxBytes: number): Promise<Buffer>;
+}
+
+/** Windows capture holds the selected object without delete sharing; `strictZip` adds install preview's metadata-name rule. */
+export async function withStudioSelection<T>(entered: string, capture: (selection: StudioSelection) => Promise<T>, { strictZip = false } = {}): Promise<T> {
+  const binding = await bindStudioPath(entered);
+  const { fs, path, windowsBindings, checkBindings } = binding;
+  const held = await holdWindowsFolderSelection(path, windowsBindings());
+  let result: T;
+  try {
+    const { stat } = held;
+    result = await capture({
+      path, stat,
+      openFolder: () => studioFolder(binding, path, stat),
+      statEntry: (candidate) => fs.lstat(candidate),
+      async readZip(maxBytes) {
+        if (strictZip) requireWindowsPackageName(path, held);
+        if (stat.ino === 0n) return held.readFile(maxBytes);
+        if (!fs.readPinnedFile) throw new Error("Windows file capture requires the pinned reader");
+        return fs.readPinnedFile(path, stat, maxBytes);
+      },
+    });
+    await held.finish();
+  } finally {
+    await held.close();
+  }
+  // Bytes stay pinned to the admitted volume handles during capture. A drive
+  // rebind after its last sample cannot redirect the bytes already read.
+  await checkBindings();
+  return result;
 }
 
 function isLegacyProjection(path: string): boolean {
@@ -169,7 +271,17 @@ async function readStudioArchive(path: string, selected: { dev: bigint; ino: big
   if (selected.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
   const parent = dirname(path);
   const folder = await openStudioFolder(parent, await lstat(parent, { bigint: true }));
-  const bytes = await folder.readSelectedFile(basename(path), selected, MAX_BYTES);
+  return studioArchiveCapture(await folder.readSelectedFile(basename(path), selected, MAX_BYTES));
+}
+
+async function readSelectedStudioArchive(selection: StudioSelection) {
+  if (selection.stat.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
+  const bytes = await selection.readZip(MAX_BYTES);
+  if (bytes.length > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
+  return studioArchiveCapture(bytes);
+}
+
+function studioArchiveCapture(bytes: Buffer) {
   const entries = readStudioArchiveEntries(bytes);
   const index = new PackageEntryIndex();
   const files: AgentPluginFile[] = [];
@@ -204,25 +316,39 @@ async function readStudioArchive(path: string, selected: { dev: bigint; ino: big
 
 /** Only host-selected paths may reach this reader, never plugin-frame input. */
 export async function readLocalAgentPlugin(path: string) {
+  if (process.platform === "win32") return withStudioSelection(path, readWindowsAgentPlugin, { strictZip: true });
   const stat = await lstat(path, { bigint: true });
   if (stat.isSymbolicLink()) throw new Error("A package file cannot be a symbolic link");
-  if (stat.isDirectory()) {
-    const capture = await (await openStudioFolder(path, stat)).readAgentPluginPackage("");
-    let descriptor: PackageDescriptor | null = null;
-    if (capture.descriptor) {
-      const checked = validateDescriptorText(capture.descriptor.data.toString("utf8"), { direct: true });
-      if (!checked.ok) throw new Error(checked.error);
-      descriptor = checked.value;
-      if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
-    }
-    const record = buildAgentPluginPackageRecord({ ...capture, files: capture.files.filter(({ path }) => !isLegacyProjection(path)) }, descriptor, "studio");
-    const diagnostics = [...record.diagnostics, ...record.ignoredManifestFields].map(({ subject, message }): StudioDiagnostic =>
-      ({ group: "lost", path: subject, message }));
-    return { record, files: record.installFiles(), descriptor: record.descriptor(), treeDigest: record.installDigest,
-      declaredMinimum: record.declaredMinimum, diagnostics, evidence: capture.evidence };
-  }
+  if (stat.isDirectory()) return folderAgentPlugin(await openStudioFolder(path, stat));
   if (!stat.isFile() || !basename(path).toLowerCase().endsWith(".zip")) throw new Error("Select a package directory or zip file");
-  const capture = await readStudioArchive(path, stat);
+  return archiveAgentPlugin(await readStudioArchive(path, stat));
+}
+
+async function readWindowsAgentPlugin(selection: StudioSelection) {
+  const { path, stat } = selection;
+  if (stat.kind === "link") throw new Error("A package file cannot be a symbolic link");
+  if (stat.kind === "directory") return folderAgentPlugin(await selection.openFolder());
+  if (stat.kind !== "file" || !basename(path).toLowerCase().endsWith(".zip")) throw new Error("Select a package directory or zip file");
+  return archiveAgentPlugin(await readSelectedStudioArchive(selection));
+}
+
+async function folderAgentPlugin(folder: FolderTree) {
+  const capture = await folder.readAgentPluginPackage("");
+  let descriptor: PackageDescriptor | null = null;
+  if (capture.descriptor) {
+    const checked = validateDescriptorText(capture.descriptor.data.toString("utf8"), { direct: true });
+    if (!checked.ok) throw new Error(checked.error);
+    descriptor = checked.value;
+    if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
+  }
+  const record = buildAgentPluginPackageRecord({ ...capture, files: capture.files.filter(({ path }) => !isLegacyProjection(path)) }, descriptor, "studio");
+  const diagnostics = [...record.diagnostics, ...record.ignoredManifestFields].map(({ subject, message }): StudioDiagnostic =>
+    ({ group: "lost", path: subject, message }));
+  return { record, files: record.installFiles(), descriptor: record.descriptor(), treeDigest: record.installDigest,
+    declaredMinimum: record.declaredMinimum, diagnostics, evidence: capture.evidence };
+}
+
+function archiveAgentPlugin(capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence }) {
   const descriptorBytes = capture.files.find((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE)?.data;
   const files = capture.files.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE && !isLegacyProjection(file.path));
   checkContentFiles("agent-plugin", files, { localAgentPlugin: !descriptorBytes });

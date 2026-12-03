@@ -29,7 +29,7 @@ import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
 import { packageInstalls, type SourceTree } from "./source-tree.js";
 
 /** Skip metadata at every depth, case-insensitively; never read, digest or install it. */
-function isSkippedFolderEntry(name: string): boolean {
+export function isSkippedFolderEntry(name: string): boolean {
   const lower = name.toLowerCase();
   return lower === ".git" || lower === ".ds_store" || name.startsWith("._") || lower === "thumbs.db" || lower === "desktop.ini";
 }

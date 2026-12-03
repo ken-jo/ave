@@ -7,6 +7,7 @@ import { MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../catalog/
 import { validateDescriptorText } from "../catalog/validate.js";
 import { normalizeFolderPath, resolveFolderRoot } from "../net/source-input.js";
 import { createNodeFolderFs, type FolderIdentity } from "../sources/folder-fs.js";
+import { windowsFolderStatIdentities } from "../sources/folder-stat-identity.js";
 import { FolderTree } from "../sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
 import { treeDigest } from "../resolve/tree-digest.js";
@@ -14,7 +15,7 @@ import { treeDigest } from "../resolve/tree-digest.js";
 const CAPTURE_LIMITS = { maxFiles: 257, maxBytes: 8 * 1024 * 1024 + 256 * 1024 };
 
 interface RootLink extends FolderIdentity { path: string; text: string }
-const rootLinks = new WeakMap<FolderTree, RootLink[]>();
+const folderObservations = new WeakMap<FolderTree, { links: RootLink[]; chain: FolderIdentity[] }>();
 
 function canonicalHome(): string {
   try { return realpathSync(aveHome()); }
@@ -49,18 +50,25 @@ export async function openLocalFolder(path: string, options?: { networkConsented
   }
   const tree = new FolderTree({ fs: folderFs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
     limits: CAPTURE_LIMITS, networkConsented, rejectLinks: options?.studio === true, rejectHardLinks: true });
-  rootLinks.set(tree, links);
+  const chain = platform === "win32" ? windowsFolderStatIdentities(root) : [...root.ancestors, root];
+  folderObservations.set(tree, { links, chain });
   return tree;
 }
 
+export function localFolderRegistrationIdentity(tree: FolderTree): string {
+  const identity = folderObservations.get(tree)?.chain.at(-1);
+  if (!identity) throw new Error("Local folder identity is unavailable");
+  return `${identity.dev}:${identity.ino}`;
+}
+
 export function localFolderIsCurrent(tree: FolderTree): boolean {
-  const links = rootLinks.get(tree);
-  if (!links) return false;
+  const observation = folderObservations.get(tree);
+  if (!observation) return false;
+  const { links, chain } = observation;
   const { root } = tree;
   try {
-    const chain = [root, ...[...root.ancestors].reverse()];
     let path = root.path;
-    const paths = chain.map((identity) => {
+    const paths = [...chain].reverse().map((identity) => {
       const segment = path;
       path = dirname(path);
       return { segment, identity };

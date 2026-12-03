@@ -22,7 +22,7 @@ import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import { MarketplaceError } from "../errors.js";
 import { folderPolicyBlock, type PolicySource } from "../sources/policy.js";
 import type { FolderTree } from "../sources/folder-tree.js";
-import { captureLocalCandidate, localFolderIsCurrent, openLocalFolder, type LocalFolderKind } from "./local-content-capture.js";
+import { captureLocalCandidate, localFolderIsCurrent, localFolderRegistrationIdentity, openLocalFolder, type LocalFolderKind } from "./local-content-capture.js";
 import type { LocalContentOrigin } from "./local-content-origin.js";
 import type { InstalledAgentPlugin } from "./service.js";
 import { stageAgentPluginRecord } from "./store.js";
@@ -60,10 +60,6 @@ function parseRegistrations(bytes: Buffer): LocalRegistration[] {
     throw new Error("Local content registry is invalid");
   }
   return value as LocalRegistration[];
-}
-
-function rootIdentity({ root }: FolderTree): string {
-  return `${root.dev}:${root.ino}`;
 }
 
 type Capture = NonNullable<Awaited<ReturnType<typeof captureLocalCandidate>>>;
@@ -261,9 +257,9 @@ export class LocalContent {
         if (!source.automatic) source.root = await this.open(source, path);
         const workspaceRoot = source.workspaceRoot;
         const workspace = workspaceRoot && options?.workspace ? { path: options.workspace,
-          physicalPath: workspaceRoot.root.path, identity: rootIdentity(workspaceRoot) } : undefined;
+          physicalPath: workspaceRoot.root.path, identity: localFolderRegistrationIdentity(workspaceRoot) } : undefined;
         source.registration = { path, kind, networkConsented: source.networkConsented,
-          physicalPath: source.root?.root.path ?? null, identity: source.root ? rootIdentity(source.root) : null,
+          physicalPath: source.root?.root.path ?? null, identity: source.root ? localFolderRegistrationIdentity(source.root) : null,
           ...(workspace ? { workspace } : {}),
           ...(options?.studioDraft ? { studioDraft: options.studioDraft } : {}) };
       }
@@ -466,7 +462,7 @@ export class LocalContent {
       const binding = source.registration?.workspace;
       if (binding) {
         const workspace = await this.admitWorkspace(binding.path);
-        if (workspace.root.path !== binding.physicalPath || rootIdentity(workspace) !== binding.identity) {
+        if (workspace.root.path !== binding.physicalPath || localFolderRegistrationIdentity(workspace) !== binding.identity) {
           throw new Error("Workspace identity changed; revoke and trust the current workspace again");
         }
         source.workspaceRoot = workspace;
@@ -474,7 +470,7 @@ export class LocalContent {
       const previous = source.root;
       root = await this.open(source, source.path);
       const registration = source.registration;
-      if ((previous && !sameRoot(previous, root)) || (registration?.physicalPath && (registration.physicalPath !== root.root.path || registration.identity !== rootIdentity(root)))) {
+      if ((previous && !sameRoot(previous, root)) || (registration?.physicalPath && (registration.physicalPath !== root.root.path || registration.identity !== localFolderRegistrationIdentity(root)))) {
         source.candidates.clear();
         if (!source.automatic || !explicitReload) {
           throw new Error("Local folder identity changed; reload automatic content or relink the folder");
@@ -604,7 +600,7 @@ export class LocalContent {
 
   private executionName(source: LocalSource, key: string, root: FolderTree, folder: FolderTree): string {
     const originId = localId(`${source.id}\0${key}`);
-    return localId([originId, rootIdentity(root), rootIdentity(folder), folder.root.path,
+    return localId([originId, localFolderRegistrationIdentity(root), localFolderRegistrationIdentity(folder), folder.root.path,
       source.registration?.workspace?.identity ?? ""].join("\0"));
   }
 

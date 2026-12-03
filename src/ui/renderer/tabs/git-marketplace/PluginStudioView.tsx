@@ -5,19 +5,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "../../../../components/ui/input.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { useTranslation } from "../../../../i18n/react.js";
-import type { TranslateFn } from "../../../../i18n/translate.js";
-import type { PluginStudioApi, LocalExecutionReview, StudioAvailableParts, StudioDraft, StudioDraftView, StudioLocalPreview, StudioDiagnostic, StudioConnectorCopyPreview, StudioErrorCode } from "../../../../shared/plugin-studio.js";
+import { studioErrorText } from "./labels.js";
+import type { PluginStudioApi, LocalExecutionReview, StudioAvailableParts, StudioDraft, StudioDraftView, StudioLocalPreview, StudioDiagnostic, StudioConnectorCopyPreview } from "../../../../shared/plugin-studio.js";
 import type { ComponentConsent } from "../../../../shared/git-marketplace.js";
 
 const COMPONENT = /^[a-z][a-z0-9-]{0,62}$/u;
-
-function studioErrorText(t: TranslateFn, code: StudioErrorCode): string {
-  switch (code) {
-    case "invalid-request": return t("pluginStudio.invalidRequest");
-    case "unavailable": return t("pluginStudio.unavailable");
-    case "connector-changed": return t("pluginStudio.connectorChanged");
-  }
-}
 
 function DiagnosticGroup({ title, diagnostics }: { title: string; diagnostics: StudioDiagnostic[] }) {
   if (!diagnostics.length) return null;

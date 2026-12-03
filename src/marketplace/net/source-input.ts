@@ -207,9 +207,15 @@ async function classifyDrive(drive: string, fs: FolderFs, depth: number, subject
 /** Only known local devices and subst chains ending at one count as local. */
 export async function classifyDosDeviceMapping(mapping: string, fs: FolderFs, depth: number, subject: string): Promise<FolderNetwork> {
   if (LOCAL_VOLUME_DEVICE.test(mapping)) return { network: false };
-  const subst = /^\\\?\?\\([A-Za-z]:)(?:\\.*)?$/su.exec(mapping);
-  if (subst) return depth >= MAX_SUBST_DEPTH ? { network: true, server: null } : classifyDrive(subst[1]!.toUpperCase(), fs, depth + 1, subject);
+  if (fs.proveWindowsVolume && /^\\Device\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/iu.test(mapping)) return { network: false };
+  const subst = windowsSubstTarget(mapping);
+  if (subst) return depth >= MAX_SUBST_DEPTH ? { network: true, server: null } : classifyDrive(subst.drive, fs, depth + 1, subject);
   return { network: true, server: serverOfMapping(mapping) };
+}
+
+export function windowsSubstTarget(mapping: string): { drive: string; prefix: string } | null {
+  const target = /^\\\?\?\\([A-Za-z]:)(\\.*)?$/su.exec(mapping);
+  return target ? { drive: target[1]!.toUpperCase(), prefix: target[2] ?? "" } : null;
 }
 
 function serverOfMapping(mapping: string): string | null {
@@ -250,6 +256,15 @@ export async function linkLeavesForNetwork(linkDir: string, target: string, plat
   if (to === null) return false;
   const from = await networkLocation(linkDir, platform, fs);
   return from === null || from.key !== to.key;
+}
+
+/** Windows Studio capture refuses a selection on another computer before its first access. */
+export async function requireLocalFolder(path: string, platform: NodeJS.Platform, fs: FolderFs, address: string): Promise<void> {
+  const at = await networkLocation(path, platform, fs);
+  if (at === null) return;
+  throw new ConfirmationRequiredError(`${path} is on another computer; reading ${address} needs the network-folder confirmation`, [
+    { warning: "network-folder", host: at.server, address },
+  ]);
 }
 
 /** Classify every filesystem path before access and require network-folder consent.

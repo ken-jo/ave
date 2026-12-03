@@ -31,6 +31,46 @@ async function renderPackageSheet(fake: ReturnType<typeof fakeMarketplace>, card
 }
 
 describe("GitMarketplaceTab browse", () => {
+  it.each([
+    ["capture-stale-object", "확인하는 동안 선택한 패키지가 변경되었습니다."],
+    ["capture-drive-changed", "패키지를 확인하는 동안 드라이브 매핑이 변경되었습니다."],
+    ["capture-volume-evidence", "Windows 볼륨에서 패키지 항목의 파일 식별자를 확인할 수 없습니다."],
+    ["capture-remote-target", "스튜디오에서는 로컬 패키지만 열 수 있습니다."],
+  ] as const)("localizes %s in Marketplace and Studio", async (code, text) => {
+    const { api } = renderTab(fakeMarketplace({}));
+    const refusal = { ok: false, code, message: "Native capture failure" };
+    Object.assign(api, { pluginStudio: {
+      previewInstallFromFile: vi.fn(async () => refusal),
+      importPackage: vi.fn(async () => refusal),
+      listDrafts: vi.fn(async () => ({ ok: true, value: [] })),
+      availableParts: vi.fn(async () => ({ ok: true, value: { skills: [], routines: [], prompts: [], agents: [], connectors: [] } })),
+    } });
+
+    const menu = screen.getByTestId("git-marketplace:add-menu");
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "파일에서 설치…" }));
+    const marketplaceFailure = await screen.findByTestId("git-marketplace:action-error");
+    expect(marketplaceFailure).toHaveTextContent(text);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      fireEvent.click(within(marketplaceFailure).getByRole("button", { name: "세부 정보 복사" }));
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining(text));
+      expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining(refusal.message));
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "플러그인 만들기" }));
+    fireEvent.click(await screen.findByTestId("plugin-studio:import"));
+    const studioFailure = await within(screen.getByTestId("plugin-studio")).findByRole("alert");
+    expect(studioFailure).toHaveTextContent(text);
+    expect(studioFailure).not.toHaveTextContent(refusal.message);
+  });
+
   it.each(["provider", "messaging-connection"] as const)("offers a reviewed reinstall and removal for a keys-only %s repair", async (kind) => {
     const item = entry("team", kind, "fixture-package", { state: { state: "installed", version: "1.0.0" } });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });

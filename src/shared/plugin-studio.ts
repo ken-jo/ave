@@ -98,13 +98,27 @@ export interface StudioLocalPreview {
   treeDigest: string;
   expiresAt: string;
 }
-export type StudioErrorCode = "invalid-request" | "unavailable" | "connector-changed";
+const STUDIO_CAPTURE_ERROR_CODES = [
+  "capture-stale-object", "capture-drive-changed", "capture-volume-evidence", "capture-remote-target", "capture-metadata-file",
+] as const;
+type StudioCaptureErrorCode = typeof STUDIO_CAPTURE_ERROR_CODES[number];
+export type StudioErrorCode = "invalid-request" | "unavailable" | "connector-changed" | StudioCaptureErrorCode;
+
+export function isStudioCaptureErrorCode(code: StudioErrorCode): code is StudioCaptureErrorCode {
+  return STUDIO_CAPTURE_ERROR_CODES.some(candidate => candidate === code);
+}
+
+export class StudioCaptureError extends Error {
+  constructor(readonly code: StudioCaptureErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
 export type StudioResult<T> = { ok: true; value: T } | { ok: false; code: StudioErrorCode; message: string };
 export function parseStudioResult<T>(value: unknown): StudioResult<T> {
   if (value && typeof value === "object" && "ok" in value) {
     const result = value as StudioResult<T>;
     if (result.ok === true && "value" in result) return result;
-    if (result.ok === false && (["invalid-request", "unavailable", "connector-changed"] as const).includes(result.code) && typeof result.message === "string") return result;
+    if (result.ok === false && (isStudioCaptureErrorCode(result.code) || result.code === "invalid-request" || result.code === "unavailable" || result.code === "connector-changed") && typeof result.message === "string") return result;
   }
   return { ok: false, code: "unavailable", message: "Studio returned an invalid response" };
 }
