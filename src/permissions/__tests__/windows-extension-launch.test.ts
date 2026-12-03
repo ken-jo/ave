@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -96,8 +96,18 @@ const runtime = vi.hoisted(() => {
     imageAlias: undefined as { path: string; target: string } | undefined,
     resourcePath: undefined as string | undefined,
     revisions: new Map<string, string>(), deniedPaths: [] as string[], deniedWritePaths: [] as string[],
+    verifySdk: vi.fn<(nodeModules: string) => void>(), verifySupervisor: vi.fn(),
   };
 });
+vi.mock("../../../scripts/lib/mxc-sdk-integrity.mjs", async original => ({
+  ...await original<typeof import("../../../scripts/lib/mxc-sdk-integrity.mjs")>(),
+  verifyMxcSdk: runtime.verifySdk,
+  verifyMxcSupervisorRuntime: runtime.verifySupervisor,
+}));
+vi.mock("../mxc-supervisor-transport.js", async original => ({
+  ...await original<typeof import("../mxc-supervisor-transport.js")>(),
+  assertMxcSupervisorRuntimeSupported: () => {},
+}));
 vi.mock("node:child_process", async original => {
   const actual = await original<typeof import("node:child_process")>();
   return {
@@ -266,6 +276,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.spawnHolder.mockReset();
     runtime.spawnPluginChild.mockReset();
     startMxc.mockReset();
+    runtime.verifySdk.mockReset();
+    runtime.verifySupervisor.mockReset();
+    vi.stubEnv("SystemRoot", "C:\\Windows");
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
   afterEach(() => {
@@ -1558,21 +1571,33 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     },
   );
 
-  it.each(["before the offer", "at helper readiness"] as const)("refuses a protected-name host launch with a supervisor missing %s", async when => {
+  it.each(["supervisor missing before the offer", "supervisor missing at helper readiness", "SDK inventory changed at helper readiness"] as const)(
+    "refuses a protected-name host launch with the %s", async (change) => {
     runtime.ready = true;
     runtime.resourcePath = cwd;
     const supervisor = join(cwd, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
-    mkdirSync(join(cwd, "app.asar.unpacked", "node_modules"), { recursive: true });
+    const nodeModules = join(cwd, "app.asar.unpacked", "node_modules");
+    mkdirSync(nodeModules, { recursive: true });
     mkdirSync(join(supervisor, ".."), { recursive: true });
-    if (when === "at helper readiness") writeFileSync(supervisor, "fixture supervisor");
+    const missingBeforeOffer = change === "supervisor missing before the offer";
+    const changesSdk = change === "SDK inventory changed at helper readiness";
+    if (!missingBeforeOffer) writeFileSync(supervisor, "fixture supervisor");
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
     ], getWindowsContainerBackendLossEpoch());
-    startMxc.mockRejectedValueOnce(limitation);
+    const inventoryError = new Error("Fixture SDK inventory changed");
+    runtime.verifySdk.mockImplementation(modules => {
+      if (readdirSync(modules).length) throw inventoryError;
+    });
+    startMxc.mockImplementationOnce(async () => {
+      runtime.verifySdk(nodeModules);
+      throw limitation;
+    });
     const create = vi.fn();
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      if (when === "at helper readiness") rmSync(supervisor);
+      if (changesSdk) writeFileSync(join(nodeModules, "unexpected-sdk-entry"), "fixture");
+      else rmSync(supervisor);
       admission.assertCreate();
       create();
       throw new Error("Fixture reached create");
@@ -1583,9 +1608,15 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
 
     const failure: unknown = await begin({ ...input(), limitation }).catch((error: unknown) => error);
     expect(create).not.toHaveBeenCalled();
-    expect(ask).toHaveBeenCalledTimes(when === "before the offer" ? 0 : 1);
-    expect(startMxc).toHaveBeenCalledTimes(when === "before the offer" ? 0 : 1);
-    expect(failure).toMatchObject({ name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
+    expect(ask).toHaveBeenCalledTimes(missingBeforeOffer ? 0 : 1);
+    expect(startMxc).toHaveBeenCalledTimes(missingBeforeOffer ? 0 : 1);
+    if (changesSdk) {
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+      expect(runtime.verifySdk).toHaveBeenCalledTimes(2);
+      expect(failure).toBe(inventoryError);
+    } else {
+      expect(failure).toMatchObject({ name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
+    }
   });
 
   it.each(["disabled", "permitted"] as const)("honors the extension plan when an installed account backend is %s", async mode => {

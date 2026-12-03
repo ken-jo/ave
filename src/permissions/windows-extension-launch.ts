@@ -15,7 +15,7 @@ import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type ProtectedNameScope } from "./mxc-extension-errors.js";
-import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
+import { assertMxcExtensionSupervisorArtifacts, assertMxcSupervisorPayloadStatic } from "./mxc-extension-process.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
@@ -295,7 +295,10 @@ export async function startTrustedWindowsExtension<T>(
       sandboxGeneration: getSandboxGeneration,
       capabilityGeneration: getSandboxGenerationForMcpHandoff,
       backendLossEpoch: getWindowsContainerBackendLossEpoch,
-      ...(limitation === undefined ? {} : { limitationBackendLossEpoch: limitation.backendLossEpoch }),
+      ...(limitation === undefined ? {} : {
+        limitationBackendLossEpoch: limitation.backendLossEpoch,
+        assertStaticPayloadCurrent: assertMxcSupervisorPayloadStatic,
+      }),
       probeCurrent: retiring => probeCurrent(retiring),
     });
     attempt.assertPrepare("host", input.kind === "mcp-stdio");

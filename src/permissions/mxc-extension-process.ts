@@ -396,7 +396,8 @@ interface StaticPayloadVerifiers {
 
 const STATIC_PAYLOAD_VERIFIERS: StaticPayloadVerifiers = { verifyMxcSdk, verifyMxcSupervisorRuntime };
 
-function assertMxcSupervisorPayloadStatic(env: NodeJS.ProcessEnv, deps: StaticPayloadVerifiers): void {
+export function assertMxcSupervisorPayloadStatic(deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
+  const env = composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
   assertMxcSupervisorRuntimeSupported();
   const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();
   const arch = process.arch as keyof typeof PINS.sdk.architectures;
@@ -409,8 +410,7 @@ export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest,
   deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
   assertMxcExtensionSupervisorArtifacts();
   assertMxcStartFrameEncodable(request);
-  const env = composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
-  assertMxcSupervisorPayloadStatic(env, deps);
+  assertMxcSupervisorPayloadStatic(deps);
   assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
 
