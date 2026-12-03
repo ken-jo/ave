@@ -81,7 +81,7 @@ vi.mock("../asrt-sandbox.js", async (original) => ({
 }));
 vi.mock("../windows-extension-release-gate.js", async (original) => ({
   ...await original<typeof import("../windows-extension-release-gate.js")>(),
-  getMxcReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" }
+  getMxcExtensionReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" }
     : runtime.releaseRegistered ? { state: "available" } : undefined,
 }));
 vi.mock("../windows-confinement-evidence.js", () => ({

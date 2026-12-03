@@ -12,6 +12,7 @@ import type { ScriptHookStdin } from "../script-hook-types.js";
 import { buildHostShellExecutionPlan, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability, windowsSubstrateFor, type WindowsSandboxPlanInputs } from "../../boot/steps/windows-sandbox-plan.js";
 import { registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
+import { registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -308,18 +309,19 @@ describe("pinned 0.0.80 fallback", () => {
 });
 
 describe("user hook follows its admitted host-shell plan", () => {
-  it.each(["ready", "absent", "rejected", "provisioned"] as const)(
+  it.each(["ready", "absent", "rejected", "provisioned", "provisioned with refused record"] as const)(
     "routes a container-admitted Windows user hook with %s holder evidence",
     async (record) => {
       const capability = await vi.importActual<typeof import("../../permissions/sandbox-capability.js")>("../../permissions/sandbox-capability.js");
+      const provisioned = record === "provisioned" || record === "provisioned with refused record";
       const unregister = record === "ready" || record === "rejected" ? registerMxcReleaseGateEvidence({
         ownProxySucceeded: true, otherListenerRefused: true, directEgressRefused: true,
         forgedLabelsAttributed: true, noWorkerPort: true, reparseSubstitutionRefused: record === "ready",
-      }) : undefined;
+      }) : record === "provisioned with refused record" ? registerMxcReleaseGateRefusal() : undefined;
       state.selected = undefined;
       try {
         const { substrate } = planWindowsSandbox({
-          shellRequested: true, workerRequested: true, srtWinReady: record === "provisioned",
+          shellRequested: true, workerRequested: true, srtWinReady: provisioned,
           windowsBuild: null, mxc: { state: "available" },
         });
         capability.setShellSandboxRequestedAtBoot(true);
@@ -336,7 +338,7 @@ describe("user hook follows its admitted host-shell plan", () => {
           expect(result).toMatchObject({ decision: "allow", reason: "holder ran" });
           expect(state.holderSpawn).toHaveBeenCalledOnce();
           expect(state.legacySpawn).not.toHaveBeenCalled();
-        } else if (record === "provisioned") {
+        } else if (provisioned) {
           expect(result.reason).toBe("sandbox unavailable: legacy route reached");
           expect(state.legacySpawn).toHaveBeenCalledOnce();
           expect(state.holderSpawn).not.toHaveBeenCalled();

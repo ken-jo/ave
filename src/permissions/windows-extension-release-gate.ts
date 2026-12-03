@@ -36,8 +36,11 @@ export function registerMxcReleaseGateEvidence(evidence: MxcExtensionReleaseGate
 }
 
 export function getMxcReleaseGateState(): Exclude<WindowsExtensionMxcState, { state: "checking" }> | undefined {
-  if (releaseGateRecordRefused) return { state: "unavailable", reason: "native-validation-required" };
   return releaseGateEvidence === undefined ? undefined : classifyMxcReleaseGate(releaseGateEvidence);
+}
+
+export function getMxcExtensionReleaseGateState(): ReturnType<typeof getMxcReleaseGateState> {
+  return releaseGateRecordRefused ? { state: "unavailable", reason: "native-validation-required" } : getMxcReleaseGateState();
 }
 
 export function registerMxcReleaseGateRefusal(): () => void {
@@ -62,13 +65,13 @@ export function configureWindowsNoRecordPolicy(packaged: boolean, env: NodeJS.Pr
 
 export function getWindowsNoRecordPolicy(): "ask" | "developer-unconfined" | "refused" | undefined {
   if (process.platform !== "win32" || windowsDeveloperOptIn === undefined) return undefined;
-  const release = getMxcReleaseGateState();
+  const release = getMxcExtensionReleaseGateState();
   if (release !== undefined) return release.state === "available" ? undefined : "refused";
   return windowsDeveloperOptIn ? "developer-unconfined" : "ask";
 }
 
 export function hasMxcReleaseGateEvidence(): boolean {
-  return getMxcReleaseGateState()?.state === "available";
+  return getMxcExtensionReleaseGateState()?.state === "available";
 }
 
 export function assertMxcReleaseGateEvidence(): void {

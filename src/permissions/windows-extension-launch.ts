@@ -20,7 +20,7 @@ import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { refreshWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
-import { getMxcReleaseGateState } from "./windows-extension-release-gate.js";
+import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
 import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition, type WindowsLaunchPathIdentity } from "./windows-extension-trust.js";
@@ -108,7 +108,7 @@ export function windowsExtensionPlatformCandidate(): boolean {
 
 function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
   const plan = getExtensionBackendPlan();
-  const releaseState = getMxcReleaseGateState()?.state;
+  const releaseState = getMxcExtensionReleaseGateState()?.state;
   if (!plan || releaseState === "unavailable"
     || plan.readiness === "checking" || plan.readiness === "rejected" || plan.reason === "ancestor-already-admitted") return false;
   return hasLimitation
@@ -119,7 +119,7 @@ function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
 function windowsExtensionContainerReady(): boolean {
   const plan = getExtensionBackendPlan();
   return plan?.selectedBackend === "mxc" && plan.readiness === "ready"
-    && getMxcReleaseGateState()?.state !== "unavailable";
+    && getMxcExtensionReleaseGateState()?.state !== "unavailable";
 }
 
 function refusal(): MxcProcessContractError {
@@ -344,7 +344,7 @@ export async function startTrustedWindowsExtension<T>(
       configuredDenies();
       if (services.policyEpoch() !== expectedEpoch || desktop !== services || services.surface(session.sessionId) !== surface
         || currentWindowsOwner(exact.cwd.path) !== owner || sessionAuthorityWithheld(session.sessionId)
-        || getMxcReleaseGateState()?.state === "unavailable") return false;
+        || getMxcExtensionReleaseGateState()?.state === "unavailable") return false;
       input.assertCurrent();
       assertManagedChildProcessAdmissionOpen(startKey);
       if (getAveHomePrivacyFailure() !== undefined

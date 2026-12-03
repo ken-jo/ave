@@ -6,7 +6,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { lstat, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
-import { configureWindowsNoRecordPolicy, getMxcReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
+import { configureWindowsNoRecordPolicy, getMxcExtensionReleaseGateState, getWindowsNoRecordPolicy, registerMxcReleaseGateEvidence, registerMxcReleaseGateRefusal } from "../../permissions/windows-extension-release-gate.js";
 import { createLogger } from "../../lib/logger.js";
 import type { BootContext } from "../context.js";
 import type { SandboxGateAction, SandboxGateReason } from "./sandbox-gate.js";
@@ -47,7 +47,7 @@ let unregisterBootReleaseGate: (() => void) | undefined;
 
 /** Registers this install's release-gate record, before anything reads it; an already registered record is kept. */
 async function registerPackagedMxcReleaseGate(): Promise<void> {
-  if (getMxcReleaseGateState() !== undefined) return;
+  if (getMxcExtensionReleaseGateState() !== undefined) return;
   const { loadPackagedMxcReleaseGateRecord } = await import("../../permissions/mxc-release-gate-record.js");
   const record = await loadPackagedMxcReleaseGateRecord();
   if (!record.ok) {
@@ -60,7 +60,7 @@ async function registerPackagedMxcReleaseGate(): Promise<void> {
     return;
   }
   unregisterBootReleaseGate = registerMxcReleaseGateEvidence(record.evidence);
-  log.info({ mxcReleaseGateState: getMxcReleaseGateState()?.state }, "boot: release-gate record registered");
+  log.info({ mxcReleaseGateState: getMxcExtensionReleaseGateState()?.state }, "boot: release-gate record registered");
 }
 
 export function __resetBootMxcReleaseGateForTest(): void {
@@ -923,7 +923,7 @@ async function detectWindowsBootInputs(
   // Only this installation's release-gate record (contract fields 8-13) certifies extension containers. Neither shell
   // startup nor a holder's own start evidence (fields 1-5, known only after a start) does, and a host whose container
   // prerequisites fail keeps its own reason so each start asks instead of being refused.
-  const releaseGate = getMxcReleaseGateState();
+  const releaseGate = getMxcExtensionReleaseGateState();
   return {
     shellRequested,
     workerRequested,

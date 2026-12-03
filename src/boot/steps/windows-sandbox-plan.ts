@@ -8,7 +8,7 @@ import {
   type SandboxWindowsSubstrateInfo,
 } from "../../shared/sandbox-capability-info.js";
 
-import { getMxcReleaseGateState, getWindowsNoRecordPolicy } from "../../permissions/windows-extension-release-gate.js";
+import { getMxcExtensionReleaseGateState, getWindowsNoRecordPolicy } from "../../permissions/windows-extension-release-gate.js";
 import SRT_WIN_PINS from "../../permissions/srt-win-pins.json" with { type: "json" };
 import {
   planWindowsExtensionHolder,
@@ -58,7 +58,7 @@ function mxcCandidate(input: WindowsSandboxPlanInputs): boolean {
 /** Extension selection follows the install-wide record independently of shell readiness. */
 function extensionMxcFor(input: WindowsSandboxPlanInputs): NonNullable<WindowsSandboxPlanInputs["extensionMxc"]> {
   if (input.extensionMxc !== undefined) return input.extensionMxc;
-  const releaseGate = getMxcReleaseGateState();
+  const releaseGate = getMxcExtensionReleaseGateState();
   if (releaseGate === undefined) return { state: "unavailable", reason: "native-validation-required" };
   return releaseGate.state === "available" && input.mxc.state === "unavailable"
     ? { state: "unavailable", reason: input.mxc.reason }
