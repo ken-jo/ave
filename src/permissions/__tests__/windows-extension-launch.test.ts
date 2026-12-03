@@ -9,6 +9,8 @@ import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setExtensionStartAsker } from "../extension-start-consent.js";
 import { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
+import type { WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
@@ -48,10 +50,14 @@ describe("Windows extension start admission", () => {
 
 
 const runtime = vi.hoisted(() => {
-  const account = { isCurrent: () => true };
+  const account = { isCurrent: () => true, refresh: vi.fn<() => Promise<WindowsBackendEvidence>>() };
+  const container = { isCurrent: () => true, refresh: async (): Promise<WindowsBackendEvidence> => ({
+    epoch: 1, state: "absent", platformIncompatibility: "mxc-base-container-unavailable",
+  }) };
   return {
-    account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn(),
+    account, container, ready: false, spawn: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
+    extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
     readiness: "unavailable", releaseRefused: false, releaseRegistered: true,
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
@@ -82,7 +88,7 @@ vi.mock("../../main/host-resources.js", async original => {
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
   getExtensionBackendPlan: () => runtime.ready ? runtime.mxcPlan
-    : { selectedBackend: "none", readiness: runtime.readiness },
+    : runtime.extensionPlan ?? { selectedBackend: "none", readiness: runtime.readiness },
   getWindowsSandboxSubstrate: () => ({ mxc: { state: "unavailable", containerBackendAbsent: true } }),
 }));
 vi.mock("../asrt-sandbox.js", async (original) => ({
@@ -96,10 +102,6 @@ vi.mock("../windows-extension-release-gate.js", async (original) => ({
 }));
 vi.mock("../windows-confinement-evidence.js", () => ({
   WINDOWS_BACKEND_EVIDENCE: { account: runtime.account, container: runtime.container },
-  refreshWindowsBackendEvidence: () => Promise.resolve(new Map([
-    [runtime.account, { state: "absent" }],
-    [runtime.container, { state: "absent", platformIncompatibility: "mxc-base-container-unavailable" }],
-  ])),
 }));
 vi.mock("../admitted-obligation.js", async original => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
@@ -150,6 +152,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => "first policy" });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.extensionPlan = undefined;
+    runtime.account.refresh.mockReset().mockResolvedValue({ epoch: 1, state: "absent" });
     runtime.readiness = "unavailable";
     runtime.releaseRefused = false;
     runtime.releaseRegistered = true;
@@ -411,6 +415,32 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledTimes(when === "before the offer" ? 0 : 1);
     expect(startMxc).toHaveBeenCalledTimes(when === "before the offer" ? 0 : 1);
     expect(failure).toMatchObject({ name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
+  });
+
+  it.each(["disabled", "permitted"] as const)("honors the extension plan when an installed account backend is %s", async mode => {
+    const disabled = mode === "disabled";
+    runtime.extensionPlan = planWindowsExtensionHolder({
+      requested: !disabled, mxc: { state: "unavailable", reason: "container-unavailable" },
+      fallback: { version: "0.0.80", ready: true },
+    });
+    runtime.account.refresh.mockResolvedValue({ epoch: 1, state: "operational" });
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "yes"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    expect(runtime.extensionPlan.selectedBackend).toBe(disabled ? "none" : "srt-win");
+    expect(windowsExtensionPlatformCandidate()).toBe(disabled);
+    await expect(begin()).rejects.toThrow(disabled ? "Fixture reached create" : "Trusted Windows extension start was refused");
+    expect(create).toHaveBeenCalledTimes(disabled ? 1 : 0);
+    expect(ask).toHaveBeenCalledTimes(disabled ? 1 : 0);
+    expect(runtime.account.refresh).not.toHaveBeenCalled();
+    expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.reason).toBe(disabled ? platformCause.code : undefined);
   });
 
   it.each(["checking", "rejected", "refused record"])("keeps a separate %s refusal ahead of platform absence", async blocker => {

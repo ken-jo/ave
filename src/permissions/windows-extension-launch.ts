@@ -20,7 +20,7 @@ import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfine
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
-import { refreshWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
+import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
@@ -294,12 +294,15 @@ export async function startTrustedWindowsExtension<T>(
     let cause: TrustedHostCause;
     let probeCurrent: () => boolean;
     const proveUnsupported = async () => {
-      const evidence = await refreshWindowsBackendEvidence();
       const { account, container } = WINDOWS_BACKEND_EVIDENCE;
-      const mxc = evidence.get(container);
-      const srtWin = evidence.get(account);
-      if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined || srtWin?.state !== "absent") throw refusal();
-      return { code: mxc.platformIncompatibility, isCurrent: () => container.isCurrent(mxc) && account.isCurrent(srtWin) };
+      const accountDisabled = expectedPlan?.selectedBackend === "none" && expectedPlan.readiness === "off";
+      const [mxc, accountEvidence] = await Promise.all([
+        container.refresh(), accountDisabled ? undefined : account.refresh(),
+      ]);
+      if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
+        || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
+      return { code: mxc.platformIncompatibility, isCurrent: () => container.isCurrent(mxc)
+        && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence))) };
     };
     if (input.limitation !== undefined) {
       cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };
