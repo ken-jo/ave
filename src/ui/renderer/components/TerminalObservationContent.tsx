@@ -62,21 +62,30 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
   const notHosted = useRef<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const acknowledged = useRef("");
+  const activeBinding = useRef<ObservationBinding | undefined>(undefined);
+  const rebound = useRef(false);
 
   useEffect(() => {
     setView(null);
     setSubscriptionError(null);
     notHosted.current = null;
     acknowledged.current = "";
+    rebound.current = false;
   }, [sessionId]);
 
   // Retry only while main refuses this conversation as not hosted, so transcript growth never tears a hosted subscription down.
   useEffect(() => {
-    if (sessionId !== undefined && notHosted.current === sessionId) setRetryToken((token) => token + 1);
+    if (sessionId !== undefined && notHosted.current === sessionId) {
+      rebound.current = false;
+      setRetryToken((token) => token + 1);
+    }
   }, [retryKey, sessionId]);
 
   useEffect(() => {
-    if (!sessionId || !observe) return;
+    if (!sessionId || !observe) {
+      rebound.current = false;
+      return;
+    }
     const preview = window.ave.preview;
     let disposed = false;
     let binding: ObservationBinding | undefined;
@@ -99,7 +108,7 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
       });
     };
     const accept = (events: readonly TerminalObservationEvent[]): void => {
-      if (!binding || disposed) return;
+      if (!binding || disposed || activeBinding.current !== binding) return;
       for (const event of events) {
         if (event.target.id !== binding.targetId || event.sessionId !== sessionId || event.seq <= lastSeq) continue;
         lastSeq = event.seq;
@@ -141,6 +150,7 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
       if (disposed) { release(result.observation); return; }
       const owner = result.observation;
       binding = owner;
+      activeBinding.current = owner;
       lastSeq = owner.seq;
       accept(pending);
       pending = [];
@@ -149,6 +159,7 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
       disposed = true;
       stop();
       pending = [];
+      if (activeBinding.current === binding) activeBinding.current = undefined;
       if (binding) release(binding);
     };
   }, [sessionId, observe, retryToken]);
@@ -158,17 +169,34 @@ export function useTerminalObservation(sessionId: string | undefined, observe: b
   const commands = useMemo(() => current?.commands ?? [], [current?.commands]);
 
   useEffect(() => {
-    if (!current) return;
+    if (!current || activeBinding.current !== current.binding) return;
     const key = `${current.binding.targetId}:${current.seq}`;
     if (acknowledged.current === key) return;
     acknowledged.current = key;
     const fail = (): void => {
-      setView((previous) => previous?.binding.targetId === current.binding.targetId && previous.sessionId === current.sessionId
+      if (activeBinding.current !== current.binding) return;
+      setView((previous) => previous?.binding === current.binding && previous.seq === current.seq
         ? { ...previous, commands: [], error: "unavailable" } : previous);
     };
     void window.ave.preview.acknowledgeObservation({ action: "rendered", targetId: current.binding.targetId,
-      sessionId: current.sessionId, seq: current.seq }).then((result) => { if (!result.ok) fail(); }, fail);
-  }, [current?.binding.targetId, current?.sessionId, current?.seq]);
+      sessionId: current.sessionId, seq: current.seq }).then((result) => {
+      if (activeBinding.current !== current.binding) return;
+      if (result.ok) {
+        rebound.current = false;
+      } else if (result.error === "unauthorized") {
+        // Main retired this binding. Recheck the conversation through a fresh subscription.
+        activeBinding.current = undefined;
+        setView((previous) => previous?.binding === current.binding ? null : previous);
+        if (rebound.current) notHosted.current = current.sessionId;
+        else {
+          rebound.current = true;
+          setRetryToken((token) => token + 1);
+        }
+      } else {
+        fail();
+      }
+    }, fail);
+  }, [current]);
 
   return useMemo(() => ({ sessionId, commands, error }), [sessionId, commands, error]);
 }

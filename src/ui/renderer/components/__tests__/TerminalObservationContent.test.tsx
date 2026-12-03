@@ -234,6 +234,24 @@ describe("agent terminal observation view", () => {
     expect(screen.queryByTestId("terminal-observation-commands")).toBeNull();
   });
 
+  it("rebinds a restored pane whose initial snapshot was revoked before it could be acknowledged", async () => {
+    await open();
+    acknowledge.mockResolvedValueOnce({ ok: false, error: "unauthorized" });
+    acknowledge.mockImplementation(async (request: { action: string }): Promise<ObservationResponse> =>
+      request.action === "subscribe-terminal"
+        ? { ok: true, observation: { targetId: OTHER_TARGET, sessionId: SESSION, seq: 0 } }
+        : { ok: true });
+    await emit(snapshot(1, []));
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(acknowledge.mock.calls.filter(([request]) => request.action === "subscribe-terminal")).toHaveLength(2);
+    await emit(snapshot(2, [command({ command: "retired snapshot" })]));
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
+    await emit(snapshot(1, [command()], { target: { id: OTHER_TARGET, path: "agent-terminal" } }));
+    expect(screen.getByTestId("terminal-observation-command").textContent).toBe("bun test");
+    expect(acknowledge).toHaveBeenLastCalledWith({ action: "rendered", targetId: OTHER_TARGET, sessionId: SESSION, seq: 1 });
+  });
+
   it("bounds snapshots waiting for the subscription reply and reports overload", async () => {
     acknowledge.mockImplementation(() => new Promise<ObservationResponse>(() => {}));
     render(<TerminalObservationHarness sessionId={SESSION} observe />);
