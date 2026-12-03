@@ -513,6 +513,7 @@ export async function spawnConfinedPluginChild(
   const socketHolder = {};
   let wrapped = false;
   let windowsGrant: HeldWindowsGrant | undefined;
+  let observesWindowsChildClose = false;
   const releaseSandboxState = (): void => {
     // Reviewer no-leak: the confined marker must not outlive the child. Runs unconditionally (idempotent) so a spawn that failed AFTER onWrapped and a normal exit both clear it.
     unmarkPluginChildConfined(spec.pluginId);
@@ -643,6 +644,7 @@ export async function spawnConfinedPluginChild(
       windowsAttempt.live();
       child.once("close", () => { windowsAttempt.closing(); windowsAttempt.settle("verified"); });
       child.once("error", () => { if (child.pid === undefined) windowsAttempt.settle("not-created"); });
+      observesWindowsChildClose = true;
     }
     if (processLaunch && confinement !== "macos-sandbox" && confinement !== "linux-bubblewrap") {
       child.kill("SIGKILL");
@@ -774,6 +776,8 @@ export async function spawnConfinedPluginChild(
       },
     };
   } catch (error) {
+    if (observesWindowsChildClose) spec.windowsAttempt?.closing();
+    else spec.windowsAttempt?.settle("not-created");
     releaseSandboxState();
     throw error;
   }
@@ -1074,7 +1078,7 @@ export function createOutOfProcessPluginFactory(
       assertLocalCurrent();
     } catch (error) {
       let failure = error;
-      if (!child) attempt.settle(error instanceof PluginChildTerminationUnverifiedError ? "unconfirmed" : "not-created");
+      if (nativePath && !child) attempt.settle(error instanceof PluginChildTerminationUnverifiedError ? "unconfirmed" : "not-created");
       if (child) {
         child.link.terminate(`refused after spawn: ${errorMessage(error)}`);
         try {

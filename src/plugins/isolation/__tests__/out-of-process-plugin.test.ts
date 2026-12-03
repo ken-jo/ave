@@ -2811,6 +2811,41 @@ describe("on Windows a confined child holds a grant on its own directories for e
     }, { own });
   });
 
+  it("blocks a host successor after a failed account handshake until the direct child closes", async ({ onTestFinished }) => {
+    const own = testResources(onTestFinished);
+    const layout = aveLayout(undefined, own);
+    const principal = MANIFEST.id;
+    await asWindows(layout, async () => {
+      const child = fakeChild(undefined, own);
+      child.kill.mockReset().mockReturnValue(true);
+      spawnConfinedChild.mockImplementation(async (spec: {
+        assertStillValid: (phase: "create", confinement: "windows-srt") => void;
+      }) => {
+        spec.assertStillValid("create", "windows-srt");
+        const announce = setImmediate(() => child.stdout.write("not an announcement\n"));
+        own("malformed announce immediate", () => clearImmediate(announce));
+        return { child, confinement: "windows-srt" };
+      });
+      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, principal,
+        launch: { kind: "entry", entryPath: process.execPath } });
+      await expect(factory(hostContext(fakeHostApi(), layout.context))).rejects.toThrow("something other than its announce");
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+      const successor = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal, "entry"));
+      try {
+        successor.enterHost({ policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
+          capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true });
+        expect(() => successor.assertCreate("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("exit", null, "SIGTERM");
+        expect(() => successor.assertCreate("host")).toThrow("Trusted Windows extension start was refused");
+        child.emit("close", null, "SIGTERM");
+        expect(() => successor.assertCreate("host")).not.toThrow();
+      } finally {
+        successor.settle("not-created");
+        successor.abandon();
+      }
+    }, { own });
+  });
+
   /** Simulate process death before return or at acceptance while descendant listener and channel remain alive. */
   function deadLoopbackChild(own: OwnResource, when: "before-return" | "at-accept") {
     const { promise: exited, resolve: observeExit } = deferred<number | null>();
