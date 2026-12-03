@@ -644,6 +644,23 @@ export function updateRecoveryIdentities(
   }
 }
 
+function recoveryDirectories(path: string) {
+  try {
+    if (lstatSync(path).isDirectory()) return readdirSync(path, { withFileTypes: true }).filter((item) => item.isDirectory());
+  } catch (error) {
+    if (!isMissingPathError(error)) return undefined;
+  }
+  return [];
+}
+
+function hasSettingsRecoveryPayload(path: string): boolean | undefined {
+  const entries = recoveryDirectories(path);
+  if (!entries) return;
+  if (entries.some((entry) => SAFE_LEGACY_VERSION.test(entry.name))) return true;
+  if (!entries.some((entry) => entry.name === ".installs")) return false;
+  return recoveryDirectories(join(path, ".installs"))?.some((install) => INSTALL_ID.test(install.name));
+}
+
 export function collectRecoveryIdentities(
   ledgerPath: string,
   previous: ReadonlyMap<string, string | null>,
@@ -664,12 +681,6 @@ export function collectRecoveryIdentities(
     for (const { providerId } of marketplace.installedProviderPresets) add(ledgerKey("provider", providerId));
     for (const { connectionId } of marketplace.installedMessagingConnections) add(ledgerKey("messaging-connection", connectionId));
   }
-  const directories = (path: string) => {
-    try {
-      if (lstatSync(path).isDirectory()) return readdirSync(path, { withFileTypes: true }).filter((item) => item.isDirectory());
-    } catch { /* An unreadable subtree cannot supply an identity. */ }
-    return [];
-  };
   const collected = { repair, record };
   if (!inventory) return collected;
   try {
@@ -680,12 +691,10 @@ export function collectRecoveryIdentities(
   for (const kind of CONTENT_KINDS) {
     if (!isSettingsOwnedContent(kind)) continue;
     const kindDir = join(root, kind);
-    for (const { name } of directories(kindDir)) {
+    for (const { name } of recoveryDirectories(kindDir) ?? []) {
       const key = ledgerKey(kind, name);
       if (!isSettingsContentKey(key) || repair.has(key)) continue;
-      const dir = join(kindDir, name);
-      if (directories(dir).some((entry) => SAFE_LEGACY_VERSION.test(entry.name)
-        || entry.name === ".installs" && directories(join(dir, entry.name)).some((install) => INSTALL_ID.test(install.name)))) add(key);
+      if (hasSettingsRecoveryPayload(join(kindDir, name))) add(key);
     }
   }
   return collected;
@@ -854,6 +863,7 @@ function retainedPayloadKeys(root: string): string[] {
       if (!lstatSync(path).isDirectory()) continue;
       for (const entry of readdirSync(path, { withFileTypes: true })) {
         if (entry.isDirectory() && (isPackageName(entry.name) || kind === "agent-plugin" && isPortablePluginName(entry.name))) {
+          if (isSettingsOwnedContent(kind) && hasSettingsRecoveryPayload(join(path, entry.name)) === false) continue;
           const key = `${kind}:${entry.name}`;
           if (kind !== "language" && isMarketplaceContentKey(key)) keys.push(key);
           else log.warn({ kind }, "Payload retained without a supported recovery identity");
