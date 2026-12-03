@@ -285,11 +285,16 @@ Owner decision 2026-12-03, pending implementation. The
 governs this separate launch plan. Prefer MXC when confined admission succeeds.
 Only an independent Windows plugin entry child, local stdio MCP server or
 plugin command hook blocked solely by the verified and typed MXC staging or
-protected-name limitation is eligible, after all other admission checks pass.
+protected-name limitation, or by a documented platform incompatibility proved
+by a completed capability probe when isolation is optional, is eligible after
+all other admission checks pass. `mxc-base-container-unavailable` requires a
+completed, structured probe affirming both container backend absence and an
+absent base container API.
 Required isolation, a confined ancestor, a worker, a process-kind manifest,
 remote origin, headless operation and unattended automation are ineligible.
 An applicable deny, a generic filesystem or native error, an unreadable
-policy, a helper failure, a changed object, broken release evidence, an
+policy, a missing or unhealthy helper, an incomplete or timed-out probe, an
+unexplained error, a changed object, broken release evidence, an
 unexplained cwd failure or a launch failure supplies no authority for this plan.
 Classify the limitation before allocating a supervisor, an egress lease or a
 process. Retire any attempted staging before making the offer.
@@ -301,7 +306,7 @@ source, command and argv, resolved cwd and the change in OS access. Save only
 an explicit trust choice in the owning approval store, keyed by owner, project
 when applicable, component and source, installed generation or content digest,
 executable or interpreter and reviewed script identity, argv, environment
-configuration fingerprint, physical cwd identity, admitted reason and scope,
+configuration fingerprint, physical cwd identity, admitted reason code and scope,
 and host route. Keep raw secrets out of the card, trust store and audit.
 Revocation or a definition change requires a fresh decision for an otherwise
 eligible start, including a hook whose launch varies. Enablement, general allow

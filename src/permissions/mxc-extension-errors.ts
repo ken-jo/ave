@@ -24,6 +24,20 @@ export class MxcWritableDenyAncestorError extends MxcProcessContractError {
   }
 }
 
+export type ProtectedNameScope = readonly {
+  readonly denied: string;
+  readonly grant: string;
+  readonly kind: "staging" | "required-protected-name";
+}[];
+
+/** Issued only by the holder preflight before native admission begins. */
+export class MxcProtectedNameLimitationError extends MxcWritableDenyAncestorError {
+  constructor(conflict: MxcWritableDenyAncestorError, readonly scope: ProtectedNameScope) {
+    super(conflict.denied, conflict.grant);
+    this.name = "MxcProtectedNameLimitationError";
+  }
+}
+
 export class MxcProcessCleanupError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

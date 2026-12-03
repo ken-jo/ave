@@ -6,7 +6,7 @@ import {
   getWindowsConfinementRoute,
   isWindowsAccountConfinementOperational,
 } from "./asrt-sandbox.js";
-import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath } from "./mxc-windows.js";
+import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
@@ -14,6 +14,7 @@ export type WindowsBackendState = "operational" | "absent" | "unavailable";
 export interface WindowsBackendEvidence {
   readonly epoch: number;
   readonly state: WindowsBackendState;
+  readonly platformIncompatibility?: WindowsPlatformIncompatibilityCode;
 }
 
 export interface WindowsBackendEvidenceProvider {
@@ -22,7 +23,7 @@ export interface WindowsBackendEvidenceProvider {
   /** Asks, off the event loop, whether the published route still has every guarantee it was published with. */
   readonly probeRoute: () => Promise<boolean>;
   /** Asks, off the event loop, whether the backend is still cleanly not installed. */
-  readonly probeAbsence: () => Promise<boolean>;
+  readonly probeAbsence: () => Promise<boolean | WindowsPlatformIncompatibilityCode>;
   /** Whether the boot record publishes this backend as a confinement route. */
   readonly isRoutePublished: (substrate: SandboxWindowsSubstrateInfo) => boolean;
   /** Whether the boot record holds affirmative absence for this backend. */
@@ -64,6 +65,7 @@ export class WindowsBackendEvidenceOwner {
   private async probe(epoch: number, route: readonly unknown[]): Promise<WindowsBackendEvidence | undefined> {
     if (epoch !== this.epoch) return undefined;
     let state: WindowsBackendState = "unavailable";
+    let platformIncompatibility: WindowsPlatformIncompatibilityCode | undefined;
     try {
       if (!sameRoute(route, this.provider.route())) return undefined;
       // Only the role the boot record gives a backend is worth a native query.
@@ -71,7 +73,9 @@ export class WindowsBackendEvidenceOwner {
       if (substrate !== null && this.provider.isRoutePublished(substrate)) {
         if (await this.provider.probeRoute()) state = "operational";
       } else if (substrate !== null && this.provider.isAbsentAtBoot(substrate)) {
-        if (await this.provider.probeAbsence()) state = "absent";
+        const absence = await this.provider.probeAbsence();
+        if (absence !== false) state = "absent";
+        if (typeof absence === "string") platformIncompatibility = absence;
       }
     } catch {
       state = "unavailable";
@@ -80,7 +84,7 @@ export class WindowsBackendEvidenceOwner {
     if (epoch !== this.epoch) return undefined;
     try {
       if (sameRoute(route, this.provider.route())) {
-        this.settled = { epoch, state, route };
+        this.settled = { epoch, state, route, ...(platformIncompatibility === undefined ? {} : { platformIncompatibility }) };
         return this.settled;
       }
     } catch { /* No route identity, no evidence. */ }
@@ -159,14 +163,18 @@ const containerBackend = new WindowsBackendEvidenceOwner({
   route: () => {
     const capability = detectMxcShellCapability();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
-    return [getSandboxGeneration(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(), capability, plan,
-      capability?.confidence === "verified" || plan?.selectedBackend === "mxc" ? getHostWxcExecIdentity() : undefined];
+    const substrate = getWindowsSandboxSubstrate();
+    return [getSandboxGeneration(), ...getWindowsConfinementRoute(), substrate, capability, plan,
+      capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
+        || (substrate?.mxc.state === "unavailable" && substrate.mxc.containerBackendAbsent === true)
+        ? getHostWxcExecIdentity() : undefined];
   },
   probeRoute: async () => (await probeContainerPowerShellStart()).state === "available",
   probeAbsence: async () => {
     const support = await detectHostMxcPrerequisites();
-    return support.state === "unavailable" && support.reason === "container-unavailable"
-      && support.containerBackendAbsent === true && support.baseContainerApiPresent === false;
+    if (support.state !== "unavailable" || support.reason !== "container-unavailable"
+      || support.containerBackendAbsent !== true || support.baseContainerApiPresent !== false) return false;
+    return support.platformIncompatibility ?? true;
   },
   isRoutePublished: (substrate) => {
     const plan = windowsExtensionPlan(getExtensionBackendPlan());

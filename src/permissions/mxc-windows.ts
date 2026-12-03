@@ -44,6 +44,7 @@ const log = createLogger("mxc-windows");
 
 // Why MXC cannot carry agent shells on this host. Stable codes, shown in Settings.
 type MxcUnavailableReason = SandboxMxcUnavailableReason;
+export type WindowsPlatformIncompatibilityCode = "mxc-base-container-unavailable";
 
 export type MxcSupport =
   | { readonly state: "available"; readonly windowsBuild: string | null }
@@ -56,6 +57,7 @@ export type MxcSupport =
       // The probe's host fact, set only with "container-unavailable".
       readonly baseContainerApiPresent?: boolean;
       readonly containerBackendAbsent?: true;
+      readonly platformIncompatibility?: WindowsPlatformIncompatibilityCode;
     };
 
 // The pinned sha256 of the launcher for `arch` (`mxc-launcher-pins.json`, the same file scripts/fetch-mxc.mjs stages against), or undefined for an arch MXC does not ship.
@@ -574,7 +576,10 @@ export async function detectMxcPrerequisites(deps: DetectMxcSupportDeps): Promis
     return {
       ...unavailable("container-unavailable", `${report.error.slice(0, 400)} (container API ${String(facts.baseContainerApiPresent)})`),
       baseContainerApiPresent: facts.baseContainerApiPresent,
-      ...(containerBackendAbsent ? { containerBackendAbsent: true } : {}),
+      ...(containerBackendAbsent ? {
+        containerBackendAbsent: true,
+        platformIncompatibility: "mxc-base-container-unavailable",
+      } : {}),
     };
   }
   if (report.tier !== MXC_CONTAINER_TIER || report.needsDaclAugmentation !== false || !report.probes.baseContainerApiPresent) {
@@ -1396,6 +1401,7 @@ export function assertMxcDenyOutcomes(input: MxcDenyOutcomeInput): void {
 export interface MxcRankedPath {
   readonly path: string;
   readonly obligation: AdmittedObligation;
+  readonly requiredWriteDeny?: true;
 }
 
 export function rankMxcFilesystem(model: PolicyModel, retainPaths?: (paths: readonly MxcRankedPath[]) => void): MxcFilesystemGrants {
@@ -1534,7 +1540,10 @@ function rankAdmittedMxcFilesystem(
   if (retainPaths !== undefined) {
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
     retainPaths([...writes.map(obligation => ({ path: obligation.target, obligation })),
-      ...reads.map(obligation => ({ path: obligation.target, obligation })), ...deniedPaths]
+      ...reads.map(obligation => ({ path: obligation.target, obligation })), ...deniedPaths.map(entry => (
+        entry.obligation.polarity.access === "write" && required.has(entry.obligation.origin.row)
+          ? { ...entry, requiredWriteDeny: true as const } : entry
+      ))]
       .filter(({ path }) => emitted.has(foldPath(path))));
   }
   if (process.platform === "win32") rankedGrantIdentities.set(result, JSON.stringify(allows.map(entry => [entry.target, entry.identity])));

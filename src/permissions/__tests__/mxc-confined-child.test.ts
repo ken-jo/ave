@@ -366,13 +366,18 @@ describe("native confined holder admission", () => {
   });
 
   it("refuses a vacant protected name beneath an existing in-grant directory the holder could rename", async () => {
+    configureHostResources({ resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
     const deny = "D:\\work\\.ave\\commands";
     state.missing.add(deny);
     state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
       allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
       denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
     }), assertStillValid: state.validate });
-    await expect(spawnMxcConfinedChild(spec())).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant: "D:\\work" });
+    await expect(spawnMxcConfinedChild({
+      ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+    })).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
+      scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name" }] });
+    expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
   });
 

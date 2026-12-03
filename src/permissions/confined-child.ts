@@ -44,10 +44,10 @@ import { openMxcEgressLease, openMxcEgressSocketLease } from "./egress-host-list
 import type { LinuxHolderRows, LinuxHolderStaging } from "./holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
-import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants } from "./mxc-windows.js";
+import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
 import { claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
-import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
+import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "./mxc-ranked-holder-filesystem.js";
 import {
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
@@ -481,9 +481,11 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
-  const { admitted, grants, ownRoots, footprintPaths } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
+  const { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
+    let rankedPaths: readonly MxcRankedPath[] | undefined;
+    let assertWindowsPolicy: (() => void) | undefined;
     if (seatbeltFloors !== undefined && labels !== undefined) {
       // The same rows the launch renders; the proxy port does not change them.
       const composed = composeSeatbeltHolderLaunch(seatbeltInput("offline", labels), seatbeltFloors).grants;
@@ -517,7 +519,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
       }, spec.filesystemOwnership, spec.stagingRoot);
-      grants = rankMxcFilesystem(windows.model);
+      grants = rankMxcFilesystem(windows.model, spec.parent !== undefined || userHookOwner || spec.egressOwner.role === "worker"
+        ? undefined : paths => { rankedPaths = paths; });
+      assertWindowsPolicy = windows.assertStillValid;
       const ranked = grants;
       admitted = { assertStillValid: () => {
         windows.assertStillValid();
@@ -538,12 +542,15 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       spec.cwd, ...(cwdIdentity === undefined ? [] : [cwdIdentity.realpath]), spec.home, spec.temp, spec.command,
     ];
     let footprintPaths: ReadonlyMap<string, string | undefined>;
+    let protectedNameLimitation: ReturnType<typeof inspectMxcProtectedNameLimitation>;
     if (cwdIdentity === undefined) footprintPaths = paths.targets(footprintList);
     else {
       // Windows: the footprint and the cwd identity are read in one observation.
       const lookup = admitWindowsLookupPaths(footprintList, "mxc-launch");
       assertCwd(lookup);
-      assertMxcNoWritableDenyAncestorExposure(grants, lookup);
+      if (rankedPaths === undefined) assertMxcNoWritableDenyAncestorExposure(grants, lookup);
+      else protectedNameLimitation = inspectMxcProtectedNameLimitation(grants, lookup, rankedPaths, spec.stagingRoot);
+      if (protectedNameLimitation !== undefined) assertWindowsPolicy?.();
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {
@@ -557,7 +564,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       privateDirectories: forms([spec.home, spec.temp]),
       command: forms([spec.command]),
     });
-    return { admitted, grants, ownRoots, footprintPaths };
+    return { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation };
   })));
   const interpreted = posixHolder ? spec.interpretedFiles ?? [] : [];
   // A script's bytes run as much as its interpreter's: a script replaced after admission must refuse the start too.
@@ -569,6 +576,15 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   assertNesting();
   if (!spec.holder || typeof spec.holder !== "object" || admittedNativeHolderIdentities.has(spec.holder)) {
     throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
+  }
+  if (protectedNameLimitation !== undefined) {
+    if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
+    assertMxcReleaseGateEvidence();
+    measureIdentity(spec.command);
+    spec.assertStillValid?.();
+    assertManagedChildProcessAdmissionOpen(spec.label);
+    spec.signal?.throwIfAborted();
+    throw protectedNameLimitation;
   }
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;
