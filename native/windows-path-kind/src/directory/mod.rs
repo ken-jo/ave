@@ -1084,18 +1084,4 @@ mod capture_tests {
         assert_eq!(publish_checked(&capture, &bytes, resolve, |_| panic!("stale bytes emitted")), Err(6));
         assert_eq!(*final_queries.borrow(), [alias, terminal]);
     }
-
-    #[test]
-    fn held_capture_reports_the_on_disk_leaf_name() {
-        let root = std::env::temp_dir().join(format!("ave-final-name-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let file = root.join("._kit.zip");
-        std::fs::write(&file, b"PK").unwrap();
-        let entered: Vec<_> = root.join("._KIT.ZIP").as_os_str().encode_wide().collect();
-        let name = pin_capture(&entered, &[])
-            .map(|capture| final_name(capture.pinned.handles.last().unwrap().raw()));
-        std::fs::remove_file(&file).unwrap();
-        std::fs::remove_dir(&root).unwrap();
-        assert_eq!(String::from_utf16(&name.unwrap().unwrap()).unwrap(), "._kit.zip");
-    }
 }

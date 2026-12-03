@@ -216,6 +216,20 @@ fn run(root: &Path) {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Integration tests change and clean their fixtures through this test-only actor.
+    match args.first().and_then(|mode| mode.to_str()) {
+        Some("--actor-rename") if args.len() == 3 => {
+            return u8::from(fs::rename(&args[1], &args[2]).is_err()).into();
+        }
+        Some("--actor-remove") => {
+            let mut failed = false;
+            for path in &args[1..] {
+                failed |= fs::remove_file(path).is_err() && fs::remove_dir(path).is_err();
+            }
+            return u8::from(failed).into();
+        }
+        _ => {}
+    }
     if let [root] = args.as_slice() {
         run(Path::new(root));
         return 0.into();

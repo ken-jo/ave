@@ -26,14 +26,20 @@ impl TestDirectory {
 
 impl Drop for TestDirectory {
     fn drop(&mut self) {
-        // These are the only names the fixtures create.
-        for name in ["selected", "original"] {
-            let path = self.0.join(name);
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_dir(&path);
+        // These are the only names the fixtures create; missing ones are skipped.
+        for name in ["selected", "original", "._kit.zip"] {
+            actor(&["--actor-remove", self.0.join(name).to_str().unwrap()]);
         }
-        fs::remove_dir(&self.0).unwrap();
+        assert!(actor(&["--actor-remove", self.0.to_str().unwrap()]).status.success());
     }
+}
+
+/// Fixture changes run in the test-only actor binary, outside the helper's sources.
+fn actor(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ave-path-pin-test"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn fixture(fault: &str, mode: &str, path: &str, args: &[&str], input: &[u8]) -> Output {
@@ -91,7 +97,8 @@ fn missing_identity_refuses_admission_and_same_kind_replacement() {
             };
 
             status(&fixture(fault, "--dir-capture-stat", path, &[], &[]), 7);
-            fs::rename(&selected, root.0.join("original")).unwrap();
+            let original = root.0.join("original");
+            status(&actor(&["--actor-rename", path, original.to_str().unwrap()]), 0);
             create(b"replaced");
             let args = if kind == "file" {
                 vec![volume, "0", "16"]
@@ -138,6 +145,25 @@ fn missing_identity_reads_bytes_on_the_held_handle() {
             assert_eq!(&output.stdout[newline + 5..], expected);
         }
     }
+}
+
+#[test]
+fn held_capture_reports_the_on_disk_leaf_name() {
+    let root = TestDirectory::new();
+    fs::write(root.0.join("._kit.zip"), b"PK").unwrap();
+    let entered = root.0.join("._KIT.ZIP");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ave-path-kind"))
+        .args(["--dir-capture-hold", entered.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&[1]).unwrap();
+    let output = child.wait_with_output().unwrap();
+    status(&output, 0);
+    // "._kit.zip" as UTF-16LE hex: the name read from the held handle, not the entered spelling.
+    assert!(output.stdout.ends_with(b" 2e005f006b00690074002e007a0069007000\n"));
 }
 
 #[test]
