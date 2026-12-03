@@ -547,7 +547,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsStates", "lifecycle", "states", "selectionDurable", "stageSettingsRevision", "settingsPredecessor", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "selectionDurable", "stageSettingsRevision", "settingsPredecessor", "discardRefusedFirstRevision", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);

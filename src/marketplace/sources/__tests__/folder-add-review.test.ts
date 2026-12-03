@@ -1194,7 +1194,9 @@ it.each(([1, 2] as const).flatMap((version) =>
       expect(selection.status).toBe("verified");
       if (selection.status !== "verified") throw new Error("Expected a verified settings selection view");
       expect(selection.selections[key]).toBeUndefined();
-      expect(selection.withheld === key || selection.repair?.has(key)).toBe(true);
+      expect(store.lifecycle()).toContainEqual(expect.objectContaining({
+        state: expect.stringMatching(/^(withheld-ambiguous|repairing)$/u), target: expect.objectContaining({ kind, name }),
+      }));
     };
     const settings = makeSettings();
     const pending = await open(settings);
@@ -1204,7 +1206,8 @@ it.each(([1, 2] as const).flatMap((version) =>
     // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
     const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
     installers.content.list = async () => contentInstallRecords(pending);
-    const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
+    const feedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
+    const selectedReads = feedReads === 0 ? 0 : feedReads + 1;
     let reads = 0;
     installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
     const uninstall = vi.fn<typeof installers.content.uninstall>(async (_kind, _name, options) => {
@@ -1215,7 +1218,7 @@ it.each(([1, 2] as const).flatMap((version) =>
       { kind, name, versions: "*", action: "uninstall", reason: "Fixture", at: "2026-01-01T00:00:00Z" },
     ]);
     await service.enforceRevocations();
-    expect.soft(feed).toHaveBeenCalledTimes(selectedReads);
+    expect.soft(feed).toHaveBeenCalledTimes(feedReads);
     if (action === "revocation removal") {
       expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous, validateRemoval: expect.any(Function) });
       expect.soft(service.takeRevocationNotice()?.revoked).toMatchObject([{ outcome: "failed", message: "Content selection changed before removal" }]);

@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ContentLedger, contentLedgerOrigins, readPendingSettingsContent } from "../content/ledger.js";
+import { ContentLedger, contentLedgerOrigins } from "../content/ledger.js";
 import { AppliedDefaults } from "../boot-installs/applied.js";
 import { updateHistoryStore } from "../updates/history.js";
 import { assertRetiredThemeConsent, parseConsentFingerprint } from "../updates/consent-record.js";
@@ -64,9 +64,9 @@ describe("retired installed content migration", () => {
 
   it.runIf(process.platform === "win32")("withholds settings content when a payload outlives its missing ledger", async () => {
     const path = join(root, "packages", "ledger.json");
-    expect(readPendingSettingsContent(path)).toBeUndefined();
+    expect(ContentLedger.settingsSnapshot(path, { status: "missing" }, {}).settingsJournal).toBeUndefined();
     write(join(dirname(path), "provider", "harbor", "1.0.0", "provider.json"), { providerId: "harbor" });
-    expect(readPendingSettingsContent(path)).toEqual({ kind: "unavailable", retainedPayload: true });
+    expect(ContentLedger.settingsSnapshot(path, { status: "missing" }, {}).settingsJournal).toEqual({ kind: "unavailable", retainedPayload: true });
   });
 
   it("removes only released theme entries and payloads, preserving all other kinds and origin reads", async () => {

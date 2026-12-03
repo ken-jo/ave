@@ -541,14 +541,14 @@ describe("installed content mutation admission", () => {
   it("classifies every exported store and ledger member", async () => {
     const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasRecoveryHold", "lifecycle"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsStates", "lifecycle", "states", "selectionDurable"];
-    const ledgerWrites = ["put", "remove", "stageSettingsRevision", "settingsPredecessor", "recoverPendingInstall"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "selectionDurable"];
+    const ledgerWrites = ["put", "remove", "stageSettingsRevision", "settingsPredecessor", "discardRefusedFirstRevision", "recoverPendingInstall"];
     const ledger = await ContentLedger.open(join(mutationFixture.root, "packages", "ledger.json"));
     expect(members(ContentStore, mutationFixture.store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageAgentPluginRecord", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
+      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent",
       "recordLegacySettingsSupersession", "requiresAgentPluginReceipt", "hasSettingsRepairIntent", "settingsRepairProof", "settingsSelectionsResolve", "updateRecoveryIdentities",
     ].sort());
   });
@@ -558,7 +558,7 @@ describe("installed content mutation admission", () => {
     await service.patch({});
     expect(members(SettingsService, service)).toEqual([
       ...SETTINGS_OBSERVERS, ...SETTINGS_OTHER_WRITES, ...SETTINGS_INTERNALS, ...Object.keys(settingsMutators(service)),
-      "captureRecovery", "prepareHeldSettingsRepair", "managedMarketplace", "recoveryRecord", "settingsSource",
+      "captureRecovery", "heldSettingsRepairProof", "prepareHeldSettingsRepair", "managedMarketplace", "recoveryRecord", "settingsSource",
     ].sort());
   });
 

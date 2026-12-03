@@ -18,7 +18,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, hasContentPayloadSync, hasSettingsRepairIntent, readPendingSettingsContent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, hasContentPayloadSync, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -1007,8 +1007,9 @@ export class SettingsService {
     let absentInventory: boolean | undefined;
     if (this.managedMarketplace) {
       const path = marketplaceLedgerPath();
-      this.pendingMarketplaceContent = readPendingSettingsContent(path, this.settingsPath);
-      absentInventory = absentLedgerPayload(path);
+      const snapshot = ContentLedger.settingsSnapshot(path, { status: "missing" }, this);
+      this.pendingMarketplaceContent = snapshot.settingsJournal;
+      absentInventory = snapshot.absentInventory;
       this.captureRecovery(path, absentInventory);
     }
     this.secretsPath = resolve(dir, "ave-secrets.json");
@@ -1073,9 +1074,16 @@ export class SettingsService {
     return settings;
   }
 
-  private visibleMarketplace(marketplace: MarketplaceSettings, unavailable = this.isMarketplaceSelectionUnavailable()): MarketplaceSettings {
-    const pending = this.pendingMarketplaceContent;
-    if (unavailable || pending?.kind === "unavailable" || this.managedMarketplace && this.recoveryRecord === undefined) return {
+  private visibleMarketplace(marketplace: MarketplaceSettings, selection?: MarketplaceContentSelection): MarketplaceSettings {
+    if (!this.managedMarketplace) return marketplace;
+    if (this.saved && selection === undefined) {
+      const { installedProviderIds, installedProviderPresets, installedMessagingConnections, contentSelections, contentProviderKeyRevisions } = this.saved.marketplace;
+      marketplace = { ...marketplace, installedProviderIds, installedProviderPresets, installedMessagingConnections, contentSelections, contentProviderKeyRevisions };
+    }
+    const { hold, states } = ContentLedger.settingsSnapshot(
+      marketplaceLedgerPath(), selection ?? this.getSavedMarketplaceContentSelection(), this,
+    );
+    if (hold) return {
       ...marketplace,
       installedProviderIds: [],
       installedProviderPresets: [],
@@ -1083,20 +1091,12 @@ export class SettingsService {
       contentSelections: undefined,
       contentProviderKeyRevisions: undefined,
     };
-    if (this.managedMarketplace && this.saved) {
-      const { installedProviderIds, installedProviderPresets, installedMessagingConnections, contentSelections, contentProviderKeyRevisions } = this.saved.marketplace;
-      marketplace = { ...marketplace, installedProviderIds, installedProviderPresets, installedMessagingConnections, contentSelections, contentProviderKeyRevisions };
+    const hidden = new Map<string, null>();
+    for (const outcome of states) {
+      if (outcome.state === "settled" || outcome.state === "removed") continue;
+      const key = `${outcome.target.kind}:${outcome.target.name}`;
+      if (isSettingsContentKey(key)) hidden.set(key, null);
     }
-    const hidden = new Map(this.contentRepair);
-    if (this.managedMarketplace && this.saved) {
-      const outcomes = ContentLedger.settingsStates(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection(), this);
-      for (const outcome of outcomes) {
-        if (outcome.state === "settled" || outcome.state === "removed") continue;
-        const { kind, name } = outcome.target;
-        const key = `${kind}:${name}`;
-        if (isSettingsContentKey(key)) hidden.set(key, null);
-      }
-    } else if (pending) hidden.set(`${pending.kind}:${pending.name}`, null);
     if (hidden.size > 0) {
       marketplace = structuredClone(marketplace);
       omitMarketplaceContent(marketplace, hidden);
@@ -1221,7 +1221,6 @@ export class SettingsService {
         ...this.saved.marketplace.installedProviderPresets.map(({ providerId }) => `provider:${providerId}`),
         ...this.saved.marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`),
       ],
-      withheld: pending ? `${pending.kind}:${pending.name}` : undefined,
       ...repairProof,
       ...(this.contentRepair.size > 0 || isWindows() && this.recoveryRecord === undefined
         ? { repair: this.contentRepair } : {}),
@@ -2077,7 +2076,7 @@ export class SettingsService {
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
       if (managed) {
         this.settingsSource = { bytes: undefined, directory: recoveryDirectory };
-        const states = ContentLedger.settingsStates(marketplaceLedgerPath(), { status: "missing" }, this);
+        const { states } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), { status: "missing" }, this);
         for (const state of states) {
           if (state.state !== "withheld-ambiguous") continue;
           const key = `${state.target.kind}:${state.target.name}`;
@@ -2229,7 +2228,7 @@ export class SettingsService {
           sealLegacyMarketplace && !hasRecoveryMarker && this.recoveryRecord !== undefined,
           absentRecovery ? [...derived.keys()] : repair && Object.keys(repair), this.recoveryRecord)
         : undefined;
-      if (hold || invalidMetadata || invalid === null || hasRecoveryMarker && (!repair && !absentRecovery || !invalid)) {
+      if (hold || pending?.kind === "unavailable" && !pending.retainedPayload || invalidMetadata || invalid === null || hasRecoveryMarker && (!repair && !absentRecovery || !invalid)) {
         marketplaceSelection = "unavailable";
       }
       let loadedRepair = derived;
@@ -2266,7 +2265,13 @@ export class SettingsService {
         }
       }
       if (hold || loadedRepair.size) log.warn({ packages: [...loadedRepair.keys()] }, "Marketplace content withheld");
-      const visibleMarketplace = this.visibleMarketplace(marketplace, marketplaceSelection === "unavailable");
+      const selection: MarketplaceContentSelection = marketplaceSelection === "unavailable" ? { status: "unavailable" } : {
+        status: "verified", selections: this.#committedMarketplaceSelectors ?? {}, repair: loadedRepair,
+      };
+      if (managed && selection.status === "verified") {
+        this.pendingMarketplaceContent = ContentLedger.settingsSnapshot(path, selection, this).settingsJournal;
+      }
+      const visibleMarketplace = this.visibleMarketplace(marketplace, selection);
       const providerPresets = visibleMarketplace.installedProviderPresets;
       const withheldRoute = managed && llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
         && !providerPresets.some(({ providerId }) => providerId === llm.marketplaceProviderPresetId)
@@ -2428,7 +2433,7 @@ export class SettingsService {
                 if (retained) hold = "retained";
                 else if (repair.size === 0) hold = "unidentified";
                 if (hold) this.marketplaceSelection = "unavailable";
-                this.saved.marketplace = this.visibleMarketplace(this.saved.marketplace, !!hold);
+                this.saved.marketplace = this.visibleMarketplace(this.saved.marketplace, hold ? { status: "unavailable" } : undefined);
                 if (!recovery && this.settingsSource) {
                   recovery = { ...this.settingsSource, needsBackup: this.settingsSource.bytes !== undefined,
                     source: this.settingsSource.bytes === undefined ? "missing" : "readable" };
@@ -2464,7 +2469,7 @@ export class SettingsService {
               }
             }
             if (hold) {
-              snapshot.marketplace = this.visibleMarketplace(snapshot.marketplace, true);
+              snapshot.marketplace = this.visibleMarketplace(snapshot.marketplace, { status: "unavailable" });
             }
             if (repair.size) {
               omitMarketplaceContent(this.saved.marketplace, repair);
@@ -2521,7 +2526,7 @@ export class SettingsService {
               if (this.contentRepair.size) omitMarketplaceContent(this.settings.marketplace, this.contentRepair);
             }
             this.saved = snapshot;
-            if (hold) this.settings.marketplace = this.visibleMarketplace(this.settings.marketplace, true);
+            if (hold) this.settings.marketplace = this.visibleMarketplace(this.settings.marketplace, { status: "unavailable" });
             if (content) queueMicrotask(() => this.providerConfigChanged());
           };
           if (recovery && isWindows() && !profile?.isHeld()) throw new Error("Recovery directory could not be verified");

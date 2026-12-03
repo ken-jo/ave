@@ -91,7 +91,7 @@ interface SettingsSelectionStage {
 }
 
 export type MarketplaceContentSelection = (
-  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null>; settingsPath?: string; declaredKeys?: readonly string[] }
+  | { status: "verified"; selections: Readonly<Record<string, string | null>>; repair?: ReadonlyMap<string, string | null>; settingsPath?: string; declaredKeys?: readonly string[] }
   | { status: "missing"; settingsPath?: string }
   | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null> }
 ) & { repairProof?: (key: string) => string | undefined };
@@ -351,35 +351,6 @@ export function settingsRepairProof(path: string, key: string): string | undefin
 export type MarketplaceContentRecovery =
   | { kind: "provider" | "messaging-connection"; name: string }
   | { kind: "unavailable"; retainedPayload?: true };
-
-/** Read the former settings activation intent before providers and messaging are initialized. */
-export function readPendingSettingsContent(path: string, settingsPath?: string): MarketplaceContentRecovery | undefined {
-  try {
-    const input = readAveHomeInputSync(path, { requireRegularFile: true });
-    if (input.status === "absent") return hasContentPayloadSync(dirname(path)) ? { kind: "unavailable", retainedPayload: true } : undefined;
-    if (input.status === "untrusted") return { kind: "unavailable" };
-    const { entries, pendingInstall, settingsRepairs, settingsRevisions = [] } = parse(input.bytes.toString("utf8"), path);
-    if (!pendingInstall) return;
-    const candidate = entries.find((entry) => entry.origin.installId === pendingInstall.installId);
-    if (candidate?.kind === "provider" || candidate?.kind === "messaging-connection") {
-      const key = ledgerKey(candidate.kind, candidate.name);
-      const intent = settingsRepairs?.[key];
-      if (intent && settingsPath) {
-        const input = readAveHomeInputSync(settingsPath, { requireRegularFile: true });
-        if (input.status === "trusted") {
-          const settings = parseStrictJson(input.bytes.toString("utf8"));
-          const marketplace = isRecord(settings) && isRecord(settings.marketplace) ? settings.marketplace : undefined;
-          const selector = marketplace && isRecord(marketplace.contentSelections) ? marketplace.contentSelections[key] : undefined;
-          if (typeof selector === "string" && repairSelection(settingsRevisions, key, selector, intent.installId)) return;
-        }
-      }
-      return { kind: candidate.kind, name: candidate.name };
-    }
-  } catch (error) {
-    log.warn({ err: error }, "Content recovery unreadable");
-    return { kind: "unavailable" };
-  }
-}
 
 function selectedDeclaration(path: string, entry: LedgerEntry) {
   if (!isSettingsOwnedContent(entry.kind)) throw new Error("Invalid settings package kind");
@@ -793,19 +764,29 @@ export class ContentLedger {
   }
 
   /** Settings startup verifies declarations before the asynchronous runtime is opened. */
-  static settingsStates(path: string, settings: MarketplaceContentSelection, owner: object): PackageLifecycle[] {
-    const published = ContentLedger.current(path, owner);
-    if (published) return published.states(settings);
+  static settingsSnapshot(path: string, settings: MarketplaceContentSelection, owner: object) {
+    const ledger = ContentLedger.current(path, owner) ?? ContentLedger.readSnapshot(path);
+    const journal = ledger.pendingCandidate()?.[1];
+    const state = journal && isSettingsOwnedContent(journal.kind) ? ledger.lifecycle(journal.kind, journal.name, settings) : undefined;
+    const settingsJournal: MarketplaceContentRecovery | undefined = ledger.pendingReview || ledger.lostInventory
+      ? { kind: "unavailable", ...(ledger.lostInventory && { retainedPayload: true }) }
+      : state && state.state !== "settled" && state.state !== "removed" && isSettingsOwnedContent(state.target.kind)
+        ? { kind: state.target.kind, name: state.target.name } : undefined;
+    return { states: ledger.states(settings), hold: ledger.hasRecoveryHold(settings), settingsJournal,
+      absentInventory: ledger.missing ? ledger.lostInventory : undefined };
+  }
+
+  private static readSnapshot(path: string): ContentLedger {
     try {
       const input = readAveHomeInputSync(path, { requireRegularFile: true });
       const { entries, pendingInstall, settingsRevisions, legacySettings, version, retainedEntries, settingsRepairs } = input.status === "trusted"
         ? parse(input.bytes.toString("utf8"), path) : { entries: [] };
       return new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
         input.status === "untrusted", pendingInstall, undefined, settingsRevisions, input.status === "absent",
-        legacySettings, version, retainedEntries, settingsRepairs).states(settings);
+        legacySettings, version, retainedEntries, settingsRepairs);
     } catch (error) {
       log.warn({ err: error }, "Content authority unavailable at settings startup");
-      return new ContentLedger(path, new Map(), true).states(settings);
+      return new ContentLedger(path, new Map(), true);
     }
   }
 
@@ -826,8 +807,8 @@ export class ContentLedger {
   }
 
   #verifiedPendingPredecessor?: LedgerEntry;
-  readonly lostInventory: boolean;
-  readonly #payloadKeys: string[];
+  #lostInventory = false;
+  #payloadKeys: string[] = [];
   #selectionDurable = process.platform !== "win32";
   #unsyncedEntries: LedgerEntry[] = [];
 
@@ -852,16 +833,26 @@ export class ContentLedger {
     private retainedEntries: LedgerEntry[] = [],
     private settingsRepairs: NonNullable<LedgerFile["settingsRepairs"]> = {},
   ) {
-    let lostInventory = false;
     if (missing) {
       try {
-        lostInventory = hasContentPayloadSync(dirname(path));
+        this.#lostInventory = hasContentPayloadSync(dirname(path));
       } catch {
-        lostInventory = true;
+        this.#lostInventory = true;
       }
     }
-    this.lostInventory = lostInventory;
-    this.#payloadKeys = lostInventory ? retainedPayloadKeys(dirname(path)) : [];
+    if (this.#lostInventory) this.#payloadKeys = retainedPayloadKeys(dirname(path));
+  }
+
+  get lostInventory(): boolean { return this.#lostInventory; }
+
+  async refreshMissingInventory(hasRetainedInventory?: () => Promise<boolean>): Promise<void> {
+    if (!this.missing || this.#lostInventory) return;
+    try {
+      this.#lostInventory = hasContentPayloadSync(dirname(this.path)) || await hasRetainedInventory?.() === true;
+    } catch {
+      this.#lostInventory = true;
+    }
+    if (this.#lostInventory) this.#payloadKeys = retainedPayloadKeys(dirname(this.path));
   }
 
   hasRecoveryHold(settings = this.selections?.()): boolean {
@@ -909,13 +900,16 @@ export class ContentLedger {
   }
 
   lifecycle(kind: ContentKind, name: string, settings = this.selections?.()): PackageLifecycle {
+    return this.resolve(kind, name, settings);
+  }
+
+  private resolve(kind: ContentKind, name: string, settings: MarketplaceContentSelection | undefined, prepared?: LedgerEntry): PackageLifecycle {
     const key = ledgerKey(kind, name);
     const row = this.entries.get(key);
     const owned = isSettingsOwnedContent(kind);
     const journal = row?.origin.installId !== undefined && row.origin.installId === this.pendingInstall?.installId ? this.pendingInstall : undefined;
     const selector = owned && settings?.status === "verified" ? settings.selections[key] : undefined;
     const held = owned && settings?.status !== "missing" ? settings?.repair?.has(key) === true : false;
-    const withheld = owned && settings?.status === "verified" && settings.withheld === key;
     const selected = selector === undefined ? row : typeof selector === "string" ? findSettingsRevision(this.settingsRevisions, key, selector) : undefined;
     const intent = this.settingsRepairs[key];
     const retained = [...(row ? [row] : []), ...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries, ...(journal?.previous ? [journal.previous] : [])]
@@ -924,16 +918,17 @@ export class ContentLedger {
       kind, name, version: journal?.previous?.version ?? row?.version,
       canRepair: !this.pendingReview && (owned ? settings?.repairProof?.(key) !== undefined : kind === "agent-plugin" && !!journal),
     };
-    const unavailable = this.pendingReview || this.lostInventory || (owned && (settings?.status === "unavailable" && !held || settings?.status === "missing" && retained.length > 0))
+    const unavailable = this.pendingReview || this.lostInventory || (owned && (settings?.status === "unavailable" && !held
+      || settings?.status === "missing" && retained.some((entry) => entry.origin.installId === undefined
+        || entry.origin.installId !== prepared?.origin.installId)))
       || (selector !== undefined && !selected && !held);
     return resolvePackageLifecycle({
-      target, retained, unavailable, held: held || withheld, selected,
+      target, retained, unavailable, held, selected,
       standalone: owned && settings?.status === "verified" && selector === undefined && settings.declaredKeys?.includes(key) === true,
       repair: intent && {
-        selected: !held && !withheld && settings?.status === "verified"
+        selected: !held && settings?.status === "verified"
           ? repairSelection(this.settingsRevisions, key, selector, intent.installId) : undefined,
-        beforeMatches: settings?.status === "verified" && settings.settingsPath !== undefined
-          && settingsRepairProof(settings.settingsPath, key) === intent.before,
+        beforeMatches: settings?.status === "verified" && settings.repairProof?.(key) === intent.before,
       },
       journal: journal && {
         predecessor: pendingMayHaveActivated(kind) ? this.#verifiedPendingPredecessor : journal.previous ?? undefined,
@@ -946,7 +941,6 @@ export class ContentLedger {
     const keys = new Set([...this.#payloadKeys, ...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
     if (settings?.status === "verified") {
       for (const key of Object.keys(settings.selections)) keys.add(key);
-      if (settings.withheld) keys.add(settings.withheld);
       for (const key of settings.declaredKeys ?? []) keys.add(key);
     }
     if (settings && settings.status !== "missing") for (const key of settings.repair?.keys() ?? []) keys.add(key);
@@ -982,7 +976,7 @@ export class ContentLedger {
   assertSettingsSelectionCurrent(kind: ContentKind, name: string, settings: MarketplaceContentSelection, prepared?: LedgerEntry, repairBasis?: string): void {
     const key = ledgerKey(kind, name);
     const unavailable = () => new Error("Marketplace content recovery required");
-    if (settings.status === "unavailable" || (!repairBasis && settings.status === "verified" && settings.withheld === key)) throw unavailable();
+    if (settings.status === "unavailable") throw unavailable();
     const input = readAveHomeInputSync(this.path);
     if (this.pendingReview || input.status === "untrusted") {
       throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
@@ -991,8 +985,6 @@ export class ContentLedger {
     const disk: ReturnType<typeof parse> = input.status === "trusted"
       ? parse(input.bytes.toString("utf8"), this.path) : { version: 1, entries: [], retiredPayloads: [] };
     const { entries, pendingInstall, settingsRevisions = [] } = disk;
-    const matches = (entry: LedgerEntry) => entry.kind === kind && entry.name === name;
-    const legacy = entries.find(matches);
     if (repairBasis) {
       if (settings.status !== "verified" || !settings.settingsPath || repairBasis !== settingsRepairProof(settings.settingsPath, key)
         || !updateRecoveryIdentities(this.path)?.has(key)
@@ -1001,18 +993,14 @@ export class ContentLedger {
         || (prepared && !isDeepStrictEqual(findSettingsRevision(settingsRevisions, key, prepared.origin.installId ?? null), prepared))) throw unavailable();
       return;
     }
-    if (pendingInstall && legacy?.origin.installId === pendingInstall.installId
-      && !repairSelection(settingsRevisions, key, settings.status === "verified" ? settings.selections[key] : undefined, disk.settingsRepairs?.[key]?.installId ?? "")) throw unavailable();
-    if (settings.status === "missing" && (legacy || settingsRevisions.some((entry) =>
-      matches(entry) && entry.origin.installId !== prepared?.origin.installId))) throw unavailable();
-    const revision = settings.status === "verified" ? settings.selections[key] : undefined;
-    const selected = typeof revision === "string" ? findSettingsRevision(settingsRevisions, key, revision) : undefined;
-    const fromDisk = typeof revision === "string" ? (selected?.settingsBinding?.removed ? undefined : selected)
-      : settings.status === "verified" && revision !== null ? legacy : undefined;
-    // Repair starts from the protected ledger check above and the store's inventory check for clean absence.
-    if (!(settings.status === "verified" && settings.repair?.has(key))
-      && (revision === null || (typeof revision === "string" && !selected)
-        || !isDeepStrictEqual(fromDisk, this.list(kind, settings).find(matches)))) throw unavailable();
+    const authority = new ContentLedger(this.path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
+      false, pendingInstall, undefined, settingsRevisions, false, disk.legacySettings, disk.version, disk.retainedEntries, disk.settingsRepairs);
+    const selected = authority.resolve(kind, name, settings, prepared);
+    const published = this.resolve(kind, name, settings, prepared);
+    if (selected.state !== published.state || selected.state !== "settled" && selected.state !== "removed"
+      || selected.state === "settled" && (published.state !== "settled" || selected.pendingRollback
+        || !isDeepStrictEqual(selected.generation, published.generation)
+        || !isDeepStrictEqual(selected.standalone, published.standalone))) throw unavailable();
     if (prepared && !isDeepStrictEqual(
       findSettingsRevision(settingsRevisions, key, prepared.origin.installId ?? null), prepared,
     )) throw unavailable();
@@ -1021,7 +1009,7 @@ export class ContentLedger {
   settingsPredecessor(kind: ContentKind, name: string): string | undefined {
     const settings = this.selections?.();
     const key = ledgerKey(kind, name);
-    if (settings?.status !== "verified" || settings.repair?.has(key) || settings.withheld === key) return;
+    if (settings?.status !== "verified" || settings.repair?.has(key)) return;
     const installId = settings.selections[key];
     if (typeof installId !== "string") return;
     const revision = findSettingsRevision(this.settingsRevisions, key, installId);
@@ -1128,6 +1116,8 @@ export class ContentLedger {
     for (const [key, entry] of reopened.entries) this.entries.set(key, entry);
     this.pendingReview = false;
     this.missing = reopened.missing;
+    this.#lostInventory = reopened.#lostInventory;
+    this.#payloadKeys = reopened.#payloadKeys;
     this.pendingInstall = reopened.pendingInstall;
     this.#verifiedPendingPredecessor = reopened.#verifiedPendingPredecessor;
     this.version = reopened.version;

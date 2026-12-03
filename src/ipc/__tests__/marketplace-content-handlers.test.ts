@@ -60,7 +60,7 @@ import { createContentActivation, loadInstalledContent, registerMarketplaceConte
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
 /** No installed package here has an MCP server: the runtime only registers its lease source. */
-const LEASE_ONLY_MCP = { registerGenerationLeaseSource: () => undefined, registerBundledCredentialSource: () => undefined };
+const LEASE_ONLY_MCP = { registerGenerationLeaseSource: () => undefined, registerBundledCredentialSource: () => undefined, hasRetainedAgentPluginOAuth: async () => false };
 function agentPluginStoreFixture() {
   const setInstalledAgentPlugins = vi.fn();
   return {
@@ -559,7 +559,7 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
         expect(view.installedMessagingConnections).toEqual([]);
         expect(view.contentSelections?.[key]).toBeUndefined();
       }
-      expect(service.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", withheld: key });
+      expect(service.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified" });
       expect(await contentLedgerOrigins(ledgerPath, () => service.getSavedMarketplaceContentSelection())()).toEqual([]);
       expect(await retained("fixture")).toEqual(new Set(["a".repeat(40), "b".repeat(40)]));
     };

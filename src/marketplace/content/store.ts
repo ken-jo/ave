@@ -30,7 +30,7 @@ import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplac
 import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
 import type { PackageLifecycle, RepairTarget } from "./package-lifecycle.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
-import { ContentLedger, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
+import { ContentLedger, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -279,8 +279,6 @@ export class ContentStore {
     let snapshot = settingsSelections();
     const key = `${kind}:${name}`;
     const unavailable = () => new Error("Marketplace content recovery required");
-    if (this.ledger.missing && (hasContentPayloadSync(this.options.root)
-      || await this.options.hasRetainedInventory?.())) throw unavailable();
     const state = this.ledger.lifecycle(kind, name, snapshot);
     let repairBasis: string | undefined;
     if (state.state === "withheld-ambiguous" || state.state === "repairing") {
@@ -346,6 +344,7 @@ export class ContentStore {
     assertAveHomeAcceptsInstalls();
     return this.mutate(async () => {
       await this.ledger.reloadIfPending();
+      await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
       const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
       const state = this.ledger.lifecycle(plan.kind, plan.name);
@@ -563,6 +562,7 @@ export class ContentStore {
   async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy, expectedSelection?: LedgerEntry, validateRemoval?: () => void): Promise<LedgerEntry | RepairTarget | null> {
     return this.mutate(async () => {
       await this.ledger.reloadIfPending();
+      await this.ledger.refreshMissingInventory(this.options.hasRetainedInventory);
       const selected = this.ledger.get(kind, name);
       if (expectedSelection && !isDeepStrictEqual(selected, expectedSelection)) {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content selection changed before removal");

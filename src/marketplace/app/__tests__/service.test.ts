@@ -1255,6 +1255,29 @@ describe("MarketplaceService", () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("discards revocation rules read for a package removed during the source read", async () => {
+    await installPackage("skill");
+    const { syncer } = (service as unknown as { options: { syncer: SourceSyncer } }).options;
+    const stalled = deferred<void>();
+    const reading = deferred<void>();
+    vi.spyOn(syncer, "readRevocations").mockImplementationOnce(async () => {
+      reading.resolve();
+      await stalled.promise;
+      return [{ kind: "skill", name: "review", versions: "*", reason: "withdraw package", at: AT.toISOString(), action: "uninstall" }];
+    });
+    const before = feeds.length;
+    const feeding = service.enforceRevocations();
+    await reading.promise;
+    try {
+      await store.uninstall("skill", "review", EMPTY_MARKETPLACE_POLICY);
+    } finally {
+      stalled.resolve();
+      await feeding;
+    }
+    expect(feeds.slice(before)).toEqual([{ rules: [], unreadable: [] }]);
+    expect(service.takeRevocationNotice()).toBeNull();
+  });
+
   it("refuses removal of a different generation with identical source and version", async () => {
     await installPackage("skill");
     const [selected] = store.list();

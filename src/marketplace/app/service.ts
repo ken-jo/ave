@@ -158,7 +158,7 @@ type HeldPlan = { policyDigest: string; folder: CapturedFolder | null } & (
   | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec }
 );
 
-function heldTarget(held: HeldPlan): PendingBinding {
+function heldTarget(held: HeldPlan): InstallTarget {
   switch (held.kind) {
     case "plugin":
       return { kind: "plugin", name: held.plan.name, sourceId: held.plan.sourceId };
@@ -171,7 +171,7 @@ function heldTarget(held: HeldPlan): PendingBinding {
   }
 }
 
-type PendingBinding = Omit<BoundInstall, "sourceId"> & { sourceId: string | null };
+type InstallTarget = Omit<BoundInstall, "sourceId"> & { sourceId: string | null };
 
 /** Reviewed and required installs record the current app version; automatic updates retain the baseline. */
 interface StagedReview {
@@ -468,7 +468,6 @@ export class MarketplaceService implements RetirementEntryLookup {
   /** Cache drive-mapping classifications only for badges; each actual read reclassifies the folder. */
   private readonly folderClasses = new Map<string, { network: FolderNetwork; at: number }>();
   /** In-flight installs are judged by their destination source, never the source being left. */
-  private readonly pendingBindings = new Map<string, PendingBinding>();
   /** Feeds run one after another, so an older feed never lands after a newer one. */
   private feedTail: Promise<unknown> = Promise.resolve();
   /** One enforcement pass at a time, so two passes never remove the same package. */
@@ -1772,8 +1771,6 @@ export class MarketplaceService implements RetirementEntryLookup {
         throw new MarketplaceError("PACKAGE_REVOKED", `${target.name} ${version} was revoked by ${this.viewSourceId(sourceId)} since plan ${planId} was made`);
       }
     }
-    const key = keyOf(target.kind, target.name);
-    if (held.kind !== "content") this.pendingBindings.set(key, target);
     try {
       await this.feedRevocations();
       const extension = componentConsents.filter((consent): consent is ExtensionComponentConsent => "kind" in consent && consent.kind === "extension");
@@ -1784,7 +1781,6 @@ export class MarketplaceService implements RetirementEntryLookup {
       }
       return await this.runInstall(planId, held, agent as Array<Exclude<ComponentConsent, ExtensionComponentConsent>>, extension, review);
     } finally {
-      if (this.pendingBindings.get(key) === target) this.pendingBindings.delete(key);
       await this.refeedAfter(`${target.kind} ${target.name} install`);
     }
   }
@@ -2472,18 +2468,19 @@ export class MarketplaceService implements RetirementEntryLookup {
     return run;
   }
 
-  /** Feed destination-source rules for in-flight installs, but enforce only settled installs. */
+  /** Source reads can outlast a direct store mutation or Studio selection. */
   private async feedOnce(): Promise<RevokedInstall[]> {
-    const pending = [...this.pendingBindings.entries()];
-    const inFlight = new Set(pending.map(([key]) => key));
-    const settled = (await this.installedAll("selected")).filter((item) => !inFlight.has(keyOf(item.kind, item.name)));
-    const bound = boundOf(settled);
-    for (const [, binding] of pending) {
-      if (binding.sourceId !== null) bound.push({ kind: binding.kind, name: binding.name, sourceId: binding.sourceId });
+    let settled = await this.installedAll("selected");
+    for (;;) {
+      const feed = await revocationFeed(boundOf(settled),
+        (sourceId) => this.options.syncer.readRevocations(sourceId, this.options.versionContext().appVersion));
+      const current = await this.installedAll("selected");
+      if (isDeepStrictEqual(current, settled)) {
+        await this.options.revocations.apply(feed);
+        return revokedAmong(settled, feed.rules);
+      }
+      settled = current;
     }
-    const feed = await revocationFeed(bound, (sourceId) => this.options.syncer.readRevocations(sourceId, this.options.versionContext().appVersion));
-    await this.options.revocations.apply(feed);
-    return revokedAmong(settled, feed.rules);
   }
 
   /** Preserve policy-locked installs and recheck each revocation under the package lock before removal. */
