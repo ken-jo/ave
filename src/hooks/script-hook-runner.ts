@@ -455,6 +455,7 @@ export async function runOneHookScript(
         allowWrite: confinement ? [confinement.dataDir] : [projectDir],
         ownedReadRoots: confinement ? [confinement.generationRoot] : [],
         egressOwner: hookEgressOwner,
+        ...(extensionPluginId !== undefined && process.platform === "win32" ? { allowProtectedNameLimitation: true } : {}),
         workspaceRoots: confinement ? [] : [projectDir],
         assertStillValid: phase => {
           assertHookStillAdmitted();

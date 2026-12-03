@@ -2156,6 +2156,7 @@ class StdioTransport implements McpTransport {
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(process.platform === "win32" ? {
+        allowProtectedNameLimitation: true,
         assertStillValid: (phase) => {
           this.admitStart?.();
           assertFallbackCurrent?.(phase);

@@ -1019,7 +1019,9 @@ export function createOutOfProcessPluginFactory(
           try {
             native = await startMxc();
           } catch (error) {
-            if (process.platform !== "win32" || !(error instanceof MxcProtectedNameLimitationError)) throw error;
+            if (process.platform !== "win32" || spec.launch.kind !== "entry" || !(error instanceof MxcProtectedNameLimitationError)) {
+              throw error;
+            }
             limitation = error;
           }
         }

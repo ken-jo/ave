@@ -237,7 +237,10 @@ export async function spawnMxcPluginChild(
       },
       // Checked on a snapshot of the exact request admission later consumes, so this is the request that runs. A macOS
       // launch is composed from these very command, arguments and directory, so there is no request to compare.
-      ...(process.platform === "win32" ? { assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }) } : {}),
+      ...(process.platform === "win32" ? {
+        allowProtectedNameLimitation: intent.processEnv === undefined,
+        assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
+      } : {}),
     });
   } catch (error) {
     // Unverified startup cleanup keeps the planner's state: the process may still exist.

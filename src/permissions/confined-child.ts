@@ -199,6 +199,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
   readonly assertRequest?: (request: ContainerRequest, admittedCwd: string) => void;
+  /** This caller can consider a trusted host start after a qualifying Windows MXC refusal. */
+  readonly allowProtectedNameLimitation?: boolean;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
@@ -522,8 +524,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
       }, spec.filesystemOwnership, spec.stagingRoot);
-      grants = rankMxcFilesystem(windows.model, spec.parent !== undefined || userHookOwner || spec.egressOwner.role === "worker"
-        ? undefined : paths => { rankedPaths = paths; });
+      grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
+        ? paths => { rankedPaths = paths; } : undefined);
       assertWindowsPolicy = windows.assertStillValid;
       const ranked = grants;
       admitted = { assertStillValid: () => {

@@ -4,9 +4,12 @@ import { win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
+import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
+import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
+import { spawnMxcPluginChild } from "../../plugins/isolation/mxc-plugin-child.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
-import { MxcCapabilityUnavailableError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
 import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
@@ -47,6 +50,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("../mxc-runtime-root.js", async (original) => ({
   ...await original<typeof import("../mxc-runtime-root.js")>(), requireMxcContainerStartRoot: () => state.startRoot(),
+  mxcStagingParent: () => SYNTHETIC_MXC_STAGING_PARENT,
 }));
 vi.mock("../confinement-state-paths.js", async (original) => ({
   ...await original<typeof import("../confinement-state-paths.js")>(), declaredConfinementStatePaths: () => state.declared(),
@@ -384,7 +388,7 @@ describe("native confined holder admission", () => {
       denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
     }), assertStillValid: state.validate });
     const offer = vi.fn();
-    const start = spawnMxcConfinedChild({ ...spec(), egressOwner, args: ["first\nsecond"] }).catch((error: unknown) => {
+    const start = spawnMxcConfinedChild({ ...spec(), allowProtectedNameLimitation: true, egressOwner, args: ["first\nsecond"] }).catch((error: unknown) => {
       if (error instanceof MxcProtectedNameLimitationError) offer();
       throw error;
     });
@@ -408,12 +412,35 @@ describe("native confined holder admission", () => {
       throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
     });
     const start = spawnMxcConfinedChild({
-      ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+      ...spec(), allowProtectedNameLimitation: true, egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
     });
     await expect(start).rejects.toMatchObject(supervisorPresent
       ? { code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
         scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name", denyRows: [{ row: deny, source: "floor" }] }] }
       : { name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
+    expect(state.lease).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it("reports the ordinary ranked deny-ancestor refusal for a process-kind plugin child", async () => {
+    const input = spec();
+    const deny = win32.join(input.cwd, ".ave", "commands");
+    const launch = nativePluginLaunch();
+    const staging = win32.dirname(launch.home);
+    const write = [input.cwd, staging];
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: write,
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const start = spawnMxcPluginChild({
+      ...launch, filesystemOwnership: { ...launch.filesystemOwnership, writeRoots: write },
+    }, {
+      pluginId: "sample", command: input.command, args: input.args, cwd: input.cwd, baseEnv: input.baseEnv,
+      envelope: { read: [], write: [input.cwd] }, floorPierces: [], processEnv: {},
+    });
+
+    await expect(start).rejects.toMatchObject(new MxcWritableDenyAncestorError(deny, input.cwd));
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
   });
@@ -430,7 +457,7 @@ describe("native confined holder admission", () => {
         policyGrantRow("C:\\Windows", "ro", "extension-manifest", true)],
     }), assertStillValid: state.validate });
     const start = spawnMxcConfinedChild({
-      ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+      ...spec(), allowProtectedNameLimitation: true, egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
     });
     await expect(start).rejects.toMatchObject({ name: "MxcWritableDenyAncestorError", denied: deny });
     expect(state.lease).not.toHaveBeenCalled();
@@ -446,7 +473,7 @@ describe("native confined holder admission", () => {
         denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
       }), assertStillValid: state.validate });
       return spawnMxcConfinedChild({
-        ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+        ...spec(), allowProtectedNameLimitation: true, egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
       }).catch(error => error);
     };
     const first = await preflight();
