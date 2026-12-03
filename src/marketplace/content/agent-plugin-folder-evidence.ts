@@ -1,6 +1,6 @@
 export interface AgentPluginFolderEvidence {
   directories: string[];
-  omissions: Array<{ path: string; kind: "link" | "special" }>;
+  omissions: Array<{ path: string; kind: "link" | "special"; reason?: string }>;
 }
 
 /** These directories can be present even when no captured file establishes their kind. */

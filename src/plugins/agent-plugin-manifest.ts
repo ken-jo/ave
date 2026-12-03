@@ -147,7 +147,14 @@ export function validatePluginManifestShape(bytes: Buffer | string, onIgnoredFie
 }
 
 export function parseAgentPluginManifest(bytes: Buffer | string, expected: AgentPluginManifestIdentity = {}): AgentPluginPackageManifest {
-  const { document, projected, executable } = validatePluginManifestShape(bytes, expected.onIgnoredField);
+  return projectAgentPluginManifest(validatePluginManifestShape(bytes, expected.onIgnoredField), expected);
+}
+
+/** Finish identity checks using the manifest shape already read during kind selection. */
+export function projectAgentPluginManifest(
+  { document, projected, executable }: ReturnType<typeof validatePluginManifestShape>,
+  expected: AgentPluginManifestIdentity = {},
+): AgentPluginPackageManifest {
   if (executable) throw new Error("plugin.json declares an extension process");
   if (expected.publisher) {
     assertSchema(validators().portable, document);

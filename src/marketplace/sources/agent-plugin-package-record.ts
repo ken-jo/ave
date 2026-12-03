@@ -1,0 +1,152 @@
+import { validatePortableFolderDescriptor } from "../catalog/validate.js";
+import type { AgentPluginComponents, PackageDescriptor } from "../catalog/types.js";
+import { agentPluginDiagnosticMessage, discoverAgentPluginComponents } from "../content/agent-plugin-components.js";
+import { checkContentFiles } from "../content/rules.js";
+import { MarketplaceError } from "../errors.js";
+import { selectAgentPluginSkillResources } from "../../main/skill-store.js";
+import { sha256Hex } from "../../lib/hex-digest-equal.js";
+import { isStableAgentPluginVersion, localAgentPluginVersion } from "../../plugins/agent-plugin-manifest.js";
+import { AVE_EXTENSION_NAMESPACE, type AgentPluginPackageManifest } from "../../plugins/public-contract.js";
+import { canonicalStringify } from "../../shared/canonical-json.js";
+import { treeDigest } from "../resolve/tree-digest.js";
+import type { AgentPluginFolderCapture, FolderFile } from "./folder-tree.js";
+
+type AgentPluginDescriptor = PackageDescriptor & { kind: "agent-plugin" };
+
+interface AgentPluginEntryReferences {
+  skills: Array<{ name: string; entry: string; resources: string[] }>;
+  agents: Array<{ name: string; entry: string }>;
+  prompts: Array<{ name: string; entry: string }>;
+  mcp: string | null;
+  hooks: string | null;
+  routines: string | null;
+}
+
+interface CapturedPackageFile {
+  readonly path: string;
+  readonly sha256: string;
+  readonly executable: boolean;
+  readonly role: "payload" | "descriptor" | "excluded";
+}
+
+export interface AgentPluginPackageRecord {
+  readonly captureDigest: string;
+  readonly recordDigest: string;
+  readonly installDigest: string;
+  readonly hasAuthoredDescriptor: boolean;
+  readonly versionSynthesized: boolean;
+  readonly authoredVersion?: string | null;
+  readonly diagnostics: readonly { subject: string; message: string }[];
+  readonly skipped: readonly string[];
+  readonly capturedFiles: readonly CapturedPackageFile[];
+  descriptor(): AgentPluginDescriptor;
+  authoredDescriptor(): FolderFile | null;
+  entryReferences(): AgentPluginEntryReferences;
+  installFiles(): FolderFile[];
+}
+
+const DECISION_FORMAT = 1;
+const EXTENSION_ROOT = AVE_EXTENSION_NAMESPACE;
+
+export function buildAgentPluginPackageRecord(
+  capture: AgentPluginFolderCapture,
+  authored: PackageDescriptor | null,
+  profile: "marketplace" | "strict",
+  recognizedManifest?: AgentPluginPackageManifest,
+): AgentPluginPackageRecord {
+  if (Boolean(capture.descriptor) !== Boolean(authored) || (authored && authored.kind !== "agent-plugin")) {
+    throw new Error("Agent Plugin descriptor differs from the captured slot");
+  }
+  if (authored && recognizedManifest) throw new Error("Authored descriptor identity must be checked against the manifest");
+  checkContentFiles("agent-plugin", capture.files, { localAgentPlugin: true });
+  const { components, diagnostics, skipped, manifest } = discoverAgentPluginComponents(
+    capture.files,
+    authored ? { name: authored.name, version: authored.version, minAppVersion: authored.minAppVersion } : {},
+    capture.evidence,
+    true,
+    recognizedManifest,
+  );
+  if (profile === "strict" && diagnostics[0]) {
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${diagnostics[0].subject}: ${agentPluginDiagnosticMessage(diagnostics[0])}`);
+  }
+  const isSkipped = (path: string) => [...skipped].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+  if (authored) {
+    const claimed = authored.payload.components as AgentPluginComponents;
+    const effectiveClaims = {
+      ...claimed,
+      skills: claimed.skills.filter(({ name }) => !isSkipped(`skills/${name}/SKILL.md`) || capture.files.some(({ path }) => path === `skills/${name}`)),
+      mcpServers: isSkipped("mcp.json") ? {} : claimed.mcpServers,
+      prompts: claimed.prompts.filter(({ name }) => !isSkipped(`${EXTENSION_ROOT}/prompts/${name}.md`)),
+      agents: claimed.agents.filter(({ name }) => !isSkipped(`${EXTENSION_ROOT}/agents/${name}/AGENTS.md`)),
+      hooks: isSkipped(`${EXTENSION_ROOT}/hooks.json`) ? [] : claimed.hooks,
+      routineTemplates: isSkipped(`${EXTENSION_ROOT}/routines.json`) ? [] : claimed.routineTemplates,
+    };
+    if (canonicalStringify(effectiveClaims) !== canonicalStringify(components)) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package descriptor components differ from the captured components");
+    }
+  }
+  const files = capture.files.filter(({ path }) => !isSkipped(path)).map((file) => ({ ...file, data: Buffer.from(file.data) }));
+  const byPath = new Map(files.map(({ path, data }) => [path, data]));
+  const entryIfPresent = (path: string) => byPath.has(path) ? path : null;
+  const references: AgentPluginEntryReferences = {
+    skills: components.skills.map(({ name }) => {
+      const root = `skills/${name}/`;
+      return { name, entry: `${root}SKILL.md`, resources: selectAgentPluginSkillResources(byPath, root).map(({ path }) => `${root}${path}`) };
+    }),
+    agents: components.agents.map(({ name }) => ({ name, entry: `${EXTENSION_ROOT}/agents/${name}/AGENTS.md` })),
+    prompts: components.prompts.map(({ name }) => ({ name, entry: `${EXTENSION_ROOT}/prompts/${name}.md` })),
+    mcp: entryIfPresent("mcp.json"),
+    hooks: entryIfPresent(`${EXTENSION_ROOT}/hooks.json`),
+    routines: entryIfPresent(`${EXTENSION_ROOT}/routines.json`),
+  };
+  const installDigest = treeDigest(files);
+  const rawDescriptor = capture.descriptor && {
+    path: capture.descriptor.listedPath, data: Buffer.from(capture.descriptor.data), executable: capture.descriptor.executable,
+  };
+  const captured = capture.files.map(({ path, data, executable }) => ({ path, sha256: sha256Hex(data), executable }));
+  const descriptorFile = rawDescriptor && { path: rawDescriptor.path, sha256: sha256Hex(rawDescriptor.data), executable: rawDescriptor.executable };
+  const captureDigest = sha256Hex(canonicalStringify({
+    files: captured,
+    descriptor: descriptorFile,
+    manifest: capture.manifest?.listedPath ?? null,
+    directories: capture.directories,
+    omissions: capture.evidence.omissions,
+  }));
+  const own = manifest.extensions?.[AVE_EXTENSION_NAMESPACE];
+  const versionSynthesized = !authored && !isStableAgentPluginVersion(manifest.version);
+  const descriptor: AgentPluginDescriptor = authored
+    ? { ...authored, kind: "agent-plugin", payload: { ...authored.payload, components } }
+    : {
+      schemaVersion: 2, kind: "agent-plugin", name: manifest.name,
+      version: localAgentPluginVersion(manifest.version, installDigest),
+      minAppVersion: own?.requires?.minAppVersion ?? "0.12.0",
+      ...(own?.displayName ? { displayName: own.displayName } : {}),
+      ...(manifest.description?.trim() ? { description: manifest.description.trim() } : {}),
+      payload: { manifest: "plugin.json", components },
+    };
+  const checked = authored ? null : validatePortableFolderDescriptor(descriptor);
+  if (checked && !checked.ok) throw new MarketplaceError("SOURCE_INDEX_INVALID", checked.error, checked.credential ? { detail: checked.credential } : undefined);
+  const effective = structuredClone(descriptor);
+  const decisions = diagnostics.map(({ reason, subject, captureReason }) => ({ reason, subject, captureReason }));
+  const capturedFiles: CapturedPackageFile[] = captured.map((file) => Object.freeze({
+    ...file, role: isSkipped(file.path) ? "excluded" : "payload",
+  }));
+  if (descriptorFile) capturedFiles.push(Object.freeze({ ...descriptorFile, role: "descriptor" }));
+  capturedFiles.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  const recordDigest = sha256Hex(canonicalStringify({ format: DECISION_FORMAT, captureDigest, installDigest, descriptor: effective, references, decisions }));
+  return Object.freeze({
+    captureDigest,
+    recordDigest,
+    installDigest,
+    hasAuthoredDescriptor: authored !== null,
+    versionSynthesized,
+    ...(versionSynthesized ? { authoredVersion: manifest.version ?? null } : {}),
+    diagnostics: Object.freeze(diagnostics.map((item) => Object.freeze({ subject: item.subject, message: agentPluginDiagnosticMessage(item) }))),
+    skipped: Object.freeze([...skipped].sort()),
+    capturedFiles: Object.freeze(capturedFiles),
+    descriptor: () => structuredClone(effective),
+    authoredDescriptor: () => rawDescriptor && { ...rawDescriptor, data: Buffer.from(rawDescriptor.data) },
+    entryReferences: () => structuredClone(references),
+    installFiles: () => files.map((file) => ({ ...file, data: Buffer.from(file.data) })),
+  });
+}

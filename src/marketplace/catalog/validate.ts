@@ -358,6 +358,7 @@ export interface IndexContext {
 
 export interface ValidatedIndex {
   index: MarketplaceIndex;
+  hasAgentPluginEntries: boolean;
   diagnostics: CatalogDiagnostic[];
   excluded: CatalogExclusion[];
 }
@@ -467,7 +468,7 @@ export function validateIndexText(text: string, context: IndexContext): Validati
   });
   const packages = admitted.filter((entry) => !excludedOnly.has(entry));
   const excluded = admitted.flatMap((entry) => exclusions.get(entry) ?? []);
-  return { ok: true, value: { index: { ...root, packages }, diagnostics, excluded } };
+  return { ok: true, value: { index: { ...root, packages }, hasAgentPluginEntries: root.packages.some((entry) => isRecord(entry) && entry.kind === "agent-plugin"), diagnostics, excluded } };
 }
 
 export interface DescriptorContext {

@@ -332,6 +332,7 @@ export const CHANNELS = {
   gitMarketplace: {
     sourcesList: "ave:marketplace:sources:list",
     sourcesPreview: "ave:marketplace:sources:preview",
+    sourcesCancelPreview: "ave:marketplace:sources:cancel-preview",
     sourcesAdd: "ave:marketplace:sources:add",
     sourcesAcknowledge: "ave:marketplace:sources:acknowledge",
     sourcesPickFolder: "ave:marketplace:sources:pick-folder",

@@ -3201,6 +3201,7 @@ export const en = {
   "gitMarketplace.error.contentRule": "The package breaks a content rule (a file's type, size or count), so nothing was installed. Tell the marketplace's owner; Copy details names the file.",
   "gitMarketplace.error.noArtifact.folderHasNoBuild": "The folder has no built {name} extension (plugin.json and dist/), so nothing was installed. Build the extension into dist/, or add its git repository instead.",
   "gitMarketplace.error.contentRule.linkOutsideFolder": "{path} links outside the folder (to {target}), and Ave installs files from inside the folder only. Copy the file into the folder instead of linking it.",
+  "gitMarketplace.error.contentRule.unprovedLink": "Ave could not verify the target of {path} inside the selected folder. Copy the target into the folder as a regular file.",
   "gitMarketplace.error.contentRule.linkToNetwork": "{path} links to a network location ({target}), and Ave does not follow links to other computers. Copy the file into the folder instead of linking it.",
   "gitMarketplace.error.contentRule.linkToSkipped": "{path} links into {target}, which Ave never reads (version-control data or system files). Copy the file into the folder instead of linking it.",
   "gitMarketplace.error.contentRule.specialFile": "{path} is a device, socket or pipe, not a file, so it cannot be installed. Remove {path} from the folder.",

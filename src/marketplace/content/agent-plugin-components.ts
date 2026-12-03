@@ -250,17 +250,20 @@ interface ComponentDiagnostic {
   subject: string;
   packageName: string;
   severity: "warning";
+  captureReason?: string;
+  consequence?: string;
 }
 
 export function agentPluginDiagnosticMessage(diagnostic: ComponentDiagnostic): string {
-  return COMPONENT_MESSAGES[diagnostic.reason];
+  const message = COMPONENT_MESSAGES[diagnostic.reason];
+  return diagnostic.consequence ? `${message} (${diagnostic.captureReason ?? "special-file"}). ${diagnostic.consequence}` : message;
 }
 
 function discoverSkills(
   files: readonly AgentPluginFile[],
   map: ReadonlyMap<string, Buffer>,
   evidence: AgentPluginFolderEvidence | undefined,
-  report: (subject: string, reason: ComponentDiagnostic["reason"], stage?: ComponentDiagnostic["stage"]) => void,
+  report: (subject: string, reason: ComponentDiagnostic["reason"], stage?: ComponentDiagnostic["stage"], path?: string) => void,
 ): AgentPluginComponents["skills"] {
   const directories = new Set(evidence?.directories);
   const candidates = new Set<string>();
@@ -282,14 +285,14 @@ function discoverSkills(
     const path = `${root}SKILL.md`;
     const subject = isPortableSkillName(name) ? path : `skills/#${ordinal}/SKILL.md`;
     if (directories.has(path)) {
-      report(subject, "wrong-kind");
+      report(subject, "wrong-kind", "discovery", path);
       continue;
     }
     const entry = map.get(path);
     if (!entry) throw new Error("Discovered skill entry is missing from the package");
     const parsed = parsePortableSkill(entry, name);
     if (!parsed.ok) {
-      report(subject, parsed.reason);
+      report(subject, parsed.reason, "discovery", path);
       continue;
     }
     const group = files.filter((file) => file.path.startsWith(root))
@@ -312,45 +315,74 @@ export function discoverAgentPluginComponents(
   files: readonly AgentPluginFile[],
   expected: AgentPluginManifestIdentity = {},
   evidence?: AgentPluginFolderEvidence,
-): { components: AgentPluginComponents; diagnostics: ComponentDiagnostic[] } {
+  projectSkips = false,
+  recognizedManifest?: ReturnType<typeof parseAgentPluginManifest>,
+): { components: AgentPluginComponents; diagnostics: ComponentDiagnostic[]; skipped: ReadonlySet<string>; manifest: ReturnType<typeof parseAgentPluginManifest> } {
   const index = new PackageEntryIndex();
   for (const path of evidence?.directories ?? []) index.add(path, "directory");
   for (const { path } of evidence?.omissions ?? []) index.add(path, "excluded");
   for (const { path } of files) index.add(path, "file");
   const map = new Map(files.map((file) => [file.path, file.data]));
-  const executable = new Set(files.filter((file) => file.executable === true).map((file) => file.path));
   const manifestBytes = map.get("plugin.json");
   if (!manifestBytes) fail("plugin.json", "is missing");
   let manifest: ReturnType<typeof parseAgentPluginManifest>;
-  try { manifest = parseAgentPluginManifest(manifestBytes, expected); }
+  try { manifest = recognizedManifest ?? parseAgentPluginManifest(manifestBytes, expected); }
   catch (error) { fail("plugin.json", (error as Error).message); }
   const own = manifest.extensions?.["ai.agent-connector.ave"];
   const auth = (own?.mcpAuth ?? {}) as BundledMcpAuth;
   const diagnostics: ComponentDiagnostic[] = [];
-  const report = (subject: string, reason: ComponentDiagnostic["reason"], stage: ComponentDiagnostic["stage"] = "discovery") => {
+  const skipped = new Set<string>();
+  const report = (subject: string, reason: ComponentDiagnostic["reason"], stage: ComponentDiagnostic["stage"] = "discovery", path = subject) => {
+    skipped.add(path);
     diagnostics.push({ subject, reason, stage, packageName: manifest.name, severity: "warning" });
   };
-  for (const [ordinal, { path, kind }] of (evidence?.omissions ?? []).entries()) {
-    if (!isAgentPluginComponentLocation(path)) throw new Error("Excluded entry is outside the component locations");
+  for (const [ordinal, { path, kind, reason }] of (evidence?.omissions ?? []).entries()) {
+    if (!projectSkips && !isAgentPluginComponentLocation(path)) throw new Error("Excluded entry is outside the component locations");
     const [, child, entry] = path.split("/");
     const subject = path.startsWith("skills/")
       ? child && isPortableSkillName(child)
         ? `skills/${child}${entry === "SKILL.md" ? "/SKILL.md" : ""}`
         : `skills/#${ordinal + 1}`
-      : path === "skills" ? path : "mcp.json";
-    report(subject, kind === "link" ? "excluded-link" : "excluded-special", "capture");
+      : projectSkips ? path : path === "skills" ? path : "mcp.json";
+    report(projectSkips ? path : subject, kind === "link" ? "excluded-link" : "excluded-special", "capture", path);
+    if (projectSkips) {
+      const diagnostic = diagnostics.at(-1)!;
+      if (reason) diagnostic.captureReason = reason;
+      if (path === "skills") diagnostic.consequence = "skills disabled";
+      else if (/^skills\/[^/]+(?:\/SKILL\.md)?$/u.test(path)) diagnostic.consequence = "skill skipped";
+      else if (path === "mcp.json") diagnostic.consequence = "MCP servers disabled";
+      else if (path === "ai.agent-connector.ave") diagnostic.consequence = "prompts, agents, hooks and routines disabled";
+      else if (path === "ai.agent-connector.ave/prompts") diagnostic.consequence = "prompts disabled";
+      else if (path === "ai.agent-connector.ave/agents") diagnostic.consequence = "agents disabled";
+      else if (path === "ai.agent-connector.ave/hooks.json") diagnostic.consequence = "hooks disabled";
+      else if (path === "ai.agent-connector.ave/routines.json") diagnostic.consequence = "routines disabled";
+      else if (PROMPT_PATH.test(path)) diagnostic.consequence = "prompt skipped";
+      else if (AGENT_PATH.test(path)) diagnostic.consequence = "agent skipped";
+      else diagnostic.consequence = "entry excluded";
+    }
   }
   if (map.has("skills")) report("skills", "wrong-kind");
   const skills = discoverSkills(files, map, evidence, report);
   for (const [index, path] of files.map((file) => file.path).filter(isStraySkillFile).sort().entries()) {
-    report(path.length <= 128 ? path : `skills/#${index + 1}`, "stray-skill-file");
+    report(path.length <= 128 ? path : `skills/#${index + 1}`, "stray-skill-file", "discovery", path);
   }
   if (evidence?.directories.includes("mcp.json") || files.some(({ path }) => path.startsWith("mcp.json/"))) {
     report("mcp.json", "wrong-kind");
   }
+  const removed = new Set(skipped);
+  for (const path of skipped) {
+    if (/^skills\/[^/]+\/SKILL\.md$/u.test(path)) removed.add(path.slice(0, -"/SKILL.md".length));
+  }
+  const excluded = [...removed];
+  const kept = projectSkips ? files.filter(({ path }) => !excluded.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) : files;
+  if (projectSkips) {
+    map.clear();
+    for (const { path, data } of kept) map.set(path, data);
+  }
+  const executable = new Set(kept.filter((file) => file.executable === true).map((file) => file.path));
   const prompts: AgentPluginComponents["prompts"] = [];
   const agents: AgentPluginComponents["agents"] = [];
-  for (const file of files) {
+  for (const file of kept) {
     const promptMatch = PROMPT_PATH.exec(file.path);
     if (promptMatch) prompts.push({ ...parsePackagePrompt(file.data, file.path, promptMatch[1]!), digest: sha256Hex(file.data) });
     const agentMatch = AGENT_PATH.exec(file.path);
@@ -367,7 +399,11 @@ export function discoverAgentPluginComponents(
   agents.sort((a, b) => a.name.localeCompare(b.name));
   const mcp = map.get("mcp.json");
   if (!mcp && Object.keys(auth).length > 0) fail("plugin.json", "mcpAuth declares a server without mcp.json");
-  const staticServers = mcp ? projectPortableMcp(parsePortableMcp(mcp), auth) : {};
+  let staticServers: ReturnType<typeof projectPortableMcp> = {};
+  if (mcp) {
+    try { staticServers = projectPortableMcp(parsePortableMcp(mcp), auth); }
+    catch (error) { fail("mcp.json", (error as Error).message); }
+  }
   const mcpServers = Object.create(null) as AgentPluginComponents["mcpServers"];
   for (const name of Object.keys(staticServers).sort()) {
     const server = staticServers[name]!;
@@ -380,7 +416,7 @@ export function discoverAgentPluginComponents(
   const routineBytes = map.get("ai.agent-connector.ave/routines.json");
   const hookBytes = map.get("ai.agent-connector.ave/hooks.json");
   return {
-    diagnostics,
+    diagnostics, skipped: removed, manifest,
     components: {
       skills, mcpServers,
       ...(Object.keys(auth).length > 0 ? { mcpAuth: auth } : {}),

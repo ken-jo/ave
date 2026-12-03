@@ -1,0 +1,641 @@
+import { sha256Hex } from "../../../lib/hex-digest-equal.js";
+import { promises as fsPromises } from "node:fs";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeVolume, TEST_FOLDER_LIMITS } from "../../__tests__/fixtures/folder-fs.js";
+import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
+
+import { stagedConsent } from "../../content/store.js";
+import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
+import { FolderTree } from "../folder-tree.js";
+
+const MANIFEST = JSON.stringify({
+  $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  name: "bundle", version: "1.0.0", description: "Before review",
+});
+const DESCRIPTOR = JSON.stringify({
+  schemaVersion: 2, kind: "agent-plugin", name: "bundle", version: "1.0.0", minAppVersion: "0.12.0",
+  payload: { manifest: "plugin.json", components: { skills: [], mcpServers: {}, prompts: [], agents: [], routineTemplates: [], hooks: [] } },
+});
+const REVIEWED_DIAGNOSTICS = ["skills/old/SKILL.md: Component location has the wrong kind"];
+
+function expectedPayloadDigest(files: Array<{ path: string; data: Buffer; executable: boolean }>): string {
+  return sha256Hex([...files]
+    .sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)))
+    .map(({ path, data, executable }) => `${executable ? "100755" : "100644"} ${sha256Hex(data)} ${path}\n`)
+    .join(""));
+}
+
+let root: string;
+let harness: FolderServiceHarness;
+
+beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "ave-folder-add-review-")); });
+afterEach(async () => {
+  try { await harness?.service.close(); }
+  finally { await rm(root, { recursive: true, force: true }); }
+});
+
+async function useVolume(fs: FakeVolume, now?: () => Date) {
+  harness = await folderService({ root, folders: { fs, platform: fs.platform, limits: TEST_FOLDER_LIMITS }, ...(now ? { now } : {}) });
+  return harness;
+}
+
+async function preview(input = "/bundle", acknowledge?: ["network-folder"]) {
+  const result = await harness.service.previewSource({ input, auth: "none", ...(acknowledge ? { acknowledge } : {}) });
+  if (result.type !== "package" || result.kind !== "agent-plugin") throw new Error("Expected a direct Agent Plugin preview");
+  return result;
+}
+
+it.each([false, true])("registers and pins one reviewed capture after byte and diagnostic drift (authored=%s)", async (authored) => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/README.md", "Before").dir("/bundle/skills/old/SKILL.md");
+  if (authored) fs.file("/bundle/ave-package.json", DESCRIPTOR);
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  const payloadOpens = fs.paths("open").filter((path) => path === "/bundle/README.md");
+  fs.file("/bundle/README.md", "After").remove("/bundle/skills/old").dir("/bundle/skills/new/SKILL.md");
+  fs.calls.length = 0;
+
+  const added = await service.addSource({ previewId: reviewed.previewId, id: "team-bundle", label: "Team bundle" });
+  expect(added.pinnedCommit).toBe(reviewed.commit);
+  expect(added).toMatchObject({ id: "team-bundle", label: "Team bundle", diagnostics: REVIEWED_DIAGNOSTICS });
+  expect(reviewed).toMatchObject({ diagnostics: REVIEWED_DIAGNOSTICS });
+  expect(payloadOpens).toHaveLength(1);
+  expect(fs.paths("open")).toEqual([]);
+  expect(fs.paths("readdir")).not.toContain("/bundle");
+  expect(await syncer.readSnapshot("team-bundle")).toMatchObject({
+    sourceId: "team-bundle", commit: reviewed.commit, marketplace: { name: "team-bundle", displayName: "Team bundle" },
+  });
+
+  // An independently authorized refresh reads the current folder.
+  const refreshed = await syncer.sync("team-bundle");
+  expect(refreshed).toMatchObject({ status: "ok", changed: true });
+  expect(refreshed.pinnedCommit).not.toBe(reviewed.commit);
+  expect(fs.paths("open")).toContain("/bundle/README.md");
+});
+
+it("expires and drops an unused review, including its diagnostics", async () => {
+  let now = Date.parse("2026-10-02T00:00:00.000Z");
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).dir("/bundle/skills/old/SKILL.md");
+  const { service, registry, workRoot } = await useVolume(fs, () => new Date(now));
+  const reviewed = await preview();
+  now = Date.parse(reviewed.expiresAt);
+  fs.calls.length = 0;
+  await expect(service.addSource({ previewId: reviewed.previewId })).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+  expect(fs.calls).toEqual([]);
+  expect(registry.get("bundle")).toBeUndefined();
+  expect(await readdir(workRoot)).toEqual([]);
+  expect(reviewed).toMatchObject({ diagnostics: REVIEWED_DIAGNOSTICS });
+});
+
+it("accepts a ticket once and refuses a second ticket for the same folder without replacing its pin", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST);
+  const { service, registry, workRoot } = await useVolume(fs);
+  const first = await preview();
+  fs.file("/bundle/plugin.json", MANIFEST.replace("Before review", "Second review"));
+  const second = await preview();
+  const results = await Promise.allSettled([
+    service.addSource({ previewId: first.previewId, id: "first" }),
+    service.addSource({ previewId: first.previewId, id: "replay" }),
+  ]);
+  expect(results).toEqual(expect.arrayContaining([
+    { status: "fulfilled", value: expect.objectContaining({ pinnedCommit: first.commit }) },
+    { status: "rejected", reason: expect.objectContaining({ code: "PLAN_EXPIRED" }) },
+  ]));
+  await expect(service.addSource({ previewId: second.previewId, id: "second" })).rejects.toMatchObject({ code: "SOURCE_ID_TAKEN" });
+  expect(await registry.readState("first")).toMatchObject({ pinnedCommit: first.commit });
+  expect(registry.get("second")).toBeUndefined();
+  expect(await readdir(workRoot)).toEqual([]);
+});
+
+it("refuses a replaced root before reading any content or writing an entry", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST);
+  const { service, registry } = await useVolume(fs);
+  const reviewed = await preview();
+  fs.dir("/bundle").file("/bundle/plugin.json", MANIFEST);
+  fs.calls.length = 0;
+  await expect(service.addSource({ previewId: reviewed.previewId })).rejects.toMatchObject({
+    code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "moved" },
+  });
+  expect(fs.paths("open")).toEqual([]);
+  expect(registry.get("bundle")).toBeUndefined();
+});
+
+it("refuses a remapped confirmed drive before touching either endpoint", async () => {
+  const drives = { "Z:": "\\Device\\Mup\\before.example\\share" };
+  const fs = new FakeVolume("win32", { drives }).file("Z:\\bundle\\plugin.json", MANIFEST);
+  const { service, registry } = await useVolume(fs);
+  const reviewed = await preview("Z:\\bundle", ["network-folder"]);
+  drives["Z:"] = "\\Device\\Mup\\after.example\\share";
+  fs.calls.length = 0;
+  await expect(service.addSource({ previewId: reviewed.previewId })).rejects.toMatchObject({
+    code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "moved" },
+  });
+  expect(fs.calls.every(({ op }) => op === "queryDosDevice")).toBe(true);
+  expect(registry.get("bundle")).toBeUndefined();
+});
+
+it.each([
+  { path: "Z:\\bundle", authored: true },
+  { path: "\\\\files.example\\share\\bundle", authored: false },
+])("keeps network consent on the existing adapter for $path", async ({ path, authored }) => {
+  const fs = new FakeVolume("win32", { drives: { "Z:": "\\Device\\Mup\\files.example\\share" } })
+    .file(`${path}\\plugin.json`, MANIFEST).dir(`${path}\\skills\\old\\SKILL.md`);
+  if (authored) fs.file(`${path}\\ave-package.json`, DESCRIPTOR);
+  const { service } = await useVolume(fs);
+  await expect(service.previewSource({ input: path, auth: "none" })).resolves.toMatchObject({ type: "confirm" });
+  expect(fs.calls.every(({ op }) => op === "queryDosDevice")).toBe(true);
+  const reviewed = await preview(path, ["network-folder"]);
+  await expect(service.addSource({ previewId: reviewed.previewId })).resolves.toMatchObject({
+    pinnedCommit: reviewed.commit, acknowledged: ["network-folder"], diagnostics: REVIEWED_DIAGNOSTICS,
+  });
+});
+
+it.each([false, true])("refuses a selected-root link before reading payload (authored=%s)", async (authored) => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file("/bundle/README.md", "Private payload").link("/alias", "/bundle");
+  if (authored) fs.file("/bundle/ave-package.json", DESCRIPTOR);
+  const { service } = await useVolume(fs);
+  await expect(service.previewSource({ input: "/alias", auth: "none" })).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION" });
+  expect(fs.paths("open")).not.toContain("/bundle/README.md");
+});
+
+it("drops a pending capture on close and cleans prepared files when registration fails", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST);
+  const { service, registry, workRoot } = await useVolume(fs);
+  const reviewed = await preview();
+  const sourceRoot = join(root, "marketplaces");
+  await mkdir(join(sourceRoot, "sources.json"), { recursive: true });
+  await expect(service.addSource({ previewId: reviewed.previewId })).rejects.toThrow();
+  expect(registry.get("bundle")).toBeUndefined();
+  expect(await readdir(join(sourceRoot, "bundle", "snapshots"))).toEqual([]);
+  expect(await readdir(join(sourceRoot, "bundle"))).toEqual(["snapshots"]);
+
+  const pending = await preview();
+  await service.close();
+  await expect(service.addSource({ previewId: pending.previewId })).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+  expect(await readdir(workRoot)).toEqual([]);
+});
+
+it.skipIf(process.platform === "win32")("keeps the accepted pin after a registry directory sync failure and restart", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST);
+  const { service } = await useVolume(fs);
+  const reviewed = await preview();
+  const syncFailure = new Error("injected registry directory sync failure");
+  const sourceRoot = join(root, "marketplaces");
+  const sync = vi.fn().mockRejectedValue(syncFailure);
+  const open = fsPromises.open;
+  const spy = vi.spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === sourceRoot && args[1] === "r") handle.sync = sync;
+    return handle;
+  });
+  try {
+    await expect(service.addSource({ previewId: reviewed.previewId })).rejects.toMatchObject({ committed: true, cause: syncFailure });
+    expect(sync).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+  await service.close();
+
+  const restarted = await useVolume(fs);
+  expect(restarted.registry.get("bundle")).toMatchObject({ id: "bundle" });
+  expect(await restarted.registry.readState("bundle")).toMatchObject({ pinnedCommit: reviewed.commit });
+  expect(await restarted.syncer.readSnapshot("bundle")).toMatchObject({ commit: reviewed.commit });
+});
+
+it.each([false, true])("preserves captured authored policy and absence after replacement (present=%s)", async (present) => {
+  const policyPath = "policy/revocations.json";
+  const conditionalPath = "policy/revocations-by-app.json";
+  const rule = { kind: "skill", name: "retired", versions: "*", reason: "Before", at: "2026-10-02T00:00:00.000Z", action: "disable" };
+  const conditionalRule = { ...rule, appVersions: "0.12.0", successors: { plugins: [], hostKinds: [] } };
+  const policy = (entry: typeof rule) => JSON.stringify({ schemaVersion: 1, revocations: [entry] });
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file("/bundle/ave-package.json", DESCRIPTOR);
+  if (present) fs.file(`/bundle/${policyPath}`, policy(rule)).file(`/bundle/${conditionalPath}`, policy(conditionalRule));
+  const { service, syncer } = await useVolume(fs);
+  const capture = FolderTree.prototype.readAgentPluginPackage;
+  const spy = vi.spyOn(FolderTree.prototype, "readAgentPluginPackage").mockImplementation(async function (this: FolderTree, path) {
+    const result = await capture.call(this, path);
+    fs.file(`/bundle/${policyPath}`, policy({ ...rule, reason: "After" }));
+    fs.file(`/bundle/${conditionalPath}`, policy({ ...conditionalRule, reason: "After" }));
+    return result;
+  });
+  try {
+    const reviewed = await preview();
+    await service.addSource({ previewId: reviewed.previewId });
+    const files = [{ path: "plugin.json", data: Buffer.from(MANIFEST), executable: false }];
+    expect(await syncer.readSnapshot("bundle")).toMatchObject({
+      commit: reviewed.commit, packages: [{ treeSha256: expectedPayloadDigest(files) }],
+      revocations: present ? [rule] : [], conditionalRevocations: present ? [conditionalRule] : [],
+    });
+    for (const path of [policyPath, conditionalPath]) {
+      expect(fs.paths("open").filter((opened) => opened === `/bundle/${path}`)).toHaveLength(present ? 1 : 0);
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.each([false, true])("keeps the accepted pin and diagnostics on unchanged refresh (authored=%s)", async (authored) => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).dir("/bundle/skills/old/SKILL.md");
+  if (authored) fs.file("/bundle/ave-package.json", DESCRIPTOR);
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const snapshot = await syncer.readSnapshot(added.id);
+  expect(added.diagnostics).toEqual(REVIEWED_DIAGNOSTICS);
+  expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  expect(await syncer.readSnapshot(added.id)).toEqual(snapshot);
+});
+
+const EMPTY_MCP = '{"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{}}';
+const EMPTY_REVOCATIONS = '{"schemaVersion":1,"revocations":[]}';
+
+describe.each([false, true])("direct Agent Plugin digest (authored=%s)", (authored) => {
+  it.each([
+    { fixture: "plain", files: {} },
+    { fixture: "admitted internal link", files: { "server/empty.json": EMPTY_MCP }, link: { path: "mcp.json", target: "server/empty.json" } },
+    { fixture: "omitted escaping link", files: {}, link: { path: "._outside", target: "../outside.json" } },
+    { fixture: "wrong-kind entry", files: {}, directory: "skills/old/SKILL.md", diagnostic: REVIEWED_DIAGNOSTICS[0] },
+    { fixture: "revocation sidecars present", requiresDescriptor: true, files: { "policy/revocations.json": EMPTY_REVOCATIONS, "policy/revocations-by-app.json": EMPTY_REVOCATIONS } },
+    { fixture: "revocation sidecars absent", files: {}, directory: "policy" },
+    { fixture: "empty component directory", files: {}, directory: "skills" },
+  ].filter((test) => authored || !test.requiresDescriptor))("keeps one payload digest through Add, refresh and install planning for $fixture", async ({ files, link, directory, diagnostic }) => {
+    const fs = new FakeVolume("linux").file("/outside.json", EMPTY_MCP);
+    if (authored) fs.file("/bundle/ave-package.json", DESCRIPTOR);
+    const payload = { "plugin.json": MANIFEST, ...files };
+    for (const [path, bytes] of Object.entries(payload)) fs.file(`/bundle/${path}`, bytes);
+    if (link) fs.link(`/bundle/${link.path}`, link.target);
+    if (directory) fs.dir(`/bundle/${directory}`);
+    const expected: Record<string, string> = {};
+    for (const [path, bytes] of Object.entries(payload)) {
+      if (bytes !== undefined) expected[path] = bytes;
+    }
+    delete expected["policy/revocations.json"];
+    delete expected["policy/revocations-by-app.json"];
+    if (link?.path === "mcp.json") expected["mcp.json"] = EMPTY_MCP;
+    const expectedDigest = expectedPayloadDigest(Object.entries(expected).map(([path, data]) => ({ path, data: Buffer.from(data), executable: false })));
+    const { service, syncer } = await useVolume(fs);
+    const capture = vi.spyOn(FolderTree.prototype, "readAgentPluginPackage");
+    try {
+      const reviewed = await preview();
+      expect(reviewed.diagnostics).toEqual(diagnostic ? [diagnostic] : []);
+      expect(capture).toHaveBeenCalledTimes(1);
+
+      const added = await service.addSource({ previewId: reviewed.previewId });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(added).toMatchObject({ pinnedCommit: reviewed.commit, diagnostics: reviewed.diagnostics });
+      const snapshot = await syncer.readSnapshot(added.id);
+      expect(snapshot).toMatchObject({ commit: reviewed.commit, packages: [{ treeSha256: expectedDigest }] });
+
+      expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+      expect(await syncer.readSnapshot(added.id)).toEqual(snapshot);
+      expect(capture).toHaveBeenCalledTimes(2);
+
+      const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+      expect(plan).toMatchObject({ planId: expect.any(String), snapshotCommit: reviewed.commit });
+      expect(capture).toHaveBeenCalledTimes(3);
+      for (const result of capture.mock.results) {
+        if (result.type !== "return") throw new Error("Expected a folder capture");
+        const captured: Awaited<ReturnType<FolderTree["readAgentPluginPackage"]>> = await result.value;
+        expect(captured.files.map(({ path }) => path).sort()).toEqual(Object.keys(expected).sort());
+      }
+      expect(fs.paths("lstat")).not.toContain("/outside.json");
+    } finally {
+      capture.mockRestore();
+    }
+  });
+});
+
+it("uses the same payload for an indexed Agent Plugin snapshot, plan and content staging", async () => {
+  const fs = new FakeVolume("linux").file("/market/marketplace.json", JSON.stringify({
+    schemaVersion: 2, name: "team", displayName: "Team", packages: [{ kind: "agent-plugin", name: "bundle", path: "packages/bundle" }],
+  })).file("/market/packages/bundle/ave-package.json", DESCRIPTOR)
+    .file("/market/packages/bundle/plugin.json", MANIFEST)
+    .file("/market/packages/bundle/server/empty.json", EMPTY_MCP)
+    .link("/market/packages/bundle/mcp.json", "server/empty.json");
+  const { service, syncer, content } = await useVolume(fs);
+  const reviewed = await service.previewSource({ input: "/market", auth: "none" });
+  if (reviewed.type !== "marketplace") throw new Error("Expected a marketplace preview");
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const expectedDigest = expectedPayloadDigest([
+    { path: "plugin.json", data: Buffer.from(MANIFEST), executable: false },
+    { path: "mcp.json", data: Buffer.from(EMPTY_MCP), executable: false },
+    { path: "server/empty.json", data: Buffer.from(EMPTY_MCP), executable: false },
+  ]);
+  expect(await syncer.readSnapshot(added.id)).toMatchObject({
+    commit: reviewed.commit, packages: [{ path: "packages/bundle", treeSha256: expectedDigest }],
+  });
+  expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  await service.executeInstall(plan.planId);
+  expect(content[0]?.contentSha256).toBe(expectedDigest);
+  expect(content[0]?.files.map(({ path }) => path)).toEqual(["mcp.json", "plugin.json", "server/empty.json"]);
+});
+
+it("disables an escaping component without touching its target", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/ave-package.json", DESCRIPTOR).file("/bundle/plugin.json", MANIFEST);
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  fs.file("/outside.json", EMPTY_MCP).link("/bundle/mcp.json", "../outside.json");
+  const changed = await preview();
+  expect(changed.diagnostics).toEqual(["mcp.json: Component link was excluded (link-outside-folder). MCP servers disabled"]);
+  await expect(syncer.sync(added.id)).resolves.toMatchObject({ status: "ok", pinnedCommit: changed.commit });
+  await expect(service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" })).resolves.toMatchObject({
+    notInstalled: changed.diagnostics, components: { mcpServers: {} },
+  });
+  expect(fs.paths("lstat")).not.toContain("/outside.json");
+});
+
+it("keeps the same captured payload for the snapshot and plan after a later source edit", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/ave-package.json", DESCRIPTOR).file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/README.md", "Reviewed");
+  const { service, content } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const original = FolderTree.prototype.readAgentPluginPackage;
+  const capture = vi.spyOn(FolderTree.prototype, "readAgentPluginPackage").mockImplementation(async function (this: FolderTree, ...args) {
+    const captured = await original.apply(this, args);
+    fs.file("/bundle/README.md", "Changed");
+    return captured;
+  });
+  try {
+    const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle", snapshotCommit: reviewed.commit });
+    expect(capture).toHaveBeenCalledTimes(1);
+    fs.calls.length = 0;
+    await service.executeInstall(plan.planId);
+    expect(content[0]?.files.find(({ path }) => path === "README.md")?.data.toString()).toBe("Reviewed");
+    expect(fs.calls).toEqual([]);
+    await expect(service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle", snapshotCommit: reviewed.commit }))
+      .rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+  } finally {
+    capture.mockRestore();
+  }
+});
+
+async function indexedPreview() {
+  const reviewed = await harness.service.previewSource({ input: "/market", auth: "none" });
+  if (reviewed.type !== "marketplace") throw new Error("Expected marketplace preview");
+  return reviewed;
+}
+
+it.each([false, true])("plans an install for an unchanged case-variant descriptor (indexed=%s)", async (indexed) => {
+  const fs = new FakeVolume("linux", { caseSensitive: false });
+  const base = indexed ? "/market/packages/bundle" : "/bundle";
+  fs.file(`${base}/AVE-PACKAGE.JSON`, DESCRIPTOR).file(`${base}/plugin.json`, MANIFEST);
+  if (indexed) fs.file("/market/marketplace.json", JSON.stringify({
+    schemaVersion: 2, name: "team", displayName: "Team", packages: [{ kind: "agent-plugin", name: "bundle", path: "packages/bundle" }],
+  }));
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = indexed ? await indexedPreview() : await preview();
+  const opens = fs.paths("open");
+  expect(opens.filter((path) => path === `${base}/AVE-PACKAGE.JSON`)).toHaveLength(1);
+  expect(opens.filter((path) => path === `${base}/plugin.json`)).toHaveLength(1);
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  await expect(service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" })).resolves.toHaveProperty("planId");
+});
+
+it("plans an install for an indexed descriptor linked to a regular in-folder file", async () => {
+  const fs = new FakeVolume("linux").file("/market/marketplace.json", JSON.stringify({
+    schemaVersion: 2, name: "team", displayName: "Team", packages: [{ kind: "agent-plugin", name: "bundle", path: "packages/bundle" }],
+  })).file("/market/packages/bundle/plugin.json", MANIFEST)
+    .file("/market/packages/bundle/server/metadata.json", DESCRIPTOR)
+    .link("/market/packages/bundle/ave-package.json", "server/metadata.json");
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await indexedPreview();
+  expect(fs.paths("open").filter((path) => path === "/market/packages/bundle/server/metadata.json")).toHaveLength(1);
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  await expect(service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" })).resolves.toHaveProperty("planId");
+});
+
+it("installs the descriptorless folder it reviews with an invalid skill", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file("/bundle/skills/demo/SKILL.md", "not a skill");
+  const { service, syncer, content } = await useVolume(fs);
+  const reviewed = await preview();
+  expect(reviewed.diagnostics?.[0]).toContain("skills/demo/SKILL.md:");
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  await service.executeInstall(plan.planId);
+  expect(content).toHaveLength(1);
+});
+
+it("installs an authored folder whose declared skill entry is an admitted link", async () => {
+  const skill = "---\nname: demo\ndescription: Demo skill\n---\nA benign skill.\n";
+  const catalog = JSON.parse(DESCRIPTOR);
+  catalog.payload.components = deriveAgentPluginComponents([
+    { path: "plugin.json", data: Buffer.from(MANIFEST) },
+    { path: "skills/demo/SKILL.md", data: Buffer.from(skill) },
+    { path: "server/skill.md", data: Buffer.from(skill) },
+  ]);
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/ave-package.json", JSON.stringify(catalog))
+    .file("/bundle/server/skill.md", skill).dir("/bundle/skills/demo")
+    .link("/bundle/skills/demo/SKILL.md", "../../server/skill.md");
+  const { service, syncer, content } = await useVolume(fs);
+  const reviewed = await preview();
+  expect(fs.paths("open").filter((path) => path === "/bundle/server/skill.md")).toHaveLength(1);
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  expect(await syncer.sync(added.id)).toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  await service.executeInstall(plan.planId);
+  expect(content).toHaveLength(1);
+});
+
+it("accepts the reviewed mixed index and lets a later refresh see its edit", async () => {
+  const index = (packages: object[]) => JSON.stringify({ schemaVersion: 2, name: "team", displayName: "Team", packages });
+  const plugins = [{ kind: "agent-plugin", name: "bundle", path: "packages/bundle" }];
+  const fs = new FakeVolume("linux").file("/market/marketplace.json", index([
+    ...plugins, { kind: "skill", name: "note", path: "packages/note" },
+  ])).file("/market/packages/bundle/plugin.json", MANIFEST).file("/market/packages/bundle/ave-package.json", DESCRIPTOR)
+    .file("/market/packages/note/ave-package.json", JSON.stringify({
+      schemaVersion: 2, kind: "skill", name: "note", version: "1.0.0", minAppVersion: "0.12.0", payload: { entry: "SKILL.md" },
+    })).file("/market/packages/note/SKILL.md", "---\nname: note\ndescription: Notes\n---\nWrite a note.");
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await indexedPreview();
+  expect(reviewed.counts).toEqual({ "agent-plugin": 1, skill: 1 });
+  fs.file("/market/marketplace.json", index(plugins));
+  fs.calls.length = 0;
+  const added = await service.addSource({ previewId: reviewed.previewId, id: "team-custom" });
+  expect(fs.paths("open")).toEqual([]);
+  expect(added).toMatchObject({ pinnedCommit: reviewed.commit, marketplace: { name: "team" }, packageCount: 2 });
+  await expect(syncer.sync(added.id)).resolves.toMatchObject({ status: "ok", changed: true });
+  expect((await syncer.readSnapshot(added.id))?.packages.map(({ name }) => name)).toEqual(["bundle"]);
+});
+
+it("keeps the last good policy when a present sidecar is denied", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/policy/revocations.json", EMPTY_REVOCATIONS).dir("/bundle/policy");
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  fs.remove("/bundle/policy/revocations.json").file("/outside.json", EMPTY_REVOCATIONS)
+    .link("/bundle/policy/revocations.json", "../../outside.json");
+  await expect(syncer.sync(added.id)).resolves.toMatchObject({
+    status: "failed", pinnedCommit: reviewed.commit, message: expect.stringContaining("policy/revocations.json"),
+  });
+  expect(fs.paths("lstat")).not.toContain("/outside.json");
+});
+
+it("excludes an indexed descriptor that escapes to a sibling package", async () => {
+  const fs = new FakeVolume("linux").file("/market/marketplace.json", JSON.stringify({
+    schemaVersion: 2, name: "team", displayName: "Team", packages: [{ kind: "agent-plugin", name: "bundle", path: "packages/bundle" }],
+  })).file("/market/packages/bundle/plugin.json", MANIFEST)
+    .file("/market/packages/sibling/metadata.json", DESCRIPTOR)
+    .link("/market/packages/bundle/ave-package.json", "../sibling/metadata.json");
+  const { service } = await useVolume(fs);
+  const reviewed = await indexedPreview();
+  expect(reviewed.counts).toEqual({});
+  expect(reviewed.diagnostics).toEqual(["agent-plugin/bundle: ave-package.json: required metadata was refused (link-outside-folder)"]);
+  fs.calls.length = 0;
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  expect(added.pinnedCommit).toBe(reviewed.commit);
+  expect(fs.paths("open")).toEqual([]);
+});
+
+it("refuses an unexplained authored skill claim and a malformed retained MCP document", async () => {
+  const catalog = JSON.parse(DESCRIPTOR);
+  catalog.payload.components.skills = [{ name: "demo", hasScripts: false, digest: "a".repeat(64) }];
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/ave-package.json", JSON.stringify(catalog)).file("/bundle/skills/demo", "stray");
+  await useVolume(fs);
+  await expect(preview()).rejects.toMatchObject({ message: expect.stringContaining("components differ") });
+  fs.remove("/bundle/ave-package.json").file("/bundle/mcp.json", "not JSON");
+  await expect(preview()).rejects.toMatchObject({ message: expect.stringContaining("mcp.json") });
+});
+
+it.each([false, true])("projects permitted directory aliases, executable modes and hidden files (authored=%s)", async (authored) => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/server/Worker.json", "{}", { executable: true }).file("/bundle/server/.hidden.json", "{}")
+    .file("/bundle/.DS_Store", "omit").file("/bundle/server/._ignored", "omit")
+    .link("/bundle/skills", "server");
+  if (authored) fs.file("/bundle/ave-package.json", DESCRIPTOR);
+  const { service, syncer, content } = await useVolume(fs);
+  const reviewed = await preview();
+  expect(reviewed.diagnostics).toHaveLength(2);
+  expect(fs.paths("open").filter((path) => path === "/bundle/server/Worker.json")).toHaveLength(1);
+  expect(fs.paths("open")).not.toContain("/bundle/.DS_Store");
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const expected = [
+    { path: "plugin.json", data: Buffer.from(MANIFEST), executable: false },
+    { path: "server/.hidden.json", data: Buffer.from("{}"), executable: false },
+    { path: "server/Worker.json", data: Buffer.from("{}"), executable: true },
+  ];
+  expect(await syncer.readSnapshot(added.id)).toMatchObject({ packages: [{ treeSha256: expectedPayloadDigest(expected) }] });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  expect(plan).toMatchObject({ snapshotCommit: reviewed.commit, notInstalled: reviewed.diagnostics });
+  await service.executeInstall(plan.planId);
+  expect(content[0]?.files).toEqual(expected);
+});
+
+it.each([
+  ["Config.json", "config.json"], ["café.json", "cafe\u0301.json"],
+])("refuses portable directory and file collisions for %s and %s", async (first, second) => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file("/bundle/ave-package.json", DESCRIPTOR)
+    .file(`/bundle/server/${first}`, "{}");
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  fs.dir(`/bundle/server/${second}`);
+  const error = { message: expect.stringContaining("collides") };
+  await expect(preview()).rejects.toMatchObject(error);
+  await expect(syncer.sync(added.id)).resolves.toMatchObject({ ...error, status: "failed", pinnedCommit: reviewed.commit });
+  await expect(service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" })).rejects.toMatchObject(error);
+});
+
+it("reviews an explained authored omission against the original index declaration", async () => {
+  const skill = "---\nname: demo\ndescription: Demo skill\n---\nWrite notes.\n";
+  const skills = [{ name: "demo", hasScripts: false, digest: sha256Hex(`SKILL.md\0${sha256Hex(skill)}`) }];
+  const descriptor = JSON.parse(DESCRIPTOR);
+  descriptor.payload.components.skills = skills;
+  const { components } = descriptor.payload;
+  const fs = new FakeVolume("linux").file("/market/marketplace.json", JSON.stringify({
+    schemaVersion: 2, name: "team", displayName: "Team", packages: [{
+      kind: "agent-plugin", name: "bundle", path: "bundle",
+      versions: [{ version: "1.0.0", commit: "1".repeat(40), minAppVersion: "0.12.0", components, publishedAt: "2026-10-02T00:00:00.000Z" }],
+    }],
+  })).file("/market/bundle/ave-package.json", JSON.stringify(descriptor)).file("/market/bundle/plugin.json", MANIFEST)
+    .link("/market/bundle/skills/demo/SKILL.md", "../../../outside.md");
+  const { service } = await useVolume(fs);
+  const reviewed = await indexedPreview();
+  expect(reviewed.counts).toEqual({ "agent-plugin": 1 });
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  expect(plan).toMatchObject({ components: { skills: [] }, notInstalled: [expect.stringContaining("skills/demo/SKILL.md")] });
+  expect(fs.paths("lstat")).not.toContain("/market/outside.md");
+});
+
+it("uses the held record for update review after a valid skill becomes invalid", async () => {
+  const entry = "/bundle/skills/demo/SKILL.md";
+  const skill = "---\nname: demo\ndescription: Demo skill\n---\nWrite notes.\n";
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file(entry, skill);
+  const { service, installers, content } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const key = { sourceId: added.id, kind: "agent-plugin" as const, name: "bundle" };
+  const plan = await service.planInstall(key);
+  const installed = await service.executeInstall(plan.planId);
+  const baseline = content[0];
+  if (baseline?.content.kind !== "agent-plugin") throw new Error("Expected installed Agent Plugin baseline");
+  vi.spyOn(installers.content, "list").mockResolvedValue([{ ...key, version: installed.version, originCommit: plan.versionCommit, digest: baseline.contentSha256 }]);
+  vi.spyOn(installers.content, "baseline").mockResolvedValue(stagedConsent(baseline));
+  vi.spyOn(installers.content, "installedFiles").mockResolvedValue(baseline.files);
+  vi.spyOn(installers.content, "installedComponents").mockResolvedValue(baseline.content.components);
+  fs.file(entry, "Invalid skill");
+  const update = await service.planUpdate(key);
+  expect(update).toMatchObject({
+    components: { skills: [] },
+    notInstalled: [expect.stringContaining("skills/demo/SKILL.md")],
+    commitRange: { from: reviewed.commit, to: expect.not.stringMatching(reviewed.commit) },
+  });
+});
+
+it.each([true, false])("bounds the captured payload independently of authored metadata (at limit=%s)", async (atLimit) => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST).file("/bundle/ave-package.json", DESCRIPTOR)
+    .file("/bundle/server/data.bin", Buffer.alloc(8 * 1024 * 1024 - Buffer.byteLength(MANIFEST) + (atLimit ? 0 : 1)));
+  await useVolume(fs);
+  if (atLimit) {
+    await expect(preview()).resolves.toMatchObject({ type: "package" });
+    expect(fs.paths("open").filter((path) => path === "/bundle/ave-package.json")).toHaveLength(1);
+  } else {
+    await expect(preview()).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "limit" } });
+  }
+});
+
+it("proves both policy aliases inside the source and excludes their listed paths", async () => {
+  const plain = '{"schemaVersion":1,"revocations":[]}';
+  const fs = new FakeVolume("linux", { caseSensitive: false }).file("/bundle/PLUGIN.JSON", MANIFEST)
+    .file("/bundle/server/first.json", plain).file("/bundle/server/second.json", plain)
+    .link("/bundle/POLICY/REVOCATIONS.JSON", "../server/first.json")
+    .link("/bundle/POLICY/REVOCATIONS-BY-APP.JSON", "../server/second.json");
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  expect(fs.paths("open").filter((path) => path === "/bundle/server/first.json")).toHaveLength(1);
+  expect(fs.paths("open").filter((path) => path === "/bundle/server/second.json")).toHaveLength(1);
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const expected = { "plugin.json": MANIFEST, "server/first.json": plain, "server/second.json": plain };
+  expect(await syncer.readSnapshot(added.id)).toMatchObject({
+    packages: [{ treeSha256: expectedPayloadDigest(Object.entries(expected).map(([path, data]) => ({ path, data: Buffer.from(data), executable: false }))) }],
+    revocations: [], conditionalRevocations: [],
+  });
+});
+
+it("records an absent sidecar independently inside a contained policy directory alias", async () => {
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file("/bundle/server/rules/revocations.json", EMPTY_REVOCATIONS).link("/bundle/policy", "server/rules");
+  const { syncer, service } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  expect(await syncer.readSnapshot(added.id)).toMatchObject({
+    commit: reviewed.commit,
+    packages: [{ treeSha256: expectedPayloadDigest([
+      { path: "plugin.json", data: Buffer.from(MANIFEST), executable: false },
+      { path: "server/rules/revocations.json", data: Buffer.from(EMPTY_REVOCATIONS), executable: false },
+    ]) }],
+    revocations: [], conditionalRevocations: [],
+  });
+});

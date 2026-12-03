@@ -91,6 +91,20 @@ export interface SkillResourceRef {
   bytes: number;
 }
 
+
+/** Select the resources exposed by a packaged skill from its verified file set. */
+export function selectAgentPluginSkillResources(files: ReadonlyMap<string, Buffer>, root: string): SkillResourceRef[] {
+  const refs: SkillResourceRef[] = [];
+  for (const [path, data] of files) {
+    if (refs.length >= SKILL_RESOURCE_COUNT_CAP) break;
+    if (!path.startsWith(root) || path === `${root}SKILL.md`) continue;
+    const resourcePath = path.slice(root.length);
+    if (!isSafeResourcePath(resourcePath) || data.length > SKILL_RESOURCE_MAX_BYTES) continue;
+    refs.push(Object.freeze({ path: resourcePath, bytes: data.length }));
+  }
+  return refs;
+}
+
 // Content of one bundled resource, returned by `skill_read`.
 export interface SkillResourceContent {
   path: string;
@@ -448,14 +462,12 @@ export class SkillStore {
           throw new Error(`installed agent plugin skill ${selector} is invalid`);
         }
         const { fm, body } = parsed;
+        const refs = selectAgentPluginSkillResources(files, root);
         const resources = new Map<string, Buffer>();
-        const refs: SkillResourceRef[] = [];
-        for (const [path, data] of files) {
-          if (!path.startsWith(root) || path === `${root}SKILL.md`) continue;
-          const resourcePath = path.slice(root.length);
-          if (!isSafeResourcePath(resourcePath) || data.length > SKILL_RESOURCE_MAX_BYTES || refs.length >= SKILL_RESOURCE_COUNT_CAP) continue;
-          resources.set(resourcePath, data);
-          refs.push(Object.freeze({ path: resourcePath, bytes: data.length }));
+        for (const { path } of refs) {
+          const data = files.get(`${root}${path}`);
+          if (!data) throw new Error("Selected skill resource is missing");
+          resources.set(path, data);
         }
         const owner = Object.freeze({ packageName, version, digest: component.digest });
         if (next.has(selector)) throw new Error(`duplicate installed agent plugin skill ${selector}`);

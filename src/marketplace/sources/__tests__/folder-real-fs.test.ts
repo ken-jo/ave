@@ -252,7 +252,7 @@ describe("portable manifest folder admission", () => {
       symlinkSync(join(scratch, "outside.json"), link);
       linksMade.push(link);
     }
-    await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder" } });
+    await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: windows ? "unproved-link" : "link-outside-folder" } });
     expect(calls).not.toContain(join(scratch, "outside.json"));
   });
 
@@ -285,4 +285,35 @@ it.runIf(windows)("enumerates a pinned Windows directory and refuses a junction 
   await expect(readPinnedFile(original, selected, 10)).resolves.toEqual(Buffer.from("notes"));
   await expect(readPinnedFile(original, { ...selected, ino: selected.ino + 1n }, 10)).rejects.toMatchObject({ code: "ESTALE" });
   await expect(readPinnedFile(join(junction, "notes.txt"), selected, 10)).rejects.toMatchObject({ code: "ESTALE" });
+});
+
+it.skipIf(windows)("captures contained descriptor, manifest and payload directory aliases as regular files", async () => {
+  const folder = join(scratch, "package");
+  const manifest = JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+    name: "bundle", version: "1.0.0", description: "A bundle" });
+  const packageDescriptor = JSON.stringify({ schemaVersion: 2, kind: "agent-plugin", name: "bundle", version: "1.0.0",
+    minAppVersion: "0.12.0", payload: { manifest: "plugin.json", components: {
+      skills: [], agents: [], prompts: [], mcpServers: {}, routineTemplates: [], hooks: [],
+    } } });
+  writeFolderFiles(folder, { "server/manifest.json": manifest, "server/descriptor.json": packageDescriptor, "server/docs/readme.md": "notes" });
+  symlinkSync("server/manifest.json", join(folder, "plugin.json"));
+  symlinkSync("server/descriptor.json", join(folder, "ave-package.json"));
+  linksMade.push(join(folder, "plugin.json"), join(folder, "ave-package.json"));
+  symlinkSync("docs", join(folder, "server", "alias"), "dir");
+  linksMade.push(join(folder, "server", "alias"));
+  const root = join(scratch, "state");
+  mkdirSync(root);
+  const { service, content } = await folderService({ root, folders: recorded() });
+  try {
+    const preview = await service.previewSource({ input: folder, auth: "none" });
+    if (preview.type !== "package") throw new Error("Expected package preview");
+    const added = await service.addSource({ previewId: preview.previewId });
+    const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+    await service.executeInstall(plan.planId);
+    expect(content[0]?.files.map(({ path }) => path)).toEqual([
+      "plugin.json", "server/alias/readme.md", "server/descriptor.json", "server/docs/readme.md", "server/manifest.json",
+    ]);
+  } finally {
+    await service.close();
+  }
 });

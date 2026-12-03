@@ -417,6 +417,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:marketplace:sources:accept-rewrite",
         "ave:marketplace:sources:acknowledge",
         "ave:marketplace:sources:add",
+        "ave:marketplace:sources:cancel-preview",
         "ave:marketplace:sources:delete-token",
         "ave:marketplace:sources:list",
         "ave:marketplace:sources:pick-folder",

@@ -592,6 +592,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       if (!detail) return t("gitMarketplace.error.contentRule");
       switch (detail.reason) {
         case "link-outside-folder": return t("gitMarketplace.error.contentRule.linkOutsideFolder", { path: detail.path, target: detail.target });
+        case "unproved-link": return t("gitMarketplace.error.contentRule.unprovedLink", { path: detail.path });
         case "link-to-network": return t("gitMarketplace.error.contentRule.linkToNetwork", { path: detail.path, target: detail.target });
         case "link-to-skipped": return t("gitMarketplace.error.contentRule.linkToSkipped", { path: detail.path, target: detail.target });
         case "special-file": return t("gitMarketplace.error.contentRule.specialFile", { path: detail.path });

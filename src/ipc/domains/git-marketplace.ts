@@ -1,3 +1,4 @@
+import { isSourcePin } from "../../marketplace/sources/source-tree.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { mainWindowForContents } from "../../main/app-state.js";
 // Compose the marketplace lazily behind host-renderer-only IPC; no network work starts before a request.
@@ -77,6 +78,7 @@ export type GitMarketplacePort = Pick<
   MarketplaceService,
   | "listSources"
   | "previewSource"
+  | "cancelSourcePreview"
   | "addSource"
   | "acknowledgeSource"
   | "revealFolder"
@@ -587,7 +589,11 @@ function planRequest(value: unknown): InstallPlanRequest {
   const request = record(value, "the plan request");
   const version = optionalText(request.version, "version", 256);
   const switchSource = optionalFlag(request.switchSource, "switchSource");
-  return { ...key, ...(version ? { version } : {}), ...(switchSource !== undefined ? { switchSource } : {}) };
+  const snapshotCommit = optionalText(request.snapshotCommit, "snapshotCommit", 70);
+  if (snapshotCommit && !isSourcePin(snapshotCommit)) {
+    throw new InvalidRequest("Invalid snapshot revision");
+  }
+  return { ...key, ...(snapshotCommit ? { snapshotCommit } : {}), ...(version ? { version } : {}), ...(switchSource !== undefined ? { switchSource } : {}) };
 }
 
 function uninstallRequest(value: unknown): UninstallRequest {
@@ -725,6 +731,10 @@ export function registerGitMarketplaceHandlers(
   handle(channels.sourcesList, (service) => service.listSources());
   const picks = new FolderPicks();
   handle(channels.sourcesPreview, (service, [request]) => service.previewSource(previewRequest(request, picks)));
+  handle(channels.sourcesCancelPreview, (service, [previewId]) => {
+    service.cancelSourcePreview(text(previewId, "previewId", 64));
+    return null;
+  });
   handle(channels.sourcesAdd, async (service, [request]) => {
     const added = await service.addSource(addRequest(request));
     picks.drop();

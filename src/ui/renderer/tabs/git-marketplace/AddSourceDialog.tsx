@@ -1,6 +1,6 @@
 /** Confirm risky addresses before contact and persist exactly those confirmations; folders skip git/auth fields but network
  * folders still require confirmation. */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { Input } from "../../../../components/ui/input.js";
@@ -67,6 +67,24 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
    * the address as it is now.
    */
   const generation = useRef(0);
+  const reviewTicket = useRef<string | null>(null);
+
+  const releaseReview = useCallback(() => {
+    const previewId = reviewTicket.current;
+    reviewTicket.current = null;
+    if (previewId !== null) void api.gitMarketplace.cancelSourcePreview(previewId);
+  }, [api]);
+
+  const handleClose = () => {
+    generation.current += 1;
+    releaseReview();
+    onClose();
+  };
+
+  const handleBack = () => {
+    releaseReview();
+    setPreview(null);
+  };
 
   /** A field edit: the confirmations, and any answer still on its way, were for the address as it was. */
   const edit = <T,>(set: (value: T) => void) => (value: T) => {
@@ -97,7 +115,11 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
     setPicked(null);
     setGitReady(null);
     void api.gitRuntime.status().then((result) => setGitReady(result.ok && result.status.state === "ready"));
-  }, [open, api, initialInput, initialFailure]);
+    return () => {
+      generation.current += 1;
+      releaseReview();
+    };
+  }, [open, api, initialInput, initialFailure, releaseReview]);
 
   const check = async (acknowledge: readonly SourceWarning[] = acknowledged, address: string = input, chosen: FolderPickView | null = picked) => {
     const mine = ++generation.current;
@@ -122,11 +144,15 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
             ...(acknowledge.length > 0 ? { acknowledge: [...acknowledge] } : {}),
           };
       const result = await api.gitMarketplace.previewSource(request);
-      if (mine !== generation.current) return;
+      if (mine !== generation.current) {
+        if (result.ok && result.value.type !== "confirm") void api.gitMarketplace.cancelSourcePreview(result.value.previewId);
+        return;
+      }
       if (result.ok) {
         if (result.value.type === "confirm") {
           setWarnings(result.value.warnings);
         } else {
+          reviewTicket.current = result.value.previewId;
           setPreview(result.value);
           setId(result.value.suggestedId);
         }
@@ -168,6 +194,8 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
   const add = async () => {
     if (!preview) return;
     const mine = generation.current;
+    // The pending Add owns the ticket until it answers, even if the dialog closes.
+    reviewTicket.current = null;
     setBusy(true);
     setFailure(null);
     try {
@@ -175,9 +203,15 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
       // The add happened either way, so the lists refresh; closing the dialog and opening the package belong to the dialog that
       // asked, as a failure does. A reopened dialog is another request.
       if (result.ok) onCommitted(result.value);
-      if (mine !== generation.current) return;
+      if (mine !== generation.current) {
+        if (!result.ok) void api.gitMarketplace.cancelSourcePreview(preview.previewId);
+        return;
+      }
       if (result.ok) onAdded(result.value, preview);
-      else setFailure(result);
+      else {
+        reviewTicket.current = preview.previewId;
+        setFailure(result);
+      }
     } finally {
       if (mine === generation.current) setBusy(false);
     }
@@ -195,7 +229,7 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
   const title = direct ? t("gitMarketplace.add.directTitle") : t("gitMarketplace.add.title");
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && handleClose()}>
       <DialogContent className="max-w-lg" data-testid="git-marketplace:add">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
@@ -322,9 +356,6 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                     {t("gitMarketplace.add.codeRunning", { count: preview.codeRunning })}
                   </p>
                 )}
-                {preview.diagnostics.map((line) => (
-                  <p key={line} className="text-xs text-muted-foreground">{t("gitMarketplace.add.skipped", { detail: line })}</p>
-                ))}
               </>
             ) : (
               <>
@@ -344,6 +375,9 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
                 <p className="text-xs">{preview.runsCode ? t("gitMarketplace.direct.runsCode") : t("gitMarketplace.direct.noCode")}</p>
               </>
             )}
+            {[...new Set(preview.diagnostics)].map((line) => (
+              <p key={line} className="text-xs text-muted-foreground">{t("gitMarketplace.add.skipped", { detail: line })}</p>
+            ))}
             {preview.badges.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 <SourceBadges badges={preview.badges} testId="git-marketplace:add:badge" />
@@ -377,11 +411,11 @@ export function AddSourceDialog({ api, open, direct = false, initialInput = "", 
 
         <DialogFooter className="gap-2">
           {step === 2 && (
-            <Button variant="outline" onClick={() => setPreview(null)} disabled={busy}>
+            <Button variant="outline" onClick={handleBack} disabled={busy}>
               {t("gitMarketplace.back")}
             </Button>
           )}
-          <Button variant="ghost" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="ghost" onClick={handleClose}>{t("common.cancel")}</Button>
           {step === 1 && (
             <Button onClick={() => void check()} disabled={busy || warnings !== null || input.trim().length === 0 || (gitReady === null && !folder)} data-testid="git-marketplace:add:check">
               {busy ? t("gitMarketplace.add.checking") : t("gitMarketplace.add.check")}

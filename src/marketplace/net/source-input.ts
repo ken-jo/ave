@@ -18,6 +18,7 @@ export type FolderNetwork = { network: false } | { network: true; server: string
 export interface FolderRoot extends FolderIdentity {
   path: string;
   ancestors: FolderIdentity[];
+  selectedLink?: true;
 }
 
 export const MAX_LINKS_PER_RESOLUTION = 40;
@@ -192,6 +193,7 @@ async function classifyDrive(drive: string, fs: FolderFs, depth: number, subject
   try {
     mapping = await fs.queryDosDevice(drive);
   } catch (error) {
+    if (error instanceof MarketplaceError) throw error;
     throw new MarketplaceError("SOURCE_LOCAL_UNREADABLE", `cannot classify ${subject}: ${errorMessage(error)}`, {
       cause: error,
       detail: { reason: "classifier-unavailable", path: subject },
@@ -399,6 +401,7 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
   let current: SplitPath = { root: start.root, segments: [] };
   let queue = [...start.segments];
   let links = 0;
+  let selectedLink = false;
   const lstatAt = async (at: string): Promise<FolderStat> => {
     try {
       return await fs.lstat(at);
@@ -423,6 +426,7 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
     const candidate = joinFolderPath(next, platform);
     const entry = await lstatAt(candidate);
     if (entry.kind === "link") {
+      if (queue.length === 0) selectedLink = true;
       if (options?.rejectRootLink && queue.length === 0) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Selected package folder is a symbolic link or reparse point");
       }
@@ -458,5 +462,5 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
     throw unreadable("not-a-directory", path, `${candidate} is not a folder`);
   }
   const identity = ({ dev, ino }: FolderIdentity): FolderIdentity => ({ dev, ino });
-  return { path: joinFolderPath(current, platform), dev: last.dev, ino: last.ino, ancestors: chain.slice(0, -1).map(identity) };
+  return { path: joinFolderPath(current, platform), dev: last.dev, ino: last.ino, ancestors: chain.slice(0, -1).map(identity), ...(selectedLink ? { selectedLink: true } : {}) };
 }

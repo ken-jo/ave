@@ -4,13 +4,14 @@ import { randomBytes } from "node:crypto";
 import { existsSync, type Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { isMissingPathError } from "../../lib/atomic-file.js";
+import { isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { readAveHomeInput } from "../../shared/ave-home-trust.js";
 import { createMarketplaceLogger } from "../log.js";
 import { bindAveHomeFiles, renameAveHomeDirectory } from "../../shared/ave-home-authority.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { CREDENTIAL_ISSUER_NAMES, reservedPrefixIn } from "../../shared/dlp.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { validateCachedSnapshotText } from "../catalog/validate.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import {
   MARKETPLACE_ERROR_CODES,
@@ -36,6 +37,7 @@ import {
 } from "./official.js";
 import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy, type PolicySource } from "./policy.js";
 import { FOLDER_REVISION_RE, GIT_COMMIT_RE } from "./source-tree.js";
+import type { SourceSnapshot } from "./snapshot.js";
 import { isSourceWarning, type SourceWarning } from "./warnings.js";
 import { isRecord } from "../../shared/is-record.js";
 
@@ -320,7 +322,7 @@ function checkState(raw: unknown, platform: NodeJS.Platform): SourceState {
 }
 
 /** Folder state permits revisions only; git state permits commits only and no folder identity. */
-function transportProblem(source: ResolvedSource, state: SourceState): string | null {
+function transportProblem(source: Pick<ResolvedSource, "transport">, state: SourceState): string | null {
   if (source.transport === "folder") {
     if (state.pinnedCommit !== null && !FOLDER_REVISION_RE.test(state.pinnedCommit)) return "a folder source's pin must be a folder revision";
     if (state.pendingRewrite !== undefined || state.lastSync?.candidate !== undefined) return "a folder source has no history rule";
@@ -707,9 +709,16 @@ export class SourceRegistry {
 
   private async writeSources(entries: unknown[]): Promise<void> {
     const file = { version: 1, sources: entries };
-    await writeAuthorityFileAtomicAtPath(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
+    let syncError: Error | undefined;
+    try {
+      await writeAuthorityFileAtomicAtPath(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
+    } catch (error) {
+      if (!isCommittedAtomicWriteError(error)) throw error;
+      syncError = error;
+    }
     this.rawEntries = entries;
     this.resolveStored();
+    if (syncError) throw syncError;
   }
 
   async add(source: NewSource): Promise<ResolvedSource> {
@@ -740,7 +749,7 @@ export class SourceRegistry {
     });
   }
 
-  async addFolder(source: NewFolderSource): Promise<FolderSource> {
+  async addFolder(source: NewFolderSource, reviewed?: { previewId: string; origin: "direct" | "custom"; path: string; snapshot: SourceSnapshot }): Promise<FolderSource> {
     return this.exclusive(async () => {
       this.assertWritable();
       await this.checkNewFolder(source);
@@ -759,10 +768,49 @@ export class SourceRegistry {
         if (error instanceof RegistryShapeError) throw new MarketplaceError("SOURCE_URL_REJECTED", error.message);
         throw error;
       }
-      await this.writeSources([...this.rawEntries, entry]);
+      const state: SourceState = { pinnedCommit: null, enabled: true, folder: folderIdentityState(source) };
+      if (reviewed) {
+        const held = reviewed.snapshot;
+        if (reviewed.origin !== source.origin || reviewed.path !== source.path
+          || held.sourceId !== reviewed.previewId || !FOLDER_REVISION_RE.test(held.commit)
+          || held.packages.some((entry) => entry.versions.length !== 1 || entry.versions[0]?.commit !== held.commit)
+          || (source.origin === "direct" && (held.marketplace.name !== reviewed.previewId || held.packages.length !== 1 || held.packages[0]?.path !== ""))) {
+          throw new Error("Invalid reviewed folder snapshot");
+        }
+        const snapshot = {
+          ...held,
+          sourceId: source.id,
+          marketplace: {
+            ...held.marketplace,
+            ...(source.origin === "direct" ? { name: source.id, displayName: source.label ?? held.marketplace.displayName } : {}),
+          },
+        };
+        const checked = validateCachedSnapshotText(JSON.stringify(snapshot));
+        if (!checked.ok) throw new Error(`Invalid reviewed folder snapshot: ${checked.error}`);
+
+        const snapshotPath = join(this.options.root, source.id, "snapshots", `${snapshot.commit}.json`);
+        const statePath = this.statePath(source.id);
+        state.pinnedCommit = snapshot.commit;
+        state.lastSync = { at: snapshot.fetchedAt, result: "ok" };
+        // The registry entry is the publication point. Readers only see it once both files exist.
+        let publishing = false;
+        try {
+          await writeAuthorityFileAtomicAtPath(snapshotPath, `${JSON.stringify(snapshot)}\n`);
+          await this.writeStateFor(source.id, { transport: "folder" }, state);
+          publishing = true;
+          await this.writeSources([...this.rawEntries, entry]);
+        } catch (error) {
+          if (!publishing || !isCommittedAtomicWriteError(error)) {
+            await Promise.all([removeTreeNoFollow(statePath), removeTreeNoFollow(snapshotPath)]);
+          }
+          throw error;
+        }
+      } else {
+        await this.writeSources([...this.rawEntries, entry]);
+        await this.writeState(source.id, state);
+      }
       const added = this.get(source.id);
       if (added?.transport !== "folder") throw new Error(`folder source ${source.id} was written but does not resolve`);
-      await this.writeState(source.id, { pinnedCommit: null, enabled: true, folder: folderIdentityState(source) });
       return added;
     });
   }
@@ -889,6 +937,10 @@ export class SourceRegistry {
   async writeState(id: string, state: SourceState): Promise<void> {
     const source = this.get(id);
     if (!source) throw new Error(`no source named ${id}`);
+    await this.writeStateFor(id, source, state);
+  }
+
+  private async writeStateFor(id: string, source: Pick<ResolvedSource, "transport">, state: SourceState): Promise<void> {
     try {
       checkState(state, this.platform);
     } catch (error) {
