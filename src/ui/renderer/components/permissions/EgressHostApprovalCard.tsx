@@ -6,7 +6,7 @@ import { useApprovalSurfaceNotice, type ApprovalDecisionExtras } from "../../hoo
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { HOME_FOLDER_REFUSED, resolveUserApprovalVerdict } from "../../../../shared/permissions-events.js";
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./ApprovalDecisionBar.js";
-import { networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice } from "./approval-decision.js";
+import { conversationAskDecisionModel, networkAnswer, networkDecisionModel, oneShotDecisionModel, ruleSaveErrorText, type ApprovalCardChoice } from "./approval-decision.js";
 
 type Decide = (choice: ApprovalChoice, pattern?: string, extras?: ApprovalDecisionExtras) => void;
 
@@ -35,6 +35,11 @@ function useNetworkAnswer(request: ApprovalRequest, decide: Decide): {
   const answer = useCallback((choice: ApprovalCardChoice, editedRule?: string) => {
     const payload = request.egressHost;
     if (payload === undefined || recordingRef.current) return;
+    if (request.explicitAskRule) {
+      if (choice === "deny-once") decide(choice);
+      if (choice === "allow-once" || choice === "allow-session") decide(choice, undefined, { egressScope: "once" });
+      return;
+    }
     const asked = networkAnswer(payload, choice, editedRule);
     // A refused home folder cannot keep a project or always grant: the card answers once and says why.
     const homeFolderRefused = request.homeFolderRefused === true && (asked.egressScope === "project" || asked.egressScope === "always");
@@ -111,7 +116,8 @@ function NetworkDecisionRow({
   const { answer, recording, error, warning } = useNetworkAnswer(request, decide);
   const state = useApprovalDecisionState(request.id);
   if (payload === undefined) return null;
-  const model = networkDecisionModel(payload, request.sessionId);
+  const model = request.explicitAskRule ? conversationAskDecisionModel(request.allowedChoices?.includes("allow-session") === true)
+    : networkDecisionModel(payload, request.sessionId);
   const disabled = decisionSlotsDisabled(model, state, { locked: locked || recording });
   return (
     <div className="min-w-0 space-y-1">

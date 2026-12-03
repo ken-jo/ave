@@ -115,10 +115,11 @@ describe("ordered admission, floors and explicit rules", () => {
       expect(decidePermission({ ...evidence, rules: { ...evidence.rules, deny: "Deny rule." } }).reasonCode).toBe("rule-deny");
       expect(decidePermission({ ...evidence, headless: true })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
     });
-    it(`ordinary ask rules reach mode handling before read and grants in ${mode}`, () => {
+    it(`ask rules reach a human before mode and grants in ${mode}`, () => {
       const result = decidePermission(request({ mode, rules: { ask: "Ask before reading.", allow: "Tool grant.", remembered: "Prior grant." } }));
-      expect(result.outcome).toBe(["ask", "ask", "ask", "allow"][index]);
-      expect(result.reviewRequired).toBe(mode === "auto" ? true : undefined);
+      expect(result).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
+      expect(result.reviewRequired).toBeUndefined();
+      expect(decidePermission(request({ mode, headless: true, rules: { ask: "Ask.", allow: "Allow." } }))).toMatchObject({ outcome: "deny", reasonCode: "rule-ask-no-approver" });
     });
     for (const kind of ["allow", "remembered"] as const) {
       it(`${kind} explicit grant precedes secret classification in ${mode}`, () => {

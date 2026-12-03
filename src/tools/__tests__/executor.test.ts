@@ -3707,7 +3707,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
       // The overlay card's Deny is judged by its bound check too, so the MCP call's check is the last.
       expect(checked).toHaveBeenCalledTimes(3);
       expect(checked.mock.calls[2]?.[4]?.ruleSubject).toEqual({ kind: "mcp", server: "generic-mcp", tool: "mcp_network", nonDestructive: false });
-      expect(checked.mock.results[2]?.value).toMatchObject({ decision: "deny", reasonCode: "no-approver", pipelineRequest: { rules: { ask: "Mcp(generic-mcp:mcp_network)" } } });
+      expect(checked.mock.results[2]?.value).toMatchObject({ decision: "deny", reasonCode: "rule-ask-no-approver", pipelineRequest: { rules: { ask: "Mcp(generic-mcp:mcp_network)" } } });
       expect(mcpHeadlessResult[0].is_error).toBe(true);
       expect(mcpHeadlessResult[0].content).toContain("do not retry");
       expect(executeSpy).not.toHaveBeenCalled();

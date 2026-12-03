@@ -6616,6 +6616,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.homeFolderRefusedDeniedOnce": "이번 한 번만 거부했습니다. 내 계정만 Ave 폴더를 바꿀 수 있는지 확인하지 못해 이 선택을 기억하지 않습니다. 설정 > 권한에서 폴더 권한을 수정한 뒤 Ave를 다시 시작하세요.",
   "toolApprovalDialog.decisionDeny": "거부",
   "toolApprovalDialog.decisionDenyAlways": "항상 거부",
+  "toolApprovalDialog.decisionAllowConversation": "이번 대화 동안 허용",
   "toolApprovalDialog.decisionAllowSession": "이번 세션 동안 허용",
   "toolApprovalDialog.decisionAllowRun": "이번 실행 동안 허용",
   "toolApprovalDialog.exactScopeRun": "이번 실행이 끝날 때까지 이 실행의 모든 단계에서 허용됩니다. 저장되지 않습니다.",

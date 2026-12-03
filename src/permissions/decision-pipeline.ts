@@ -33,6 +33,9 @@ export interface PermissionDecisionRequest {
   // `floorSession`: a "This session" allow approved on this floor's own card in this conversation; ordinary rules never pass a floor.
   // `exactHostRule`: the saved exact rule (its pattern) that matches this whole command when shell containment is unavailable and boot home privacy is verified.
   rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string };
+  ruleAnalysisAsk?: string;
+  askRuleSubject?: string;
+  askRuleGranted?: true;
   secretRead?: boolean;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
@@ -62,6 +65,10 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
 
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
+
+export function isDirectRuleAsk(reasonCode: string | undefined): boolean {
+  return reasonCode === "rule-ask" || reasonCode === "rule-analysis-ask";
+}
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 
@@ -105,7 +112,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   if (request.floor) {
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.exactHostRule !== undefined &&
-      request.rules.ask === undefined && !request.manualRerun && !request.exfiltration) {
+      request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration) {
       const { floor: _floor, floorSessionEligible: _eligible, ...ordinary } = request;
       const hostTerminal = request.userOwnedSurface?.kind === "host-terminal" && request.tool.source === "builtin" && request.tool.name === "terminal_run";
       const decided = decidePermission({ ...ordinary, rules: { ...ordinary.rules, allow: request.rules.exactHostRule } });
@@ -116,7 +123,7 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       if (hostTerminal && decided.outcome === "ask") return decided;
     }
     if (request.floor.code === "sandbox-unavailable" && request.floorSessionEligible && request.rules?.floorSession !== undefined &&
-      request.rules.ask === undefined && !request.manualRerun && !request.exfiltration) {
+      request.rules.ask === undefined && request.ruleAnalysisAsk === undefined && !request.manualRerun && !request.exfiltration) {
       // The grant answers only this floor: the ordinary stages still decide without a reviewer, and anything short of their allow keeps the floor's card.
       const { floor: _floor, floorSessionEligible: _eligible, reviewer: _reviewer, ...ordinary } = request;
       const decided = decidePermission(ordinary);
@@ -126,10 +133,16 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     return { outcome: "ask-forced", reasonCode: request.floor.code, reason: request.floor.reason };
   }
   if (request.manualRerun) return askHuman(request, "manual-rerun", "The rerun requires fresh human approval.");
+  if (request.ruleAnalysisAsk !== undefined) {
+    return request.headless ? { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE }
+      : { outcome: "ask", reasonCode: "rule-analysis-ask", reason: request.ruleAnalysisAsk };
+  }
   if (request.rules?.ask !== undefined) {
-    return request.userOwnedSurface || request.agentBrowser
-      ? askHuman(request, "rule-ask", request.rules.ask)
-      : applyMode(request, "rule-ask", request.rules.ask);
+    if (request.headless) return { outcome: "deny", reasonCode: "rule-ask-no-approver", reason: NO_APPROVER_MESSAGE };
+    if (request.askRuleGranted && !request.exfiltration) {
+      return { outcome: "allow", reasonCode: "ask-rule-conversation-allow", reason: "The user approved this invocation for the conversation." };
+    }
+    return { outcome: "ask", reasonCode: "rule-ask", reason: request.rules.ask };
   }
   if (request.userOwnedSurface && request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.userOwnedSurface) {

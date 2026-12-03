@@ -47,7 +47,10 @@ export function createHookCommandAuthorizer(deps: {
     const plan = getHostShellExecutionPlan("default", "hook");
     const projectRulesCwd = projectDir === cwd ? cwdIdentity.realpath : projectDir;
     await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
+    const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
+      ...(hook.env ? { env: { ...hook.env } } : {}) };
     const context = {
+      invocationSubject: { ...args, hook: hook.id, event: payload.hookType }, invocationCwd: cwd,
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
       projectRulesCwd,
       hostShellCwdIdentity: cwdIdentity,
@@ -71,8 +74,6 @@ export function createHookCommandAuthorizer(deps: {
     });
     const requestedEffect = effectIdentity(result);
     const id = randomUUID();
-    const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
-      ...(hook.env ? { env: { ...hook.env } } : {}) };
     const trustOrigin = payload.trustOrigin === "unknown" ? "llm-tool-arg" : payload.trustOrigin;
     const evaluationContext = buildPermissionEvaluationContext({
       policyMode: result.pipelineRequest?.mode ?? deps.permissionManager.getMode(),

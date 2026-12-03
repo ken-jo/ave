@@ -6614,6 +6614,7 @@ export const en = {
   "toolApprovalDialog.homeFolderRefusedDeniedOnce": "Denied once only. Ave could not verify that only your account can change its folder, so it does not remember this choice. Fix the folder permissions in Settings > Permissions, then restart Ave.",
   "toolApprovalDialog.decisionDeny": "Deny",
   "toolApprovalDialog.decisionDenyAlways": "Always deny",
+  "toolApprovalDialog.decisionAllowConversation": "Allow for this conversation",
   "toolApprovalDialog.decisionAllowSession": "Allow for session",
   "toolApprovalDialog.decisionAllowRun": "Allow for this run",
   "toolApprovalDialog.exactScopeRun": "Allowed for every stage of this run until the run ends. It is not saved.",

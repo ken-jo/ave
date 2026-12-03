@@ -1,3 +1,4 @@
+import { isDirectRuleAsk } from "../permissions/decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -425,6 +426,7 @@ export async function authorizeToolInvocation(
             mcpReadOnlyHint: tool.mcpReadOnlyHint === true && (source !== "plugin" || invocationCategory === "read"),
             unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
             unattendedCallInput: auditInput,
+            invocationSubject: finalInput, invocationCwd: executionCwd,
             ...(shellRuleSubject ? { ruleSubject: shellRuleSubject } : {}),
             ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),
@@ -510,7 +512,7 @@ export async function authorizeToolInvocation(
     // precedence when it incorporates a matching grant.
     const ordinaryRequest = permissionResult.pipelineRequest;
     if (permissionResult.decision !== "allow" && ordinaryRequest !== undefined && !ordinaryRequest.unattended && !ordinaryRequest.admissionDenial &&
-        !ordinaryRequest.floor && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined &&
+        !ordinaryRequest.floor && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined && ordinaryRequest.ruleAnalysisAsk === undefined &&
         ordinaryRequest.manualRerun !== true && !context.hostTerminalReapproval && context.reviewedPermissionForCard === undefined && rationaleResumeContext === undefined &&
         rationaleBatchContext === undefined && services.permissionManager !== undefined) {
       const memorySkip = await services.tryUserApprovalMemorySkip(
@@ -697,6 +699,9 @@ export async function authorizeToolInvocation(
       services.permissionManager?.resolveReviewerChoice(sessionId, permissionResult.reviewer.requestId, "deny");
     }
     if (rationaleResumeContext) {
+      if (isDirectRuleAsk(permissionResult.reasonCode)) {
+        return returnRationaleResumeBlock("This invocation requires a direct human answer", finalInput, permissionResult);
+      }
       if (!sandboxCapability || !sandboxExecutionPlan) {
         return returnRationaleResumeBlock(
           "current sandbox capability could not be resolved",
@@ -1003,7 +1008,7 @@ export async function authorizeToolInvocation(
             hostShellExecutionPlan,
             ...(hostTerminalFacts.sandboxCapability ? { sandboxCapability: hostTerminalFacts.sandboxCapability } : {}),
           });
-        const approvalRuleAssessment = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal !== true && !permissionResult.pipelineRequest?.userOwnedSurface
+        const approvalRuleAssessment = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal !== true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
           ? classifyCurrentRule() : undefined;
         const approvalRequestId = context.cardRequestId ?? randomUUID();
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
@@ -1011,7 +1016,7 @@ export async function authorizeToolInvocation(
           { gate: services.approvalGate, requestId: approvalRequestId, action: cardAction, uses: ["rule-save", ...answerUses] }) : undefined;
         const approvalPolicyEpoch = approvalCard?.epochs.epoch;
         const readjudicationAssessment = source === "plugin" && context.pluginRuntimeInstance !== undefined &&
-          permissionResult.forceModal !== true && !evaluationContext.headless &&
+          permissionResult.forceModal !== true && !isDirectRuleAsk(permissionResult.reasonCode) && !evaluationContext.headless &&
           !permissionResult.pipelineRequest?.userOwnedSurface &&
           (permissionResult.reviewer?.verdict?.level === "high" || approvalRuleAssessment?.verdict.level === "high")
           ? approvalRuleAssessment ?? classifyCurrentRule() : undefined;

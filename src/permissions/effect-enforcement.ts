@@ -1,5 +1,6 @@
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
+import { isDirectRuleAsk } from "./decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, type PendingAnswerVerdict, type StandingAnswer } from "./pending-answer-policy.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession, remoteControllerOriginOf, type RemoteControllerAuthority } from "../shared/chat-origin.js";
 // Actual host effects enter the common permission pipeline before recording and execution.
@@ -484,6 +485,7 @@ export async function gateMutatingEffect(params: {
     ...ctx.permissionContext,
     headless,
     approvalCacheKey: key,
+    invocationSubject: { effect: key }, invocationCwd: executionCwd,
     projectRulesCwd: executionCwd,
     sessionId: ctx.sessionId,
     paths,
@@ -563,7 +565,7 @@ export async function gateMutatingEffect(params: {
   const where = params.target
     ? `${params.methodPath} → ${params.target}`
     : params.methodPath;
-  const reusableGrant = snapshot.reusable && !params.capabilityBound && !permission.forceModal && params.input !== undefined;
+  const reusableGrant = snapshot.reusable && !params.capabilityBound && !permission.forceModal && !isDirectRuleAsk(permission.reasonCode) && params.input !== undefined;
   const requestId = randomUUID();
   const action = `effect:${key}`;
   const recheckEffect = judged === undefined ? checkEffect : (): PermissionCheckResult => withLocalityDecision(() => {

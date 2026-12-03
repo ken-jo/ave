@@ -1,5 +1,6 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
+import { isDirectRuleAsk } from "../permissions/decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -1703,6 +1704,7 @@ async function runToolInvocationAttempt(
           ...invocationPermissionContext, sessionId, projectRulesCwd,
           unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
           unattendedCallInput: auditInput,
+            invocationSubject: finalInput, invocationCwd: executionCwd,
           ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
           userOwnedBrowser: userOwnedBrowserScopeOf(tool, approvalMemory),
           agentBrowser: agentBrowserScopeOf(tool, approvalMemory),
@@ -2099,7 +2101,8 @@ async function runToolInvocationAttempt(
               ? decision.rememberPattern
               : suggestedParent ?? outOfAllowedTarget.filePath)
           : outOfAllowedTarget.filePath;
-        const grantedDirectory = decision.choice === "allow-session" ? suggestedParent ?? outOfAllowedTarget.filePath : approvedDirectory;
+        const grantsSessionDirectory = decision.choice === "allow-session" && !isDirectRuleAsk(dirLayerResult.reasonCode);
+        const grantedDirectory = grantsSessionDirectory ? suggestedParent ?? outOfAllowedTarget.filePath : approvedDirectory;
         // The card approves this directory as it resolves now; each grant commit verifies it again.
         let directorySeal: TargetSeal | undefined;
         if (windowsObligationsApply()) {
@@ -2177,7 +2180,7 @@ async function runToolInvocationAttempt(
           publishScope?.();
           return { allowed: true, approvalDecision: decision, approvedDirectory, scope: "always", permissionResult: approvedPermissionResult, humanApproved: surfaceResolution.answer, directorySeal };
         }
-        if (decision.choice === "allow-session") {
+        if (grantsSessionDirectory) {
           // Mirror allow-always' persist convention so the permission
           // audit trail records the directory addition; the caller's
           // onSessionDirectoryGrant callback then keeps the in-memory

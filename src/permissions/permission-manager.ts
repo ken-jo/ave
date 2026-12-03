@@ -26,6 +26,8 @@ import { JudgeContractError, JudgeFailure, isSameOrStricter, type JudgeLane, typ
 import { resolveJudge, type JudgeEngineDeps, type JudgeGate, type JudgeOutcome } from "./judge/judge-engine.js";
 import { DEFAULT_JUDGE_SETTINGS, type JudgeBreakerSettings } from "./judge/judge-settings.js";
 import { dirname, resolve } from "node:path";
+import { exactCanonicalStringify } from "../shared/exact-json.js";
+import { spendStandingAnswer, type StandingAnswer } from "./pending-answer-policy.js";
 import { createHash } from "node:crypto";
 import type { DenyRule, ToolCategory, ToolSource, ToolTrustOrigin } from "../tools/types.js";
 import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
@@ -281,6 +283,8 @@ export interface PermissionCheckContext {
   permissionStoreError?: string;
   unattendedInvokedEffect?: ToolEffectEvidence;
   unattendedCallInput?: unknown;
+  invocationSubject?: unknown;
+  invocationCwd?: string;
   // Preliminary checks can evaluate lane policy without publishing a denial.
   reportUnattendedDenials?: false;
   unattendedNetwork?: PermissionDecisionRequest["unattendedNetwork"];
@@ -634,7 +638,7 @@ export class PermissionManager {
   // "Allow always" grants keyed by pattern → highest granted {@link GrantTier}. Was a flat `Set<string>` (category-blind). The Map structurally enforces the "1 grant, highest tier" invariant so a re-grant can only widen coverage (monotone), never desynchronize.
   private readonly alwaysAllowed = new Map<string, GrantTier>();
   // "This session" allow rules (`addSessionRule`), by requesting session. Held in memory only: they end with the session (`endSession`) or the app.
-  private readonly sessionRules = new Map<string, PermissionRule[]>();
+  private readonly sessionRules = new Map<string, { rules: PermissionRule[]; askSubjects: Set<string> }>();
   // "Allow for this run" rules (`addRunRule`), by template run. Memory only: read by the run's stage sessions, dropped when the run ends (`endRun`).
   private readonly runRules = new Map<string, PermissionRule[]>();
   // Sessions holding the sandbox-unavailable floor's "This session" grant (`addFloorSessionGrant`), kept apart from the rules: it
@@ -1157,16 +1161,29 @@ export class PermissionManager {
       throw new Error(`A session rule must be a Bash(...), PowerShell(...) or Network(...) rule; got ${validated.pattern}`);
     }
     // Command choices belong to the exact acting session.
-    const rules = this.sessionRules.get(sessionId) ?? [];
+    const session = this.sessionRules.get(sessionId) ?? { rules: [], askSubjects: new Set<string>() };
+    const { rules } = session;
     if (!rules.some((rule) => rule.pattern === validated.pattern && isCurrentShellRule(rule))) {
       const previous = rules.findIndex((rule) => rule.pattern === validated.pattern);
       if (previous >= 0) rules.splice(previous, 1);
       rules.push(validated);
     }
-    this.sessionRules.set(sessionId, rules);
+    this.sessionRules.set(sessionId, session);
     this.policyGeneration += 1;
     this.memoryRuleGeneration += 1;
     this.broadcastConfigChanged?.();
+  }
+
+  rememberAskRuleAnswer(answer: StandingAnswer, action: string, subject: string, sessionId: string): boolean {
+    const facts = spendStandingAnswer(answer, "ask-rule-conversation", action);
+    const issued = facts && this.pipelineRequests.get(facts.fresh);
+    if (facts?.decision.choice !== "allow-session" || !issued || issued.policyEpoch !== this.getPolicyEpoch() ||
+        issued.request.headless || issued.request.sessionId !== sessionId || issued.request.askRuleSubject !== subject ||
+        sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))) return false;
+    const session = this.sessionRules.get(sessionId) ?? { rules: [], askSubjects: new Set<string>() };
+    session.askSubjects.add(subject);
+    this.sessionRules.set(sessionId, session);
+    return true;
   }
 
   // Add a validated shell or network allow rule for the template run the session is a stage of ("Allow for this run", owner decision
@@ -1207,7 +1224,7 @@ export class PermissionManager {
   private sessionRulesInScope(sessionId: string | undefined): readonly PermissionRule[] {
     if (sessionId === undefined) return [];
     const runKey = runGrantKeyOfSession(sessionId);
-    const rules = [...(this.sessionRules.get(sessionId) ?? []), ...(runKey === undefined ? [] : this.runRules.get(runKey) ?? [])];
+    const rules = [...(this.sessionRules.get(sessionId)?.rules ?? []), ...(runKey === undefined ? [] : this.runRules.get(runKey) ?? [])];
     return sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId)) ? rules.filter((rule) => rule.action !== "allow") : rules;
   }
 
@@ -1240,7 +1257,7 @@ export class PermissionManager {
   }
 
   listSessionRules(sessionId: string): readonly string[] {
-    return (this.sessionRules.get(sessionId) ?? []).map((rule) => rule.pattern);
+    return (this.sessionRules.get(sessionId)?.rules ?? []).map((rule) => rule.pattern);
   }
 
   // A root closes its whole tree; a child closes only its own session choices.
@@ -1383,17 +1400,14 @@ export class PermissionManager {
       remoteControllerAuthority: context.remoteControllerAuthority, floor: context.floor, exfiltration: context.exfiltration, paths: context.paths,
       manualRerun: context.manualRerun, admissionDenial, approvalCacheKey: identity,
       hostTerminalTurn: context.hostTerminalTurn, trustOrigin: context.trustOrigin,
+      invocationSubject: { ...exactDestination, network: destination.network }, unattendedNetworkRule: rule,
       ...(unattended ? {
         unattendedNetwork: { ...exactDestination, sandboxed: destination.network === "public", connection: true },
         unattendedCallInput: exactDestination,
         unattendedNetworkRule: rule,
       } : {}),
     });
-    const issued = this.pipelineRequests.get(base);
-    if (!issued) throw new Error("Network permission request was not issued");
-    const permission = rule === undefined || unattended ? base : this.pipelineResult({
-      ...issued.request, rules: { ...issued.request.rules, [rule.decision]: rule.pattern },
-    }, issued.hostTerminalContext);
+    const permission = base;
     if (permission.reasonCode === undefined) throw new Error("Network permission decision has no reason code");
     return { permission, identity, destination: exactDestination, reasonKey: permission.reasonCode, ...(rule ? { rule } : {}) };
   }
@@ -1773,7 +1787,7 @@ export class PermissionManager {
     }
     const result: PermissionCheckResult = {
       // Nobody able to answer is the host's refusal, not a policy that forbids the action.
-      provenance: decision.reasonCode === "no-approver" ? HOST_PROVENANCE : RULE_PROVENANCE,
+      provenance: (decision.reasonCode === "no-approver" || decision.reasonCode === "rule-ask-no-approver") ? HOST_PROVENANCE : RULE_PROVENANCE,
       decision: decision.outcome === "sandbox-auto" ? "allow" : decision.outcome === "ask-forced" ? "ask" : decision.outcome,
       reason: decision.reason,
       reasonCode: decision.reasonCode,
@@ -2066,6 +2080,7 @@ export class PermissionManager {
       analysisLimited: shellAnalysisLimited,
     });
     const rules: NonNullable<PermissionDecisionRequest["rules"]> = {};
+    let ruleAnalysisAsk: string | undefined;
     let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
     const networkRule = context.unattendedNetworkRule;
     if (deny || shellDeny?.pattern !== undefined || scopedRules?.decision === "deny" || networkRule?.decision === "deny") rules.deny = deny?.pattern ?? shellDeny?.pattern ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Deny rule matched";
@@ -2099,10 +2114,15 @@ export class PermissionManager {
         }
       }
       const ask = matchingRule("ask");
-      if (ask || shellRules?.decision === "ask" || scopedRules?.decision === "ask" || networkRule?.decision === "ask" || (!shellAnalysisLimited && shellDeny?.unreadable)) rules.ask = ask?.pattern ?? (shellRules?.decision === "ask" ? shellRules.pattern : undefined) ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Ask rule matched";
+      if (ask || shellRules?.decision === "ask" && shellRules.pattern !== null || scopedRules?.decision === "ask" || networkRule?.decision === "ask") {
+        rules.ask = ask?.pattern ?? (shellRules?.decision === "ask" ? shellRules.pattern : undefined) ??
+          (scopedRules?.decision === "ask" ? scopedRules.pattern : undefined) ?? networkRule?.pattern ?? "Ask rule matched";
+      }
+      if (shellRules?.decision === "ask" && shellRules.pattern === null) ruleAnalysisAsk = shellRules.reason;
+      if (!shellAnalysisLimited && shellDeny?.unreadable) ruleAnalysisAsk ??= "Shell analysis could not inspect every command for restrictions.";
       if (!unattended) {
         const allow = matchingRule("allow");
-        if (allow || shellRules?.decision === "allow" || scopedRules?.decision === "allow") rules.allow = allow?.pattern ?? (shellRules?.decision === "allow" ? shellRules.patterns.join(", ") : scopedRules?.pattern) ?? "Allow rule matched";
+        if (allow || shellRules?.decision === "allow" || scopedRules?.decision === "allow" || networkRule?.decision === "allow") rules.allow = allow?.pattern ?? (shellRules?.decision === "allow" ? shellRules.patterns.join(", ") : scopedRules?.decision === "allow" ? scopedRules.pattern : networkRule?.pattern) ?? "Allow rule matched";
         if (floorSessionGranted) rules.floorSession = "You allowed shell commands without the sandbox for this session.";
         if (source === "builtin" && category === "meta" && context.decisionOverride === "always-allow-with-audit") rules.allow ??= "The host operation supplies its own audited decision.";
         if (context.fileWritePolicy?.directoryApproved) rules.remembered = "The user approved this write together with its directory grant.";
@@ -2123,7 +2143,23 @@ export class PermissionManager {
       ? context.decisionOverride === "always-allow-with-audit" ? "read" : "write"
       : category;
     const mediatedConnection = unattended !== undefined && context.unattendedNetwork?.connection === true;
+    let askRuleSubject: string | undefined;
+    if (rules.ask !== undefined && !ruleAnalysisAsk && !exfiltration && !floor && !unattended &&
+        context.sessionId && context.invocationSubject !== undefined &&
+        !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId))) {
+      askRuleSubject = sha256Hex(exactCanonicalStringify({
+        toolName, source, category, rule: rules.ask, approvalKey: approvalKey ?? null,
+        invocation: context.invocationSubject, trustOrigin: context.trustOrigin ?? null,
+        cwd: cwdIdentity?.realpath ?? context.invocationCwd ?? projectRulesCwd ?? null,
+        route: context.hostShellExecutionPlan?.mode ?? null,
+        paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])]
+          .map(path => [path.lexical, path.canonical, path.runtimePath ?? null, path.effect]),
+      }));
+    }
     const request: PermissionDecisionRequest = {
+      ...(askRuleSubject === undefined ? {} : { askRuleSubject,
+        ...(this.sessionRules.get(context.sessionId!)?.askSubjects.has(askRuleSubject) ? { askRuleGranted: true as const } : {}) }),
+      ruleAnalysisAsk,
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
       mode: unattended ? "default" : this.mode,

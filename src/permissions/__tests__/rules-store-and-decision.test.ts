@@ -5,14 +5,15 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { canCreateSymlinks } from "../../__tests__/support/symlink-capability.js";
 // Admission and deny rules precede floors; ask rules precede grants and corrupt policy denies.
-import { beforeAll, afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
+
 
 const { projectFixture } = vi.hoisted(() => ({ projectFixture: { root: "" } }));
 
@@ -241,7 +242,7 @@ describe("decision path", () => {
     expect(ask.forceModal).toBeUndefined();
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("git log -5"))).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
     pm.setMode("allow");
-    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("git log origin/main"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("git log origin/main"))).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("sudo git log --all x"))).toMatchObject({ decision: "deny" });
     // An opaque nested shell without a forced signal follows the ordinary host-shell mode.
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log --all x'"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });

@@ -89,7 +89,7 @@ function deny(code: UnattendedDenyCode): PermissionPipelineDecision {
 export function decideUnattended(request: PermissionDecisionRequest): PermissionPipelineDecision {
   if (request.floor) return deny("forbidden-unattended");
   if (!request.unattended || (!request.unattended.readOnly && !request.unattended.isolation.proven)) return deny("isolation-unproven");
-  if (request.rules?.ask !== undefined) return deny("rule-ask");
+  if (request.rules?.ask !== undefined || request.ruleAnalysisAsk !== undefined) return deny("rule-ask");
   if (request.exfiltration) return deny("exfiltration-guardrail");
   const shell = request.tool.kind === "shell";
   if (request.userOwnedSurface || request.agentBrowser || request.secretRead || request.manualRerun ||
