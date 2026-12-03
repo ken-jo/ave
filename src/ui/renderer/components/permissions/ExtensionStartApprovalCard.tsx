@@ -89,7 +89,10 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                         <div className="min-w-0 space-y-1 text-xs">
                           <p>{t("extensionStartCard.windowsUnconfined")}</p>
                           <p className="break-all">{revealHiddenCharacters(trusted.source, { lineBreaks: true })}</p>
-                          <p className="break-all font-mono">{revealHiddenCharacters(trusted.command, { lineBreaks: true })} {trusted.argv.map(value => revealHiddenCharacters(value, { lineBreaks: true })).join(" ")}</p>
+                          <p className="whitespace-pre-wrap break-all font-mono">
+                            {revealHiddenCharacters(trusted.command, { lineBreaks: true })}
+                            {trusted.argv.map(value => ` ${revealHiddenCharacters(JSON.stringify(value), { lineBreaks: true })}`).join("")}
+                          </p>
                           <p className="break-all font-mono">{t("extensionStartCard.windowsCwd", { cwd: revealHiddenCharacters(trusted.cwd, { lineBreaks: true }) })}</p>
                         </div>
                       )}

@@ -200,6 +200,18 @@ describe("the shared extension-start approval card", () => {
     expect(within(row(0)).getByTestId("extension-start-label").textContent).not.toContain("\u202E");
   });
 
+  it("shows distinct boundaries for each redacted Windows launch argument", () => {
+    const command = "server.exe";
+    const starts = [["A B"], ["A", "B", "", 'say "hi"', "[redacted]"]].map((argv, index) => ({
+      ...(index === 0 ? ROWS[0] : ROWS[1]),
+      trustedWindows: { source: "fixture", command, cwd: "D:\\Work", reason: "mxc-base-container-unavailable", argv },
+    }));
+    renderApproval(request(starts), vi.fn());
+
+    expect(within(row(0)).getByText('server.exe "A B"')).toBeInTheDocument();
+    expect(within(row(1)).getByText('server.exe "A" "B" "" "say \\"hi\\"" "[redacted]"')).toBeInTheDocument();
+  });
+
   it("has every card string in both languages", () => {
     const keys = Object.keys(en).filter((key) => key.startsWith("extensionStartCard.") || key === "extensionStart.cardBatch");
     expect(keys).toHaveLength(26);
