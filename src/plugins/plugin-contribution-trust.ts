@@ -1,8 +1,9 @@
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { dirname, isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 
 export interface LocalReceiptScope {
   child: string;
@@ -14,12 +15,18 @@ export interface LocalContributionReceipt {
   pluginId: string;
   localId: string;
   digest: string | null;
-  scope: LocalReceiptScope;
+  scope?: LocalReceiptScope;
 }
 
 export type LocalReceiptSelector = (receipt: LocalContributionReceipt) => boolean;
 
 export type PluginContributionTrustKind = "hook" | "mcpServer";
+
+export async function contributionTrustPath(kind: PluginContributionTrustKind, local = false): Promise<string> {
+  const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" })
+    .childDir(kind === "hook" ? "hooks" : "mcp");
+  return join(dir, local ? "local-approvals.json" : "approvals.json");
+}
 
 export interface PluginContributionTrustIdentity {
   pluginId: string;
@@ -102,6 +109,7 @@ function validLocalScope(scope: LocalReceiptScope): boolean {
 /** Load trust versions strictly; only explicit approval or validated carry-forward authorizes a new generation. */
 export class PluginContributionTrustStore {
   private approvals = new Map<string, Readonly<PluginContributionTrustRecord>>();
+  private readonly inputUntrusted: boolean = false;
 
   private readonly localGenerations = new Map<string, Readonly<PluginContributionTrustRecord>>();
 
@@ -112,6 +120,7 @@ export class PluginContributionTrustStore {
     if (!path) return;
     // One verified buffer: approvals pending review in the home content trust manifest grant nothing, and a write over them is refused.
     const input = readAveHomeInputSync(path);
+    this.inputUntrusted = input.status === "untrusted";
     if (input.status !== "trusted") return;
     try {
       const parsed = JSON.parse(input.bytes.toString("utf8")) as TrustFileV2 | TrustFileV3;
@@ -186,6 +195,11 @@ export class PluginContributionTrustStore {
     this.bindLocalGeneration(owner, digest);
   }
 
+  // The package id seals the source, physical child and workspace identities.
+  // Each receipt also binds one component and its verified definition digest.
+  // Live admission can suspend use without erasing consent. Rebinding requires
+  // an admitted capture of the same definition. Unlink, explicit revocation,
+  // workspace removal and a verified definition change delete saved consent.
   bindLocalGeneration(owner: LocalContributionOwner, digest: string | null): void {
     const identity = localContributionReceiptIdentity(owner);
     const receipt = this.record(identity);
@@ -193,7 +207,7 @@ export class PluginContributionTrustStore {
     const scope = owner.localExecution?.receiptScope;
     if (digest === null || receipt.approvalDigest !== digest || !scope
       || receipt.localScope?.child !== scope.child || receipt.localScope.physicalPath !== scope.physicalPath) {
-      this.revoke(identity);
+      this.forgetLocalGeneration(owner);
       return;
     }
     this.localGenerations.set(key(owner), Object.freeze({ ...identityOf(owner), approvalDigest: digest }));
@@ -215,11 +229,11 @@ export class PluginContributionTrustStore {
   }
 
   reconcileLocalReceipts(keep: LocalReceiptSelector): void {
+    if (this.inputUntrusted) throw new Error("Local component receipts need Home Trust review");
     const next = new Map(this.approvals);
     for (const [id, record] of next) {
       const separator = record.pluginId.indexOf("/");
-      // Older local receipts have no independently checkable admission scope.
-      if (separator <= 0 || !record.localScope || !keep({
+      if (separator <= 0 || !keep({
         sourceId: record.pluginId.slice(0, separator),
         pluginId: record.pluginId.slice(separator + 1),
         localId: record.localId,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { LocalExecution, localHookConfinement } from "../../marketplace/content/local-execution.js";
 import { openLocalFolder } from "../../marketplace/content/local-content-capture.js";
-import { LocalContent } from "../../marketplace/content/local-content.js";
+import { forgetRemovedWorkspaceReceipts, LocalContent } from "../../marketplace/content/local-content.js";
 import { FilePolicySource, folderPolicyBlock } from "../../marketplace/sources/policy.js";
 import { ConfirmationRequiredError } from "../../marketplace/errors.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
@@ -61,7 +61,7 @@ function result<T>(run: () => Promise<T>): Promise<StudioResult<T>> {
     message: error instanceof Error ? error.message : "Studio operation failed" }));
 }
 
-export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promise<InstalledContentRuntime | null>): void {
+export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promise<InstalledContentRuntime | null>) {
   const store = new PluginStudioStore((serverId) => {
     if (!deps.mcpManager) throw new Error("Connector manager is unavailable");
     return deps.mcpManager.getStudioConnectorSummary(serverId);
@@ -357,4 +357,8 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     await runtime.reload();
     return { name: staged.plan.name, version: staged.plan.version, sourceId: null };
   });
+  return async (intent: Parameters<LocalContent["forgetWorkspaceReceipts"]>[0]): Promise<void> => {
+    if (local || executable) await (await getLocal()).forgetWorkspaceReceipts(intent);
+    else await forgetRemovedWorkspaceReceipts(intent);
+  };
 }

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -20,13 +20,17 @@ import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBoo
 import { createDynamicTool } from "../../../tools/base.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { LocalExecution, type LocalExecutionCandidate } from "../local-execution.js";
-import { LocalContent } from "../local-content.js";
+import { forgetRemovedWorkspaceReceipts, LocalContent } from "../local-content.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { parseSourcePattern } from "../../net/source-url.js";
+import { CHANNELS } from "../../../contract/app-contract.js";
+import { addAllowedDirectoryPersist } from "../../../permissions/permission-settings-store.js";
+import { reconcileWorkspaceRoots, removeWorkspaceRootWithIntent } from "../../../permissions/workspace-root-reconciler.js";
+import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 const calls = vi.hoisted(() => ({
@@ -74,6 +78,7 @@ beforeEach(async () => {
   home = join(root, "profile");
   workspace = join(root, "project");
   vi.stubEnv("AVE_HOME", home);
+  setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
   await mkdir(workspace);
   configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   tools = new ToolRegistry();
@@ -134,6 +139,7 @@ const runHook = (cwd: string) => hooks.runPreToolUse({
 }, { cwd });
 
 afterEach(async () => {
+  setAveHomeConfigurationOwner(undefined);
   runtime.close();
   await vi.waitFor(async () => {
     if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
@@ -385,7 +391,9 @@ it("carries reviewed definitions across restart and drops receipts on revocation
   await runtime.replace(candidate(original), reloadSignal);
   expect(runtime.reviews("source")).toEqual([]);
   expect((await runHook(workspace)).results[0]?.reason).toBe("first");
-  await runtime.replace(candidate(original.replace("first", "second")), reloadSignal);
+  const changed = candidate(original.replace("first", "second"));
+  await runtime.reconcileReceipts(() => changed.content);
+  await runtime.replace(changed, reloadSignal);
   expect(currentReview()).toMatchObject({ pendingHooks: [0], pendingMcp: [] });
   await restart();
   await runtime.replace(candidate(original), reloadSignal);
@@ -484,175 +492,215 @@ it("hashes transitive literal references and reports whole-package coverage for 
   expect(first.mcpServers.review).not.toBe(textEdit.mcpServers.review);
 });
 
-it.each([
-  "managed revocation", "managed block at restore", "unlink", "definition removal", "failed capture", "warning", "fallback only",
-  "workspace withdrawal", "discovered profile",
-])("reconciles local component review after %s", async (variant) => {
-  const source = join(workspace, ".agents", "plugins");
-  const plugin = join(source, "review");
-  const files = join(plugin, "ai.agent-connector.ave");
-  await mkdir(files, { recursive: true });
+const INITIAL_HOOK = 'process.stdout.write(JSON.stringify({action:"allow", reason:"verified"}));';
+const MCP_DEFINITION = JSON.stringify({
+  $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  mcpServers: { review: { type: "streamable-http", url: "https://example.test/mcp" } },
+});
+
+async function localPackage(plugin: string, options?: { warning?: boolean; hook?: string }) {
+  const components = join(plugin, "ai.agent-connector.ave");
+  const manifest = join(plugin, "plugin.json");
+  const manifestBytes = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "review", version: "1.0.0",
+    ...(options?.warning ? { extraFixtureField: true } : {}) });
+  const definition = join(components, "hooks.json");
+  const mcpDefinition = join(plugin, "mcp.json");
+  const script = join(plugin, "server", "check.cjs");
+  await mkdir(components, { recursive: true });
   await mkdir(join(plugin, "server"));
-  await writeFile(join(plugin, "plugin.json"), JSON.stringify({
-    $schema: AGENT_PLUGINS_SCHEMA_URL, name: "review", version: "1.0.0",
-    ...(variant === "warning" ? { extraFixtureField: true } : {}),
-  }));
-  await writeFile(join(files, "hooks.json"), JSON.stringify({
+  await writeFile(manifest, manifestBytes);
+  await writeFile(definition, JSON.stringify({
     version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/check.cjs"] }] }] },
   }));
-  await writeFile(join(plugin, "server", "check.cjs"), variant === "warning" || variant === "fallback only"
-    ? 'console.log(String("benign"));'
-    : 'process.stdout.write(JSON.stringify({action:"allow", reason:"original"}));');
+  await writeFile(script, options?.hook ?? INITIAL_HOOK);
+  await writeFile(mcpDefinition, MCP_DEFINITION);
+  return { manifest, manifestBytes, definition, mcpDefinition, script };
+}
+
+function localReceiptFixture() {
   const policy = policySource();
-  let captureInterrupted = false;
-  let workspaceAllowed = true;
-  const discovered = variant === "discovered profile";
+  const receiptFile = join(home, "agent-plugin-trust", "hooks", "local-approvals.json");
   const startContent = () => new LocalContent({
     activity, execution: runtime, policy,
     skills: new SkillStore({ userDir: join(home, "skills") }),
     agents: new AgentProfileStore({ userDir: join(home, "agents") }),
     prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
-    checkFiles: async () => { if (captureInterrupted) throw new Error("Capture interrupted"); },
-    onPublished: () => {}, workspaceAllowed: (path) => workspaceAllowed && path === workspace,
+    checkFiles: async () => {}, onPublished: () => {}, workspaceAllowed: (path) => scopeAllowed && path === workspace,
   });
   let content = startContent();
+  return {
+    get content() { return content; },
+    policy,
+    async receiptCount(): Promise<number> {
+      return JSON.parse(await readFile(receiptFile, "utf8")).approvals.length;
+    },
+    async restart() {
+      content.close();
+      await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+      await manager.disconnectAll();
+      hooks = new ScriptHookManager();
+      startRuntime();
+      content = startContent();
+      await content.restore();
+    },
+    async approve() {
+      const [row] = await content.reload(workspace);
+      const review = row?.reviews[0];
+      const hook = review?.components.hooks[0];
+      const server = review?.components.mcpServers.review;
+      if (!review || !hook || !server) throw new Error("Expected a pending local component review");
+      await content.approveExecution(review.previewId, [
+        { kind: "hook", index: 0, digest: hook.digest },
+        { name: "review", digest: server.digest },
+      ], workspace);
+    },
+  };
+}
+
+const receiptCases = (["parent", "child", "project", "profile"] as const).flatMap((receipt) =>
+  (["admitted", "denied"] as const).flatMap((admission) =>
+    (["never withdrawn", "transiently withdrawn and restored", "unlinked", "workspace removed"] as const).flatMap((history) =>
+      (["identical", "changed", "failed"] as const).map((capture) => ({ receipt, admission, history, capture })))));
+
+it.each(receiptCases)("evaluates a $receipt receipt with $admission admission, $history history and $capture capture", async ({
+  receipt, admission, history, capture,
+}) => {
+  const source = receipt === "project" ? join(workspace, ".agents", "plugins") : join(workspace, "packages");
+  const plugin = receipt === "parent" ? source : join(source, "review");
+  const { manifest, manifestBytes, mcpDefinition, script } = await localPackage(plugin);
+  const projectBound = receipt !== "profile";
+  const registration = projectBound ? { workspace, automatic: receipt === "project" } : undefined;
+  const fixture = localReceiptFixture();
+  const denyPackage = () => fixture.policy.change(policyLoad({ block: [parseSourcePattern(`path:${plugin}*`)] }));
   try {
-    const linked = await content.add(source, "plugins", discovered ? { automatic: true } : { workspace });
-    const [row] = await content.reload(workspace);
-    const review = row?.reviews[0];
-    const hook = review?.components.hooks[0];
-    if (!hook || !review) throw new Error("Expected a pending hook review");
-    if (variant === "warning" || variant === "fallback only") {
-      if (variant === "warning") expect(row.warning).toContain("Ignoring unknown top-level field");
-      expect(row.warning).toContain("Approval covers the entire package");
-      return;
+    const linked = await fixture.content.add(source, "plugins", registration);
+    await fixture.approve();
+    expect(await fixture.receiptCount()).toBe(1);
+    if (history === "transiently withdrawn and restored") {
+      if (receipt === "project") scopeAllowed = false;
+      else denyPackage();
+      // An active hook must observe denial before starting, even without Reload.
+      expect((await runHook(workspace)).results).toEqual([]);
+      expect(await fixture.receiptCount()).toBe(1);
+      fixture.policy.change(policyLoad());
+      scopeAllowed = true;
     }
-    await content.approveExecution(review.previewId, [{ kind: "hook", index: 0, digest: hook.digest }], workspace);
-    content.close();
-    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
-    await manager.disconnectAll();
-    hooks = new ScriptHookManager();
-    startRuntime();
-    content = startContent();
-    if (variant === "managed block at restore") policy.change(policyLoad({ allowLocalSources: false }));
-    await content.restore(discovered ? join(workspace, ".agents") : undefined);
-    if (variant === "unlink") {
-      expect(await content.detach(linked.id)).toEqual([]);
-      await content.add(source, "plugins", { workspace });
-    } else if (variant === "definition removal") {
-      const definition = join(files, "hooks.json");
-      const bytes = await readFile(definition);
-      await rm(definition);
-      expect((await content.reload(workspace))[0]?.reviews).toEqual([]);
-      await writeFile(definition, bytes);
-    } else if (variant === "failed capture") {
-      captureInterrupted = true;
-      expect((await content.reload(workspace))[0]?.warning).toBe("Capture interrupted");
-      captureInterrupted = false;
-    } else if (variant === "workspace withdrawal") {
-      workspaceAllowed = false;
-      expect((await content.reload(workspace))[0]?.warning).toMatch(/workspace admission/iu);
-      workspaceAllowed = true;
-    } else if (!discovered) {
-      policy.change(policyLoad({ allowLocalSources: false }));
-      const [blocked] = await content.reload(workspace);
-      expect(blocked?.warning).toMatch(/policy/iu);
-      expect(blocked?.reviews).toEqual([]);
-      policy.change(policyLoad());
+    if (history === "unlinked") {
+      await fixture.content.detach(linked.id);
+      await fixture.content.add(source, "plugins", registration);
     }
-    const [opened] = await content.reload(workspace);
-    if (variant === "failed capture" || discovered) expect(opened?.reviews).toEqual([]);
-    else expect(opened?.reviews[0]?.pendingHooks).toEqual([0]);
+    if (history === "workspace removed") {
+      const settingsPath = join(root, "workspace-settings.json");
+      await addAllowedDirectoryPersist(workspace, settingsPath);
+      const result = await removeWorkspaceRootWithIntent(workspace, {
+        settingsPath,
+        source: CHANNELS.workspace.removeRoot,
+        onInactive: async (intent) => {
+          scopeAllowed = false;
+          if (receipt === "project") {
+            fixture.content.close();
+            throw new Error("Cleanup interrupted");
+          } else {
+            await fixture.content.forgetWorkspaceReceipts(intent);
+          }
+        },
+      });
+      expect(result?.completed).toBe(receipt !== "project");
+      if (receipt === "project") {
+        const resumed = await reconcileWorkspaceRoots({ source: "boot", settingsPath, onInactive: forgetRemovedWorkspaceReceipts });
+        expect(resumed.pending).toBeUndefined();
+      }
+      await addAllowedDirectoryPersist(workspace, settingsPath);
+      scopeAllowed = true;
+    }
+
+    const explicitlyDeleted = history === "unlinked" || (history === "workspace removed" && projectBound);
+    expect(await fixture.receiptCount()).toBe(explicitlyDeleted ? 0 : 1);
+    if (admission === "denied") {
+      if (receipt === "project") scopeAllowed = false;
+      else denyPackage();
+    }
+    if (capture === "changed") {
+      await writeFile(script, INITIAL_HOOK.replace("verified", "changed"));
+      await writeFile(mcpDefinition, MCP_DEFINITION.replace("example.test/mcp", "example.test/revised"));
+    }
+    if (capture === "failed") await writeFile(manifest, "{");
+    await fixture.restart();
+    calls.connect.mockClear();
+    const [row] = await fixture.content.reload(workspace);
+    const canEvaluate = admission === "admitted" && capture !== "failed";
+    const reused = admission === "admitted" && capture === "identical" && !explicitlyDeleted;
+    expect(row?.reviews.flatMap(({ pendingHooks }) => pendingHooks)).toEqual(canEvaluate && !reused ? [0] : []);
+    expect(row?.reviews.flatMap(({ pendingMcp }) => pendingMcp)).toEqual(canEvaluate && !reused ? ["review"] : []);
+    expect(calls.connect).toHaveBeenCalledTimes(reused ? 1 : 0);
+    expect((await runHook(workspace)).results.map(({ reason }) => reason)).toEqual(reused ? ["verified"] : []);
+
+    const stillSaved = !explicitlyDeleted && !(canEvaluate && capture === "changed");
+    expect(await fixture.receiptCount()).toBe(stillSaved ? 1 : 0);
+    await writeFile(manifest, manifestBytes);
+    await writeFile(script, INITIAL_HOOK);
+    await writeFile(mcpDefinition, MCP_DEFINITION);
+    scopeAllowed = true;
+    fixture.policy.change(policyLoad());
+    const [restored] = await fixture.content.reload(workspace);
+    expect(restored?.reviews.flatMap(({ pendingHooks }) => pendingHooks)).toEqual(stillSaved ? [] : [0]);
+    expect(restored?.reviews.flatMap(({ pendingMcp }) => pendingMcp)).toEqual(stillSaved ? [] : ["review"]);
   } finally {
-    content.close();
+    fixture.content.close();
   }
 });
 
-const receiptCases = (["parent", "child"] as const).flatMap((receipt) =>
-  (["success", "failed", "not attempted"] as const).flatMap((capture) =>
-    (["admitted", "parent withdrawn", "child withdrawn", "unlinked"] as const).map((admission) =>
-      ({ receipt, capture, admission }))));
-
-it.each(receiptCases)("reconciles a $receipt receipt after $capture capture with $admission policy", async ({ receipt, capture, admission }) => {
+it("requires fresh review for a different child folder at the same spelling after failed capture", async () => {
   const source = join(workspace, "packages");
   const child = join(source, "review");
-  const plugin = receipt === "parent" ? source : child;
-  const files = join(plugin, "ai.agent-connector.ave");
-  const manifest = join(plugin, "plugin.json");
-  const manifestBytes = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "review", version: "1.0.0" });
-  await mkdir(child, { recursive: true });
-  await mkdir(files, { recursive: true });
-  await mkdir(join(plugin, "server"));
-  await writeFile(manifest, manifestBytes);
-  await writeFile(join(files, "hooks.json"), JSON.stringify({
-    version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/check.cjs"] }] }] },
-  }));
-  await writeFile(join(plugin, "server", "check.cjs"), 'process.stdout.write(JSON.stringify({action:"allow", reason:"verified"}));');
-  const policy = policySource();
-  const checkFiles = vi.fn(async () => {});
-  const receiptFile = join(home, "agent-plugin-trust", "hooks", "local-approvals.json");
-  const savedReceipts = async () => JSON.parse(await readFile(receiptFile, "utf8")).approvals;
-  const startContent = () => new LocalContent({
-    activity, execution: runtime, policy,
-    skills: new SkillStore({ userDir: join(home, "skills") }),
-    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
-    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
-    checkFiles, onPublished: () => {}, workspaceAllowed: (path) => path === workspace,
-  });
-  let content = startContent();
-  const restart = async () => {
-    content.close();
-    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
-    await manager.disconnectAll();
-    hooks = new ScriptHookManager();
-    startRuntime();
-    content = startContent();
-    await content.restore();
-  };
+  await localPackage(child);
+  const fixture = localReceiptFixture();
   try {
-    const linked = await content.add(source, "plugins", { workspace });
-    const [row] = await content.reload(workspace);
-    const review = row?.reviews[0];
-    const hook = review?.components.hooks[0];
-    if (!hook || !review) throw new Error("Expected a pending hook review");
-    await content.approveExecution(review.previewId, [{ kind: "hook", index: 0, digest: hook.digest }], workspace);
-    expect(await savedReceipts()).toHaveLength(1);
-
-    if (capture !== "not attempted") {
-      if (capture === "failed") await writeFile(manifest, "{");
-      await restart();
-      expect(content.list(workspace)[0]?.candidates).toEqual(capture === "success" ? ["review"] : []);
-      expect((await runHook(workspace)).results).toEqual([]);
-    }
-
-    if (admission === "unlinked") {
-      await content.detach(linked.id);
-    } else {
-      const blocked = admission === "parent withdrawn" ? source : child;
-      if (admission !== "admitted") policy.change(policyLoad({ block: [parseSourcePattern(`path:${blocked}*`)] }));
-      checkFiles.mockClear();
-      // Observe policy without recapturing the registered source.
-      const missing = join(blocked, "missing");
-      await expect(content.add(missing, "plugins")).rejects.toThrow(admission === "admitted" ? /does not exist/iu : /managed policy/iu);
-      expect(checkFiles).not.toHaveBeenCalled();
-      policy.change(policyLoad());
-    }
-    const retained = admission === "admitted" || (admission === "child withdrawn" && receipt === "parent");
-    expect(await savedReceipts()).toHaveLength(retained ? 1 : 0);
-    if (capture === "failed") {
-      if (admission !== "unlinked") {
-        const [failed] = await content.reload(workspace);
-        expect(failed?.candidates).toEqual([]);
-        expect((await runHook(workspace)).results).toEqual([]);
-      }
-      await writeFile(manifest, manifestBytes);
-    }
-    if (admission === "unlinked") await content.add(source, "plugins", { workspace });
-    const [reloaded] = await content.reload(workspace);
-    expect(reloaded?.reviews.flatMap(({ pendingHooks }) => pendingHooks)).toEqual(retained ? [] : [0]);
-    expect((await runHook(workspace)).results.map(({ reason }) => reason)).toEqual(retained ? ["verified"] : []);
+    await fixture.content.add(source, "plugins", { workspace });
+    await fixture.approve();
+    await rename(child, join(workspace, "previous"));
+    expect((await runHook(workspace)).results).toEqual([]);
+    const replacement = await localPackage(child);
+    await writeFile(replacement.manifest, "{");
+    const [failed] = await fixture.content.reload(workspace);
+    expect(failed?.candidates).toEqual([]);
+    expect(await fixture.receiptCount()).toBe(1);
+    await writeFile(replacement.manifest, replacement.manifestBytes);
+    const [restored] = await fixture.content.reload(workspace);
+    expect(restored?.reviews.flatMap(({ pendingHooks }) => pendingHooks)).toEqual([0]);
+    expect((await runHook(workspace)).results).toEqual([]);
   } finally {
-    content.close();
+    fixture.content.close();
+  }
+});
+
+it("forgets a removed definition after successful capture", async () => {
+  const { definition } = await localPackage(workspace);
+  const fixture = localReceiptFixture();
+  try {
+    await fixture.content.add(workspace, "plugins");
+    await fixture.approve();
+    const bytes = await readFile(definition);
+    await rm(definition);
+    expect((await fixture.content.reload(workspace))[0]?.reviews).toEqual([]);
+    expect(await fixture.receiptCount()).toBe(0);
+    await writeFile(definition, bytes);
+    expect((await fixture.content.reload(workspace))[0]?.reviews[0]?.pendingHooks).toEqual([0]);
+  } finally {
+    fixture.content.close();
+  }
+});
+
+it.each([false, true])("warns about whole-package approval with an unknown field set to %s", async (warning) => {
+  await localPackage(workspace, { warning, hook: 'console.log(String("benign"));' });
+  const fixture = localReceiptFixture();
+  try {
+    await fixture.content.add(workspace, "plugins");
+    const [row] = await fixture.content.reload(workspace);
+    if (warning) expect(row?.warning).toContain("Ignoring unknown top-level field");
+    expect(row?.warning).toContain("Approval covers the entire package");
+  } finally {
+    fixture.content.close();
   }
 });
 

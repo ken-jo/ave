@@ -116,7 +116,7 @@ describe("PluginContributionTrustStore", () => {
     const legacy = new PluginContributionTrustStore("hook", path);
     legacy.bindLocalGeneration(owner, digest);
     expect(legacy.localRecord(owner)).toBeUndefined();
-    expect(legacy.record(receipt)).toBeUndefined();
+    expect(legacy.record(receipt)?.approvalDigest).toBe(digest);
 
     legacy.approveLocal(owner, digest);
     const reopened = new PluginContributionTrustStore("hook", path);

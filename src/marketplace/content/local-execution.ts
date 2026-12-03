@@ -287,7 +287,7 @@ export class LocalExecution {
     ]);
   }
 
-  revokeUnavailable(): void {
+  retireUnavailable(): void {
     const unavailable = [...this.active.values(), ...this.staging].filter(({ candidate }) =>
       !candidate.source.isCurrent(candidate.source.workspace));
     for (const { candidate } of unavailable) {

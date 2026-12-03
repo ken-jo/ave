@@ -1,12 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PluginHookTrustStore, type PreparedPluginHookProjection } from "../../hooks/plugin-hook-projection.js";
 import { resolveBundledArgv } from "../../plugins/resolve-bundled-argv.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { assertCarriedApprovalsHold, carryApprovals, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
+import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
@@ -60,8 +59,8 @@ export class AgentPluginHookRuntime {
 
   private async trustStore(): Promise<PluginHookTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("hooks");
-    this.trust ??= new PluginHookTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
+    const path = await contributionTrustPath("hook", this.options.local);
+    this.trust ??= new PluginHookTrustStore(path);
     return this.trust;
   }
 

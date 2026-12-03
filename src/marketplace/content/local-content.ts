@@ -1,3 +1,6 @@
+import { CHANNELS } from "../../contract/app-contract.js";
+import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
+import type { PendingWorkspaceRootRemoval } from "../../permissions/permission-settings-store.js";
 import type { LocalExecution, LocalExecutionCandidate } from "./local-execution.js";
 import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
@@ -65,6 +68,7 @@ function rootIdentity({ root }: FolderTree): string {
 
 type Capture = NonNullable<Awaited<ReturnType<typeof captureLocalCandidate>>>;
 type CapturedExecution = LocalExecutionCandidate["content"];
+interface PackageObservation { key: string; folder: FolderTree; content?: CapturedExecution }
 
 interface LocalSource {
   id: string;
@@ -80,6 +84,7 @@ interface LocalSource {
   warning?: string;
   captureFailed?: boolean;
   failedCandidates?: Set<string>;
+  unavailableChildren: Set<string>;
   candidates: Map<string, { folder: FolderTree; capture: Capture; bytes: number }>;
 }
 
@@ -98,6 +103,43 @@ interface LocalContentOptions {
 
 function localId(value: string): string {
   return `local-${createHash("sha256").update(value).digest("hex").slice(0, 32)}`;
+}
+
+function localSourceId(kind: LocalFolderKind, path: string, workspace?: string): string {
+  return localId(`${kind}\0${workspace ?? ""}\0${path}`);
+}
+
+function readRegistrations(): LocalRegistration[] {
+  const stored = readAveHomeInputSync(join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE), { requireRegularFile: true });
+  if (stored.status !== "trusted" && stored.status !== "absent") {
+    throw new Error("Local content registry needs Home Trust review");
+  }
+  return stored.status === "trusted" ? parseRegistrations(stored.bytes) : [];
+}
+
+function removedWorkspaceSources(intent: PendingWorkspaceRootRemoval, entries: readonly LocalRegistration[]): Set<string> {
+  return new Set(entries.flatMap(({ kind, path, workspace }) =>
+    workspace && (projectRootEquals(intent.storedPath, workspace.path)
+      || projectRootEquals(intent.runtimePath, workspace.physicalPath))
+      ? [localSourceId(kind, path, workspace.path)] : []));
+}
+
+function isExplicitWorkspaceRemoval(intent: PendingWorkspaceRootRemoval): boolean {
+  return intent.source === CHANNELS.workspace.removeRoot || intent.source === "permission-slash";
+}
+
+/** Resume durable cleanup before the live local content runtime opens its stores. */
+export async function forgetRemovedWorkspaceReceipts(intent: PendingWorkspaceRootRemoval): Promise<void> {
+  if (!isExplicitWorkspaceRemoval(intent)) return;
+  await forgetSavedReceipts(removedWorkspaceSources(intent, readRegistrations()));
+}
+
+async function forgetSavedReceipts(sources: ReadonlySet<string>): Promise<void> {
+  if (!sources.size) return;
+  for (const kind of ["hook", "mcpServer"] as const) {
+    const store = new PluginContributionTrustStore(kind, await contributionTrustPath(kind, true));
+    store.reconcileLocalReceipts(({ sourceId }) => !sources.has(sourceId));
+  }
 }
 
 function missing(error: unknown): boolean {
@@ -139,27 +181,12 @@ export class LocalContent {
   }
 
   private checkPolicy = (): Promise<void> => {
-    this.policyCheck ??= this.options.policy.check().then(async (update) => {
+    this.policyCheck ??= this.options.policy.check().then((update) => {
       if (update) this.options.policy.apply(update);
-      await this.reconcileAdmission();
+      this.options.execution?.retireUnavailable();
     }).finally(() => { this.policyCheck = undefined; });
     return this.policyCheck;
   };
-
-  private async reconcileAdmission(capture?: { source: LocalSource; observed: ReadonlyMap<string, CapturedExecution> }): Promise<void> {
-    const execution = this.options.execution;
-    if (!execution) return;
-    for (const source of this.sources.values()) {
-      if (!this.sourceIsAdmitted(source)) source.admitted = false;
-    }
-    execution.revokeUnavailable();
-    await execution.reconcileReceipts(({ sourceId, pluginId, scope }) => {
-      const source = this.sources.get(sourceId);
-      if (!source || !this.sourceIsAdmitted(source) || !this.packagePolicyAllows(source, scope.child, scope.physicalPath)) return;
-      if (capture?.source !== source || source.captureFailed || source.failedCandidates?.has(scope.child)) return "unobserved";
-      return capture.observed.get(pluginId);
-    });
-  }
 
   private sourceIsAdmitted(source: LocalSource): boolean {
     const root = source.root;
@@ -178,32 +205,27 @@ export class LocalContent {
   }
 
   private candidateIsAdmitted(source: LocalSource, key: string, folder: FolderTree): boolean {
-    return this.packagePolicyAllows(source, key, folder.root.path) && localFolderIsCurrent(folder);
+    return !source.unavailableChildren.has(key)
+      && this.packagePolicyAllows(source, key, folder.root.path) && localFolderIsCurrent(folder);
   }
 
   async restore(discoveryRoot?: string): Promise<void> {
-    const stored = readAveHomeInputSync(join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE), { requireRegularFile: true });
-    if (stored.status !== "trusted" && stored.status !== "absent") {
-      throw new Error("Local content registry needs Home Trust review");
-    }
-    for (const entry of stored.status === "trusted" ? parseRegistrations(stored.bytes) : []) {
-      const id = this.sourceId(entry.kind, entry.path, entry.workspace?.path);
+    for (const entry of readRegistrations()) {
+      const id = localSourceId(entry.kind, entry.path, entry.workspace?.path);
       const studioGuard = entry.studioDraft === undefined ? undefined : this.options.studioGuard?.(entry.studioDraft);
       if (entry.studioDraft !== undefined && !studioGuard) throw new Error("Studio source has no completed-write guard");
-      this.sources.set(id, { ...entry, id, candidates: new Map(), registration: entry, studioGuard, automatic: entry.physicalPath === null });
+      this.sources.set(id, { ...entry, id, candidates: new Map(), unavailableChildren: new Set(),
+        registration: entry, studioGuard, automatic: entry.physicalPath === null });
     }
     if (discoveryRoot) for (const kind of ["skills", "plugins"] as const) {
       const path = join(discoveryRoot, kind);
-      const id = this.sourceId(kind, path);
+      const id = localSourceId(kind, path);
       if (this.sources.has(id)) continue;
       if (this.sources.size >= SOURCE_LIMIT) throw new Error("Too many local content roots");
-      this.sources.set(id, { id, path, kind, candidates: new Map(), networkConsented: false, automatic: true });
+      this.sources.set(id, { id, path, kind, candidates: new Map(), unavailableChildren: new Set(),
+        networkConsented: false, automatic: true });
     }
     await this.serialize(() => this.refresh());
-  }
-
-  private sourceId(kind: LocalFolderKind, path: string, workspace?: string): string {
-    return localId(`${kind}\0${workspace ?? ""}\0${path}`);
   }
 
   private async persist(): Promise<void> {
@@ -220,7 +242,7 @@ export class LocalContent {
 
   add(path: string, kind: LocalFolderKind, options?: { networkConsented?: boolean; studioGuard?: LocalSource["studioGuard"]; studioDraft?: string; automatic?: boolean; workspace?: string }): Promise<LocalContentSourceView> {
     return this.serialize(async () => {
-      const id = this.sourceId(kind, path, options?.workspace);
+      const id = localSourceId(kind, path, options?.workspace);
       const existing = this.sources.get(id);
       if (existing) {
         await this.refresh();
@@ -228,7 +250,7 @@ export class LocalContent {
       }
       if (this.sources.size >= SOURCE_LIMIT) throw new Error("Too many local content roots");
       const source: LocalSource = {
-        id, path, kind, candidates: new Map(), networkConsented: options?.networkConsented === true,
+        id, path, kind, candidates: new Map(), unavailableChildren: new Set(), networkConsented: options?.networkConsented === true,
         automatic: options?.automatic, studioGuard: options?.studioGuard,
       };
       await this.checkPolicy();
@@ -263,10 +285,15 @@ export class LocalContent {
     }
     this.executableReload?.abort(new Error("Local source was unlinked"));
     this.pending = undefined;
-    const revoked = Promise.all([this.options.execution?.withdraw(id), this.reconcileAdmission()]);
-    void revoked.catch(() => undefined);
+    const retired = this.options.execution?.withdraw(id);
+    void retired?.catch(() => undefined);
     return this.serialize(async () => {
-      await revoked;
+      await retired;
+      if (this.options.execution) {
+        await this.options.execution.reconcileReceipts(({ sourceId }) => sourceId === id ? undefined : "unobserved");
+      } else {
+        await forgetSavedReceipts(new Set([id]));
+      }
       this.sources.delete(id);
       if (source?.registration) {
         try { await this.persist(); }
@@ -276,6 +303,21 @@ export class LocalContent {
       this.revoking.delete(id);
       await this.refresh();
       return this.list();
+    });
+  }
+
+  forgetWorkspaceReceipts(intent: PendingWorkspaceRootRemoval): Promise<void> {
+    if (!isExplicitWorkspaceRemoval(intent)) return Promise.resolve();
+    this.executableReload?.abort(new Error("Local workspace was removed"));
+    return this.serialize(async () => {
+      const sources = removedWorkspaceSources(intent, readRegistrations());
+      if (!sources.size) return;
+      if (!this.options.execution) {
+        await forgetSavedReceipts(sources);
+        return;
+      }
+      await this.options.execution.reconcileReceipts(({ sourceId }) => sources.has(sourceId) ? undefined : "unobserved");
+      await Promise.all([...sources].map((id) => this.options.execution?.withdraw(id)));
     });
   }
 
@@ -301,7 +343,6 @@ export class LocalContent {
           }
         }
         const present = new Set(candidates.map(({ item }) => item.name));
-        await this.reconcileAdmission();
         await execution.removeMissing(present, workspace, signal);
         this.options.onPublished();
       }
@@ -390,7 +431,7 @@ export class LocalContent {
       watcher.close();
       this.watchers.delete(path);
     }
-    await this.reconcileAdmission();
+    this.options.execution?.retireUnavailable();
     const candidates = this.preparePublication();
     this.publishWhenIdle();
     return candidates;
@@ -427,7 +468,7 @@ export class LocalContent {
           throw new Error("Local folder identity changed; reload automatic content or relink the folder");
         }
         source.admitted = false;
-        await Promise.all([this.options.execution?.withdraw(source.id), this.reconcileAdmission()]);
+        await this.options.execution?.withdraw(source.id);
         await this.checkPolicy();
         if (binding && (!this.options.workspaceAllowed?.(binding.path) || !source.workspaceRoot || !localFolderIsCurrent(source.workspaceRoot))) {
           throw new Error("Workspace admission changed during local reload");
@@ -441,7 +482,6 @@ export class LocalContent {
     } catch (error) {
       source.admitted = false;
       source.candidates.clear();
-      await this.reconcileAdmission();
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
         if (parent) this.watchDirectory(parent.root.path, watched);
@@ -458,27 +498,35 @@ export class LocalContent {
     this.watchDirectory(root.root.path, watched);
     if (!source.studioGuard && source.path !== root.root.path) this.watchDirectory(dirname(source.path), watched);
     if (source.studioGuard) this.watchDirectory(dirname(root.root.path), watched);
-    const observed = new Map<string, CapturedExecution>();
+    const observed = new Map<string, PackageObservation>();
     try {
       const stillComplete = await source.studioGuard?.();
       const direct = await captureLocalCandidate(root, source.kind);
       if (direct || source.studioGuard || source.candidates.has("")) {
         const content = await this.acceptCandidate(source, "", root, direct, watched, stillComplete);
-        if (content) observed.set(this.executionName(source, "", root, root), content);
+        observed.set(this.executionName(source, "", root, root), { key: "", folder: root, content });
         for (const key of source.candidates.keys()) if (key !== "") source.candidates.delete(key);
       } else {
+        observed.set(this.executionName(source, "", root, root), { key: "", folder: root, content: undefined });
         await this.captureChildren(source, root, watched, observed, failedCandidates);
       }
     } catch (error) {
       source.warning = message(error);
       source.captureFailed = true;
     }
-    await this.reconcileAdmission({ source, observed });
+    if (source.captureFailed || !observed.size) return;
+    await this.checkPolicy();
+    if (!this.sourceIsAdmitted(source)) return;
+    await this.options.execution?.reconcileReceipts(({ sourceId, pluginId }) => {
+      const observation = sourceId === source.id ? observed.get(pluginId) : undefined;
+      return observation && this.sourceIsAdmitted(source) && this.candidateIsAdmitted(source, observation.key, observation.folder)
+        ? observation.content : "unobserved";
+    });
   }
 
   private async captureChildren(
     source: LocalSource, root: FolderTree, watched: Set<string>,
-    observed: Map<string, CapturedExecution>, failedCandidates: Set<string>,
+    observed: Map<string, PackageObservation>, failedCandidates: Set<string>,
   ): Promise<void> {
     const children = (await root.localEntries()).filter(({ kind }) => kind === "directory" || kind === "link");
     if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
@@ -486,13 +534,24 @@ export class LocalContent {
     const present = new Set(children.map(({ name }) => name));
     for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
     for (const { name } of children) {
+      let folder: FolderTree;
       try {
-        const folder = await this.open(source, join(source.path, name));
-        const previous = source.candidates.get(name);
-        if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
-        this.watchDirectory(folder.root.path, watched);
+        folder = await this.open(source, join(source.path, name));
+      } catch (error) {
+        source.warning = message(error);
+        source.candidates.delete(name);
+        source.unavailableChildren.add(name);
+        failedCandidates.add(name);
+        continue;
+      }
+      source.unavailableChildren.delete(name);
+      const pluginId = this.executionName(source, name, root, folder);
+      const previous = source.candidates.get(name);
+      if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
+      this.watchDirectory(folder.root.path, watched);
+      try {
         const content = await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
-        if (content) observed.set(this.executionName(source, name, root, folder), content);
+        observed.set(pluginId, { key: name, folder, content });
       } catch (error) {
         source.warning = message(error);
         failedCandidates.add(name);

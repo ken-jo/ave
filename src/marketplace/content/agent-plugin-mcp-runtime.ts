@@ -1,13 +1,12 @@
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { resolveRuntimeMcp } from "../../mcp/agent-plugin-mcp.js";
 import type { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, type PreparedPluginMcpProjection } from "../../mcp/plugin-mcp-projection.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { assertCarriedApprovalsHold, carryApprovals, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
+import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { bundledCredentialDeclaration } from "../../mcp/bundled-credential.js";
 import type { McpComponentConsent } from "../../shared/git-marketplace.js";
 import { createLogger } from "../../lib/logger.js";
@@ -123,8 +122,8 @@ export class AgentPluginMcpRuntime {
 
   private async trustStore(): Promise<PluginMcpTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("mcp");
-    this.trust ??= new PluginMcpTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
+    const path = await contributionTrustPath("mcpServer", this.options.local);
+    this.trust ??= new PluginMcpTrustStore(path);
     return this.trust;
   }
 
