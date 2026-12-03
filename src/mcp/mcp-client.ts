@@ -4,7 +4,7 @@ import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimita
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join, win32 } from "node:path";
+import { dirname, join } from "node:path";
 import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
 import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
@@ -72,7 +72,6 @@ import {
   cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
 import { getTrustedWindowsRetry, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
-import { INTERPRETERS, PACKAGE_RUNNERS, SHELLS, WRAPPERS } from "../permissions/rules/shell-prefix-values.js";
 import {
   assertMxcHolderNotBashForm,
   isMxcExtensionBackendSelected,
@@ -1910,12 +1909,11 @@ class StdioTransport implements McpTransport {
       const cwd = this.config.cwd === undefined ? this.config.sandboxRoot : this.config.cwd;
       if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
       const command = resolveHostProgram(spawnCommand.command, safeEnvironment);
-      const scripts = reviewedWindowsMcpScripts(command, spawnCommand.args, cwd);
       const start = await startTrustedWindowsExtension({
         kind: "mcp-stdio", componentId: this.config.id, waitingKey: mcpStdioStartKey(this.config.id),
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
         generation: mcpStdioStartIdentity(this.config),
-        command, args: spawnCommand.args, scripts: scripts ?? [], allowRememberedTrust: scripts !== undefined,
+        command, args: spawnCommand.args,
         cwd, environment: safeEnvironment,
         ...(this.windowsProject ? { project: this.windowsProject } : {}),
         ...(this.startSignal ? { signal: this.startSignal } : {}),
@@ -2712,29 +2710,6 @@ function indexOfAny(haystack: string, needles: string[]): number {
 export interface StdioSpawnCommand {
   command: string;
   args: string[];
-}
-
-const WINDOWS_MCP_CODE_RUNNERS = new Set([
-  ...SHELLS, ...INTERPRETERS, ...WRAPPERS, ...PACKAGE_RUNNERS,
-  "py", "pyw", "uv", "java", "javaw", "dotnet", "cscript", "wscript", "mshta", "rundll32", "regsvr32",
-].map(name => name.toLowerCase()));
-
-/** A direct image has no script operands to seal. A code runner requires a resolved script. */
-function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string): readonly string[] | undefined {
-  const executable = win32.basename(command).toLowerCase();
-  const image = executable.replace(/\.exe$/u, "");
-  let script: string | undefined;
-  if (/^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/u.test(image)) {
-    script = args[0] === "--" ? args[1] : args[0]?.startsWith("-") ? undefined : args[0];
-  } else if (image === "powershell" || image === "pwsh") {
-    const index = args.findIndex(arg => !/^-(?:noprofile|nologo|noninteractive)$/iu.test(arg));
-    const option = index < 0 ? undefined : /^-file(?::(.+))?$/iu.exec(args[index] ?? "");
-    if (option) script = option[1] ?? args[index + 1];
-  } else if (executable.endsWith(".exe") && !WINDOWS_MCP_CODE_RUNNERS.has(image) && !/^pythonw?(?:\d+(?:\.\d+)*)?$/u.test(image)) {
-    return [];
-  }
-  if (!script || script === "-" || script.startsWith("-")) return undefined;
-  return [win32.resolve(cwd, script)];
 }
 
 export function resolveStdioSpawnCommand(command: string, args: string[] = [], uvOptions: BundledUvRuntimeOptions = {}): StdioSpawnCommand {

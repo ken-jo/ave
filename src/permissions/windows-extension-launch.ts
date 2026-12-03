@@ -21,6 +21,7 @@ import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { refreshWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcReleaseGateState } from "./windows-extension-release-gate.js";
+import { INTERPRETERS, PACKAGE_RUNNERS, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
 import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition, type WindowsLaunchPathIdentity } from "./windows-extension-trust.js";
 
@@ -155,7 +156,6 @@ interface WindowsExtensionStart {
   readonly command: string;
   readonly args: readonly string[];
   readonly scripts?: readonly string[];
-  readonly allowRememberedTrust?: boolean;
   readonly bootstrapArchive?: string;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
@@ -188,6 +188,33 @@ function fileDefinition(path: string, requirePhysicalSpelling = false): ExactLau
   const digest = createHash("sha256").update(readFileSync(identity.path)).digest("hex");
   if (canonicalStringify(captureWindowsLaunchPath(path, "file")) !== canonicalStringify(identity)) throw refusal();
   return { ...identity, digest };
+}
+
+const WINDOWS_MCP_CODE_RUNNERS = new Set([
+  ...SHELLS, ...INTERPRETERS, ...WRAPPERS, ...PACKAGE_RUNNERS,
+  "py", "pyw", "uv", "java", "javaw", "dotnet", "cscript", "wscript", "mshta", "rundll32", "regsvr32",
+].map(name => name.toLowerCase()));
+
+/** A direct image has no script operands to seal. A code runner requires a resolved script. */
+function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string, assertPathsAllowed: (paths: readonly string[]) => void): ExactLaunchDefinition["scripts"] | undefined {
+  const executable = win32.basename(command).toLowerCase();
+  const image = executable.replace(/\.exe$/u, "");
+  let script: string | undefined;
+  if (/^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/u.test(image)) {
+    script = args[0] === "--" ? args[1] : args[0];
+  } else if (image === "powershell" || image === "pwsh") {
+    const index = args.findIndex(arg => !/^-(?:noprofile|nologo|noninteractive)$/iu.test(arg));
+    const option = index < 0 ? undefined : /^-file(?::(.+))?$/iu.exec(args[index] ?? "");
+    if (option) script = option[1] ?? args[index + 1];
+  } else if (executable.endsWith(".exe") && !WINDOWS_MCP_CODE_RUNNERS.has(image) && !/^pythonw?(?:\d+(?:\.\d+)*)?$/u.test(image)) {
+    return [];
+  }
+  if (!script || script.startsWith("-")) return undefined;
+  const path = win32.resolve(cwd, script);
+  assertPathsAllowed([path]);
+  const entry = admitWindowsLookupPaths([path], "mxc-launch").get(path);
+  if (entry?.kind === "missing" || entry?.kind === "dir") return undefined;
+  return [fileDefinition(path, true)];
 }
 
 function packagedBootstrapDefinition(archivePath: string, entry: string): NonNullable<ExactLaunchDefinition["packagedBootstrap"]> {
@@ -226,11 +253,13 @@ export async function startTrustedWindowsExtension<T>(
   const bootstrap = input.bootstrapArchive;
   const [bootstrapEntry, ...otherScripts] = scripts;
   if (bootstrap !== undefined && (input.kind !== "plugin-child" || bootstrapEntry === undefined || bootstrapEntry !== input.args[0])) throw refusal();
+  const assertPathsAllowed = (paths: readonly string[]) => {
+    const denies = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
+    if (paths.some(path => denies(canonicalizePathForMatch(path)) !== undefined)) throw refusal();
+  };
   const configuredDenies = () => {
     input.assertDenyRules?.();
-    const denies = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
-    if ([input.command, input.cwd, ...scripts, ...(bootstrap === undefined ? [] : [bootstrap])]
-      .some(path => denies(canonicalizePathForMatch(path)) !== undefined)) throw refusal();
+    assertPathsAllowed([input.command, input.cwd, ...scripts, ...(bootstrap === undefined ? [] : [bootstrap])]);
   };
   configuredDenies();
   input.assertCurrent();
@@ -281,16 +310,26 @@ export async function startTrustedWindowsExtension<T>(
     const launchEnvironment = Object.freeze({ ...input.environment });
     const argv = Object.freeze([...input.args]);
     const expectedEpoch = services.policyEpoch();
-    const definition = (): ExactLaunchDefinition => ({
-      kind: input.kind, componentId: input.componentId, source: input.source, generation: input.generation, owner,
-      project: input.project === undefined ? { kind: "user" }
-        : { kind: "project", id: input.project.id, root: captureWindowsLaunchPath(input.project.root, "dir") },
-      image: fileDefinition(input.command), scripts: (bootstrap === undefined ? scripts : otherScripts).map(path => fileDefinition(path, true)), argv,
-      ...(bootstrap === undefined || bootstrapEntry === undefined ? {} : { packagedBootstrap: packagedBootstrapDefinition(bootstrap, bootstrapEntry) }),
-      cwd: captureWindowsLaunchPath(input.cwd, "dir"), route: "ordinary-windows", cause,
-      environmentFingerprint: fingerprintWindowsExtensionEnvironment(launchEnvironment, key),
-    });
-    const exact = definition();
+    const definition = (): { exact: ExactLaunchDefinition; runOnceOnly: boolean } => {
+      const image = fileDefinition(input.command);
+      const cwd = captureWindowsLaunchPath(input.cwd, "dir");
+      const reviewedScripts = input.kind === "mcp-stdio"
+        ? reviewedWindowsMcpScripts(image.path, argv, cwd.path, assertPathsAllowed)
+        : (bootstrap === undefined ? scripts : otherScripts).map(path => fileDefinition(path, true));
+      return {
+        exact: {
+          kind: input.kind, componentId: input.componentId, source: input.source, generation: input.generation, owner,
+          project: input.project === undefined ? { kind: "user" }
+            : { kind: "project", id: input.project.id, root: captureWindowsLaunchPath(input.project.root, "dir") },
+          image, scripts: reviewedScripts ?? [], argv,
+          ...(bootstrap === undefined || bootstrapEntry === undefined ? {} : { packagedBootstrap: packagedBootstrapDefinition(bootstrap, bootstrapEntry) }),
+          cwd, route: "ordinary-windows", cause,
+          environmentFingerprint: fingerprintWindowsExtensionEnvironment(launchEnvironment, key),
+        },
+        runOnceOnly: reviewedScripts === undefined,
+      };
+    };
+    const { exact, runOnceOnly } = definition();
     const identity = sealWindowsExtensionDefinition(exact, key);
     const liveDefinition = () => {
       configuredDenies();
@@ -299,9 +338,10 @@ export async function startTrustedWindowsExtension<T>(
         || getMxcReleaseGateState()?.state === "unavailable") return false;
       input.assertCurrent();
       assertManagedChildProcessAdmissionOpen(startKey);
-      return getAveHomePrivacyFailure() === undefined
-        && (cause.kind !== "verified-mxc-limitation" || protectedNameScopeIsCurrent(cause.scope))
-        && sealWindowsExtensionDefinition(definition(), key) === identity && !signal.aborted;
+      if (getAveHomePrivacyFailure() !== undefined
+        || (cause.kind === "verified-mxc-limitation" && !protectedNameScopeIsCurrent(cause.scope))) return false;
+      const current = definition();
+      return current.runOnceOnly === runOnceOnly && sealWindowsExtensionDefinition(current.exact, key) === identity && !signal.aborted;
     };
     const containerReady = windowsExtensionContainerReady;
     const live = () => liveDefinition() && (ordinaryCurrent() || containerReady());
@@ -320,7 +360,7 @@ export async function startTrustedWindowsExtension<T>(
       start: { key: startKey, identity, kind: input.kind, label: display(input.componentId), cause: "no-backend",
         trustedWindows: { source: display(input.source), command: display(exact.image.path), cwd: display(exact.cwd.path),
           argv: displayArguments(argv, display), reason: cause.code,
-          ...(input.allowRememberedTrust === false ? { runOnceOnly: true } : {}) } },
+          ...(runOnceOnly ? { runOnceOnly: true } : {}) } },
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
     });
     if (!permit) throw refusal();

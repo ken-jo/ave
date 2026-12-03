@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -49,6 +49,7 @@ const runtime = vi.hoisted(() => {
     readiness: "unavailable", releaseRefused: false,
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
+    imageAlias: undefined as { path: string; target: string } | undefined,
     revisions: new Map<string, string>(),
   };
 });
@@ -86,7 +87,8 @@ vi.mock("../windows-confinement-evidence.js", () => ({
 vi.mock("../admitted-obligation.js", async original => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
-    path, { target: path, kind: /\.(exe|asar|js)$/iu.test(path) ? "file" : "dir", identity: {
+    path, { target: runtime.imageAlias?.path === path ? runtime.imageAlias.target : path,
+      kind: path.endsWith(".js") && !existsSync(path) ? "missing" : /\.(exe|asar|js)$/iu.test(path) ? "file" : "dir", identity: {
       volumeSerial: "fixture", fileId: runtime.projectIdentity?.root === path ? runtime.projectIdentity.fileId : path,
     } },
   ])),
@@ -134,6 +136,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.releaseRefused = false;
     runtime.bootstrap = undefined;
     runtime.projectIdentity = undefined;
+    runtime.imageAlias = undefined;
     runtime.revisions.clear();
     runtime.spawn.mockReset();
     startMxc.mockClear();
@@ -190,6 +193,69 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin(start)).rejects.toThrow();
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again when the script behind an aliased interpreter changes", async () => {
+    const target = join(cwd, "node.exe");
+    const script = join(cwd, "server.js");
+    writeFileSync(target, "interpreter image");
+    writeFileSync(script, "first script");
+    runtime.imageAlias = { path: command, target };
+    const start = { ...input(), args: ["server.js"] };
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "trust-definition"]]))
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "no"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      throw new Error("Fixture completed authorization");
+    });
+
+    await expect(begin(start)).rejects.toThrow("Fixture completed authorization");
+    expect(runtime.spawn).toHaveBeenCalledWith(expect.objectContaining({ image: target }));
+    await expect(begin(start)).rejects.toThrow("Fixture completed authorization");
+    expect(ask).toHaveBeenCalledOnce();
+    writeFileSync(script, "replacement script");
+    await expect(begin(start)).rejects.toThrow();
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { args: ["--eval", "42"] },
+    { args: ["missing.js"] },
+  ])("offers only one run when the aliased interpreter script cannot be resolved ($args)", async ({ args }) => {
+    const target = join(cwd, "node.exe");
+    writeFileSync(target, "interpreter image");
+    runtime.imageAlias = { path: command, target };
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "no"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    await expect(begin({ ...input(), args })).rejects.toThrow();
+    expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.runOnceOnly).toBe(true);
+  });
+
+  it.each([
+    ["server.exe", [], undefined],
+    ["server.exe", ["--mode", "read"], undefined],
+    ["node.exe", ["server.js"], undefined],
+    ["pwsh.exe", ["-NoProfile", "-File:server.js"], undefined],
+    ["node.exe", ["--require", "loader", "server.js"], true],
+    ["cmd.exe", ["/c", "server.cmd"], true],
+    ["pythonw.exe", ["server.py"], true],
+    ["uv.exe", ["tool", "run", "fixture-server"], true],
+  ] as const)("offers the appropriate trust choice for %s %j", async (name, args, runOnceOnly) => {
+    writeFileSync(join(cwd, "server.js"), "script");
+    const image = join(cwd, name);
+    writeFileSync(image, "image");
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "no"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    await expect(begin({ ...input(), command: image, args: [...args] })).rejects.toThrow();
+    expect(ask).toHaveBeenCalledOnce();
+    expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.runOnceOnly).toBe(runOnceOnly);
   });
 
   it.each(["checking", "rejected", "refused record"])("keeps a separate %s refusal ahead of platform absence", async blocker => {

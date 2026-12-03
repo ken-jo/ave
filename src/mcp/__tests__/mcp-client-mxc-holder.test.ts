@@ -220,23 +220,16 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     }
   });
 
-  it.each([
-    ["server.exe", [], [], true],
-    ["server.exe", ["--mode", "read"], [], true],
-    ["node.exe", ["server"], ["server"], true],
-    ["pwsh.exe", ["-NoProfile", "-File:server"], ["server"], true],
-    ["node.exe", ["--require", "loader", "server"], [], false],
-    ["cmd.exe", ["/c", "server.cmd"], [], false],
-    ["pythonw.exe", ["server.py"], [], false],
-    ["uv.exe", ["tool", "run", "fixture-server"], [], false],
-  ] as const)("passes reviewed script operands for %s %j", async (image, args, scripts, allowRememberedTrust) => {
+  it("passes the configured image and arguments to the trusted launch boundary", async () => {
     const cwd = resolve("resources");
-    const instance = client({ command: join(cwd, image), args: [...args], cwd });
+    const command = join(cwd, "server.exe");
+    const args = ["server.js"];
+    const instance = client({ command, args, cwd });
     state.selected = false;
     state.startTrusted.mockRejectedValue(new Error("Fixture stops at the shared launch boundary"));
     await expect(instance.connect()).rejects.toThrow();
     expect(state.startTrusted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      scripts: scripts.map(script => join(cwd, script)), allowRememberedTrust,
+      command, args, cwd,
     }), expect.any(Function));
   });
 
