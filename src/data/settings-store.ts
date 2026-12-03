@@ -2637,6 +2637,7 @@ export class SettingsService {
       if (this.managedMarketplace) this.settingsSource = { bytes, directory: recovery?.directory ?? this.settingsSource?.directory };
       if (resolvesPending) this.pendingMarketplaceContent = undefined;
       publish?.();
+      if (resolvesPending) queueMicrotask(() => this.notifySavedChange("marketplaceContentRecoveryRequired"));
     };
     if (recovery || selectionChanges.length > 0) {
       const source = recovery ?? this.settingsSource;

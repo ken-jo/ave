@@ -45,6 +45,8 @@ describe("package repair publication", () => {
       return { settings, store, selections };
     };
     const installed = await open();
+    const notified = vi.fn();
+    installed.settings.onChanged("marketplaceContentRecoveryRequired", notified);
     const observeHold = async (view: Awaited<ReturnType<typeof open>>, state: "withheld-ambiguous" | "repairing", canRepair = true) => {
       expect(view.store.lifecycle()).toMatchObject([{ state, target: { kind: prior.kind, name: prior.name, canRepair } }]);
       expect(view.store.list()).toEqual([]);
@@ -97,6 +99,7 @@ describe("package repair publication", () => {
       if (cut === "after-stage") await attempt;
     }
     if (cut !== "after-stage") await apply();
+    expect(notified).toHaveBeenCalled();
     const reopened = await open();
     expect(reopened.store.lifecycle()).toMatchObject([operation === "remove" ? { state: "removed" } : { state: "settled", generation: { version: "1.2.0" } }]);
     expect(reopened.settings.get("marketplace").installedMessagingConnections).toHaveLength(operation === "remove" ? 0 : 1);

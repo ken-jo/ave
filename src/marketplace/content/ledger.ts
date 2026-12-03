@@ -721,12 +721,12 @@ async function retiredPathExists(root: string, relative: string): Promise<boolea
 class RetiredPayloadDigestMismatchError extends Error {}
 
 /** Validate every target before deleting payloads; prune only empty package-owned parent directories. */
-async function verifyRetiredPayloads(root: string, payloads: readonly RetiredPayload[]): Promise<string[]> {
+async function verifyRetiredPayloads(root: string, payloads: readonly RetiredPayload[], verifyDigest = process.platform === "win32"): Promise<string[]> {
   const existing: string[] = [];
   for (const { relative, digest } of payloads) {
     if (await retiredPathExists(root, relative)) {
       const path = join(root, relative);
-      if (process.platform === "win32") {
+      if (verifyDigest) {
         const installed = await readInstalledFiles(path);
         if (digestOf(installed) !== digest) {
           throw new RetiredPayloadDigestMismatchError(`Retired payload does not match its ledger digest: ${relative}`);
@@ -1003,34 +1003,29 @@ export class ContentLedger {
     });
   }
 
-  /** Restore a proven predecessor and retire the recorded, uncommitted candidate. */
+  /** Finalize only a rollback admitted by the current lifecycle. */
   async recoverPendingInstall(): Promise<void> {
-    const pending = this.pendingInstall;
-    if (!pending) return;
+    if (!this.pendingInstall) return;
     await withInstalledStateMutation(async () => {
-      const next = new Map(this.entries);
+      if (!this.pendingInstall) return;
       const candidate = this.pendingCandidate();
       if (!candidate) throw new Error("Pending replacement missing");
-      if (this.#verifiedPendingPredecessor) {
-        // The v2 folder journal names the committed generation in its predecessor slot.
-        next.set(candidate[0], this.#verifiedPendingPredecessor);
-        await this.write(next, undefined, this.settingsRevisions, null, this.retainForRollback(candidate[1]));
-        return;
-      }
-      // The former protocol could publish effects before recording selection.
-      if (pendingMayHaveActivated(candidate[1].kind)) return;
-      const { payloadDir, contentSha256 } = candidate[1].origin;
-      if (process.platform === "win32" && payloadDir) {
+      const [key, entry] = candidate;
+      const state = this.lifecycle(entry.kind, entry.name);
+      if (state.state !== "replacing" && (state.state !== "settled" || !state.pendingRollback)) return;
+      const { payloadDir, contentSha256 } = entry.origin;
+      if (!pendingMayHaveActivated(entry.kind) && payloadDir) {
         try {
-          await verifyRetiredPayloads(dirname(this.path), [{ relative: payloadDir, digest: contentSha256 }]);
+          await verifyRetiredPayloads(dirname(this.path), [{ relative: payloadDir, digest: contentSha256 }], true);
         } catch (error) {
           log.warn({ err: error }, "Pending payload retained");
           return;
         }
       }
-      if (pending.previous === null) next.delete(candidate[0]);
-      else next.set(candidate[0], pending.previous);
-      await this.write(next, undefined, this.settingsRevisions, null, this.retainForRollback(candidate[1]));
+      const next = new Map(this.entries);
+      if (state.state === "settled" && state.generation) next.set(key, state.generation);
+      else next.delete(key);
+      await this.write(next, undefined, this.settingsRevisions, null, this.retainForRollback(entry));
     });
   }
 

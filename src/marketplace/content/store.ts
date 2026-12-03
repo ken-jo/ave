@@ -505,11 +505,11 @@ export class ContentStore {
     return this.mutate(async () => {
       // A ledger pending review names nothing it can vouch for; sweeping by it would delete every installed package before the
       // user has reviewed anything. Nothing is swept until the ledger is approved.
-      if (this.ledger.pendingReview || this.ledger.hasPendingInstall) {
+      if (this.hasRecoveryHold() || this.lifecycle().some((state) => state.state === "settled" ? state.pendingRollback : state.state !== "removed")) {
         log.warn("Content sweep awaits ledger review or recovery");
         return [];
       }
-      if (process.platform === "win32" || this.ledger.missing || !this.ledger.selectionDurable || this.hasRecoveryHold()) return [];
+      if (process.platform === "win32" || this.ledger.missing || !this.ledger.selectionDurable) return [];
       await this.syncDirectory(this.options.root);
       const removed: string[] = [];
       const named = new Set(this.ledger.list(undefined, undefined, "retained").map((entry) => this.packageDir(entry)));
