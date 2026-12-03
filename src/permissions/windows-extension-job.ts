@@ -78,16 +78,15 @@ function refused(): Error {
   return new MxcProcessContractError("Managed Windows extension launch was refused");
 }
 
-/** The launcher is the sole owner of the kill-on-close job. Its stdin is an owner pipe. */
+/** The launcher's stdin carries one create instruction, then keeps the kill-on-close job alive. */
 export async function startWindowsExtensionJob(input: WindowsExtensionJobStart): Promise<WindowsExtensionJob> {
   if (process.platform !== "win32" || !win32.isAbsolute(input.image) || !win32.isAbsolute(input.cwd)) throw refused();
+  input.signal.throwIfAborted();
+  input.lifetimeSignal?.throwIfAborted();
   const launcher = resolveWindowsJobLauncher();
-  const child = commitUnderAdmission(() => {
-    input.signal.throwIfAborted();
-    input.assertCreate();
-  }, () => spawnManaged(launcher, ["--extension-stdio-v1", input.image, ...input.args], {
+  const child = spawnManaged(launcher, ["--extension-stdio-v2", input.image, ...input.args], {
     cwd: input.cwd, env: input.environment, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-  }, { label: LABEL }));
+  }, { label: LABEL });
   const streams: readonly unknown[] = child.stdio;
   const [owner, stdout, stderr, stdin, report] = streams as [Writable, Readable, Readable, Writable, Readable];
   const closed = once(child, "exit").then(([code]) => code as number | null, () => null);
@@ -97,6 +96,8 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
   child.on("error", stop);
   input.signal.addEventListener("abort", stop, { once: true });
 
+  let ready = false;
+  let instructed = false;
   let pid = 0;
   let empty: number | undefined;
   const read = async (signal: AbortSignal): Promise<void> => {
@@ -105,8 +106,9 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
     const reportedPid = wire.readUInt32LE(8);
     const code = wire.readUInt32LE(12);
     if (wire.subarray(0, 4).toString() !== "AVJ1") throw refused();
-    if (kind === 1 && pid === 0 && reportedPid !== 0 && code === 0) pid = reportedPid;
-    else if (kind === 2 && (reportedPid === pid || pid === 0)) empty = code;
+    if (kind === 3 && !ready && reportedPid === 0 && code === 0) ready = true;
+    else if (kind === 1 && instructed && pid === 0 && reportedPid !== 0 && code === 0) pid = reportedPid;
+    else if (kind === 2 && reportedPid === pid) empty = code;
     else throw refused();
   };
   const finish = async (): Promise<WindowsExtensionJobOutcome> => {
@@ -129,7 +131,18 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
     return finish();
   };
   try {
-    const deadline = AbortSignal.any([input.signal, stopping.signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs)]);
+    const deadline = AbortSignal.any([input.signal, stopping.signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs),
+      ...(input.lifetimeSignal ? [input.lifetimeSignal] : [])]);
+    await read(deadline);
+    if (!ready) throw refused();
+    commitUnderAdmission(() => {
+      deadline.throwIfAborted();
+      if (!owner.writable || owner.destroyed) throw refused();
+      input.assertCreate();
+    }, () => {
+      owner.write("AVJC");
+      instructed = true;
+    });
     await read(deadline);
     if (pid === 0) throw refused();
     input.signal.throwIfAborted();

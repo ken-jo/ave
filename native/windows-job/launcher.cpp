@@ -282,7 +282,7 @@ int wmain(int argc, wchar_t** argv) {
   // `--receipt <absolute path>` appends "0" to an existing registered receipt only
   // after the closed job is proven empty.
   const bool contained = argc >= 2 && wcscmp(argv[1], L"--receipt") == 0;
-  const bool extensionStdio = argc >= 2 && wcscmp(argv[1], L"--extension-stdio-v1") == 0;
+  const bool extensionStdio = argc >= 2 && wcscmp(argv[1], L"--extension-stdio-v2") == 0;
   // `--hold`: the fourth standard handle reaches a working-directory hold helper and the fifth takes
   // the verdict. This launcher joins the helper's kill-on-close job before it starts the command, so
   // the helper's exit stops both. It alone decides the run: `AVJ1 ok <exit code> <stopped>` once its
@@ -403,9 +403,15 @@ int wmain(int argc, wchar_t** argv) {
     SetEvent(admission.met);
   }
   PROCESS_INFORMATION child{};
-  if (extensionStdio && !isPipeOpenAndEmpty(GetStdHandle(STD_INPUT_HANDLE))) {
-    if (emptyJob(job, false) != JobCleanup::Failed) reportExtensionJob(extensionReport, 2, 0, 125);
-    return 125;
+  if (extensionStdio) {
+    const HANDLE ownerPipe = GetStdHandle(STD_INPUT_HANDLE);
+    char instruction[4];
+    if (!isPipeOpenAndEmpty(ownerPipe) || !reportExtensionJob(extensionReport, 3, 0, 0) ||
+        !holdTransfer(ownerPipe, false, instruction, sizeof(instruction)) ||
+        memcmp(instruction, "AVJC", sizeof(instruction)) != 0 || !isPipeOpenAndEmpty(ownerPipe)) {
+      if (emptyJob(job, false) != JobCleanup::Failed) reportExtensionJob(extensionReport, 2, 0, 125);
+      return 125;
+    }
   }
   // Assignment is atomic with creation, eliminating even an abandoned suspended
   // process if this launcher is terminated between creation and assignment.
