@@ -468,12 +468,12 @@ describe("native confined holder admission", () => {
       denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
     }), assertStillValid: state.validate });
     protectedPolicy();
-    const registerProof = vi.fn<(assertCurrent: () => void) => void>();
+    const registerProof = vi.fn<NonNullable<MxcConfinedChildSpec["onProtectedNamePreflight"]>>();
     await expect(spawnMxcConfinedChild({
       ...spec(), allowProtectedNameLimitation: true, egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
       onProtectedNamePreflight: registerProof,
     })).rejects.toBeInstanceOf(MxcProtectedNameLimitationError);
-    const assertCurrent = registerProof.mock.calls[0]![0];
+    const { assertCurrent } = registerProof.mock.calls[0]![0];
     const root = "D:\\work\\co-holder";
     admitWrites(root);
     const coHolder = await spawnMxcConfinedChild({
@@ -534,12 +534,13 @@ describe("native confined holder admission", () => {
     const attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", "sample", "entry"));
     const start = () => startTrustedWindowsExtension({
       kind: "plugin-child", componentId: "sample", generation: "fixture", source: candidate.cwd, attempt,
-      command: candidate.command, cwd: candidate.cwd, args: [], environment: {}, assertCurrent: () => {}, limitation,
+      command: candidate.command, cwd: candidate.cwd, args: candidate.args,
+      environment: { SYSTEMROOT: "C:\\Windows", LOCALAPPDATA: "C:\\local" }, assertCurrent: () => {}, limitation,
     }, async retain => {
       protectedPolicy();
       return spawnMxcConfinedChild({
         ...candidate,
-        onProtectedNamePreflight: assertCurrent => retain?.({ assertCurrent, release }),
+        onProtectedNamePreflight: proof => retain({ ...proof, release }),
       });
     });
     await expect(runWithWindowsExtensionDesktopOwner("local", undefined, start)).rejects.toThrow(/another live holder's writable root/u);

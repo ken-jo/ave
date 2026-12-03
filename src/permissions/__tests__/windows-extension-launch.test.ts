@@ -27,6 +27,7 @@ import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
+import { resolveHostProgram } from "../../shared/host-program-path.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -38,6 +39,7 @@ import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
+import { captureWindowsLaunchFile, captureWindowsLaunchPath } from "../windows-launch-identity.js";
 import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
@@ -1458,6 +1460,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledOnce();
   });
 
+  function fixtureInvocation(image = command, argv: readonly string[] = [], environment: Readonly<Record<string, string>> = {}) {
+    return { image: captureWindowsLaunchFile(image), cwd: captureWindowsLaunchPath(cwd, "dir"), argv, environment };
+  }
+
   function setupProtectedNameLimitation() {
     runtime.ready = true;
     runtime.resourcePath = cwd;
@@ -1470,11 +1476,63 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
     ], getWindowsContainerBackendLossEpoch());
     startMxc.mockImplementation(async retain => {
-      retain?.({ assertCurrent: assertMxcSupervisorPayloadStatic, release: async () => {} });
+      retain?.({ invocation: fixtureInvocation(), assertCurrent: assertMxcSupervisorPayloadStatic, release: async () => {} });
       throw limitation;
     });
     return limitation;
   }
+
+  it("writes no AVJC when the MCP image resolved on PATH changes during approval", async () => {
+    const limitation = setupProtectedNameLimitation();
+    const firstDirectory = join(cwd, "first");
+    const approvedDirectory = join(cwd, "approved");
+    mkdirSync(firstDirectory);
+    mkdirSync(approvedDirectory);
+    const approvedImage = join(approvedDirectory, "fixture-server.exe");
+    const otherImage = join(firstDirectory, "fixture-server.exe");
+    writeFileSync(approvedImage, "first fixture image");
+    vi.stubEnv("PATH", [firstDirectory, approvedDirectory].join(";"));
+    const resolved: string[] = [];
+    runtime.spawnHolder.mockImplementation(async (holder: {
+      command: string;
+      args: readonly string[];
+      baseEnv: Readonly<Record<string, string>>;
+      retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void;
+    }) => {
+      const image = resolveHostProgram(holder.command, holder.baseEnv);
+      resolved.push(image);
+      holder.retainProtectedNameProof?.({
+        invocation: fixtureInvocation(image, holder.args, holder.baseEnv),
+        assertCurrent: () => { expect(resolveHostProgram(holder.command, holder.baseEnv)).toBe(image); },
+        release: async () => {},
+      });
+      throw limitation;
+    });
+    setExtensionStartAsker({
+      ask: async ([request]) => {
+        expect(request?.trustedWindows?.command).toBe(approvedImage);
+        writeFileSync(otherImage, "second fixture image");
+        return new Map([[request!.key, "yes"]]);
+      },
+      notify: () => {},
+    });
+    const writeAvjc = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      writeAvjc("AVJC");
+      throw new Error("Fixture reached create");
+    });
+    const id = "protected-name-path-change";
+    const name = "fixture-server";
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, name)]));
+    const client = new McpClient({ id, transport: "stdio", command: name, cwd }, governance, new ToolRegistry(), unusedNetworkFetch);
+
+    const failure = await runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect()).catch((error: unknown) => error);
+    expect(resolved).toEqual([approvedImage, otherImage]);
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(writeAvjc).not.toHaveBeenCalled();
+    expect(failure).toMatchObject({ message: "Trusted Windows extension start was refused" });
+  });
 
   it.each<{ kind: string; policy?: Omit<TurnExtensionPolicy, "allowExternalHooks"> }>([
     { kind: "headless", policy: { headless: true } },
@@ -1678,7 +1736,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     });
     startMxc.mockImplementationOnce(async retain => {
       runtime.verifySdk(nodeModules);
-      retain?.({ assertCurrent: assertMxcSupervisorPayloadStatic, release: async () => {} });
+      retain?.({ invocation: fixtureInvocation(), assertCurrent: assertMxcSupervisorPayloadStatic, release: async () => {} });
       throw limitation;
     });
     const create = vi.fn();

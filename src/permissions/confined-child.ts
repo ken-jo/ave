@@ -29,6 +29,7 @@ import {
 } from "./asrt-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "./ave-home-boundary-snapshot.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
+import { captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-launch-identity.js";
 import { captureShellWorkingDirectoryIdentity, pinShellWorkingDirectory, sameShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { openEgressInvocation, type EgressInvocation, type WorkerEgressOwner } from "./egress-invocations.js";
@@ -55,6 +56,7 @@ import {
   MxcProcessCleanupError,
   MxcProcessContractError,
   WorkerTransportUnsupportedError,
+  type MxcProtectedNamePreflight,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
 import { getWindowsContainerBackendLossEpoch, onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
@@ -204,7 +206,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   /** This caller can consider a trusted host start after a qualifying Windows MXC refusal. */
   readonly allowProtectedNameLimitation?: boolean;
   /** Retain a synchronous re-proof for the host create gate while the adapter owns staging. */
-  readonly onProtectedNamePreflight?: (assertCurrent: () => void) => void;
+  readonly onProtectedNamePreflight?: (proof: MxcProtectedNamePreflight) => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
@@ -627,31 +629,49 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       assertCwd();
       if (filesystem.grants.watched !== undefined) assertMxcWatchedRowsCurrent(filesystem.grants.watched);
     }
-    return { request, admissionInput, admission };
+    return { request, admissionInput, admission, cwd };
   });
   if (protectedNameLimitation !== undefined) {
     // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
     const assertRequestPreflight = (filesystem: typeof prepared) =>
       admitWindowsRequest("http://127.0.0.1:65535", spec.signal, filesystem, true);
-    assertRequestPreflight(prepared);
-    spec.onProtectedNamePreflight?.(() => {
-      assertRoleAdmission();
-      assertMxcReleaseGateEvidence();
-      assertIssuedContainerHomeInPlace(spec.home);
-      assertHomeOutsideState();
-      assertCwd();
-      assertHolderIdentity();
-      runWithSandboxWritePreflightSync(spec.signal, () => createAveHomeBoundarySnapshot().run(() => {
-        prepared.assertWindowsPolicy?.();
-        if (prepared.grants.watched !== undefined) assertMxcWatchedRowsCurrent(prepared.grants.watched);
-        const current = composeFilesystem(false);
-        assertRequestPreflight(current);
-        if (current.protectedNameLimitation === undefined
-          || canonicalStringify(current.protectedNameLimitation.scope) !== canonicalStringify(protectedNameLimitation.scope)) {
-          throw new MxcProcessContractError("Protected-name limitation changed before creation");
-        }
-      }));
-    });
+    const proved = assertRequestPreflight(prepared);
+    if (spec.onProtectedNamePreflight) {
+      const requestInvocation = ({ request, admissionInput }: typeof proved) => canonicalStringify({
+        command: request.command, cwd: request.workingDirectory, environment: request.environment,
+        executableIdentity: admissionInput.executableIdentity,
+      });
+      const admittedInvocation = requestInvocation(proved);
+      // Bind the host inputs separately from the MXC request's sandbox-owned environment overrides.
+      spec.onProtectedNamePreflight({
+        invocation: {
+          image: captureWindowsLaunchFile(spec.command),
+          argv: [...spec.args],
+          cwd: captureWindowsLaunchPath(proved.cwd, "dir"),
+          environment: Object.fromEntries(Object.entries(spec.baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+        },
+        assertCurrent: () => {
+          assertRoleAdmission();
+          assertMxcReleaseGateEvidence();
+          assertIssuedContainerHomeInPlace(spec.home);
+          assertHomeOutsideState();
+          assertCwd();
+          assertHolderIdentity();
+          runWithSandboxWritePreflightSync(spec.signal, () => createAveHomeBoundarySnapshot().run(() => {
+            prepared.assertWindowsPolicy?.();
+            if (prepared.grants.watched !== undefined) assertMxcWatchedRowsCurrent(prepared.grants.watched);
+            const current = composeFilesystem(false);
+            if (requestInvocation(assertRequestPreflight(current)) !== admittedInvocation) {
+              throw new MxcProcessContractError("Container invocation changed before creation");
+            }
+            if (current.protectedNameLimitation === undefined
+              || canonicalStringify(current.protectedNameLimitation.scope) !== canonicalStringify(protectedNameLimitation.scope)) {
+              throw new MxcProcessContractError("Protected-name limitation changed before creation");
+            }
+          }));
+        },
+      });
+    }
     throw protectedNameLimitation;
   }
   const controller = new AbortController();

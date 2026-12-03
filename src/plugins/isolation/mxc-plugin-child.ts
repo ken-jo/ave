@@ -211,7 +211,7 @@ export async function spawnMxcPluginChild(
     return assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home: launch.home, temp: launch.temp });
   };
   let admitted: MxcConfinedChildSpawn;
-  let recheck: (() => void) | undefined;
+  let recheck: Omit<MxcProtectedNameProof, "release"> | undefined;
   try {
     const staging = assertEntryAdmission();
     const args = Object.freeze([...intent.args]);
@@ -245,20 +245,21 @@ export async function spawnMxcPluginChild(
       // launch is composed from these very command, arguments and directory, so there is no request to compare.
       ...(process.platform === "win32" ? {
         allowProtectedNameLimitation: intent.processEnv === undefined,
-        ...(retainProtectedNameProof ? { onProtectedNamePreflight: (assertCurrent: () => void) => { recheck = assertCurrent; } } : {}),
+        ...(retainProtectedNameProof ? { onProtectedNamePreflight: (proof: Omit<MxcProtectedNameProof, "release">) => { recheck = proof; } } : {}),
         assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
       } : {}),
     });
   } catch (error) {
     // Unverified startup cleanup keeps the planner's state: the process may still exist.
     if (error instanceof MxcProcessCleanupError) throw new PluginChildTerminationUnverifiedError(intent.pluginId, { cause: error });
-    const assertPreflight = recheck;
-    if (error instanceof MxcProtectedNameLimitationError && assertPreflight && retainProtectedNameProof) {
+    const proof = recheck;
+    if (error instanceof MxcProtectedNameLimitationError && proof && retainProtectedNameProof) {
       retainProtectedNameProof({
+        ...proof,
         assertCurrent: () => {
           launch.assertPreflightCurrent?.();
           assertEntryAdmission();
-          assertPreflight();
+          proof.assertCurrent();
         },
         release: async () => { await launch.release(); },
       });

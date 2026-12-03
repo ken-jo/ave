@@ -976,7 +976,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     }
   };
   let spawned: Awaited<ReturnType<typeof spawnMxcConfinedChild>>;
-  let recheck: (() => void) | undefined;
+  let recheck: Omit<MxcProtectedNameProof, "release"> | undefined;
   try {
     assertCwdInGrants();
     spawned = await spawnMxcConfinedChild({
@@ -998,7 +998,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
-      ...(input.retainProtectedNameProof ? { onProtectedNamePreflight: (assertCurrent: () => void) => { recheck = assertCurrent; } } : {}),
+      ...(input.retainProtectedNameProof ? { onProtectedNamePreflight: (proof: Omit<MxcProtectedNameProof, "release">) => { recheck = proof; } } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
@@ -1006,14 +1006,15 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
     });
   } catch (error) {
     // An unverified startup cleanup keeps the staging tree with the rest of the holder's resources.
-    const assertPreflight = recheck;
-    if (error instanceof MxcProtectedNameLimitationError && assertPreflight && input.retainProtectedNameProof) {
+    const proof = recheck;
+    if (error instanceof MxcProtectedNameLimitationError && proof && input.retainProtectedNameProof) {
       input.retainProtectedNameProof({
+        ...proof,
         assertCurrent: () => {
           if (admitAdapter().executable !== executable) throw new MxcProcessContractError("Container executable resolution changed before creation");
           assertHolderStagingCurrent(staging);
           assertCwdInGrants();
-          assertPreflight();
+          proof.assertCurrent();
         },
         release: () => removeHolderStaging(staging.root),
       });

@@ -867,8 +867,13 @@ describe("teardown", () => {
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
     const assertPreflight = vi.fn();
     const retain = vi.fn<(proof: MxcProtectedNameProof) => void>();
+    const invocation: MxcProtectedNameProof["invocation"] = {
+      image: { path: "C:\\runtime\\runtime.exe", volumeSerial: "1", fileId: "2", digest: "fixture" },
+      cwd: { path: "D:\\work", volumeSerial: "3", fileId: "4" },
+      argv: [], environment: {},
+    };
     state.spawn.mockImplementationOnce(async ({ onProtectedNamePreflight }: MxcConfinedChildSpec) => {
-      onProtectedNamePreflight?.(assertPreflight);
+      onProtectedNamePreflight?.({ invocation, assertCurrent: assertPreflight });
       throw limitation;
     });
     await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true, retainProtectedNameProof: retain }))).rejects.toBe(limitation);
@@ -876,6 +881,7 @@ describe("teardown", () => {
     expect(state.dirs.has(home)).toBe(true);
     const proof = retain.mock.calls[0]![0];
     try {
+      expect(proof.invocation).toBe(invocation);
       expect(proof.assertCurrent).not.toThrow();
       expect(assertPreflight).toHaveBeenCalledOnce();
       state.contents.set(`${winPath.dirname(home)}.owner`.toLowerCase(), "changed marker");
