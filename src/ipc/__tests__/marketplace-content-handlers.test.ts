@@ -33,7 +33,6 @@ vi.mock("../gated.js", () => ({
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
-import { deferred } from "../../__tests__/support/deferred.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../data/settings-store.js";
@@ -272,7 +271,7 @@ describe("loadInstalledContent", () => {
     );
   });
 
-  it.each(["language", "theme"])("keeps agent-plugin ownership known with a retired %s ledger entry", async (kind) => {
+  it.each(["language", "theme"])("projects the installed agent plugin with a retired %s ledger entry", async (kind) => {
     const files = { "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }) };
     const bytes = Object.entries(files).map(([path, data]) => ({ path, data: Buffer.from(data) }));
     await install("agent-plugin", "writer-plugin", files, { kind: "agent-plugin", components: deriveAgentPluginComponents(bytes), files: bytes });
@@ -289,8 +288,12 @@ describe("loadInstalledContent", () => {
     const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [],
       mcpManager: { ...LEASE_ONLY_MCP, registerBundledCredentialSource: register } } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
+    expect(service.installedAgentPluginRuntime().map(({ name }) => name)).toEqual(["writer-plugin"]);
     expect(register).toHaveBeenCalledTimes(1);
-    expect(await register.mock.calls[0]![1].installedPackages()).toEqual(new Set(["writer-plugin"]));
+    // Credential collection requires durable inventory even when the plugin can be projected.
+    expect(await register.mock.calls[0]![1].installedPackages()).toEqual(
+      process.platform === "win32" ? undefined : new Set(["writer-plugin"]),
+    );
   });
 
   it("hands installed skills and agents to their stores, and reload applies an install made after load", async () => {
@@ -430,20 +433,7 @@ describe("loadInstalledContent", () => {
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const personaPromptStore = agentPluginStoreFixture();
     const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
-    // Wait for the actual removal to finish before teardown starts removing its parent.
-    const payloadRemoval = deferred<{ done: Promise<void> }>();
-    let removalTarget: string;
-    const bindFiles = aveHomeAuthority.bindAveHomeFiles;
-    const spy = vi.spyOn(aveHomeAuthority, "bindAveHomeFiles").mockImplementation((destination, home) => {
-      const files = bindFiles(destination, home);
-      if (destination !== root) return files;
-      return { ...files, remove(path, options) {
-        const done = files.remove(path, options);
-        if (path === removalTarget) payloadRemoval.resolve({ done });
-        return done;
-      } };
-    });
-    const loaded = await loadInstalledContent(deps, TOKEN, root).finally(() => spy.mockRestore());
+    const loaded = await loadInstalledContent(deps, TOKEN, root);
     const files = {
       "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }),
       "skills/draft/SKILL.md": "---\nname: draft\ndescription: Draft text\n---\nDraft the text.",
@@ -463,15 +453,15 @@ describe("loadInstalledContent", () => {
       expect.objectContaining({ name: "writer-plugin" }),
     ]);
     const payloadDir = loaded.store.packageDir(entry);
-    removalTarget = payloadDir;
+    await expect(access(payloadDir)).resolves.toBeUndefined();
     await loaded.store.uninstall("agent-plugin", "writer-plugin", EMPTY_MARKETPLACE_POLICY);
-    if (process.platform !== "win32") await (await payloadRemoval.promise).done;
+    // Windows keeps retired payloads until ledger selection can prove durability.
+    if (process.platform === "win32") await expect(access(payloadDir)).resolves.toBeUndefined();
+    else await vi.waitFor(() => expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT"));
     await loaded.reload();
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(agentProfileStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
-    if (process.platform === "win32") await expect(access(payloadDir)).resolves.toBeUndefined();
-    else await expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT");
   });
 });
 
