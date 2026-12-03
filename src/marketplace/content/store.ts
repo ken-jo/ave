@@ -403,7 +403,8 @@ export class ContentStore {
       }
       if (validateSettingsSelection) {
         const credentialRevision = content.kind === "provider" && "preset" in content
-          ? this.options.activation.providerCredentialRevision?.(content.preset, installId) : undefined;
+          ? repairing ? installId : this.options.activation.providerCredentialRevision?.(content.preset, installId)
+          : undefined;
         const predecessor = previous?.origin.installId ?? this.ledger.settingsPredecessor(entry.kind, entry.name);
         entry.settingsBinding = {
           ...(credentialRevision !== undefined ? { credentialRevision } : {}),

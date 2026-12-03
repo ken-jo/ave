@@ -1183,6 +1183,14 @@ export class SettingsService {
       || !source || !this.settingsRecoverySourceMatches(source.bytes)
       || pending?.kind === "unavailable" || this.settingsRecovery?.absentLedger === "retained" && absentLedgerPayload(path) !== false
       || updateRecoveryIdentities(path) === undefined) return;
+    if (this.settingsRecovery && isWindows()) {
+      try {
+        const directory = lstatSync(dirname(this.settingsPath), { bigint: true, throwIfNoEntry: false });
+        if (!directory?.isDirectory() || directory.dev !== source.directory?.dev || directory.ino !== source.directory?.ino) return;
+      } catch {
+        return;
+      }
+    }
     return settingsRepairProof(this.settingsPath, key);
   };
 

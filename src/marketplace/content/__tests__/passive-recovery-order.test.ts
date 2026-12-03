@@ -1,19 +1,25 @@
 import "../../../__tests__/support/mutation-admission-mocks.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
 import { digestOf } from "../installed-files.js";
 import { ContentLedger, contentLedgerOrigins } from "../ledger.js";
 import { parseContent } from "../kinds.js";
-import type { StagedContent } from "../store.js";
+import { ContentStore, type StagedContent } from "../store.js";
 
 describe("legacy passive recovery ordering", () => {
+  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
+  afterEach(() => vi.unstubAllEnvs());
 
-  it.runIf(process.platform === "win32").each(["first install", "replacement"])("keeps the journal and candidate bytes after a refused rollback: %s", async (operation) => {
-    await fixture.bootStore();
+  const cases = ([1, 2] as const).flatMap((version) =>
+    (["first install", "replacement"] as const).map((operation) => ({ version, operation })));
+  it.each(cases)("keeps ledger v$version journal and candidate through a refused $operation rollback", async ({ version, operation }) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
     const store = fixture.store;
     const install = (version: string, commit: string) => {
       const files = [{ path: "SKILL.md", data: Buffer.from("---\nname: harbor\ndescription: Fixture skill\n---\nBody\n"), executable: false }];
@@ -34,7 +40,7 @@ describe("legacy passive recovery ordering", () => {
     if (previous) expect(existsSync(store.packageDir(previous))).toBe(true);
     const candidatePath = store.packageDir(candidate);
     const ledgerPath = join(fixture.root, "packages", "ledger.json");
-    const journal = JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId: candidate.origin.installId, previous } });
+    const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId: candidate.origin.installId, previous } });
     await featureNamespace.writeAuthorityFileAtomicAtPath(ledgerPath, journal);
     expect(existsSync(candidatePath)).toBe(true);
     const reopened = await ContentLedger.open(ledgerPath);
@@ -51,5 +57,15 @@ describe("legacy passive recovery ordering", () => {
     } finally {
       write.mockRestore();
     }
+    const repaired = await ContentStore.open({ root: join(fixture.root, "packages"), activation: fixture.activation });
+    expect(repaired.list()).toEqual(previous ? [previous] : []);
+    if (process.platform === "win32") {
+      expect(await repaired.sweep()).toEqual([]);
+      expect(existsSync(candidatePath)).toBe(true);
+    } else {
+      expect(await repaired.sweep()).toEqual([candidatePath]);
+      expect(existsSync(candidatePath)).toBe(false);
+    }
+    if (previous) expect(existsSync(repaired.packageDir(previous))).toBe(true);
   });
 });

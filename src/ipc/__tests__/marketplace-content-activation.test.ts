@@ -1,6 +1,8 @@
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 useConfigurationOwner();
+withSourceHostResources();
 
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -141,7 +143,7 @@ describe("createContentActivation", () => {
     expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
   });
 
-  it("blocks settings activation for a revoked version across sources", async () => {
+  it("blocks settings activation for a revoked version from its issuing source", async () => {
     const activation = createContentActivation(deps);
     const selected = entry("messaging-connection", "harbor-chat");
     const beforePublish = vi.fn(async () => {});
@@ -149,14 +151,11 @@ describe("createContentActivation", () => {
     try {
       await expect(activation.activate({ kind: "messaging-connection", connection }, selected, null, false, undefined, [], beforePublish))
         .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
-      const otherSource = { ...selected, origin: { ...selected.origin, sourceId: "elsewhere" } };
-      await expect(activation.activate({ kind: "messaging-connection", connection }, otherSource, null, false, undefined, [], beforePublish))
-        .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
       expect(beforePublish).not.toHaveBeenCalled();
       expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
 
-      const newer = { ...otherSource, version: "2.0.0" };
-      await activation.activate({ kind: "messaging-connection", connection }, newer, null, false, undefined, [], beforePublish);
+      const otherSource = { ...selected, origin: { ...selected.origin, sourceId: "elsewhere" } };
+      await activation.activate({ kind: "messaging-connection", connection }, otherSource, null, false, undefined, [], beforePublish);
       expect(beforePublish).toHaveBeenCalledOnce();
       expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([connection]);
     } finally {
@@ -165,24 +164,22 @@ describe("createContentActivation", () => {
   });
 
   it("keeps settings inactive when a feed revokes a package during install preparation", async () => {
+    vi.stubEnv("AVE_HOME", userDataPath);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    settingsService = new SettingsService({ userDataPath, encryption: mockedElectron.safeStorage, sealLegacyMarketplace: true });
     const { name, version } = entry("messaging-connection", "harbor-chat");
     const pin = "c".repeat(40);
     const plan = { kind: "messaging-connection", name, version, sourceId: "acme", sourceOrigin: "custom", snapshotCommit: pin, versionCommit: pin, packagePath: `connections/${name}`, minAppVersion: "0.1.0" } as const;
     const files = [{ path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false }];
     const store = await ContentStore.open({
-      root: join(userDataPath, "packages"), activation: createContentActivation(deps),
+      root: join(userDataPath, "packages"), activation: createContentActivation({ ...deps, settingsService }),
       settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
     });
-    const { stageSettingsRevision, put } = ContentLedger.prototype;
-    const staging = process.platform === "win32"
-      ? vi.spyOn(ContentLedger.prototype, "stageSettingsRevision").mockImplementationOnce(async function (this: ContentLedger, candidate, validate) {
-        await stageSettingsRevision.call(this, candidate, validate);
-        revokeDuringPreparation(candidate);
-      })
-      : vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ContentLedger, candidate, selector) {
-        await put.call(this, candidate, selector);
-        revokeDuringPreparation(candidate);
-      });
+    const { stageSettingsRevision } = ContentLedger.prototype;
+    const staging = vi.spyOn(ContentLedger.prototype, "stageSettingsRevision").mockImplementationOnce(async function (this: ContentLedger, candidate, validate) {
+      await stageSettingsRevision.call(this, candidate, validate);
+      revokeDuringPreparation(candidate);
+    });
     try {
       await expect(store.install({ plan, files, contentSha256: treeDigest(files), content: { kind: "messaging-connection", connection }, minAppVersion: "0.1.0", hostProtocol: null }))
         .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
@@ -195,7 +192,7 @@ describe("createContentActivation", () => {
     }
   });
 
-  it.each(["darwin", "linux"] as const)("publishes live hooks while MCP prepares on %s and rolls them back on failure", async (platform) => {
+  it.each(["darwin", "linux"] as const)("keeps hooks inactive while MCP prepares and after refusal on %s", async (platform) => {
     const platformProperty = Object.getOwnPropertyDescriptor(process, "platform");
     if (!platformProperty) throw new Error("Missing process.platform descriptor");
     const selected = entry("agent-plugin", "team-kit");
@@ -225,7 +222,7 @@ describe("createContentActivation", () => {
     }, userDataPath, [{ kind: "hook", index: 0, digest }]);
     try {
       await Promise.race([preparing.promise, approval]);
-      expect(hookManager.hooksOfType("pre")).toHaveLength(1);
+      expect(hookManager.hooksOfType("pre")).toEqual([]);
       const rejected = expect(approval).rejects.toBe(failure);
       release.resolve();
       await rejected;
