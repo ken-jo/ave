@@ -172,6 +172,7 @@ type ManagedPowerShellChild = ChildProcessByStdio<Writable | null, Readable, Rea
 
 // Output-formatting contract shared verbatim by both shell dialects.
 const OUTPUT_CAP = 12_000;
+const TERMINAL_TAB_HINT = "The user can open this command in a terminal tab.";
 const TRUNCATION_MARKER = "\n...[truncated]...";
 const shellTaskLog = createLogger("shell-tasks");
 
@@ -832,7 +833,7 @@ function workloadCompletionSentence(input: {
     case "signaled":
       return `Workload shell was terminated by signal ${input.signal ?? "unknown"}.`;
     case "timed-out":
-      return "Workload shell timed out and the broker completed its termination sequence.";
+      return `Workload shell timed out and the broker completed its termination sequence. ${TERMINAL_TAB_HINT}`;
     case "cancelled":
       return "Workload shell was cancelled and the broker completed its termination sequence.";
     case "oom-killed":
@@ -2516,7 +2517,7 @@ function preflightInteractiveCommand(command: string): string | null {
       "This command appears to require interactive input before it can continue. " +
       "The bash tool is non-interactive, so it cannot answer installer/scaffold prompts live. " +
       "Prefer non-interactive flags (for example --yes, -y, --skip-install, --defaults, --non-interactive), " +
-      "or run the scaffolding step once in an external terminal before asking the agent to continue."
+      "or open the command in a terminal tab for interactive input."
     );
   }
   return null;
@@ -2923,7 +2924,7 @@ async function runPosixContainerShell(input: {
       const format = interrupted || noExitCode
         ? collector.format() : collector.format({ code: exit.code, signal: null });
       const ending = exit.cancelled ? t("sandboxPolicy.containerShellCancelled")
-        : exit.timedOut ? t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })
+        : exit.timedOut ? `${t("sandboxPolicy.containerShellTimedOut", { seconds: timeoutMs / 1000 })} ${TERMINAL_TAB_HINT}`
           : "startFailed" in exit && exit.startFailed ? t("sandboxPolicy.containerShellStartFailed")
             : runFailed ? t("sandboxPolicy.linuxContainerRunFailed")
             : exit.cleanupUnverified ? t("sandboxPolicy.containerShellCleanupUnverified")
@@ -3405,7 +3406,7 @@ function formatTimeoutOutput(
   if (hint !== null) {
     parts.push("", hint);
   }
-  return parts.join("\n");
+  return [...parts, TERMINAL_TAB_HINT].join("\n");
 }
 
 function interactiveHint(command: string, output: string): string | null {
@@ -3423,7 +3424,7 @@ function interactiveHint(command: string, output: string): string | null {
       "This command appears to require interactive input. " +
       "The bash tool is non-interactive, so prefer non-interactive flags " +
       "(for example --yes, -y, --skip-install, or similar) or run the " +
-      "scaffolding step once in an external terminal before continuing."
+      "command in a terminal tab to continue interactively."
     );
   }
   return null;
@@ -4674,7 +4675,7 @@ async function spawnPowerShellWithSandbox(
       outputCollector.finishObservation(code, lifetime.aborted ? "cancelled" : lifetime.timedOut || signal !== null || sandboxCleanupFailed || failedPin(pin) ? "failed" : undefined, { ...(lifetime.timedOut ? { timedOut: true } : {}), signal: signal ?? undefined });
       const result = withReleaseFailures({
         output: lifetime.timedOut
-          ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds.\n${output}`
+          ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${output}`
           : output,
         isError: lifetime.aborted || lifetime.timedOut || code !== 0 || sandboxCleanupFailed,
         metadata: { ...artifactMetadata, ...lifetime.metadata(), ...commandExitMetadata(code, pin), timedOut: lifetime.timedOut, sandboxed: true,
@@ -5080,7 +5081,7 @@ async function spawnPowerShellInMxc(
             )), undefined, policyNotices);
             completed = {
               output: watch.timedOut
-                ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds.\n${text}`
+                ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${text}`
                 : text,
               isError: watch.aborted || watch.timedOut || code !== 0,
               metadata: { ...artifactMetadata, ...metadata },
@@ -5172,7 +5173,7 @@ async function spawnPowerShell(
       ));
       resolve(withCwdPinOutcome({
         output: lifetime.timedOut
-          ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds.\n${output}`
+          ? `PowerShell command timed out after ${resolveShellTimeoutMs(timeoutSeconds) / 1000} seconds. ${TERMINAL_TAB_HINT}\n${output}`
           : rejected
             ? `PowerShell spawn failed: ${HOST_SHELL_AUTHORIZATION_REVOKED_ERROR}` : output,
         isError: rejected || lifetime.aborted || lifetime.timedOut || code !== 0,
