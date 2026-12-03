@@ -131,7 +131,7 @@ function displayArguments(args: readonly string[], display: (value: string) => s
       redactNext = false;
       return "[redacted]";
     }
-    const option = /^(--?[\w-]+)([=:])?/u.exec(argument);
+    const option = /^((?:--?|\/)[\w-]+)([=:])?/u.exec(argument);
     if (!option || (!option[2] && option[0] !== argument)) return display(argument);
     const key = option[1]!;
     if (!isCredentialKey(key) && !/authorization|passphrase/iu.test(key)) return display(argument);
