@@ -1423,15 +1423,11 @@ export class McpManager {
   ): Promise<PreparedBundledMcpGeneration> {
     await this.retryPendingBundledCandidateCleanup("before bundled preparation");
     options?.signal?.throwIfAborted();
-    const predecessorServerIds = [...this.bundledOwners]
+    const predecessorSet = new Set([...this.bundledOwners]
       .filter(([serverId, current]) =>
         this.activeBundledServerIds.has(serverId) && current.pluginId === owner.pluginId
         && (options?.targetServerId === undefined || serverId === options.targetServerId))
-      .map(([serverId]) => serverId);
-    const predecessorSet = new Set(predecessorServerIds);
-    const predecessorToolNames = this.toolRegistry.listAll()
-      .filter((tool) => tool.mcpServerId && predecessorSet.has(tool.mcpServerId))
-      .map((tool) => tool.name);
+      .map(([serverId]) => serverId));
     const records: PreparedBundledMcpRecord[] = [];
     const stagedSessions = new Set<McpOAuthSession>();
     const degraded: BundledMcpDegradedState[] = [];
@@ -1641,6 +1637,7 @@ export class McpManager {
               },
             };
             pendingStarts.push({ projection, start });
+            if (replacingConnection && existing) predecessorSet.delete(projection.serverId);
             continue;
           }
           if (local && connectConfig.transport === "stdio" && options?.retryLocalStart && isExtensionStartConsentRequired(error)) {
@@ -1679,6 +1676,10 @@ export class McpManager {
         records.push({ projection, client, baseTools, tools: Object.freeze(tools), reused: false,
           oauthSession: process.platform === "win32" || local ? oauthSession : undefined, stagedOAuth });
       }
+      const predecessorServerIds = [...predecessorSet];
+      const predecessorToolNames = this.toolRegistry.listAll()
+        .filter((tool) => tool.mcpServerId && predecessorSet.has(tool.mcpServerId))
+        .map((tool) => tool.name);
       const replacementTools = records.flatMap((record) => [...record.tools]);
       const governancePublication = this.governance.prepareRuntimeApprovals(
         predecessorServerIds,

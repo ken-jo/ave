@@ -215,12 +215,13 @@ describe("McpManager bundled generation", () => {
     },
   );
 
-  it.runIf(process.platform === "win32").each(["starts", "fails"] as const)(
+  it.runIf(process.platform === "win32").each(["starts", "fails", "is denied"] as const)(
     "stages a bundled stdio candidate that %s with a new credential before retiring the incumbent", async (startup) => {
       const ref = { kind: "plugin", name: "stdio-kit" } as const;
       let credential = "fixture-old";
       const registry = new ToolRegistry();
-      const manager = new McpManager(new McpGovernance(join(root, "policy-stdio-reconnect.json")), registry,
+      const governance = new McpGovernance(join(root, "policy-stdio-reconnect.json"));
+      const manager = new McpManager(governance, registry,
         unusedNetworkFetch, join(root, "stdio-reconnect.json"), undefined, undefined, {
           getSecret: async () => credential, setSecret: async (_key, value) => { credential = value; }, deleteSecret: async () => {},
         });
@@ -239,12 +240,19 @@ describe("McpManager bundled generation", () => {
       await reconnect();
 
       const [incumbentTool] = registry.listAll();
+      const key = mcpStdioStartKey(projection.serverId);
       const connecting = deferred<void>();
       const finishStart = deferred<void>();
       beforeConnect.mockImplementationOnce(async () => {
         connecting.resolve();
         await finishStart.promise;
         if (startup === "fails") throw new Error("Candidate startup failed");
+        if (startup === "is denied") {
+          throw new TrustedWindowsDesktopRequiredError({ key, identity: "fixture" }, {
+            cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" },
+            generation: "fixture",
+          }, () => "no-backend");
+        }
       });
       const replacing = manager.setBundledApiKey(ref, "notes", "fixture-new");
       try {
@@ -254,6 +262,24 @@ describe("McpManager bundled generation", () => {
       } finally {
         finishStart.resolve();
         await replacing;
+      }
+      if (startup === "is denied") {
+        try {
+          expect(listPendingExtensionStarts()).toMatchObject([{ key, state: "pending" }]);
+          expect(registry.listAll()[0]).toBe(incumbentTool);
+          beforeConnect.mockRejectedValueOnce(new Error("Trusted Windows startup denied"));
+          await trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
+            () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
+          expect(beforeConnect).toHaveBeenCalledTimes(3);
+          expect(listPendingExtensionStarts()).toEqual([]);
+          expect(governance.getApproval(projection.serverId)).toBeDefined();
+          expect(manager.listServers()).toContainEqual(expect.objectContaining({ id: projection.serverId, status: "connected" }));
+          expect(registry.listAll()).toEqual([incumbentTool]);
+        } finally {
+          dropExtensionStart(key);
+          await manager.disconnectBundledGeneration(owner.pluginId, owner.generationId);
+        }
+        return;
       }
       expect(await replacing).toMatchObject({ connected: startup === "starts" });
       expect(constructedConfigs.map(config => config.apiKey)).toEqual(["fixture-old", "fixture-new"]);
