@@ -396,8 +396,13 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
   });
 
-  it("starts a new bundled activation after the trusted incumbent's verified exit", async () => {
-    const pluginId = "trusted-mcp-handoff";
+  it.each([
+    { route: "trusted", closing: false, verified: true },
+    { route: "mxc", closing: false, verified: true },
+    { route: "mxc", closing: true, verified: true },
+    { route: "mxc", closing: true, verified: false },
+  ] as const)("gates trusted bundled MCP handoff from $route (closing=$closing, verified=$verified)", async ({ route, closing, verified }) => {
+    const pluginId = `mcp-handoff-${route}-${closing}-${verified}`;
     const project = (activationId: string) => prepareBundledMcpProjection({
       pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId, localId: "notes", fingerprint: "b".repeat(64),
     }, { transport: "stdio", command, cwd }, "d".repeat(64));
@@ -412,12 +417,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       () => manager.prepareBundledGeneration({ pluginId, generationId: projection.owner.activationId }, [projection], trust));
     const calls: string[] = [];
     const stopping = deferred<void>();
+    const startingReplacement = deferred<void>();
     const verifyExit = deferred<void>();
     answer("yes");
-    runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
-      await admission.beforeCreate?.();
-      admission.assertCreate();
-      const incumbent = calls.length === 0;
+    const create = (incumbent: boolean) => {
       calls.push(incumbent ? "create incumbent" : "create replacement");
       const stdin = new PassThrough();
       const stdout = new PassThrough();
@@ -432,36 +435,69 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
             : { error: { code: -32601, message: "Method not found" } };
         queueMicrotask(() => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`));
       });
-      return { pid: 1, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop: async () => {
+      const stop = async () => {
         if (incumbent) {
           calls.push("stop incumbent");
           stopping.resolve();
           await verifyExit.promise;
-          calls.push("verify incumbent exit");
+          calls.push(verified ? "verify incumbent exit" : "lose incumbent exit report");
         }
-        exit.resolve(result);
+        if (!incumbent || verified) exit.resolve(result);
         return result;
-      } };
+      };
+      return { pid: 1, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop };
+    };
+    runtime.ready = route === "mxc";
+    runtime.spawnHolder.mockImplementation(async () => {
+      const target = create(true);
+      return {
+        confinement: "windows-mxc",
+        process: { ...target, completion: target.exit.then(({ code }) => ({ exitCode: code, timedOut: false })) },
+        release: async () => {
+          await target.stop();
+          if (!verified) throw new MxcProcessCleanupError("Fixture exit was not confirmed");
+        },
+      };
+    });
+    runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+      if (calls.length > 0) startingReplacement.resolve();
+      await admission.beforeCreate?.();
+      admission.assertCreate();
+      return create(calls.length === 0);
     });
 
     const initial = await prepare(first);
     expect(initial.degraded).toEqual([]);
     expect(initial.records).toHaveLength(1);
     manager.publishBundledGeneration(initial);
+    runtime.ready = false;
+    const retirement = closing ? manager.disconnectBundledGeneration(pluginId, "first") : undefined;
+    await retirement;
     try {
       const replacement = prepare(second);
       let prepared: Awaited<typeof replacement>;
       try {
-        await Promise.race([stopping.promise, replacement]);
+        await Promise.race([closing ? startingReplacement.promise : stopping.promise, replacement]);
+        if (closing) await new Promise<void>(resolve => setImmediate(resolve));
         expect(calls).toEqual(["create incumbent", "stop incumbent"]);
       } finally {
         verifyExit.resolve();
         prepared = await replacement;
         manager.publishBundledGeneration(prepared);
       }
-      expect(prepared.degraded).toEqual([]);
-      expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
-      expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);
+      if (verified) {
+        expect(prepared.degraded).toEqual([]);
+        expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
+        expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);
+      } else {
+        expect(prepared.records).toEqual([]);
+        expect(prepared.degraded).toHaveLength(1);
+        expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report"]);
+        const retry = await prepare(project("third"));
+        expect(retry.records).toEqual([]);
+        await manager.discardBundledGeneration(retry);
+        expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report"]);
+      }
     } finally {
       verifyExit.resolve();
       await manager.disconnectBundledGeneration(pluginId, "second");

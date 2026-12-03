@@ -20,7 +20,7 @@ import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { getExtensionBackendPlan, getSandboxGeneration, getSandboxGenerationForMcpHandoff, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
@@ -322,6 +322,9 @@ export async function startTrustedWindowsExtension<T>(
   try {
     resolveWindowsJobLauncher();
     const expectedGeneration = getSandboxGeneration();
+    const expectedHandoffGeneration = input.kind === "mcp-stdio" && input.retireIncumbent
+      ? getSandboxGenerationForMcpHandoff() : undefined;
+    let retiringMcpIncumbent = false;
     const expectedPlan = getExtensionBackendPlan();
     let cause: TrustedHostCause;
     let probeCurrent: () => boolean;
@@ -351,7 +354,9 @@ export async function startTrustedWindowsExtension<T>(
     const retry = getTrustedWindowsRetry(input.waitingKey);
     if (retry && (retry.generation !== input.generation || canonicalStringify(retry.cause) !== canonicalStringify(cause))) throw refusal();
     const ordinaryCurrent = () => isolationAllowsHost() && windowsExtensionBackendAllowsHost(hasLimitation)
-      && probeCurrent() && getSandboxGeneration() === expectedGeneration;
+      && probeCurrent() && (retiringMcpIncumbent
+        ? getSandboxGenerationForMcpHandoff() === expectedHandoffGeneration
+        : getSandboxGeneration() === expectedGeneration);
     if (!ordinaryCurrent() || getAveHomePrivacyFailure() !== undefined || signal.aborted) throw refusal();
     if (!session) {
       if (policy !== undefined || input.waitingKey === undefined) throw refusal();
@@ -446,7 +451,10 @@ export async function startTrustedWindowsExtension<T>(
         image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
         ...(retireIncumbent || input.assertCredentialCurrent ? { beforeCreate: async () => {
           if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
-          if (retireIncumbent) await retireIncumbent();
+          if (retireIncumbent) {
+            retiringMcpIncumbent = expectedHandoffGeneration !== undefined;
+            await retireIncumbent();
+          }
           if (input.assertCredentialCurrent) await input.assertCredentialCurrent();
         } } : {}),
         assertCreate: () => { if (ownedStarts.has(jobKey) || quarantinedStarts.has(jobKey) || !ordinaryCurrent() || !permit.spend()) throw refusal(); },

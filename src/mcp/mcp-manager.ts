@@ -1,3 +1,4 @@
+import { windowsExtensionJobKey } from "../permissions/windows-extension-launch.js";
 import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { publishWithLocalPolicy } from "../marketplace/content/local-content-origin.js";
@@ -1562,18 +1563,24 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
-        const stableId = windowsStdio && bundledEntry
-          ? bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server) : undefined;
-        const incumbentId = (stableId === undefined ? undefined : [...this.activeBundledServerIds].find((id) =>
-          this.bundledStableIds.get(id) === stableId && this.clients.get(id)?.ownsTrustedWindowsJob)) ?? projection.serverId;
-        const incumbent = this.clients.get(incumbentId);
+        const jobKey = windowsStdio
+          ? windowsExtensionJobKey("mcp-stdio", bundledEntry?.package ?? null, bundledEntry?.server ?? projection.serverId)
+          : undefined;
+        const findIncumbents = () => [
+          ...this.clients.values(),
+          ...[...this.bundledClientLeases].filter(([, lease]) => lease.onDrain !== undefined).map(([client]) => client),
+        ].filter(client => client.windowsStdioJobKey === jobKey);
+        const predecessors = new Set(windowsStdio ? findIncumbents() : []);
         const retireIncumbent = windowsStdio ? async () => {
-          if (this.clients.get(incumbentId) !== incumbent) throw new Error("MCP connection retired");
-          if (incumbent) {
-            this.retiredBundledClients.add(incumbent);
-            await incumbent.disconnect(true);
-            if (this.clients.get(incumbentId) !== incumbent) throw new Error("MCP connection retired");
-          }
+          const assertIncumbentsCurrent = () => {
+            if (findIncumbents().some(client => !predecessors.has(client))) throw new Error("MCP connection retired");
+          };
+          assertIncumbentsCurrent();
+          await Promise.all([...predecessors].map((client) => {
+            this.retiredBundledClients.add(client);
+            return client.disconnect(true);
+          }));
+          assertIncumbentsCurrent();
         } : undefined;
         const client = new McpClient(
           connectConfig,
@@ -1587,7 +1594,7 @@ export class McpManager {
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
           retireIncumbent,
-          retireIncumbent !== undefined && incumbent?.ownsTrustedWindowsJob === true,
+          [...predecessors].some(client => client.ownsTrustedWindowsJob),
           assertCredentialCurrent,
         );
         try {

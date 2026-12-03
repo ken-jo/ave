@@ -408,6 +408,7 @@ interface PendingRequest extends PendingJsonRpcRequest<NodeJS.Timeout | null> {
 
 export class McpClient {
   private trustedWindowsJob = false;
+  private stdioJobKey?: string;
 
   private readonly skills = new Map<string, McpSkill>();
   private nextRequestId = 1;
@@ -500,10 +501,12 @@ export class McpClient {
       const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
       const bundled = process.platform === "win32" && this.config.transport === "stdio"
         ? this.governance.getApproval(this.config.id)?.bundled : undefined;
+      const jobKey = windowsExtensionJobKey("mcp-stdio", bundled?.package ?? null, bundled?.server ?? this.config.id);
+      if (process.platform === "win32" && this.config.transport === "stdio") this.stdioJobKey = jobKey;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
           ? new StdioTransport(this.config as McpStdioServerConfig,
-            windowsExtensionJobKey("mcp-stdio", bundled?.package ?? null, bundled?.server ?? this.config.id),
+            jobKey,
             admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
             }, this.windowsProject, this.marketplacePackage, this.retireIncumbent, this.requiresIncumbentExit, this.assertCredentialCurrent)
@@ -1043,6 +1046,10 @@ export class McpClient {
   setPublicationTargets(toolRegistry: ToolRegistry, governance = this.governance): void {
     this.toolRegistry = toolRegistry;
     this.governance = governance;
+  }
+
+  get windowsStdioJobKey(): string | undefined {
+    return this.stdioJobKey;
   }
 
   get ownsTrustedWindowsJob(): boolean {
@@ -1797,8 +1804,9 @@ export class McpClient {
 const quarantinedContainedMcpServers = new Set<string>();
 /** The pending termination of each server's last contained incarnation; a replacement starts only after it settles. */
 const terminatingContainedMcpServers = new Map<string, Promise<void>>();
-// A staged legacy replacement can publish while its predecessor is still closing. Host launch must prove those exits too.
+// Windows host handoff uses the shared launch key across bundled activation IDs.
 const closingWindowsStdio = new Map<string, Set<Promise<void>>>();
+const quarantinedWindowsStdio = new Set<string>();
 
 class StdioTransport implements McpTransport {
   readonly kind = "stdio" as const;
@@ -1907,6 +1915,7 @@ class StdioTransport implements McpTransport {
         this.attachContained(await startMxc());
         return;
       } catch (error) {
+        if (process.platform === "win32" && error instanceof MxcProcessCleanupError) this.quarantineContained(error);
         if (process.platform !== "win32" || !(error instanceof MxcProtectedNameLimitationError)) throw error;
         limitation = error;
       }
@@ -2168,9 +2177,11 @@ class StdioTransport implements McpTransport {
   }
 
   private async assertTrustedStdioAvailable(): Promise<void> {
-    const id = this.config.id;
-    await Promise.all([terminatingContainedMcpServers.get(id), ...(closingWindowsStdio.get(id) ?? [])]);
+    for (let pending = closingWindowsStdio.get(this.jobKey); pending; pending = closingWindowsStdio.get(this.jobKey)) {
+      await Promise.all(pending);
+    }
     this.assertContainedNotQuarantined();
+    if (quarantinedWindowsStdio.has(this.jobKey)) throw new MxcHolderQuarantinedError(`mcp:${this.config.id}`);
   }
 
   private assertContainedNotQuarantined(): void {
@@ -2231,6 +2242,7 @@ class StdioTransport implements McpTransport {
   private quarantineContained(error: unknown): void {
     const id = this.config.id;
     quarantinedContainedMcpServers.add(id);
+    if (process.platform === "win32") quarantinedWindowsStdio.add(this.jobKey);
     log.error(`${id} contained process termination is unverified; reconnect refused until restart: %s`, errorMessage(error));
   }
 
@@ -2238,8 +2250,20 @@ class StdioTransport implements McpTransport {
     const id = this.config.id;
     const pending = holder.release().catch((error: unknown) => this.quarantineContained(error));
     terminatingContainedMcpServers.set(id, pending);
+    if (process.platform === "win32") this.trackWindowsStdioExit(pending);
     void pending.finally(() => {
       if (terminatingContainedMcpServers.get(id) === pending) terminatingContainedMcpServers.delete(id);
+    });
+  }
+
+  private trackWindowsStdioExit(exit: Promise<void>): void {
+    const key = this.jobKey;
+    const pending = closingWindowsStdio.get(key) ?? new Set<Promise<void>>();
+    pending.add(exit);
+    closingWindowsStdio.set(key, pending);
+    void exit.then(() => {
+      pending.delete(exit);
+      if (pending.size === 0) closingWindowsStdio.delete(key);
     });
   }
 
@@ -2321,16 +2345,7 @@ class StdioTransport implements McpTransport {
     const windows = process.platform === "win32";
     const exited = (waitForExit || windows) && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
       ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined;
-    if (windows && exited) {
-      const id = this.config.id;
-      const pending = closingWindowsStdio.get(id) ?? new Set<Promise<void>>();
-      pending.add(exited);
-      closingWindowsStdio.set(id, pending);
-      void exited.then(() => {
-        pending.delete(exited);
-        if (pending.size === 0) closingWindowsStdio.delete(id);
-      });
-    }
+    if (windows && exited) this.trackWindowsStdioExit(exited);
     const forceKillTimer = terminateChildProcess(proc, 3_000, { processGroup: wrappedGroup });
     const clearForceKill = (): void => clearTimeout(forceKillTimer);
     proc.once("exit", clearForceKill);
