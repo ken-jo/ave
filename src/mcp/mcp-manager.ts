@@ -1586,19 +1586,21 @@ export class McpManager {
         if (local) await local.refreshPolicy();
         signal?.throwIfAborted();
         const windowsStdio = process.platform === "win32" && connectConfig.transport === "stdio";
-        const admitStart = local || windowsStdio ? () => {
+        const admitStart = local ? () => {
           this.admitConfigEffect();
           signal?.throwIfAborted();
-          options?.assertTakeoverCurrent?.();
-          if (windowsStdio && !this.governance.scopedRuntimeApproval(projection.approval).validateServer(connectConfig).valid) {
-            throw new Error("MCP startup is refused by current policy");
-          }
-          if (options?.targetServerId) local?.assertReconnect();
-          else local?.assertStart();
+          if (options?.targetServerId) local.assertReconnect();
+          else local.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
         const windowsLifecycle = windowsStdio ? {
           ...(credentialBinding ? { credential: credentialBinding } : {}),
+          assertHostApprovalCurrent: () => {
+            options?.assertTakeoverCurrent?.();
+            if (!this.governance.scopedRuntimeApproval(projection.approval).validateServer(connectConfig).valid) {
+              throw new Error("MCP startup is refused by current policy");
+            }
+          },
           retire: async (): Promise<void> => {
             this.retiredBundledClients.add(client);
             await client.disconnect(true);

@@ -408,6 +408,7 @@ interface PendingRequest extends PendingJsonRpcRequest<NodeJS.Timeout | null> {
 
 interface WindowsStdioLifecycle {
   readonly credential?: WindowsExtensionCredentialBinding;
+  readonly assertHostApprovalCurrent?: () => void;
   readonly retire: () => Promise<void>;
 }
 
@@ -1892,7 +1893,8 @@ class StdioTransport implements McpTransport {
 
     // A selected container backend runs the server as its own extension holder through the native entry; the legacy
     // wrap below would be refused by the start guard (`native-entry-required`).
-    const startMxc = () => this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv);
+    const startMxc = (assertHostApprovalCurrent?: () => void) =>
+      this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, assertHostApprovalCurrent);
     let limitation: MxcProtectedNameLimitationError | undefined;
     if (isMxcExtensionBackendSelected()) {
       try {
@@ -1931,9 +1933,10 @@ class StdioTransport implements McpTransport {
           if (this.closedExternally) throw new Error("MCP transport is closing");
           this.startSignal?.throwIfAborted();
           this.admitStart?.();
+          this.windowsLifecycle?.assertHostApprovalCurrent?.();
         },
         ...(limitation ? { limitation } : {}),
-      }, startMxc);
+      }, () => startMxc(this.windowsLifecycle?.assertHostApprovalCurrent));
       this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));
       if (start.route === "ordinary-windows" && this.closedExternally) {
         await this.close(true);
@@ -2121,6 +2124,7 @@ class StdioTransport implements McpTransport {
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
     holderEnv: Record<string, string>,
+    assertHostApprovalCurrent?: () => void,
   ): Promise<MxcBundledHolder> {
     // The per-server sandbox root is persistent and already write-granted, so it is the default working directory; the
     // private staging HOME (removed with every incarnation) is the default only for a server without one.
@@ -2151,6 +2155,7 @@ class StdioTransport implements McpTransport {
       ...(process.platform === "win32" ? {
         assertStillValid: (phase) => {
           this.admitStart?.();
+          assertHostApprovalCurrent?.();
           if (phase === "create") this.attempt.assertCreate("mxc");
         },
         ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),

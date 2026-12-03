@@ -781,6 +781,48 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
+  it.each(["ordinary MXC", "MXC fallback from a host offer"] as const)("checks live bundled approval at create only for the host admission flow (%s)", async route => {
+    const fallback = route !== "ordinary MXC";
+    const pluginId = fallback ? "host-fallback-policy" : "ordinary-mxc-policy";
+    const projection = prepareBundledMcpProjection({
+      pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId: "first",
+      localId: "notes", fingerprint: "b".repeat(64),
+    }, { transport: "stdio", command, cwd }, "d".repeat(64));
+    const policyPath = join(cwd, "policy.json");
+    const policy = buildPolicy([]);
+    writeFileSync(policyPath, JSON.stringify({ ...policy, bundledServers: [projection.approval.bundled] }));
+    const governance = new McpGovernance(policyPath);
+    expect(governance.policyFingerprintApproval(projection.approval)).not.toBeNull();
+    const manager = new McpManager(governance, new ToolRegistry(), unusedNetworkFetch, join(cwd, "servers.json"));
+    const trust = new PluginMcpTrustStore(join(cwd, "trust.json"));
+    const create = vi.fn();
+    runtime.ready = !fallback;
+    answer("yes", () => { runtime.ready = true; });
+    runtime.spawnHolder.mockImplementation(async ({ assertStillValid }: {
+      assertStillValid(phase: "prepare" | "create"): void;
+    }) => {
+      assertStillValid("prepare");
+      writeFileSync(policyPath, JSON.stringify(policy));
+      expect(governance.reloadPolicy()).toEqual([]);
+      expect(governance.policyFingerprintApproval(projection.approval)).toBeNull();
+      assertStillValid("create");
+      create();
+      throw new Error("Fixture reached MXC create");
+    });
+
+    const prepared = await runWithWindowsExtensionDesktopOwner("local", signal.signal,
+      () => manager.prepareBundledGeneration({ pluginId, generationId: "first" }, [projection], trust));
+    try {
+      expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(fallback ? 0 : 1);
+      expect(prepared.records).toEqual([]);
+      expect(prepared.degraded[0]?.message).toContain(fallback ? "approval not admitted by policy" : "Fixture reached MXC create");
+    } finally {
+      await manager.discardBundledGeneration(prepared);
+    }
+  });
+
   it.each(["the first-start card", "MXC fallback preparation"])("creates no target when the bundled API key is cleared during %s", async phase => {
     const fallback = phase === "MXC fallback preparation";
     const ref = { kind: "plugin", name: fallback ? "fallback-mcp-credential" : "trusted-mcp-credential" } as const;
