@@ -103,10 +103,22 @@ export function runWithWindowsExtensionDesktopOwner<T>(sessionId: string, signal
   return trustedWindowsDesktopOwner.run({ sessionId, ...(signal === undefined ? {} : { signal }) }, start);
 }
 
-export function windowsExtensionPlatformCandidate(): boolean {
+class WindowsExtensionPlatformRefusedError extends MxcProcessContractError {
+  constructor(readonly code: WindowsPlatformIncompatibilityCode) {
+    super(`Windows extension start was refused (${code})`);
+    this.name = "WindowsExtensionPlatformRefusedError";
+  }
+}
+
+export function windowsExtensionPlatformCandidate(options?: { readonly refuseIneligible?: true }): boolean {
   const support = process.platform === "win32" ? getWindowsSandboxSubstrate()?.mxc : undefined;
-  return support?.state === "unavailable" && support.containerBackendAbsent === true
-    && windowsExtensionBackendAllowsHost(false);
+  if (support?.state !== "unavailable" || support.containerBackendAbsent !== true
+    || support.platformIncompatibility === undefined) return false;
+  if (windowsExtensionBackendAllowsHost(false)) return true;
+  if (options?.refuseIneligible && !isWindowsExtensionAccountConfinementActive()) {
+    throw new WindowsExtensionPlatformRefusedError(support.platformIncompatibility);
+  }
+  return false;
 }
 
 function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {

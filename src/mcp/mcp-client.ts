@@ -1900,7 +1900,7 @@ class StdioTransport implements McpTransport {
         limitation = error;
       }
     }
-    const platformCandidate = windowsExtensionPlatformCandidate();
+    const platformCandidate = !limitation && windowsExtensionPlatformCandidate({ refuseIneligible: true });
     const retry = getTrustedWindowsRetry(mcpStdioStartKey(this.config.id));
     if (retry && !limitation && !isWindowsExtensionAccountConfinementActive()
       && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")) {

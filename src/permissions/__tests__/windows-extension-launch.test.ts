@@ -5,13 +5,21 @@ import { PassThrough } from "node:stream";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { buildPolicy } from "../../mcp/__tests__/test-helpers.js";
+import { McpGovernance } from "../../mcp/mcp-governance.js";
+import { McpManager } from "../../mcp/mcp-manager.js";
+import { userServerFingerprint } from "../../mcp/user-server-trust.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setExtensionStartAsker } from "../extension-start-consent.js";
+import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import type { WindowsBackendEvidence } from "../windows-confinement-evidence.js";
+import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
@@ -59,12 +67,23 @@ const runtime = vi.hoisted(() => {
     account, container, ready: false, spawn: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
-    readiness: "unavailable", releaseRefused: false, releaseRegistered: true,
+    readiness: "unavailable", releaseRefused: false, releaseRegistered: true, typedPlatformAbsence: true,
+    legacyTarget: undefined as string | undefined, legacySpawn: vi.fn(),
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
     imageAlias: undefined as { path: string; target: string } | undefined,
     resourcePath: undefined as string | undefined,
     revisions: new Map<string, string>(), deniedPaths: [] as string[],
+  };
+});
+vi.mock("node:child_process", async original => {
+  const actual = await original<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
+      if (args[0] === runtime.legacyTarget) runtime.legacySpawn();
+      return actual.spawn(...args);
+    },
   };
 });
 vi.mock("node:fs", async original => {
@@ -90,7 +109,10 @@ vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
   getExtensionBackendPlan: () => runtime.ready ? runtime.mxcPlan
     : runtime.extensionPlan ?? { selectedBackend: "none", readiness: runtime.readiness },
-  getWindowsSandboxSubstrate: () => ({ mxc: { state: "unavailable", containerBackendAbsent: true } }),
+  getWindowsSandboxSubstrate: () => ({ mxc: {
+    state: "unavailable", containerBackendAbsent: true,
+    platformIncompatibility: runtime.typedPlatformAbsence ? "mxc-base-container-unavailable" : undefined,
+  } }),
 }));
 vi.mock("../asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../asrt-sandbox.js")>(),
@@ -510,6 +532,46 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin()).rejects.toThrow();
     expect({ candidate, offers: ask.mock.calls.length }).toEqual({ candidate: false, offers: 0 });
     expect(runtime.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { record: "missing", typed: true }, { record: "invalid", typed: true }, { record: "missing", typed: false },
+  ])("routes stdio MCP with a $record release record (typed incompatibility $typed)", async ({ record, typed }) => {
+    runtime.releaseRegistered = record !== "missing";
+    runtime.releaseRefused = record === "invalid";
+    runtime.typedPlatformAbsence = typed;
+    configureWindowsNoRecordPolicy(true, {});
+    const unregister = runtime.releaseRefused ? registerMxcReleaseGateRefusal() : undefined;
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: cwd, sid: "S-1-5-21-1000" });
+    runtime.legacyTarget = command;
+    runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error("Fixture reached plain spawn"); });
+    const policyPath = join(cwd, "policy.json");
+    writeFileSync(policyPath, JSON.stringify(buildPolicy([])));
+    const config = { id: "release-record", transport: "stdio", command, cwd } as const;
+    const manager = new McpManager(new McpGovernance(policyPath), new ToolRegistry(), unusedNetworkFetch,
+      join(cwd, "servers.json"), undefined, undefined, {
+        getSecret: async () => userServerFingerprint(config), setSecret: async () => {}, deleteSecret: async () => {},
+      });
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(
+      async starts => new Map(starts.map(start => [start.key, "yes"])),
+    );
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    try {
+      const error = await manager.connectServer(config).catch((error: unknown) => error);
+      await settlePendingExtensionStarts({ sessionId: "local", attended: true });
+      expect({
+        genericPrompts: ask.mock.calls.length, plainStarts: runtime.legacySpawn.mock.calls.length,
+        trustedStarts: runtime.spawn.mock.calls.length,
+      }).toEqual({ genericPrompts: typed ? 0 : 1, plainStarts: typed ? 0 : 1, trustedStarts: 0 });
+      if (typed) expect(error).toMatchObject({ code: "mxc-base-container-unavailable" });
+    } finally {
+      runtime.legacyTarget = undefined;
+      runtime.typedPlatformAbsence = true;
+      __resetExtensionStartsForTest();
+      _resetAveHomePrivacyForTest();
+      unregister?.();
+    }
   });
 
   it("creates no target when the platform release record is withdrawn at helper readiness", async () => {
