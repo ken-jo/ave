@@ -422,6 +422,30 @@ describe("native confined holder admission", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
+  it("reports the ordinary ranked deny-ancestor refusal when process isolation is required", async () => {
+    const deny = "D:\\work\\.ave\\commands";
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const previous = process.env.AVE_PLUGIN_WORKER_CONFINEMENT;
+    process.env.AVE_PLUGIN_WORKER_CONFINEMENT = "1";
+    try {
+      const failure = await spawnMxcConfinedChild({
+        ...spec(), allowProtectedNameLimitation: true,
+        egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+      }).catch((error: unknown) => error);
+      expect(state.lease).not.toHaveBeenCalled();
+      expect(state.spawn).not.toHaveBeenCalled();
+      expect(failure).not.toBeInstanceOf(MxcProtectedNameLimitationError);
+      expect(failure).toMatchObject(new MxcWritableDenyAncestorError(deny, "D:\\work"));
+    } finally {
+      if (previous === undefined) delete process.env.AVE_PLUGIN_WORKER_CONFINEMENT;
+      else process.env.AVE_PLUGIN_WORKER_CONFINEMENT = previous;
+    }
+  });
+
   it("reports the ordinary ranked deny-ancestor refusal for a process-kind plugin child", async () => {
     const input = spec();
     const deny = win32.join(input.cwd, ".ave", "commands");

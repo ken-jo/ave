@@ -525,6 +525,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         floorPierces: spec.floorPierces, denyPluginsRoot: true, pinWriteRoots: true,
       }, spec.filesystemOwnership, spec.stagingRoot);
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
+        && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
         ? paths => { rankedPaths = paths; } : undefined);
       assertWindowsPolicy = windows.assertStillValid;
       const ranked = grants;
@@ -600,9 +601,6 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const admission = createMxcExtensionAdmission(admissionInput);
     if (limitation !== undefined) {
       // Recheck all independent refusals before exposing a host-eligible result.
-      if (process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1") {
-        throw new MxcProcessContractError("Extension process isolation is required");
-      }
       if (getWindowsContainerBackendLossEpoch() !== backendLossEpoch || requireMxcContainerStartRoot() !== runtimeRoot) {
         throw new MxcProcessContractError("Extension backend changed before admission");
       }
