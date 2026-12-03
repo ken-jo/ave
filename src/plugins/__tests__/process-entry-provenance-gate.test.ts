@@ -25,7 +25,7 @@ vi.mock("../isolation/out-of-process-plugin.js", async (importOriginal) => {
 });
 
 import { createHash } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   agentPluginsDocument,
@@ -40,8 +40,10 @@ import {
 import {
   buildGitInstallReceipt,
   buildInstallReceipt,
+  buildLocalCaptureReceipt,
   installReceiptPath,
   listFilesRecursive,
+  restoreInstallReceiptRaw,
   writeInstallReceipt,
   type ArtifactRung,
   type GitInstallRecord,
@@ -52,6 +54,9 @@ import { canonicalJSON } from "../secret-access/canonical-json.js";
 import type { PluginRuntime } from "../runtime.js";
 import type { PluginManifest } from "../types.js";
 import { _resetForTest as resetDevFlags, setIsPackaged } from "../../boot/dev-flags.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 const PLUGIN_ID = "process-kit";
 
@@ -185,6 +190,23 @@ function arrange(devUnlocked: boolean): void {
 }
 
 describe("boot", () => {
+  it("rejects a local capture copied into an otherwise valid registry install", async () => {
+    await writeProcessPayload(pluginDir);
+    const files = await listFilesRecursive(pluginDir, PLUGIN_RUNTIME_DIR_NAMES);
+    const { raw } = await buildLocalCaptureReceipt(pluginDir, {
+      pluginId: PLUGIN_ID,
+      version: PROCESS_MANIFEST.version,
+      sourceBinding: "a".repeat(64),
+      verifiedPayload: new Map(await Promise.all(files.map(async (path) => [path, await readFile(join(pluginDir, path))] as const))),
+    });
+    await restoreInstallReceiptRaw(cacheRoot, PLUGIN_ID, raw);
+    const runtime = await registryRuntime();
+    await runtime.startAll();
+    expect(reached.factory).toBe(0);
+    expect(reached.gate).toBe(0);
+    expect(cardOf(runtime)).toMatchObject({ loadStatus: "failed" });
+  });
+
   it.each(["release", "archive"] as const)("admits a %s-rung git install, which then reaches the factory", async (rung) => {
     await writeProcessPayload(pluginDir);
     await writeReceipt(cacheRoot, pluginDir, rung);

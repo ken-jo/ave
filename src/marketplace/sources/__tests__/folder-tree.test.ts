@@ -22,9 +22,20 @@ describe("Extension build capture", () => {
       .file("C:\\build\\output\\main.exe", "native output")
       .link("C:\\build\\dist", "C:\\build\\output");
     const tree = await treeOf(volume, "C:\\build");
-    expect(await tree.readPackageManifest("")).toEqual(Buffer.from("{}"));
-    expect(text(await tree.readExtensionBuildFiles(""))).toEqual({ "dist/main.exe": "native output", "plugin.json": "{}" });
+    expect(await tree.readExtensionBuildManifest("")).toEqual(Buffer.from("{}"));
+    expect(text(await tree.readExtensionBuildFiles(""))).toEqual({
+      "dist/main.exe": "native output", "output/main.exe": "native output", "plugin.json": "{}",
+    });
     expect(volume.paths("open").sort()).toEqual(["C:\\build\\output\\main.exe", "C:\\build\\plugin.json"]);
+  });
+
+  it("refuses excluded build content even when the manifest names it through an alias", async () => {
+    const volume = new FakeVolume("linux")
+      .file("/build/node_modules/electron/custom", "{}")
+      .link("/build/plugin.json", "node_modules/electron/custom");
+    const tree = await treeOf(volume, "/build");
+    await expect(tree.readExtensionBuildManifest("")).rejects.toThrow("resolves to excluded build content");
+    expect(volume.paths("open")).toEqual([]);
   });
 
   it("fails if a file changes after its bytes were read", async () => {

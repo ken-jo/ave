@@ -5,6 +5,10 @@ import { existsSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+
+vi.mock("../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 // Use the real retry ladder with injected sleep; assert cleanup, not elapsed time.
 vi.mock("../../lib/transient-fs-lock-retry.js", async (importOriginal) => {
@@ -57,6 +61,7 @@ import {
 } from "../plugin-artifact-store.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { verifyInstallReceiptRaw } from "../plugin-install-receipt.js";
+import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "../plugin-contributions.js";
 import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
 import { PLUGIN_SOCKET_DISCARD_DIR_NAME } from "../plugin-storage-layout.js";
 import * as installedEntryFs from "../installed-entry-fs.js";
@@ -113,6 +118,31 @@ describe("Local capture stages", () => {
       }, async () => { throw new Error("Reload cancelled"); })).rejects.toThrow("Reload cancelled");
       expect(await readdir(resolve(store.installDirFor("acme"), ".."))).toEqual([]);
     } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it.each(["host", "win32"] as const)("retains a sealed generation with its capture binding on %s", async (platform) => {
+    const tmp = makeTmpDir();
+    const cache = resolve(tmp, "cache");
+    const generation = "b".repeat(64);
+    const previousPlatform = process.platform;
+    try {
+      if (platform === "win32") setProcessPlatform("win32");
+      const store = makeStore(tmp);
+      const retained = await store.withLocalCapture("acme", {
+        sourceBinding: "a".repeat(64),
+        files: [{ path: "plugin.json", data: manifest }, { path: "dist/main.js", data: Buffer.from("first") }],
+      }, async ({ pluginRoot, receipt, receiptRaw }) => {
+        await expect(materializePluginGenerationRoot(pluginRoot, cache, "acme", generation, receiptRaw))
+          .rejects.toThrow("local capture cannot authorize a registry install");
+        return materializePluginGenerationRoot(pluginRoot, cache, "acme", generation, receiptRaw, "acme", receipt);
+      });
+      expect(await readFile(resolve(retained, "dist/main.js"), "utf8")).toBe("first");
+      await removeRetainedPluginGeneration(cache, "acme", generation);
+      expect(existsSync(retained)).toBe(false);
+    } finally {
+      setProcessPlatform(previousPlatform);
       await cleanupTmpDir(tmp);
     }
   });

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import type { PluginContributionDeclaration, PluginManifest } from "./types.js";
-import { verifyInstallReceiptRaw } from "./plugin-install-receipt.js";
+import { verifyInstallReceiptRaw, type LocalCaptureBinding } from "./plugin-install-receipt.js";
 import { canonicalZipEntryPathIdentity } from "./zip-entry-path.js";
 import { assertPayloadOnlyPluginTree } from "./plugin-storage-layout.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -269,6 +269,7 @@ export async function materializePluginGenerationRoot(
   generationId: string,
   receiptRaw: string,
   receiptPluginId: string = pluginId,
+  localCapture?: LocalCaptureBinding,
 ): Promise<string> {
   if (!/^[a-f0-9]{64}$/.test(generationId)) throw new Error("plugin generation id must be a SHA-256 digest");
   let parsed: unknown;
@@ -285,11 +286,14 @@ export async function materializePluginGenerationRoot(
   const generationsRoot = resolve(cacheRoot, pluginId, "generations");
   const finalRoot = resolve(generationsRoot, generationId);
   const finalPayload = resolve(finalRoot, "payload");
+  const verifyPayload = (root: string) => localCapture
+    ? verifyInstallReceiptRaw(receiptRaw, receiptPluginId, root, localCapture)
+    : verifyInstallReceiptRaw(receiptRaw, receiptPluginId, root);
   try {
-    const existing = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, finalPayload);
+    const existing = await verifyPayload(finalPayload);
     if (existing.ok) {
       await sealRetainedGeneration(finalPayload);
-      const sealed = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, finalPayload);
+      const sealed = await verifyPayload(finalPayload);
       if (!sealed.ok) {
         throw new Error(`plugin '${pluginId}' retained generation changed while sealing: ${sealed.reason}`);
       }
@@ -325,10 +329,10 @@ export async function materializePluginGenerationRoot(
       await bindAveHomeFiles(destination).mkdir(dirname(destination), { recursive: true, mode: 0o700 });
       await bindAveHomeFiles(destination).copyFile(source, destination);
     }
-    const verified = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, temporaryPayload);
+    const verified = await verifyPayload(temporaryPayload);
     if (!verified.ok) throw new Error(`plugin '${pluginId}' retained generation verification failed: ${verified.reason}`);
     await sealRetainedGeneration(temporaryPayload);
-    const sealed = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, temporaryPayload);
+    const sealed = await verifyPayload(temporaryPayload);
     if (!sealed.ok) throw new Error(`plugin '${pluginId}' retained generation changed while sealing: ${sealed.reason}`);
     try {
       await bindAveHomeFiles(finalRoot).rename(temporaryRoot, finalRoot);
@@ -336,10 +340,10 @@ export async function materializePluginGenerationRoot(
       if (!(["EEXIST", "ENOTEMPTY"] as Array<string | undefined>).includes((error as NodeJS.ErrnoException).code)) {
         throw error;
       }
-      const raced = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, finalPayload);
+      const raced = await verifyPayload(finalPayload);
       if (!raced.ok) throw new Error(`plugin '${pluginId}' concurrent retained generation failed verification: ${raced.reason}`);
       await sealRetainedGeneration(finalPayload);
-      const sealedRace = await verifyInstallReceiptRaw(receiptRaw, receiptPluginId, finalPayload);
+      const sealedRace = await verifyPayload(finalPayload);
       if (!sealedRace.ok) {
         throw new Error(`plugin '${pluginId}' concurrent retained generation changed while sealing: ${sealedRace.reason}`);
       }

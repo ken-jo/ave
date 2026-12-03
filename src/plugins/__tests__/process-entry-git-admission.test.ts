@@ -10,6 +10,7 @@ import { basename, isAbsolute, join, relative } from "node:path";
 import { afterAll, afterEach, aroundAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { cleanupAfterClosing } from "../../__tests__/support/fixture-cleanup.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import {
   createFixtureRepo,
@@ -31,7 +32,7 @@ import { SourceRegistry } from "../../marketplace/sources/registry.js";
 import { SourceSyncer } from "../../marketplace/sources/sync.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../marketplace-artifact-limits.js";
 import { PluginArtifactStore } from "../plugin-artifact-store.js";
-import { installReceiptPath, verifyInstallReceipt } from "../plugin-install-receipt.js";
+import { installReceiptPath, readInstallReceiptText, verifyInstallReceipt, verifyInstallReceiptRaw } from "../plugin-install-receipt.js";
 import { ProcessEntryUnconfinedError } from "../process-entry.js";
 import { readPluginRegistry } from "../registry.js";
 import { createTmpDirTracker } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -44,6 +45,8 @@ import {
 import { nodeFolders } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import { gitAccess } from "../../marketplace/sources/source-tree.js";
 import { UNREACHABLE_OFFICIAL } from "../../marketplace/__tests__/fixtures/official.js";
+
+withSourceHostResources();
 
 interface PhaseTrace {
   id: number;
@@ -413,6 +416,10 @@ describe("a process entry from a pinned git release (§9.7 P4)", () => {
           ok: true,
           receipt: { installSource: "git", artifactSha256: sha(zip), git: { rung: "release", rungs: [{ rung: "release", outcome: "used" }] } },
         });
+        const receiptText = await readInstallReceiptText(cacheRoot, "alpha");
+        await expect(verifyInstallReceiptRaw(receiptText, "alpha", join(pluginsDir, "alpha"), {
+          sourceBinding: "a".repeat(64), artifactSha256: sha(zip),
+        })).resolves.toEqual({ ok: false, reason: "local generation requires a local capture receipt" });
 
         const booted = runtime();
         await fixture.phase("boot", () => booted.startAll());

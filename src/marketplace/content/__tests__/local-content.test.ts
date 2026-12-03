@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
-import { captureLocalCandidate, openLocalFolder } from "../local-content-capture.js";
+import { captureLocalCandidate, captureLocalExtensionBuild, openLocalFolder } from "../local-content-capture.js";
+import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../../plugins/public-contract.js";
 import { LocalContent } from "../local-content.js";
 import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
@@ -44,6 +45,25 @@ afterEach(async () => {
 });
 
 describe("local content capture", () => {
+  it("produces two extension captures at the same version without changing the earlier bytes", async () => {
+    const root = join(fixture, "extension");
+    const payload = join(root, "dist", "main.js");
+    await mkdir(join(root, "dist"), { recursive: true });
+    await writeFile(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "sample-build", version: "1.0.0", description: "Sample build",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Sample Build", entry: "dist/main.js", tools: [] } },
+    }));
+    await writeFile(payload, "first");
+    const first = await captureLocalExtensionBuild(await openLocalFolder(root));
+    await writeFile(payload, "next");
+    const next = await captureLocalExtensionBuild(await openLocalFolder(root));
+    expect(first).toMatchObject({ name: "sample-build", version: "1.0.0" });
+    expect(next).toMatchObject({ name: "sample-build", version: "1.0.0" });
+    expect(first?.digest).not.toBe(next?.digest);
+    expect(first?.files.find(({ path }) => path === "dist/main.js")?.data.toString()).toBe("first");
+    expect(next?.files.find(({ path }) => path === "dist/main.js")?.data.toString()).toBe("next");
+  });
+
   it("binds each plugin reload to one package record and its captured bytes", async () => {
     const root = join(fixture, "my-package");
     const skill = join(root, "skills", "review");

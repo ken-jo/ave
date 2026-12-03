@@ -116,6 +116,26 @@ A local build-folder install (`installLocal` in `src/plugins/marketplace.ts`)
 uses the same staged transaction. It requires development mode and refuses a
 `process` extension.
 
+## Linked Build Capture
+
+The folder reader captures extension build payloads through the same guarded
+file and directory walk used for local content. It follows contained links
+using ordinary path admission on each platform. Recognition and capture share
+the manifest read. A change to a directory entry or file during capture
+invalidates the attempt.
+
+The artifact store verifies the captured manifest and stages the captured bytes.
+A local capture receipt binds the file hashes, version and source identity.
+Retained generation sealing requires the expected local capture binding.
+Registry boot and marketplace activation require their own install receipts.
+This capture path carries no signer or marketplace admission.
+
+Runtime admission for a linked build also requires consent tied to its
+definition and source, plus the start checks under
+[Extension starts in the permission decision tree](permission-decision-tree.md). The existing
+process-kind confinement requirement governs the launch independently of
+capture. The capture and sealing helpers currently have test callers.
+
 ## Load-Time Checks
 
 Every load path runs the same gates in `src/plugins/runtime/index.ts`:

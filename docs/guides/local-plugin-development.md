@@ -32,6 +32,11 @@ Before installing, follow the [Testing Checklist](./plugin-development.md#testin
 
 ## Install A Build Folder
 
+The development-build installer is the supported way to run an extension
+build folder today. The deployment model describes the
+[linked build capture](../architecture/plugin-deployment-model.md#linked-build-capture)
+used to verify candidate generations for the local-source workflow.
+
 1. Build the extension so the folder contains `plugin.json` and its `dist/`
    output.
 2. Start the app in development mode from this repository:
