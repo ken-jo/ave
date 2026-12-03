@@ -1343,13 +1343,14 @@ export class ContentLedger {
 
   async sweepRetired(): Promise<string[]> {
     if (this.hasRecoveryHold() || this.missing) return [];
-    await this.#settleSettingsRepairs();
+    if (!await this.#settleSettingsRepairs()) return [];
     const settings = this.selections?.();
     const settled = (state: PackageLifecycle) => state.state === "settled" ? !state.pendingRollback : state.state === "removed";
     if (!this.states(settings).every(settled)) return [];
     if (!this.selectionDurable && !this.hasPendingInstall && !this.#publishedInSession && this.hasCurrentInventory()) {
       // Reopen can establish durability for an admitted snapshot left by an interrupted session.
-      await this.write(this.entries, undefined, undefined, undefined, undefined, undefined, true);
+      if (!await this.#trySweepWrite("establish selection durability", () =>
+        this.write(this.entries, undefined, undefined, undefined, undefined, undefined, true))) return [];
     }
     if (!this.selectionDurable) return [];
     const disk = ContentLedger.readSnapshot(this.path, settings);
@@ -1368,9 +1369,23 @@ export class ContentLedger {
     return [...released, ...removed];
   }
 
-  async #settleSettingsRepairs(): Promise<void> {
+  async #trySweepWrite(operation: string, write: () => Promise<void>): Promise<boolean> {
+    try {
+      await write();
+      return true;
+    } catch (error) {
+      // Defer maintenance only while the ledger still supplies readable authority.
+      const input = readAveHomeInputSync(this.path, { requireRegularFile: true });
+      if (input.status !== "trusted" || this.pendingReview) throw error;
+      parse(input.bytes.toString("utf8"), this.path);
+      log.warn({ err: error, operation }, "Content ledger maintenance deferred");
+      return false;
+    }
+  }
+
+  async #settleSettingsRepairs(): Promise<boolean> {
     const settings = this.selections?.();
-    if (settings?.status !== "verified" || !settings.settingsPath) return;
+    if (settings?.status !== "verified" || !settings.settingsPath) return true;
     const settingsPath = settings.settingsPath;
     const proofs = new Map<string, { digest: string; abandoned: boolean }>();
     const repairs = { ...this.settingsRepairs };
@@ -1394,8 +1409,8 @@ export class ContentLedger {
       proofs.set(key, { digest: evidence.digest, abandoned });
       delete repairs[key];
     }
-    if (proofs.size === 0) return;
-    await this.write(this.entries, {
+    if (proofs.size === 0) return true;
+    return this.#trySweepWrite("settle settings repairs", () => this.write(this.entries, {
       validate: () => {
         for (const [key, { digest, abandoned }] of proofs) {
           if (settingsRepairProof(settingsPath, key) !== digest || abandoned && !updateRecoveryIdentities(this.path)?.has(key)) {
@@ -1404,7 +1419,7 @@ export class ContentLedger {
         }
       },
       publish: () => {},
-    }, this.settingsRevisions, pending, retained, repairs, true);
+    }, this.settingsRevisions, pending, retained, repairs, true));
   }
 
   async #releaseRetainedPayloads(): Promise<string[]> {
@@ -1438,7 +1453,8 @@ export class ContentLedger {
       }
     }
     if (released.size > 0) {
-      await this.write(this.entries, undefined, undefined, undefined, this.retainedEntries.filter((entry) => !released.has(entry)), undefined, true);
+      await this.#trySweepWrite("release retained rows", () =>
+        this.write(this.entries, undefined, undefined, undefined, this.retainedEntries.filter((entry) => !released.has(entry)), undefined, true));
     }
     return removed;
   }

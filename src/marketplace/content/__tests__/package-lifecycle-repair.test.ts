@@ -2,8 +2,9 @@ import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
-import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { PROVIDER_PRESET, recoveryRuntime, registerSupplementalMutationAdmissionFixture, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { ipc, rendererEvents } from "../../../__tests__/support/mutation-admission-mocks.js";
+import { AGENT_ASSET, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
@@ -50,6 +51,79 @@ vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
 }));
+
+describe("boot ledger maintenance", () => {
+  withSourceHostResources();
+  const fixture = registerSupplementalMutationAdmissionFixture();
+  const windows = process.platform === "win32";
+  const steps = ["repair settlement", ...(windows ? ["write-through upgrade", "retained row release"] : [])];
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(steps)("loads installed content and retries %s after publication fails", async (step) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
+    const packages = join(fixture.root, "packages");
+    const ledgerPath = join(packages, "ledger.json");
+    const makeSettings = () => new SettingsService({ userDataPath: fixture.root, encryption, sealLegacyMarketplace: true });
+    const active = (await fixture.store.install(stageAgent())).entry;
+    const asset = join(fixture.store.packageDir(active), AGENT_ASSET);
+    if (step === "repair settlement") {
+      const settings = makeSettings();
+      const store = await ContentStore.open({
+        root: packages, sharedAuthority: settings, settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+        activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as IpcDeps),
+      });
+      const { entry } = await store.install(stagedMessaging());
+      const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      await authority.writeAuthorityFileAtomicAtPath(ledgerPath, JSON.stringify({
+        ...ledger, version: 3, settingsRepairs: {
+          [`${entry.kind}:${entry.name}`]: { installId: entry.origin.installId, journalId: null, before: "a".repeat(64) },
+        },
+      }));
+    } else {
+      const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      if (step === "write-through upgrade") ledger.selectionPublication = "rename";
+      else {
+        const retired = (await fixture.store.install(fixture.staged())).entry;
+        ledger.retainedEntries = [retired];
+        // A previous interrupted release may already have removed the payload.
+        await fs.rm(fixture.store.packageDir(retired), { recursive: true });
+      }
+      await authority.writeAuthorityFileAtomicAtPath(ledgerPath, JSON.stringify({ ...ledger, legacySettings: {} }));
+    }
+    const before = readFileSync(ledgerPath, "utf8");
+    const replace = authority.writeAuthorityFileAtomicAtPath;
+    const failed = vi.fn();
+    const writer = vi.spyOn(authority, "writeAuthorityFileAtomicAtPath").mockImplementation((path, body, selection) => {
+      if (path !== ledgerPath || !selection) return replace(path, body, selection);
+      return replace(path, body, { ...selection, validate: () => {
+        selection.validate();
+        failed();
+        if (step === "repair settlement") throw new Error("Injected settlement validation failure");
+        throw Object.assign(new Error("Injected ledger replacement failure"), { code: "EBUSY" });
+      } });
+    });
+    const boot = async () => {
+      const { content, view } = await recoveryRuntime(makeSettings(), packages);
+      expect(view.broken).toEqual([]);
+      expect((await content.load()).loaded.map(({ entry }) => entry)).toContainEqual(active);
+      await expect(fs.readFile(asset, "utf8")).resolves.toBe("Retained fixture bytes");
+    };
+    try {
+      await boot();
+      expect(failed).toHaveBeenCalledOnce();
+      expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+    } finally {
+      writer.mockRestore();
+    }
+    await boot();
+    const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+    if (step === "repair settlement") expect(ledger).not.toHaveProperty("settingsRepairs");
+    else if (step === "write-through upgrade") expect(ledger.selectionPublication).toBe("write-through");
+    else expect(ledger).not.toHaveProperty("retainedEntries");
+  });
+});
 
 describe("package repair publication", () => {
   withSourceHostResources();
