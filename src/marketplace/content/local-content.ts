@@ -427,10 +427,10 @@ export class LocalContent {
     return this.executableReload.signal;
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.closed = true;
     this.executableReload?.abort(new Error("Local content runtime has closed"));
-    this.options.execution?.close();
+    const executionClosed = this.options.execution?.close();
     void this.options.extensions?.withdraw().catch(() => undefined);
     this.unsubscribe();
     clearTimeout(this.timer);
@@ -439,6 +439,7 @@ export class LocalContent {
     this.dirtySources.clear();
     for (const { watcher } of this.watchers.values()) watcher?.close();
     this.watchers.clear();
+    return executionClosed ?? Promise.resolve();
   }
 
   private view(source: LocalSource): LocalContentSourceView {

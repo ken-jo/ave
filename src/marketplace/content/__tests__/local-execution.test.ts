@@ -146,10 +146,8 @@ const runHook = (cwd: string) => hooks.runPreToolUse({
 }, { cwd });
 
 afterEach(async () => {
-  runtime.close();
-  await vi.waitFor(async () => {
-    if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
-  });
+  await runtime.close();
+  if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
   await manager.disconnectAll();
   _resetAveHomePrivacyForTest();
   __resetExtensionStartsForTest();
@@ -392,8 +390,8 @@ it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", asyn
 it("carries reviewed definitions across restart and drops receipts on revocation or definition change", async () => {
   const original = 'process.stdout.write(JSON.stringify({action:"allow", reason:"first"}));';
   const restart = async () => {
-    runtime.close();
-    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+    await runtime.close();
+    expect(await readdir(generationRoot())).toEqual([]);
     await manager.disconnectAll();
     hooks = new ScriptHookManager();
     startRuntime();
@@ -574,8 +572,8 @@ function localReceiptFixture() {
       return JSON.parse(await readFile(receiptFile, "utf8")).approvals.length;
     },
     async restart() {
-      content.close();
-      await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+      await content.close();
+      expect(await readdir(generationRoot())).toEqual([]);
       await manager.disconnectAll();
       hooks = new ScriptHookManager();
       startRuntime();

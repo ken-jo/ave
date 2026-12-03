@@ -55,7 +55,7 @@ export class LocalExecution {
   private readonly hooks: AgentPluginHookRuntime;
   private readonly active = new Map<string, LocalActivation>();
   private readonly staging = new Map<LocalActivation, Promise<void>>();
-  private readonly retiring = new Set<LocalActivation>();
+  private readonly retiring = new Map<LocalActivation, Promise<void>>();
   private readonly removals = new Map<string, Promise<void>>();
 
   constructor(manager: McpManager, hooks: ScriptHookManager, private readonly activity: Activity, private readonly workspace: () => string | undefined) {
@@ -159,8 +159,11 @@ export class LocalExecution {
       throw error;
     } finally {
       this.staging.delete(next);
-      finishStaging();
-      if (!published && !cleanupUnverified) await this.discardGeneration(next);
+      try {
+        if (!published && !cleanupUnverified) await this.discardGeneration(next);
+      } finally {
+        finishStaging();
+      }
     }
   }
 
@@ -339,7 +342,7 @@ export class LocalExecution {
 
   async withdraw(sourceId: string, name?: string): Promise<void> {
     const matches = ({ candidate }: LocalActivation) => candidate.source.sourceId === sourceId && (name === undefined || candidate.name === name);
-    for (const active of [...this.staging.keys(), ...this.retiring]) {
+    for (const active of [...this.staging.keys(), ...this.retiring.keys()]) {
       if (matches(active)) active.revoked.abort(new Error("Local execution source is unavailable"));
     }
     const removals: Promise<void>[] = [];
@@ -353,9 +356,12 @@ export class LocalExecution {
     await Promise.all(removals);
   }
 
-  close(): void {
-    const sourceIds = new Set([...this.active.values(), ...this.staging.keys(), ...this.retiring].map(({ candidate }) => candidate.source.sourceId));
-    for (const id of sourceIds) void this.withdraw(id).catch((err: unknown) => log.warn({ err }, "Local generation withdrawal failed"));
+  async close(): Promise<void> {
+    const staging = [...this.staging.values()];
+    const sourceIds = new Set([...this.active.values(), ...this.staging.keys(), ...this.retiring.keys()].map(({ candidate }) => candidate.source.sourceId));
+    const withdrawals = [...sourceIds].map((id) =>
+      this.withdraw(id).catch((err: unknown) => log.warn({ err }, "Local generation withdrawal failed")));
+    await Promise.all([...withdrawals, ...staging, ...this.retiring.values()]);
   }
 
   private deactivate(name: string, revoke = false): Promise<void> {
@@ -370,11 +376,11 @@ export class LocalExecution {
   }
 
   private cleanAfter(active: LocalActivation, retired: readonly Promise<unknown>[]): void {
-    this.retiring.add(active);
     // Withdrawal can drain the projections while a published generation is still refreshing its review.
-    void Promise.all([...retired, ...active.retirements, this.staging.get(active)]).then(() => this.discardGeneration(active)).catch((error: unknown) => {
+    const removal = Promise.all([...retired, ...active.retirements, this.staging.get(active)]).then(() => this.discardGeneration(active)).catch((error: unknown) => {
       log.warn({ err: error }, "Local generation retirement failed");
     }).finally(() => this.retiring.delete(active));
+    this.retiring.set(active, removal);
   }
 
   private discardGeneration(activation: LocalActivation): Promise<void> {
