@@ -1046,17 +1046,21 @@ export class ContentLedger {
     let storedVersion = version;
     if (retiredPayloads.length > 0) {
       await withInstalledStateMutation(async () => {
+        const root = dirname(path);
+        const canonicalRoot = realpathSync(root);
         const sameLedger = () => {
           const current = readAveHomeInputSync(path, { requireRegularFile: true });
           return input.status === "trusted" && current.status === "trusted" && input.bytes.equals(current.bytes);
         };
-        const check = () => sameLedger()
+        // The store root may be an alias. Payload paths below it still reject links.
+        const check = () => realpathSync(root) === canonicalRoot && sameLedger()
           && proveContentAbsence(path, { purpose: "migration", retiring: retiredPayloads, settings: selections?.() }).complete;
         if (!check()) return;
         let payloadsRemoved: string[] | undefined;
         try {
-          payloadsRemoved = await removeRetiredPayloads(dirname(path), retiredPayloads, check);
+          payloadsRemoved = await removeRetiredPayloads(canonicalRoot, retiredPayloads, check);
         } catch (error) {
+          if (!(error instanceof RetiredPayloadDigestMismatchError)) throw error;
           log.warn({ err: error }, "Retired theme payloads retained");
           return;
         }
