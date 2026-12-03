@@ -6,6 +6,8 @@ import { AGENT_PLUGINS_SCHEMA_URL } from "../plugins/public-contract.js";
 import { openStudioFolder, type StudioSelection, withStudioSelection } from "./package.js";
 import { readStudioArchiveEntries } from "./archive.js";
 import type { FolderTree } from "../marketplace/sources/folder-tree.js";
+import { projectWindowsStudioComponents, windowsStudioMcpPaths } from "../marketplace/content/agent-plugin-components.js";
+import { parsePortableMcp } from "../mcp/portable-mcp.js";
 import { parseAgentPluginManifest, readManifestDocument } from "../plugins/agent-plugin-manifest.js";
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import { MARKETPLACE_DESCRIPTOR_FILE } from "../marketplace/catalog/types.js";
@@ -174,6 +176,7 @@ async function mergedDefinition(tree: FolderTree, paths: readonly string[], decl
     for (const [index, value] of values.entries()) {
       if (typeof value === "string") {
         const data = await regularFile(tree, value);
+        if (!data && tree.studioFolderEvidence?.omissions.some(entry => entry.path === safeRelative(value))) continue;
         if (!data) throw new Error(`${label} declared file is missing: ${value}`);
         const parsed = json(data, value);
         merge(object(parsed[label] ?? parsed, value), value);
@@ -188,16 +191,18 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
   const stats = await lstat(root, { bigint: true });
   if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("Import path must be a directory");
   const tree = await openStudioFolder(root, stats);
-  return importStudioTree(tree, root, (path) => lstat(path));
+  return importStudioTree(tree, path => lstat(join(root, path)).then(() => true, () => false));
 }
 
 async function importStudioFolder(selection: StudioSelection): Promise<ImportedStudioPackage> {
   if (selection.stat.kind !== "directory") throw new Error("Import path must be a directory");
-  return importStudioTree(await selection.openFolder(), selection.path, selection.statEntry);
+  const tree = await selection.openFolder();
+  return importStudioTree(tree, name => tree.statStudioPath(name).then(stat => stat !== null));
 }
 
-async function importStudioTree(tree: FolderTree, root: string, statEntry: (path: string) => Promise<unknown>): Promise<ImportedStudioPackage> {
+async function importStudioTree(tree: FolderTree, hasLegacySidePath: (path: string) => Promise<boolean>): Promise<ImportedStudioPackage> {
   const diagnostics: StudioDiagnostic[] = [];
+  const evidence = tree.studioFolderEvidence;
   const files = new Map<string, Buffer>();
   const pendingHooks: ImportedStudioPackage["pendingHooks"] = [];
   const portable = await regularFile(tree, "plugin.json");
@@ -213,11 +218,32 @@ async function importStudioTree(tree: FolderTree, root: string, statEntry: (path
     for (const prefix of ["skills", "ai.agent-connector.ave", "server"]) {
       for (const file of await filesBelow(tree, prefix)) files.set(file.path, file.data);
     }
+    const mcp = files.get("mcp.json");
+    if (evidence && mcp) {
+      const commands = new Set<string>();
+      const directories = new Set<string>();
+      for (const server of Object.values(parsePortableMcp(mcp).mcpServers)) {
+        if (server.type !== "stdio") continue;
+        const { command, cwd } = windowsStudioMcpPaths(server);
+        if (command && !files.has(command)) commands.add(command);
+        if (cwd) directories.add(cwd);
+      }
+      if (commands.size + directories.size > MAX_FILES) throw new Error("Too many package MCP paths");
+      let remaining = MAX_BYTES;
+      for (const path of commands) remaining -= (await tree.readFile(path, remaining))?.length ?? 0;
+      for (const path of directories) await tree.statStudioPath(path, true);
+    }
     const ignored = [];
-    for (const path of LEGACY_SIDE_PATHS) if (await statEntry(join(root, path)).then(() => true, () => false)) ignored.push(path);
+    for (const path of LEGACY_SIDE_PATHS) if (await hasLegacySidePath(path)) ignored.push(path);
     if (ignored.length) diagnostics.push(diagnostic("rewritten", "plugin.json", `Ignored legacy projection: ${ignored.join(", ")}`));
     // Sort by listed path order so namespace directory names cannot affect reimport equality.
-    return { files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({ path, data })), diagnostics, pendingHooks,
+    const captured = [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({ path, data }));
+    const projection = evidence && projectWindowsStudioComponents(captured, evidence);
+    if (evidence) {
+      for (const { path, reason } of evidence.omissions) diagnostics.push(diagnostic("lost", path, reason ?? "Package path was refused"));
+    }
+    for (const server of projection?.removedServers ?? []) diagnostics.push(diagnostic("lost", "mcp.json", `Server ${server} was skipped because a package path was refused`));
+    return { files: [...(projection?.files ?? captured)], diagnostics, pendingHooks,
       name: String(manifest.name), version: typeof manifest.version === "string" ? manifest.version : undefined,
       description: typeof manifest.description === "string" ? manifest.description : undefined };
   }
@@ -304,6 +330,14 @@ async function importStudioTree(tree: FolderTree, root: string, statEntry: (path
   const converted: Record<string, unknown> = {};
   for (const [serverName, definition] of Object.entries(servers)) {
     const result = convertMcp(serverName, definition, diagnostics);
+    if (evidence && typeof result?.cwd === "string") {
+      const packagePath = /^(\.\/|\$\{PLUGIN_ROOT\}\/)(.+)$/u.exec(result.cwd)?.[2];
+      if (packagePath && !(await tree.statStudioPath(safeRelative(packagePath))) &&
+        evidence.omissions.some(entry => entry.path === packagePath)) {
+        diagnostics.push(diagnostic("lost", `mcpServers.${serverName}.cwd`, "Package working directory was refused"));
+        continue;
+      }
+    }
     if (result && typeof result.command === "string" && result.command.startsWith("./") && !(await regularFile(tree, result.command.slice(2)))) {
       diagnostics.push(diagnostic("lost", `mcpServers.${serverName}.command`, "Package command file is missing"));
     } else if (result) converted[serverName] = result;
@@ -325,6 +359,7 @@ async function importStudioTree(tree: FolderTree, root: string, statEntry: (path
           const path = safeRelative(declared);
           if (seenPaths.has(path)) continue;
           const data = await regularFile(tree, path);
+          if (!data && evidence?.omissions.some(entry => entry.path === path)) continue;
           if (!data) throw new Error(`hooks declared file is missing: ${declared}`);
           const parsed = json(data, path);
           sources.push({ value: Object.hasOwn(parsed, "hooks") ? parsed : { hooks: parsed }, path });
@@ -341,6 +376,7 @@ async function importStudioTree(tree: FolderTree, root: string, statEntry: (path
       )));
     }
   }
+  for (const { path, reason } of evidence?.omissions ?? []) diagnostics.push(diagnostic("lost", path, reason ?? "Package path was refused"));
   return { files: [...files].map(([path, data]) => ({ path, data })), diagnostics, pendingHooks, name, ...(version ? { version } : {}), ...(description ? { description } : {}) };
 }
 

@@ -10,6 +10,9 @@ import { createConversationActivityCoordinator } from "../../../engine/conversat
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
+import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
+import * as home from "../../../shared/ave-home.js";
+import { PluginStudioStore } from "../../../studio/store.js";
 import { policySource } from "../../__tests__/fixtures/policy.js";
 import { captureLocalCandidate, openLocalFolder } from "../local-content-capture.js";
 import { LocalContent } from "../local-content.js";
@@ -54,6 +57,7 @@ vi.mock("node:path", async original => {
     basename: (path: string, suffix?: string) => (isFixturePath(path) ? win32 : actual).basename(path, suffix),
     dirname: (path: string) => (isFixturePath(path) ? win32 : actual).dirname(path),
     join: (...parts: string[]) => (isFixturePath(parts[0]) ? win32 : actual).join(...parts),
+    relative: (from: string, to: string) => (isFixturePath(from) && isFixturePath(to) ? win32 : actual).relative(from, to),
   };
 });
 
@@ -66,6 +70,10 @@ vi.mock("node:fs", async original => {
       return actual.lstatSync(fixturePath(path), options);
     },
     readlinkSync: (path: string) => windowsLinkText(actual.readlinkSync(fixturePath(path))),
+    realpathSync: (path: string, ...options: unknown[]) => {
+      if (!isFixturePath(path)) return Reflect.apply(actual.realpathSync, undefined, [path, ...options]);
+      return windowsLinkText(actual.realpathSync(fixturePath(path)));
+    },
     watch: (path: string, options: { persistent: boolean; recursive?: boolean }, listener: (event: string, name: string | null) => void) => {
       const watcher = actual.watch(fixturePath(path), { ...options, encoding: "utf8" }, listener);
       if (isFixturePath(path)) {
@@ -92,10 +100,10 @@ vi.mock("node:fs/promises", async original => {
       recordPath(path);
       return actual.lstat(fixturePath(path), options);
     },
-    readdir: (path: string) => {
+    readdir: ((path, ...options) => {
       recordPath(path);
-      return actual.readdir(fixturePath(path));
-    },
+      return Reflect.apply(actual.readdir, undefined, [fixturePath(path), ...options]);
+    }) as typeof fs.readdir,
     rename: async (from: string, to: string) => {
       const source = fixturePath(from);
       // Model a Windows rename denied by a watch on the folder or a descendant.
@@ -181,6 +189,46 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
     accessed = undefined;
     await fs.rm(fixture, { recursive: true, force: true });
     expect(openWatches.size).toBe(0);
+  });
+
+  it("captures contained links and omits escaping links in a registered Studio draft", async () => {
+    const aveHome = vi.spyOn(home, "aveHome").mockReturnValue(WORKSPACE);
+    const draft = `${WORKSPACE}\\draft`;
+    const server = `${draft}\\server`;
+    try {
+      await fs.mkdir(fixturePath(server), { recursive: true });
+      await fs.writeFile(fixturePath(`${draft}\\plugin.json`), JSON.stringify({
+        $schema: AGENT_PLUGINS_SCHEMA_URL, name: "draft-fixture", version: "1.0.0", description: "Notes",
+      }));
+      await fs.writeFile(fixturePath(`${server}\\notes.md`), "draft notes");
+      await fs.writeFile(fixturePath(`${WORKSPACE}\\outside.txt`), "outside the draft");
+      await fs.symlink("notes.md", fixturePath(`${server}\\alias.md`));
+      await fs.symlink("../../outside.txt", fixturePath(`${server}\\escape.txt`));
+      const capture = await captureLocalCandidate(await openLocalFolder(draft, { studio: true }), "plugins");
+      expect(capture?.kind).toBe("plugin");
+      if (capture?.kind !== "plugin") throw new Error("Studio draft was not captured");
+      const files = capture.record.installFiles();
+      expect(files.find(file => file.path === "server/alias.md")?.data.toString()).toBe("draft notes");
+      expect(files.some(file => file.path === "server/escape.txt")).toBe(false);
+    } finally {
+      aveHome.mockRestore();
+    }
+  });
+
+  it("checks the completed Studio write on the ordinary route and refuses a linked draft record", async () => {
+    const store = new PluginStudioStore();
+    vi.spyOn(store, "localPackagePath").mockReturnValue(`${FOLDER}\\package`);
+    const record = fixturePath(`${FOLDER}\\draft.json`);
+    const createdAt = new Date(0).toISOString();
+    const draft = { version: 1, name: "review", createdAt, updatedAt: createdAt, parts: [], diagnostics: [], pendingHooks: [] };
+    await fs.writeFile(record, JSON.stringify(draft));
+    const check = await store.bindCompletedWrite("review");
+    await expect(check()).resolves.toBeUndefined();
+    await fs.writeFile(record, JSON.stringify({ ...draft, sharedAt: "2026-01-01T00:00:00Z" }));
+    await expect(check()).rejects.toThrow("Studio draft changed during local capture");
+    await fs.rename(record, fixturePath(`${FOLDER}\\other.json`));
+    await fs.symlink("other.json", record);
+    await expect(store.bindCompletedWrite("review")).rejects.toThrow("Symbolic link in package");
   });
 
   it.each(["new", "saved"])("reloads a junction with a %s alias registration", async registration => {

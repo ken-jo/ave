@@ -3,11 +3,11 @@ import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { parsePortableSkill, selectAgentPluginSkillResources } from "../../main/skill-store.js";
 import { aveHome } from "../../shared/ave-home.js";
+import { openWindowsStudioFolder } from "../../studio/package.js";
 import { MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../catalog/types.js";
 import { validateDescriptorText } from "../catalog/validate.js";
 import { normalizeFolderPath, resolveFolderRoot } from "../net/source-input.js";
 import { createNodeFolderFs, type FolderIdentity } from "../sources/folder-fs.js";
-import { windowsFolderStatIdentities } from "../sources/folder-stat-identity.js";
 import { FolderTree } from "../sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
 import { treeDigest } from "../resolve/tree-digest.js";
@@ -32,27 +32,44 @@ function folderContains(parent: string, path: string): boolean {
 
 export async function openLocalFolder(path: string, options?: { networkConsented?: boolean; studio?: boolean }): Promise<FolderTree> {
   const platform = process.platform;
-  const folderFs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: options?.studio === true });
   const input = normalizeFolderPath(path, platform, aveHome());
+  const studio = options?.studio === true;
+  if (studio && platform === "win32") {
+    const folder = await openWindowsStudioFolder(input);
+    const { root } = folder;
+    checkStudioDraftPath(input, root.path);
+    rememberFolder(folder, []);
+    return folder;
+  }
+  const folderFs = createNodeFolderFs({ platform, queryDosDevice });
   const networkConsented = options?.networkConsented === true;
   const links: RootLink[] = [];
   const root = await resolveFolderRoot(input, platform, folderFs, networkConsented, {
-    rejectRootLink: options?.studio === true,
+    rejectRootLink: studio,
     onLink: (path, stat, text) => links.push({ path, dev: stat.dev, ino: stat.ino, text }),
   });
-  if (root.dev === 0n || root.ino === 0n) throw new Error("Local folder identity is unavailable");
-  if (options?.studio) {
-    if (relative(aveHome(), input) !== relative(canonicalHome(), root.path) || !folderContains(canonicalHome(), root.path)) {
-      throw new Error("Studio package is outside its draft directory");
-    }
+  if (studio) {
+    checkStudioDraftPath(input, root.path);
   } else if (folderContains(aveHome(), input) || folderContains(canonicalHome(), root.path)) {
     throw new Error("Use Home Trust for managed content");
   }
   const tree = new FolderTree({ fs: folderFs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
-    limits: CAPTURE_LIMITS, networkConsented, rejectLinks: options?.studio === true, rejectHardLinks: true });
-  const chain = folderFs.proveWindowsVolume ? windowsFolderStatIdentities(root) : [...root.ancestors, root];
-  folderObservations.set(tree, { links, chain });
+    limits: CAPTURE_LIMITS, networkConsented, rejectLinks: studio, rejectHardLinks: true });
+  rememberFolder(tree, links);
   return tree;
+}
+
+function checkStudioDraftPath(input: string, path: string): void {
+  const home = canonicalHome();
+  if (relative(aveHome(), input) !== relative(home, path) || !folderContains(home, path)) {
+    throw new Error("Studio package is outside its draft directory");
+  }
+}
+
+function rememberFolder(tree: FolderTree, links: RootLink[]): void {
+  const { root } = tree;
+  if (root.dev === 0n || root.ino === 0n) throw new Error("Local folder identity is unavailable");
+  folderObservations.set(tree, { links, chain: [...root.ancestors, root] });
 }
 
 export function localFolderRegistrationIdentity(tree: FolderTree): string {
@@ -89,9 +106,11 @@ export function localFolderIsCurrent(tree: FolderTree): boolean {
 export type LocalFolderKind = "mixed" | "plugins" | "skills";
 
 export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolderKind) {
-  const entries = await folder.localEntries();
-  const has = (slot: string) => entries.some(({ name }) => name.toLowerCase() === slot.toLowerCase());
-  if (kind !== "skills" && (has("plugin.json") || has(MARKETPLACE_DESCRIPTOR_FILE))) {
+  const studioWindows = folder.studioFolderEvidence !== undefined;
+  const entries = studioWindows ? [] : await folder.localEntries();
+  const has = (slot: string) => studioWindows ? folder.statStudioPath(slot)
+    : entries.some(({ name }) => name.toLowerCase() === slot.toLowerCase());
+  if (kind !== "skills" && (await has("plugin.json") || await has(MARKETPLACE_DESCRIPTOR_FILE))) {
     const capture = await folder.readAgentPluginPackage("");
     let authored: PackageDescriptor | null = null;
     if (capture.descriptor) {
@@ -99,10 +118,11 @@ export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolde
       if (!checked.ok) throw new Error(checked.error);
       authored = checked.value;
     }
-    const record = buildAgentPluginPackageRecord(capture, authored, "studio");
+    const record = buildAgentPluginPackageRecord(capture, authored, studioWindows ? "studio-windows" : "studio");
+    if (studioWindows) await folder.finishStudioCapture();
     return { kind: "plugin" as const, record };
   }
-  if (kind === "plugins" || !has("SKILL.md")) return null;
+  if (kind === "plugins" || !await has("SKILL.md")) return null;
   const files = await folder.readStandaloneSkillFiles();
   const byPath = new Map(files.map(({ path, data }) => [path, data]));
   const entry = byPath.get("SKILL.md");

@@ -69,6 +69,33 @@ it.runIf(process.platform === "win32").each(["local", "chained"])("captures a pa
 }, 60_000);
 
 it.runIf(process.platform === "win32").each([
+  ["preview", readLocalAgentPlugin],
+  ["draft import", importStudioArchive],
+] as const)("captures a contained junction using the selected subst spelling in %s", async (_name, capture) => {
+  await withFixturePackage(async root => {
+    const selected = join(root, "selected");
+    const content = join(selected, "server", "content");
+    await fs.mkdir(content, { recursive: true });
+    await fs.writeFile(join(content, "note.txt"), "captured once");
+    await withDosDevice(root, async drive => {
+      const alias = join(`${drive}\\`, "selected");
+      await fs.symlink(join(alias, "server", "content"), join(selected, "server", "linked"), "junction");
+      const symlink = join(selected, "server", "symlink.txt");
+      let hasSymlink = true;
+      try {
+        await fs.symlink(join(content, "note.txt"), symlink, "file");
+      } catch (error) {
+        if (!["EACCES", "EPERM", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        hasSymlink = false;
+      }
+      const result = await capture(alias);
+      expect(result.files.find(({ path }) => path === "server/linked/note.txt")?.data.toString()).toBe("captured once");
+      if (hasSymlink) expect(result.files.find(({ path }) => path === "server/symlink.txt")?.data.toString()).toBe("captured once");
+    });
+  });
+}, 60_000);
+
+it.runIf(process.platform === "win32").each([
   { operation: "preview", source: "X:\\selected" },
   { operation: "draft", source: "X:\\selected" },
   { operation: "draft", source: "X:\\selected.zip" },
@@ -80,6 +107,8 @@ it.runIf(process.platform === "win32").each([
     throw new Error("Unexpected fixture drive");
   });
   const fault = () => { throw new Error("Unexpected source I/O"); };
+  vi.mocked(fs.lstat).mockClear();
+  vi.mocked(fs.readFile).mockClear();
   const probes: Array<{ mockRestore(): void }> = [
     vi.spyOn(fs, "lstat").mockImplementation(fault),
     vi.spyOn(fs, "readFile").mockImplementation(fault),
@@ -103,12 +132,12 @@ it.runIf(process.platform === "win32")("refuses install preview through a repars
     const redirect = join(root, "redirect");
     await fs.symlink(root, redirect, "junction");
     await withDosDevice(redirect, async drive => {
-      const stat = vi.spyOn(fs, "lstat").mockImplementation(() => { throw new Error("Unexpected raw source I/O"); });
+      const stat = vi.mocked(fs.lstat).mockClear();
       try {
         await expect(readLocalAgentPlugin(join(`${drive}\\`, "selected"))).rejects.toMatchObject({ code: "capture-stale-object" });
-        expect(stat).not.toHaveBeenCalled();
+        expect(stat.mock.calls.some(([path]) => String(path).startsWith(redirect))).toBe(false);
       } finally {
-        stat.mockRestore();
+        stat.mockClear();
       }
     });
   });
