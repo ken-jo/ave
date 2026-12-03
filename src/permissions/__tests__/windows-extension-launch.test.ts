@@ -1660,12 +1660,44 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     });
 
     expect(runtime.extensionPlan.selectedBackend).toBe(disabled ? "none" : "srt-win");
-    expect(windowsExtensionPlatformCandidate()).toBe(disabled);
+    expect(windowsExtensionPlatformCandidate()).toBe(false);
     await expect(begin()).rejects.toThrow(disabled ? "Fixture reached create" : "Trusted Windows extension start was refused");
     expect(create).toHaveBeenCalledTimes(disabled ? 1 : 0);
     expect(ask).toHaveBeenCalledTimes(disabled ? 1 : 0);
     expect(runtime.account.refresh).not.toHaveBeenCalled();
     expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.reason).toBe(disabled ? platformCause.code : undefined);
+  });
+
+  it.each<{ kind: string; policy: TurnExtensionPolicy }>([
+    { kind: "headless", policy: { allowExternalHooks: true, headless: true } },
+    { kind: "remote", policy: { allowExternalHooks: true,
+      remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
+    { kind: "local desktop", policy: { allowExternalHooks: true } },
+  ])("keeps isolation-off stdio MCP on the ordinary route for $kind", async ({ kind, policy }) => {
+    runtime.extensionPlan = planWindowsExtensionHolder({
+      requested: false, mxc: { state: "unavailable", reason: "container-unavailable" },
+      fallback: { version: "0.0.80", ready: true },
+    });
+    runtime.legacyTarget = command;
+    const legacyReached = new Error("Fixture reached plain spawn");
+    runtime.legacySpawn.mockReset().mockImplementation(() => { throw legacyReached; });
+    const config = { id: "isolation-off", transport: "stdio", command, cwd } as const;
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(config.id, command)]));
+    const client = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch);
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const connect = () => turnExtensionPolicyContext.run(policy, () => client.connect());
+
+    try {
+      const start = kind === "local desktop" ? runWithWindowsExtensionDesktopOwner("local", signal.signal, connect) : connect();
+      await expect(start).rejects.toThrow(legacyReached.message);
+      expect(runtime.legacySpawn).toHaveBeenCalledOnce();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect(runtime.spawnHolder).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      runtime.legacyTarget = undefined;
+    }
   });
 
   it.each(["checking", "rejected", "refused record"] as const)("keeps a separate %s refusal ahead of platform absence", async blocker => {

@@ -94,7 +94,9 @@ export function runWithWindowsExtensionDesktopOwner<T>(sessionId: string, signal
 export function windowsExtensionPlatformCandidate(): boolean {
   const support = process.platform === "win32" ? getWindowsSandboxSubstrate()?.mxc : undefined;
   // Boot publishes this marker only after the probe confirms both backend and base API absence.
-  return support?.state === "unavailable" && support.containerBackendAbsent === true && windowsExtensionBackendAllowsHost(false);
+  if (support?.state !== "unavailable" || support.containerBackendAbsent !== true) return false;
+  // Explicitly disabled isolation goes through the ordinary start guard, including its release policy.
+  return getExtensionBackendPlan()?.readiness !== "off" && windowsExtensionBackendAllowsHost(false);
 }
 
 function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
