@@ -279,7 +279,7 @@ export class ContentStore {
     let snapshot = settingsSelections();
     const key = `${kind}:${name}`;
     const unavailable = () => new Error("Marketplace content recovery required");
-    if (this.ledger.missing && (hasContentPayloadSync(this.options.root, CONTENT_KINDS)
+    if (this.ledger.missing && (hasContentPayloadSync(this.options.root)
       || await this.options.hasRetainedInventory?.())) throw unavailable();
     const state = this.ledger.lifecycle(kind, name, snapshot);
     let repairBasis: string | undefined;
@@ -307,8 +307,7 @@ export class ContentStore {
   }
 
   hasRecoveryHold(): boolean {
-    const settings = this.options.settingsSelections?.();
-    return this.ledger.pendingReview || settings?.status === "unavailable";
+    return this.ledger.hasRecoveryHold();
   }
 
   list(): LedgerEntry[] {
@@ -512,7 +511,9 @@ export class ContentStore {
       if (process.platform === "win32" || this.ledger.missing || !this.ledger.selectionDurable) return [];
       await this.syncDirectory(this.options.root);
       const removed: string[] = [];
-      const named = new Set(this.ledger.list(undefined, undefined, "retained").map((entry) => this.packageDir(entry)));
+      const retained = this.ledger.list(undefined, undefined, "retained");
+      const named = new Set(retained.map((entry) => this.packageDir(entry)));
+      const known = new Set(retained.map(({ kind, name }) => `${kind}:${name}`));
       const entries = async (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return [];
         throw error;
@@ -522,7 +523,7 @@ export class ContentStore {
         if (kind.name === "language") continue;
         if (!kind.isDirectory() || !(CONTENT_KINDS as readonly string[]).includes(kind.name)) continue;
         for (const name of await entries(join(this.options.root, kind.name))) {
-          if (!name.isDirectory()) continue;
+          if (!name.isDirectory() || !known.has(`${kind.name}:${name.name}`)) continue;
           const packageRoot = join(this.options.root, kind.name, name.name);
           for (const child of await entries(packageRoot)) {
             if (!child.isDirectory()) continue;

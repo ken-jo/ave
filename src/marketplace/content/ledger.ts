@@ -682,8 +682,10 @@ export function collectRecoveryIdentities(
   return collected;
 }
 
-export function hasContentPayloadSync(root: string, kinds: readonly ContentKind[] = CONTENT_KINDS.filter(isSettingsOwnedContent)): boolean {
-  for (const kind of kinds) {
+const PAYLOAD_KINDS = [...CONTENT_KINDS, "theme"] as const;
+
+export function hasContentPayloadSync(root: string): boolean {
+  for (const kind of PAYLOAD_KINDS) {
     try {
       const path = join(root, kind);
       if (!lstatSync(path).isDirectory() || readdirSync(path).length > 0) return true;
@@ -692,6 +694,25 @@ export function hasContentPayloadSync(root: string, kinds: readonly ContentKind[
     }
   }
   return false;
+}
+
+/** Paths identify recovery targets without proving that a generation was selected. */
+function retainedPayloadKeys(root: string): string[] {
+  const keys: string[] = [];
+  for (const kind of PAYLOAD_KINDS) {
+    try {
+      const path = join(root, kind);
+      if (!lstatSync(path).isDirectory()) continue;
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        if (entry.isDirectory() && (isPackageName(entry.name) || kind === "agent-plugin" && isPortablePluginName(entry.name))) {
+          keys.push(`${kind}:${entry.name}`);
+        }
+      }
+    } catch (error) {
+      if (!isMissingPathError(error)) log.warn({ err: error }, "Content payload identities unavailable");
+    }
+  }
+  return keys;
 }
 
 /** A missing directory permits an interrupted cleanup to resume; tampered paths fail with their location. */
@@ -804,6 +825,8 @@ export class ContentLedger {
   }
 
   #verifiedPendingPredecessor?: LedgerEntry;
+  readonly lostInventory: boolean;
+  readonly #payloadKeys: string[];
   #selectionDurable = process.platform !== "win32";
   #unsyncedEntries: LedgerEntry[] = [];
 
@@ -827,7 +850,22 @@ export class ContentLedger {
     private version: LedgerFile["version"] = 1,
     private retainedEntries: LedgerEntry[] = [],
     private settingsRepairs: NonNullable<LedgerFile["settingsRepairs"]> = {},
-  ) {}
+  ) {
+    let lostInventory = false;
+    if (missing) {
+      try {
+        lostInventory = hasContentPayloadSync(dirname(path));
+      } catch {
+        lostInventory = true;
+      }
+    }
+    this.lostInventory = lostInventory;
+    this.#payloadKeys = lostInventory ? retainedPayloadKeys(dirname(path)) : [];
+  }
+
+  hasRecoveryHold(settings = this.selections?.()): boolean {
+    return this.pendingReview || this.lostInventory || settings?.status === "unavailable";
+  }
 
   static async open(path: string, selections?: SettingsSelections): Promise<ContentLedger> {
     // The ledger's digests vouch for installed packages, like a plugin install receipt: one verified buffer, and a ledger
@@ -885,7 +923,7 @@ export class ContentLedger {
       kind, name, version: journal?.previous?.version ?? row?.version,
       canRepair: !this.pendingReview && (!owned || settings?.status !== "unavailable" || settings.repairSourceAvailable === true),
     };
-    const unavailable = this.pendingReview || (owned && (settings?.status === "unavailable" && !held || settings?.status === "missing" && retained.length > 0))
+    const unavailable = this.pendingReview || this.lostInventory || (owned && (settings?.status === "unavailable" && !held || settings?.status === "missing" && retained.length > 0))
       || (selector !== undefined && !selected && !held);
     return resolvePackageLifecycle({
       target, retained, unavailable, held: held || withheld, selected,
@@ -904,7 +942,7 @@ export class ContentLedger {
   }
 
   states(settings = this.selections?.()): PackageLifecycle[] {
-    const keys = new Set([...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
+    const keys = new Set([...this.#payloadKeys, ...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
     if (settings?.status === "verified") {
       for (const key of Object.keys(settings.selections)) keys.add(key);
       if (settings.withheld) keys.add(settings.withheld);
@@ -1161,7 +1199,7 @@ export function contentLedgerOrigins(ledgerPath: string, selections?: SettingsSe
     if (ledger.pendingReview || readAveHomeInputSync(ledgerPath).status === "untrusted") {
       throw new Error("Installed content provenance unavailable");
     }
-    if (purpose === "retained" && ledger.missing && hasContentPayloadSync(dirname(ledgerPath), CONTENT_KINDS)) {
+    if (purpose === "retained" && ledger.lostInventory) {
       throw new Error("Settings provenance unavailable");
     }
     if (purpose === "retained" && process.platform !== "win32" && !ledger.missing) {
