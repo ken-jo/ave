@@ -147,6 +147,7 @@ vi.mock("@xterm/xterm", () => ({
     written: string[] = [];
     write(text: string, done?: () => void) {
       this.written.push(text);
+      for (const marker of text.matchAll(/\x1b\]133;([^\x07]*)\x07/gu)) this.oscHandlers.get(133)?.(marker[1]!);
       done?.();
     }
     disposed = false;
@@ -238,9 +239,9 @@ function terminalApi(shellIntegration = false) {
   };
 }
 
-it("prefills a fresh manual prompt once with no Enter", async () => {
+it("keeps a draft until the first live prompt when integration is still starting", async () => {
   const { api } = makeMockAveApi();
-  const terminal = terminalApi(true);
+  const terminal = terminalApi();
   const tabId = "terminal:109";
   const draft = "printf hello";
   stageTerminalCommand(tabId, draft);
@@ -250,8 +251,10 @@ it("prefills a fresh manual prompt once with no Enter", async () => {
   const xterm = terminals.at(-1);
   if (!xterm) throw new Error("Terminal view did not mount");
   expect(xterm.pasted).toEqual([]);
-  await act(async () => { xterm.oscHandlers.get(133)?.("B"); });
-  await act(async () => { xterm.oscHandlers.get(133)?.("B"); });
+  const deliver = terminal.onData.mock.calls.at(-1)![0];
+  const output = { ...terminalSessionFixture(tabId, "manual"), chunk: "\x1b]133;A\x07$ \x1b]133;B\x07" };
+  await act(async () => deliver(output));
+  await act(async () => deliver(output));
   expect(xterm.pasted).toEqual([draft]);
   expect(terminal.input).not.toHaveBeenCalled();
 });

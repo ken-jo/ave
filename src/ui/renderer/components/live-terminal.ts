@@ -816,7 +816,7 @@ export class LiveTerminal {
     this.exited = false;
     setTerminalExited(this.tabId, false);
     this.blockMarkerToken = result.blockMarkerToken;
-    const prefillUnavailable = this.initialCommand !== undefined && !result.session.shellIntegration;
+    const prefillUnavailable = this.initialCommand !== undefined && result.session.integrationUnavailableReason !== undefined;
     if (prefillUnavailable) this.initialCommand = undefined;
     this.setState({ session: result.session, ended: null,
       inputNotice: this.heldTooMuch ? "too-large" : prefillUnavailable ? "not-delivered" : null });
