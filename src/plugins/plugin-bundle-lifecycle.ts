@@ -27,6 +27,7 @@ import { readInstallReceiptText } from "./plugin-install-receipt.js";
 import {
   materializePluginContributions,
   materializePluginGenerationRoot,
+  recoverTemporaryPluginGeneration,
   removeRetainedPluginGeneration,
 } from "./plugin-contributions.js";
 import { PluginGenerationCoordinator, type ActivePluginGeneration } from "./plugin-generation-coordinator.js";
@@ -340,18 +341,19 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     });
     for (const entry of cacheEntries) {
       if (!entry.isDirectory()) continue;
-      const generationEntries = await readdir(
-        resolve(this.deps.receiptCacheRoot, entry.name, "generations"),
-        { withFileTypes: true },
-      ).catch((error) => {
+      const generationsRoot = resolve(this.deps.receiptCacheRoot, entry.name, "generations");
+      const generationEntries = await readdir(generationsRoot, { withFileTypes: true }).catch((error) => {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
         throw error;
       });
       const activeGenerationId = this.coordinator.getActive(entry.name)?.generationId;
       for (const generationEntry of generationEntries) {
         if (!generationEntry.isDirectory() || generationEntry.name === activeGenerationId) continue;
-        if (!/^[a-f0-9]{64}$/.test(generationEntry.name)) continue;
-        await removeRetainedPluginGeneration(this.deps.receiptCacheRoot, entry.name, generationEntry.name);
+        if (/^[a-f0-9]{64}$/.test(generationEntry.name)) {
+          await removeRetainedPluginGeneration(this.deps.receiptCacheRoot, entry.name, generationEntry.name);
+        } else {
+          await recoverTemporaryPluginGeneration(generationsRoot, generationEntry.name);
+        }
       }
     }
   }

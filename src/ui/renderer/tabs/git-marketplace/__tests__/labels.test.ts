@@ -396,6 +396,14 @@ describe("a damaged copy's sentence says what Repair trusts (§18.8)", () => {
     expect(write.en).not.toMatch(/changed nothing/u);
   });
 
+  it("explains which bytes are kept when Repair cannot download a replacement", () => {
+    const { en: english, ko: korean } = damaged("repair-download-failed");
+    expect(english).toContain("kept the previous repository and any saved snapshots");
+    expect(english).toContain("could not download a replacement repository from the remote");
+    expect(korean).toContain("기존 저장소와 저장된 스냅샷을 보존했습니다");
+    expect(korean).toContain("원격에서 대체 저장소를 다운로드하지 못해");
+  });
+
   it("names the access token Ave sent, typed or stored, when an address being typed is not found to it", () => {
     const { en: english, ko: korean } = render({ code: "SOURCE_AUTH_REQUIRED", message: MESSAGE, detail: { reason: "token-no-access", host: "github.com" } });
     expect(english).toContain("the access token Ave sent (the one you entered, or the one already stored for github.com)");

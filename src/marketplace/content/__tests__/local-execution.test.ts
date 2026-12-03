@@ -10,6 +10,7 @@ import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stubs.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
@@ -152,10 +153,8 @@ const runHook = (cwd: string) => hooks.runPreToolUse({
 }, { cwd });
 
 afterEach(async () => {
-  runtime.close();
-  await vi.waitFor(async () => {
-    if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
-  });
+  await runtime.close();
+  if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
   await manager.disconnectAll();
   _resetAveHomePrivacyForTest();
   __resetExtensionStartsForTest();
@@ -398,8 +397,8 @@ it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", asyn
 it("carries reviewed definitions across restart and drops receipts on revocation or definition change", async () => {
   const original = 'process.stdout.write(JSON.stringify({action:"allow", reason:"first"}));';
   const restart = async () => {
-    runtime.close();
-    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+    await runtime.close();
+    expect(await readdir(generationRoot())).toEqual([]);
     await manager.disconnectAll();
     hooks = new ScriptHookManager();
     startRuntime();
@@ -640,8 +639,8 @@ function localReceiptFixture() {
       return JSON.parse(await readFile(receiptFile, "utf8")).approvals.length;
     },
     async restart() {
-      content.close();
-      await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+      await content.close();
+      expect(await readdir(generationRoot())).toEqual([]);
       await manager.disconnectAll();
       hooks = new ScriptHookManager();
       startRuntime();
@@ -661,6 +660,57 @@ function localReceiptFixture() {
     },
   };
 }
+
+it.each([
+  { outcome: "collects the detached generation", detach: true },
+  { outcome: "keeps the active generation", detach: false },
+])("$outcome after a blocked reload review", async ({ detach }) => {
+  const plugin = join(workspace, "review");
+  await localPackage(plugin);
+  const { content } = localReceiptFixture();
+  const reviewEntered = deferred<void>();
+  const finishReview = deferred<void>();
+  const approvals = AgentPluginMcpRuntime.prototype.approvals;
+  vi.spyOn(AgentPluginMcpRuntime.prototype, "approvals").mockImplementationOnce(async function (this: AgentPluginMcpRuntime, name) {
+    reviewEntered.resolve();
+    await finishReview.promise;
+    return approvals.call(this, name);
+  });
+  const withdraw = vi.spyOn(runtime, "withdraw");
+  try {
+    const linked = await content.add(plugin, "plugins", { workspace });
+    const reload = content.reload(workspace);
+    try {
+      await Promise.race([
+        reviewEntered.promise,
+        reload.then(() => { throw new Error("Reload finished before the review refresh"); }),
+      ]);
+      const generations = await readdir(generationRoot());
+      expect(generations).toHaveLength(1);
+      const detached = detach ? content.detach(linked.id) : undefined;
+      const retirement = withdraw.mock.results[0];
+      if (detach) {
+        expect(retirement?.type).toBe("return");
+        await retirement?.value;
+        expect(await readdir(generationRoot())).toEqual(generations);
+      }
+      finishReview.resolve();
+      await reload;
+      if (detach) {
+        await expect(detached).resolves.toEqual([]);
+        await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+      } else {
+        expect(content.list(workspace)[0]?.reviews).toHaveLength(1);
+        expect(await readdir(generationRoot())).toEqual(generations);
+      }
+    } finally {
+      finishReview.resolve();
+      await reload;
+    }
+  } finally {
+    content.close();
+  }
+});
 
 const receiptCases = (["parent", "child", "project", "profile"] as const).flatMap((receipt) =>
   (["admitted", "denied"] as const).flatMap((admission) =>

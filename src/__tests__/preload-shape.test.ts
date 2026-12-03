@@ -20,6 +20,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { WORK_BOARD, ALERTS } from "../shared/ipc-channels.js";
 import { CHANNELS } from "../contract/app-contract.js";
 import type { AveApi } from "../ui/renderer/types.js";
+import { ensureInstalledContent, resetInstalledContentForTests } from "../ui/renderer/installed-content.js";
 
 const exposed = new Map<string, unknown>();
 const mockInvoke = vi.fn();
@@ -86,6 +87,24 @@ beforeAll(async () => {
 });
 
 describe("preload contextBridge world shape lock", () => {
+  it("refreshes an already subscribed renderer on a settings recovery change", async () => {
+    const api = exposed.get("aveApi") as AveApi;
+    const { marketplaceContent } = CHANNELS;
+    mockInvoke.mockResolvedValue({ ok: true, content: { fonts: [], routineTemplates: [], broken: [] } });
+    try {
+      await ensureInstalledContent(api);
+      const listener = mockOn.mock.calls.find(([channel]) => channel === marketplaceContent.changed)?.[1];
+      expect(listener).toBeTypeOf("function");
+      mockInvoke.mockClear();
+      listener();
+      expect(mockInvoke).toHaveBeenCalledExactlyOnceWith(marketplaceContent.installed);
+      resetInstalledContentForTests();
+      expect(mockRemoveListener).toHaveBeenCalledWith(marketplaceContent.changed, listener);
+    } finally {
+      resetInstalledContentForTests();
+      mockInvoke.mockReset();
+    }
+  });
   it("forwards lesson deletion on the existing owner decision channel", async () => {
     const api = exposed.get("aveApi") as AveApi;
     const decision = { scopeId: "scope", action: "delete", lessonId: "lesson", digest: "version" } as const;

@@ -22,9 +22,11 @@ import { makeTestTreeWritable } from "./test-helpers.js";
 import { agentPluginsDocument } from "./test-helpers.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { updatePluginRegistry } from "../registry.js";
 
 registerConfigurationOwner();
+withSourceHostResources();
 
 const roots: string[] = [];
 
@@ -154,6 +156,29 @@ afterEach(async () => {
 });
 
 describe("PluginBundleLifecycle", () => {
+  it("sweeps orphaned temporary generations while preserving unknown and runtime directories", async () => {
+    const { root, cacheRoot, manifest } = await fixture();
+    const lifecycle = makeLifecycle({
+      pluginRuntime: {} as never,
+      receiptCacheRoot: cacheRoot,
+      skillStore: new SkillStore({ userDir: join(root, "local-skills") }),
+      hookManager: new ScriptHookManager(),
+      mcpManager: {} as never,
+    });
+    const generations = join(cacheRoot, manifest.id, "generations");
+    const orphan = `.${"a".repeat(64)}.00000000-0000-4000-8000-000000000001.tmp`;
+    const guarded = `.${"b".repeat(64)}.00000000-0000-4000-8000-000000000002.tmp`;
+    const unknown = ".unrecognized.tmp";
+    await mkdir(join(generations, orphan, "payload"), { recursive: true });
+    await writeFile(join(generations, orphan, "payload", "plugin.json"), "{}");
+    await mkdir(join(generations, guarded, "data"), { recursive: true });
+    await mkdir(join(generations, unknown), { recursive: true });
+
+    await lifecycle.recoverRetirements();
+
+    expect((await readdir(generations)).sort()).toEqual([guarded, unknown].sort());
+  });
+
   it.runIf(process.platform === "win32")("keeps the active generation and projections when drift follows registry commit", async () => {
     const { root, pluginRoot, cacheRoot, manifest } = await fixture();
     const boundary = bootWindowsHomeDriftFixture(root);

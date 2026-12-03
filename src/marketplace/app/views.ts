@@ -200,10 +200,11 @@ export function sourceStatus(state: SourceState, syncing: boolean, cached: boole
   if (last.result === "SOURCE_HISTORY_REWRITTEN") {
     return { state: "history-rewritten", candidate: last.candidate ?? "", reviewable: false };
   }
+  const archive = last.retainedArchive ? { retainedArchive: last.retainedArchive } : {};
   if (last.result === "SOURCE_AUTH_REQUIRED") {
     const detail = parseMarketplaceErrorDetail(last.result, last.detail);
-    return { state: "auth-required", ...(detail ? { detail: scrubMarketplaceErrorDetail(last.result, detail) } : {}), cached };
+    return { state: "auth-required", ...(detail ? { detail: scrubMarketplaceErrorDetail(last.result, detail) } : {}), cached, ...archive };
   }
   // The renderer gets a stored detail scrubbed, whatever wrote the state file.
-  return { state: "unreachable", code: last.result, ...(last.detail ? { detail: scrubMarketplaceErrorDetail(last.result, last.detail) } : {}), cached };
+  return { state: "unreachable", code: last.result, ...(last.detail ? { detail: scrubMarketplaceErrorDetail(last.result, last.detail) } : {}), cached, ...archive };
 }

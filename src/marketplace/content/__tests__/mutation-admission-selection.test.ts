@@ -161,7 +161,7 @@ describe("installed content mutation admission", () => {
     expect(reopened.get("features")?.onboardingCompleted).toBe(true);
     expect(reopened.get("marketplace").autoUpdate).toBe(false);
     expect(reopened.get("marketplace").installedProviderPresets).toEqual([]);
-    expect(reopened.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
+    expect(reopened.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable" });
     expect(await reopened.hasStoredSecret(credential)).toBe(false);
     expect(await reopened.getSecret(credential)).toBeNull();
     const withheld = await makeRuntime(reopened);
@@ -228,8 +228,8 @@ describe("installed content mutation admission", () => {
       await fs.mkdir(selectedPath, { recursive: true });
       await fs.writeFile(selectedFile, selectedBytes);
       await boot();
-      expect(existsSync(predecessorFile)).toBe(false);
-      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).settingsRevisions).toEqual([selected]);
+      expect(readFileSync(predecessorFile)).toEqual(predecessorBytes);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).settingsRevisions).toEqual([predecessor, selected]);
     },
   );
 
@@ -272,14 +272,14 @@ describe("installed content mutation admission", () => {
       expect(loaded.map(({ entry }) => entry)).toEqual([provider, messaging]);
       expect(broken).toEqual([]);
       expect(readFileSync(retiredFile)).toEqual(damaged);
-      expect(existsSync(active.packageDir(retiredMessaging))).toBe(false);
-      expect(revisions()).toEqual([retired, provider, messaging]);
+      expect(existsSync(active.packageDir(retiredMessaging))).toBe(true);
+      expect(revisions()).toEqual([retired, provider, retiredMessaging, messaging]);
     }
 
     await fs.writeFile(retiredFile, original);
     await boot();
-    expect(existsSync(active.packageDir(retired))).toBe(false);
-    expect(revisions()).toEqual([provider, messaging]);
+    expect(existsSync(active.packageDir(retired))).toBe(true);
+    expect(revisions()).toEqual([retired, provider, retiredMessaging, messaging]);
   });
 
   it.runIf(process.platform === "win32").each(["pending review", "unmatched selector", "authority lost during install preparation"] as const)(
@@ -539,17 +539,17 @@ describe("installed content mutation admission", () => {
   });
 
   it("classifies every exported store and ledger member", async () => {
-    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "heldInstall"];
+    const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasCurrentInventory", "hasRecoveryHold", "lifecycle"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "heldInstall"];
-    const ledgerWrites = ["put", "remove", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "selectionDurable"];
+    const ledgerWrites = ["put", "remove", "stageSettingsRevision", "settingsPredecessor", "discardRefusedFirstRevision", "recoverPendingInstall", "collectRetiredPayload", "discardInstallCandidate", "sweepRetired"];
     const ledger = await ContentLedger.open(join(mutationFixture.root, "packages", "ledger.json"));
     expect(members(ContentStore, mutationFixture.store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageAgentPluginRecord", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent", "readPendingSettingsContent",
-      "recordLegacySettingsSupersession", "requiresAgentPluginReceipt", "settingsSelectionsResolve", "updateRecoveryIdentities",
+      "ContentLedger", "agentPluginDataUnreachable", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "absentLedgerInventory", "installPayloadDir", "isSettingsOwnedContent",
+      "recordLegacySettingsSupersession", "requiresAgentPluginReceipt", "hasSettingsRepairIntent", "settingsRepairProof", "settingsSelectionsResolve", "sourceHasNoRetainedContent", "updateRecoveryIdentities",
     ].sort());
   });
 
@@ -558,7 +558,7 @@ describe("installed content mutation admission", () => {
     await service.patch({});
     expect(members(SettingsService, service)).toEqual([
       ...SETTINGS_OBSERVERS, ...SETTINGS_OTHER_WRITES, ...SETTINGS_INTERNALS, ...Object.keys(settingsMutators(service)),
-      "captureRecovery", "prepareHeldSettingsRepair", "recoveryRecord", "settingsSource",
+      "captureRecovery", "heldSettingsRepairProof", "prepareHeldSettingsRepair", "managedMarketplace", "recoveryRecord", "settingsSource",
     ].sort());
   });
 
@@ -728,7 +728,8 @@ describe("installed content mutation admission", () => {
       const first = await reopen();
       const firstSelection = first.settings.getSavedMarketplaceContentSelection();
       expect(firstSelection.status === "verified" && [...firstSelection.repair?.keys() ?? []]).toEqual([selectionKey]);
-      expect(first.content.installed("provider", name)).toMatchObject({ sourceId: null });
+      expect(first.content.installed("provider", name)).toBeNull();
+      expect(first.content.lifecycle()).toMatchObject([{ state: "withheld-ambiguous", target: { name } }]);
       expect((await first.content.load()).loaded).toEqual([]);
       expect(await first.content.sweep()).toEqual([]);
       expect(await first.settings.getSecret(key)).toBeNull();
@@ -737,7 +738,7 @@ describe("installed content mutation admission", () => {
 
       const repair = () => action === "remove"
         ? first.content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY)
-        : first.content.install(stagedProvider(), { switchSource: true });
+        : first.content.install(stagedProvider(), { repair: true });
       const conflict = join(packageRoot, "provider", name);
       const payloadDir = join(conflict, "1.0.0");
       const evidence = join(payloadDir, "provider.json");
@@ -758,6 +759,8 @@ describe("installed content mutation admission", () => {
       expect(selection).toMatchObject({ status: "verified" });
       expect(selection).not.toHaveProperty("repair");
       const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      expect(ledger.selectionPublication).toBe("write-through");
+      expect(ledger).not.toHaveProperty("settingsRepairs");
       expect(ledger.settingsRevisions).toHaveLength(1);
       const [revision] = ledger.settingsRevisions as ledgerModule.LedgerEntry[];
       expect(selection).toMatchObject({ selections: { [selectionKey]: revision.origin.installId } });

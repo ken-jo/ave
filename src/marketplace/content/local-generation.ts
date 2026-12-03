@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, fstatSync, lstatSync, readSync, readdirSync } from "node:fs";
+import { type BigIntStats, closeSync, fstatSync, lstatSync, readSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
+import { openFeatureNamespace, writeNewNamespaceFile } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeFiles, openReadOnlyFileSync } from "../../shared/ave-home-authority.js";
 import type { ContentFile } from "./kinds.js";
+import { removeMarketplacePath } from "./removal.js";
 
 const GENERATIONS = "local-generations";
 const CACHE = openFeatureNamespace("runtime", undefined, { role: "authority" });
@@ -13,7 +14,7 @@ export interface LocalGeneration {
   generationId: string;
   componentDir(key: string): string;
   verify(): void;
-  remove(): Promise<void>;
+  discard(isUnreachable: () => boolean): Promise<void>;
 }
 
 async function unseal(dir: string): Promise<void> {
@@ -40,12 +41,14 @@ export async function stageLocalGeneration(
   const payload = join(dir, "package");
   const componentRoots = new Map<string, string>();
   const members = new Map<string, { length: number; digest: string }>();
-  const remove = async () => {
+  const isSameDirectory = (current: BigIntStats | undefined) =>
+    current?.isDirectory() === true && current.dev === root.dev && current.ino === root.ino;
+  const discard = async (isUnreachable: () => boolean) => {
     const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
-    if (!current) return;
-    if (!current.isDirectory() || current.dev !== root.dev || current.ino !== root.ino) throw new Error("Local generation moved before cleanup");
+    if (!current || !isUnreachable()) return;
+    if (!isSameDirectory(current)) throw new Error("Local generation moved before cleanup");
     await unseal(dir);
-    await bindAveHomeFiles(dir).remove(dir, { recursive: true, force: true });
+    await removeMarketplacePath(dir, () => isUnreachable() && isSameDirectory(lstatSync(dir, { bigint: true, throwIfNoEntry: false })));
   };
   try {
     const stageFiles = async (root: string, inputs: readonly ContentFile[]): Promise<void> => {
@@ -56,13 +59,7 @@ export async function stageLocalGeneration(
           await CACHE.childDir(`${slot}/${root}/${dirname(file.path)}`);
           for (let part = parent; !directories.has(part); part = dirname(part)) directories.add(part);
         }
-        const handle = await CACHE.createFile(`${slot}/${root}/${file.path}`);
-        try {
-          await handle.writeFile(file.data);
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
+        await writeNewNamespaceFile(CACHE, `${slot}/${root}/${file.path}`, file.data);
         await bindAveHomeFiles(path).chmod(path, 0o500);
         members.set(path, { length: file.data.length, digest: createHash("sha256").update(file.data).digest("hex") });
       }
@@ -129,9 +126,9 @@ export async function stageLocalGeneration(
       if (!path) throw new Error("Local component is absent from the sealed generation");
       return path;
     };
-    return { dir: payload, generationId, componentDir, verify, remove };
+    return { dir: payload, generationId, componentDir, verify, discard };
   } catch (error) {
-    try { await remove(); } catch (cleanupError) {
+    try { await discard(() => true); } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "Local generation staging and cleanup failed");
     }
     throw error;

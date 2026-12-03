@@ -259,6 +259,7 @@ export function replaceUtf8FileAtomicSyncIf(
   precondition: () => boolean,
   mode = PRIVATE_FILE_MODE,
   onStaged?: OnAtomicFileStaged,
+  onCommitted?: () => void,
 ): boolean {
   return guardAtomicWrite(filePath, content, () => writeUtf8FileAtomicSyncInternal(
     filePath,
@@ -267,6 +268,7 @@ export function replaceUtf8FileAtomicSyncIf(
     DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
     precondition,
     onStaged,
+    onCommitted,
   ));
 }
 
@@ -277,6 +279,7 @@ function writeUtf8FileAtomicSyncInternal(
   directorySyncRuntime: ParentDirectorySyncRuntime,
   precondition?: () => boolean,
   onStaged?: OnAtomicFileStaged,
+  onCommitted?: () => void,
 ): boolean {
   const parentDir = dirname(filePath);
   guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
@@ -302,9 +305,23 @@ function writeUtf8FileAtomicSyncInternal(
     fd = undefined;
     // The adjacent precondition and rename are not compare-and-swap: another same-user writer may win the whole-file race.
     // Mismatches fail closed; staging still prevents partial files or outside-path writes.
-    replaceStagedFile(tempPath, filePath, directorySyncRuntime, precondition && (() => {
-      if (!precondition()) throw ATOMIC_WRITE_REFUSED;
-    }));
+    const validate = () => {
+      if (precondition && !precondition()) throw ATOMIC_WRITE_REFUSED;
+    };
+    if (onCommitted) {
+      const admit = directorySyncRuntime.withRenameAdmission ?? ((write: () => void) => guardAtomicWritePhase(filePath, write));
+      replaceStagedFile(tempPath, filePath, {
+        ...directorySyncRuntime,
+        withRenameAdmission: (rename) => admit(() => {
+          validate();
+          rename();
+          committed = true;
+          onCommitted();
+        }),
+      });
+    } else {
+      replaceStagedFile(tempPath, filePath, directorySyncRuntime, validate);
+    }
     committed = true;
     syncParentDirectoryAfterRename(parentDir, directorySyncRuntime);
     return true;

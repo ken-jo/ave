@@ -20,7 +20,7 @@ function entry(kind: LedgerEntry["kind"], name: string): LedgerEntry {
 const loaded = (kind: LedgerEntry["kind"], name: string, content: ParsedContent): LoadedContent => ({ entry: entry(kind, name), content, dir: `/pkgs/${kind}/${name}/1.0.0` });
 
 function service(items: LoadedContent[], broken: BrokenContent[] = [], revoked: (kind: string, name: string, version: string) => string | null = () => null) {
-  return new InstalledContentService({ load: async () => ({ loaded: items, broken }) } as unknown as ContentStore, TOKEN, revoked);
+  return new InstalledContentService({ load: async () => ({ loaded: items, broken }), list: () => [...items, ...broken].map(({ entry }) => entry) } as unknown as ContentStore, TOKEN, revoked);
 }
 
 async function reload(service: InstalledContentService) {
@@ -31,19 +31,19 @@ async function reload(service: InstalledContentService) {
 }
 
 describe("installedContentRevocation", () => {
-  it("uses receipt provenance when matching a rule from another source", () => {
+  it("uses receipt provenance when matching a rule from the selected source", () => {
     const version = `0.0.0+t${"a".repeat(64)}`;
     const base = entry("agent-plugin", "writer-plugin");
     const published: LedgerEntry = { ...base, version, origin: { ...base.origin, version } };
     const generated: LedgerEntry = { ...published, origin: { ...published.origin, authoredVersion: null } };
     const unbound: LedgerEntry = { ...generated, origin: { ...generated.origin, sourceId: null } };
     revocationRegistry.replace([{
-      kind: "agent-plugin", name: base.name, sourceId: "other-source", versions: ">=1.0.0",
+      kind: "agent-plugin", name: base.name, sourceId: "acme", versions: ">=1.0.0",
       action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z",
     }]);
     try {
       expect([published, generated, unbound].map((receipt) => installedContentRevocation(receipt)))
-        .toEqual([null, "revoked by other-source: Withdrawn", null]);
+        .toEqual([null, "revoked by acme: Withdrawn", null]);
     } finally {
       revocationRegistry.resetForTesting();
     }
@@ -57,7 +57,7 @@ describe("InstalledContentService", () => {
       execution: "llm-session", prePrompt: "Write the full draft", suggestedScope: { pluginIds: ["writer-extension"] } }] }));
     let items = [loaded("agent-plugin", "writer-plugin", { kind: "agent-plugin", files: [{ path: "ai.agent-connector.ave/routines.json", data: bytes }],
       components: { skills: [], mcpServers: {}, prompts: [], agents: [], routineTemplates: [{ id: "daily", title: "Daily draft", trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } }, execution: "llm-session", digest: "a".repeat(64) }], hooks: [] } })];
-    const svc = new InstalledContentService({ load: async () => ({ loaded: items, broken: [] }) } as unknown as ContentStore, TOKEN, () => null);
+    const svc = new InstalledContentService({ load: async () => ({ loaded: items, broken: [] }), list: () => items.map(({ entry }) => entry) } as unknown as ContentStore, TOKEN, () => null);
     expect((await reload(svc)).routineTemplates).toMatchObject([{ packageName: "writer-plugin", version: "1.0.0", id: "daily", prePrompt: "Write the full draft", suggestedScope: { pluginIds: ["writer-extension"] } }]);
     items = [];
     expect((await reload(svc)).routineTemplates).toEqual([]);

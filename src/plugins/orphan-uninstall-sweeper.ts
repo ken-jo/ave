@@ -2,7 +2,8 @@
 
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { TOMBSTONE_SUBDIR, removeOwnedPluginTree } from "./installed-entry-fs.js";
+import { removeOwnedPluginTree } from "./installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "./installed-entry-layout.js";
 import { createLogger } from "../lib/logger.js";
 import { assertNoConfinedProcessMayRun } from "../lib/confined-process-phase.js";
 

@@ -24,9 +24,12 @@ import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
+
+withSourceHostResources();
 
 describe("installed content mutation admission", () => {
   const fixture = registerSupplementalMutationAdmissionFixture();
@@ -112,7 +115,13 @@ describe("installed content mutation admission", () => {
         expect.soft(content.list()).toEqual([]);
         expect.soft(settings.get("marketplace").installedProviderPresets).toEqual([]);
         const selection = settings.getSavedMarketplaceContentSelection();
-        expect.soft(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
+        // A missing ledger cannot prove absence when a payload or historical snapshot survives.
+        // The committed-selector rule in docs/architecture/architecture.md keeps the repair withheld.
+        expect.soft(selection.status).toBe(retained ? "unavailable" : "verified");
+        expect.soft(selection.status !== "missing" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
+        expect.soft(content.lifecycle()).toContainEqual(expect.objectContaining({
+          state: "withheld-ambiguous", target: expect.objectContaining({ kind: "provider", name, canRepair: false }),
+        }));
         if (turn === 1) {
           expect.soft(settings.get("features")?.onboardingCompleted).toBe(true);
           continue;
@@ -127,7 +136,7 @@ describe("installed content mutation admission", () => {
   );
 
   it.runIf(process.platform === "win32").each(["darwin", "linux"] as const)(
-    "keeps a source-free Windows tombstone outside %s ledger acceptance across two boots",
+    "opens a source-free settings tombstone on %s across two boots",
     async (platform) => {
       await bootFixture();
       const ledgerPath = join(fixture.root, "packages", "ledger.json");
@@ -149,7 +158,7 @@ describe("installed content mutation admission", () => {
         const inputSpy = vi.spyOn(homeTrust, "readAveHomeInput").mockResolvedValue(input);
         const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
         try {
-          await expect(ContentLedger.open(ledgerPath)).rejects.toThrow("unknown field");
+          expect((await ContentLedger.open(ledgerPath)).list()).toEqual([entry]);
         } finally {
           platformSpy.mockRestore();
           inputSpy.mockRestore();
@@ -158,9 +167,9 @@ describe("installed content mutation admission", () => {
     },
   );
 
-  it("gates the source-free Windows tombstone parser exception on Windows", () => {
+  it("limits source-free tombstones to staged settings revisions", () => {
     const ledger = readFileSync(new URL("../ledger.ts", import.meta.url), "utf8");
-    expect(ledger).toMatch(/const sourceFreeRemoval = process\.platform === "win32" && settingsRevision/);
+    expect(ledger).toMatch(/const sourceFreeRemoval = settingsRevision && isRecord\(binding\) && binding.removed === true/);
   });
 
   it.runIf(process.platform === "win32").each([
@@ -250,7 +259,7 @@ describe("installed content mutation admission", () => {
       for (let boot = 0; boot < 2; boot++) {
         const restarted = makeSettings();
         if (scenario === "unselected source switch") {
-          expect((await open(restarted)).installed("provider", entry.name)).toMatchObject({ sourceId: entry.origin.sourceId });
+          expect((await open(restarted)).installed("provider", entry.name)).toBeNull();
         }
         if (action === "fence") {
           expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "unavailable" });
@@ -281,13 +290,14 @@ describe("installed content mutation admission", () => {
         expect((await reopened.load()).loaded.map(({ entry }) => entry.name)).toEqual([other.providerId]);
         expect(readFileSync(payload)).toEqual(payloadBytes);
         if (scenario === "null selector" || scenario === "orphan receipt" || scenario === "receipt without revision") {
-          expect(reopened.installed("provider", entry.name)).toMatchObject({ sourceId: null });
+          expect(reopened.installed("provider", entry.name)).toBeNull();
         }
         if (boot === 1) {
-          expect(reopened.installed("provider", entry.name)).toMatchObject({ name: entry.name });
+          expect(reopened.lifecycle()).toContainEqual(expect.objectContaining({ state: "withheld-ambiguous", target: expect.objectContaining({ name: entry.name }) }));
+          let current = { store: reopened, settings: restarted };
           if (action === "remove") {
             if (scenario === "legacy recovery key") {
-              expect(reopened.installed("provider", legacy.providerId)).toMatchObject({ sourceId: null });
+              expect(reopened.installed("provider", legacy.providerId)).toBeNull();
               await reopened.uninstall("provider", legacy.providerId, EMPTY_MARKETPLACE_POLICY);
               expect(await restarted.getSecret(legacyKey)).toBeNull();
             }
@@ -301,7 +311,7 @@ describe("installed content mutation admission", () => {
               await expect(reopened.uninstall("provider", entry.name, policyFor("fixture")))
                 .rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
             }
-            await reopened.uninstall("provider", entry.name, scenario === "unselected source switch" ? policyFor("staged-source") : EMPTY_MARKETPLACE_POLICY);
+            await reopened.uninstall("provider", entry.name, EMPTY_MARKETPLACE_POLICY);
             expect(reopened.installed("provider", entry.name)).toBeNull();
             expect(restarted.getSavedMarketplaceContentSelection()).not.toHaveProperty("repair");
             expect((await reopened.load()).loaded.map(({ entry }) => entry.name)).toEqual([other.providerId]);
@@ -315,10 +325,11 @@ describe("installed content mutation admission", () => {
               const retained = (await ContentLedger.open(ledgerPath)).list("provider", undefined, "retained");
               expect(retained).toContainEqual(expect.objectContaining({ origin: expect.objectContaining({ sourceId: "staged-source" }) }));
             }
+            current = { store: afterRemoval, settings: removed };
           }
-          await reopened.install(stagedProvider(), { switchSource: action === "reinstall" && scenario !== "changed declaration" });
-          expect(restarted.get("marketplace").installedProviderPresets).toEqual([other, PROVIDER_PRESET]);
-          expect(await restarted.getSecret(key)).toBeNull();
+          await current.store.install(stagedProvider(), { repair: action === "reinstall" });
+          expect(current.settings.get("marketplace").installedProviderPresets).toEqual([other, PROVIDER_PRESET]);
+          expect(await current.settings.getSecret(key)).toBeNull();
         }
       }
       if (action === "fence") return;
@@ -445,7 +456,7 @@ describe("installed content mutation admission", () => {
     expect(await fs.readdir(prior)).toEqual(["ave-settings.json"]);
   });
 
-  it.runIf(process.platform === "win32")("isolates selected provider credentials when retirement fails", async () => {
+  it.runIf(process.platform === "win32")("isolates selected provider credentials while retirement is deferred", async () => {
     await bootFixture();
     const makeSettings = () => new SettingsService({
       userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development",
@@ -462,10 +473,10 @@ describe("installed content mutation admission", () => {
     const { secretStore } = settings as unknown as {
       secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
     };
-    const cleanup = vi.spyOn(secretStore, "deleteMany").mockRejectedValueOnce(new Error("fixture cleanup refused"));
+    const cleanup = vi.spyOn(secretStore, "deleteMany");
     const moved = { ...PROVIDER_PRESET, baseUrl: "https://new-router.example.test/v1" };
     await selected.install(stagedProvider(moved, "2.0.0", "b"));
-    expect(cleanup).toHaveBeenCalledWith([`${key}.${first.origin.installId}`]);
+    expect(cleanup).not.toHaveBeenCalledWith([`${key}.${first.origin.installId}`]);
     cleanup.mockRestore();
 
     const reopened = makeSettings();
@@ -480,13 +491,17 @@ describe("installed content mutation admission", () => {
   it("keeps settings admission through rollback after preset secret deletion fails", async () => {
     const service = new SettingsService({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await service.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    const key = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+    await service.setSecret(key, "fixture-prior-key");
     const before = readFileSync(settingsFilePath(fixture.root), "utf8");
     const snapshot = service.getAll();
+    const presets = snapshot.marketplace.installedProviderPresets;
+    expect(presets).toMatchObject([PROVIDER_PRESET]);
     const internals = service as unknown as {
       secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
       saveSettings(settings: AppSettings): Promise<void>;
     };
-    vi.spyOn(internals.secretStore, "deleteMany").mockRejectedValueOnce(new Error("secret-delete-failed"));
+    const cleanup = vi.spyOn(internals.secretStore, "deleteMany").mockRejectedValueOnce(new Error("secret-delete-failed"));
     const started = deferred<void>();
     const held = deferred<void>();
     const save = internals.saveSettings.bind(service);
@@ -500,13 +515,19 @@ describe("installed content mutation admission", () => {
     try {
       await started.promise;
       expect(hasMarketplaceInstallInFlight()).toBe(true);
-      expect(service.getAll()).toEqual(snapshot);
+      // The saved settings selector publishes provider revisions (docs/architecture/architecture.md).
+      // Managed readers see the committed removal until rollback commits.
+      if (process.platform === "win32") expect(service.get("marketplace").installedProviderPresets).toEqual([]);
+      else expect(service.getAll()).toEqual(snapshot);
       expect(readFileSync(settingsFilePath(fixture.root), "utf8")).not.toBe(before);
     } finally {
       held.resolve();
       await failed;
     }
     expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe(before);
+    expect(service.get("marketplace").installedProviderPresets).toEqual(presets);
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith([key]);
+    expect(await service.getSecret(key)).toBe("fixture-prior-key");
     expect(hasMarketplaceInstallInFlight()).toBe(false);
   });
 
@@ -524,7 +545,7 @@ describe("installed content mutation admission", () => {
       sweep: () => fixture.store.sweep(),
       approveComponents: () => fixture.store.approveComponents("team-kit", installId, []),
     };
-    const reads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "heldInstall"];
+    const reads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "hasCurrentInventory", "hasRecoveryHold", "lifecycle"];
     expect(members(ContentStore, fixture.store)).toEqual([...reads, ...Object.keys(mutators), ...STORE_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
@@ -547,7 +568,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "heldInstall", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "selectionDurable", "stageSettingsRevision", "settingsPredecessor", "discardRefusedFirstRevision", "recoverPendingInstall", "collectRetiredPayload", "discardInstallCandidate", "sweepRetired", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);

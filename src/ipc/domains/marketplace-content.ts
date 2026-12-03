@@ -1,7 +1,6 @@
 // Load installed content lazily during renderer hydration; settings own activation and removal defaults.
 import { ipcMain, protocol } from "electron";
-import { randomBytes } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
 import { installedContentRevocation, InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
@@ -11,11 +10,9 @@ import { ContentStore, type ContentActivation, type ContentSelection } from "../
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import type { LedgerEntry } from "../../marketplace/content/ledger.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
-import { hasUnpinnedSnapshots } from "../../marketplace/sources/sync.js";
 import { type LegacyActivations } from "../../marketplace/migration/legacy-content.js";
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
-import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
-import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
+import { installedFontStack, type InstalledContentResult } from "../../shared/installed-content.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -29,7 +26,10 @@ import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
 import { agentPluginDataRoot } from "../../marketplace/content/agent-plugin-data.js";
-import { removePluginTreeNowOrAtBoot } from "../../plugins/installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-layout.js";
+import { confinedProcessesMayBeRunning } from "../../lib/confined-process-phase.js";
+import { proveRemoval, removeContent } from "../../marketplace/content/removal.js";
+import { randomBytes } from "node:crypto";
 import { bundledCredentialKey } from "../../mcp/bundled-credential.js";
 
 const log = createLogger("marketplace-content");
@@ -97,16 +97,6 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
   };
 
   const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[], select?: ContentSelection) => {
-    if (process.platform !== "win32") {
-      const { item, mcpRuntime, hookConsents, mcpConsents } = prepareAgentPluginActivation(content, entry, dir, componentConsents);
-      assertPackageNotRevoked(entry);
-      const hooks = hookRuntime ? await hookRuntime.activate(item, hookConsents) : { rollback: async () => undefined, retired: Promise.resolve() };
-      let servers: { retired: Promise<void> };
-      try { servers = await mcpRuntime.activate(item, mcpConsents); }
-      catch (error) { await hooks.rollback(); throw error; }
-      return { retired: Promise.all([hooks.retired, servers.retired]).then(() => undefined) };
-    }
-
     assertPackageNotRevoked(entry);
     const { item, mcpRuntime, hookConsents, mcpConsents } = prepareAgentPluginActivation(content, entry, dir, componentConsents);
     const retired: Promise<void>[] = [];
@@ -193,7 +183,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
       // Reload passive content before retiring the replaced install's files.
       return { retired: Promise.resolve() };
     },
-    async deactivate(entry: LedgerEntry, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void, removal?: LedgerEntry) {
+    async deactivate(entry: Pick<LedgerEntry, "kind" | "name">, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void, removal?: LedgerEntry) {
       if (entry.kind === "agent-plugin") {
         if (!mcpRuntime) throw new Error("agent plugin MCP deactivation requires its runtime");
         if (select) {
@@ -272,13 +262,31 @@ interface AgentPluginComponentApprovals {
   hooks: Array<{ index: number; approvalDigest: string | null; approved: boolean; recordDigest: string | null }>;
 }
 
-export async function removeAgentPluginData(settings: Pick<IpcDeps["settingsService"], "deleteSecret">, name: string, serverNames: readonly string[]): Promise<void> {
+export async function removeAgentPluginData(
+  settings: Pick<IpcDeps["settingsService"], "deleteSecret" | "getSecret">,
+  name: string,
+  serverNames: readonly string[],
+  unreachable: () => boolean,
+): Promise<void> {
   const storageName = agentPluginStorageName(name);
-  const operations = serverNames.map((server) => settings.deleteSecret(
-    bundledCredentialKey({ kind: "agent-plugin", name }, server)));
-  // Servers may outlive uninstall; tombstone their data for the pre-confinement boot sweep.
-  const dataRoot = agentPluginDataRoot();
-  operations.push(removePluginTreeNowOrAtBoot(join(dataRoot, storageName), dataRoot, (path) => bindAveHomeFiles(path).remove(path, { recursive: true, force: true })).then(() => undefined));
+  const operations = serverNames.map(async (server) => {
+    const key = bundledCredentialKey({ kind: "agent-plugin", name }, server);
+    const proof = await proveRemoval({
+      kind: "credential", key, read: (slot) => settings.getSecret(slot), erase: (slot) => settings.deleteSecret(slot),
+    }, unreachable);
+    if (proof) await removeContent(proof);
+  });
+  operations.push((async () => {
+    const dataRoot = agentPluginDataRoot();
+    const path = join(dataRoot, storageName);
+    const live = confinedProcessesMayBeRunning();
+    const parent = join(dataRoot, TOMBSTONE_SUBDIR);
+    const destination = join(parent, `${storageName}-${Date.now()}-${randomBytes(4).toString("hex")}`);
+    if (live && unreachable()) await bindAveHomeFiles(parent).mkdir(parent, { recursive: true });
+    const proof = await proveRemoval(live ? { kind: "move", path, destination } : { kind: "tree", path },
+      () => unreachable() && (live || !confinedProcessesMayBeRunning()));
+    if (proof) await removeContent(proof);
+  })());
   const results = await Promise.allSettled(operations);
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length > 0) throw new AggregateError(failures.map((result) => result.reason), "agent plugin data removal failed");
@@ -310,28 +318,10 @@ function prepareAgentPluginProjections(deps: IpcDeps, agentPlugins: readonly Ins
   };
 }
 
-async function applyInMain(deps: IpcDeps, service: InstalledContentService, view: InstalledContentView, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
-  for (const broken of view.broken) log.warn(broken, "installed content package not applied");
-  const instructions = service.installedInstructions();
-  const agentPlugins = service.installedAgentPlugins();
-  deps.skillStore?.setInstalledPackages(instructions.filter((item) => item.kind === "skill"));
-  deps.agentProfileStore?.setInstalledPackages(instructions.filter((item) => item.kind === "agent"));
-  deps.skillStore?.setInstalledAgentPlugins(agentPlugins);
-  deps.agentProfileStore?.setInstalledAgentPlugins(agentPlugins);
-  deps.personaPromptStore?.setInstalledAgentPlugins(agentPlugins);
-  registerInstalledCredentialSource(deps, service, store, mcpRuntime);
-  await mcpRuntime.sync(service.installedAgentPluginRuntime());
-  if (service.installedAgentPluginRuntime().some((item) => item.content.components.hooks.length > 0) && !hookRuntime) {
-    throw new Error("installed agent plugin hooks require the hook runner");
-  }
-  await hookRuntime?.sync(service.installedAgentPluginRuntime());
-  broadcastPromptsUpdated(deps);
-}
-
 function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledContentService, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime): void {
   // Publish the installed set even without servers to retire stale sign-ins; failed loads cannot vouch for completeness.
   deps.mcpManager.registerBundledCredentialSource("agent-plugin", {
-    installedPackages: async () => (store.hasVerifiedInventory() && service.installed().broken.length === 0
+    installedPackages: async () => (store.hasCurrentInventory() && service.installed().broken.length === 0
       ? new Set(service.installedAgentPluginRuntime().map((item) => item.name)) : undefined),
     list: () => service.installedAgentPluginRuntime().flatMap((item) => Object.entries(item.content.components.mcpServers).map(([serverName, server]) => ({
       packageName: item.name, serverName, transport: server.transport,
@@ -347,7 +337,7 @@ function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledCont
   });
 }
 
-async function reloadWindowsContent(deps: IpcDeps, root: string, service: InstalledContentService, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
+async function reloadContent(deps: IpcDeps, root: string, service: InstalledContentService, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
   const prepared = await service.prepareReload();
   for (const broken of prepared.view.broken) log.warn(broken, "installed content package not applied");
   const agentPlugins = prepared.agentPluginRuntime;
@@ -383,26 +373,24 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
   let service: InstalledContentService;
   const store = await ContentStore.open({
     root,
+    sharedAuthority: deps.settingsService,
     activation: createContentActivation(deps, mcpRuntime, hookRuntime),
-    prepareProjection: process.platform === "win32" ? (content) => preparePassiveContent(deps, service.prepare(content)) : undefined,
-    settingsSelections: process.platform === "win32" ? () => deps.settingsService.getSavedMarketplaceContentSelection() : undefined,
-    hasRetainedInventory: async () => await deps.mcpManager.hasRetainedAgentPluginOAuth()
-      || await hasUnpinnedSnapshots(join(dirname(root), "marketplaces")).catch(() => true),
+    prepareProjection: (content) => preparePassiveContent(deps, service.prepare(content)),
+    settingsSelections: () => deps.settingsService.getSavedMarketplaceContentSelection(),
+    hasRetainedInventory: () => deps.mcpManager.hasRetainedAgentPluginOAuth(),
   });
   const swept = await store.sweep();
   if (swept.length > 0) log.info({ count: swept.length }, "removed install directories no installed package names");
   service = new InstalledContentService(store, assetToken);
-  const reload = async () => {
-    if (process.platform === "win32") await reloadWindowsContent(deps, root, service, store, mcpRuntime, hookRuntime);
-    else await applyInMain(deps, service, await service.reload(), store, mcpRuntime, hookRuntime);
-  };
+  const reload = () => reloadContent(deps, root, service, store, mcpRuntime, hookRuntime);
   await reload();
   return {
     store,
     service,
     reload,
     async removeAgentPluginData(name, serverNames) {
-      await removeAgentPluginData(deps.settingsService, name, serverNames);
+      await removeAgentPluginData(deps.settingsService, name, serverNames, () =>
+        store.hasCurrentInventory() && !store.installed("agent-plugin", name));
     },
     async componentApprovals(name) {
       return { mcpServers: await mcpRuntime.approvals(name), hooks: (await hookRuntime?.approvals(name)) ?? [] };
@@ -426,11 +414,9 @@ export function registerMarketplaceContentHandlers(
       return null;
     }));
   installContentAssetProtocolHandler(protocol, assetToken, async (kind, name, path) => (await loaded())?.service.servedFile(kind, name, path) ?? null);
-  if (process.platform === "win32") {
-    deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => {
-      broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
-    });
-  }
+  deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => {
+    broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
+  });
 
   ipcMain.handle(CHANNELS.marketplaceContent.installed, async (event): Promise<InstalledContentResult | typeof UNAUTHORIZED_FRAME> => {
     if (!validateHostRendererSender(event)) {
@@ -441,15 +427,21 @@ export function registerMarketplaceContentHandlers(
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
-    const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
-    const repair = selection && selection.status !== "missing" ? selection.repair : undefined;
-    const held = repair?.size ? runtime.store.heldInstall : undefined;
-    const heldKey = held ? `${held.kind}:${held.name}` : undefined;
-    const recovery = repair ? [...repair.keys()].filter((key) => key !== heldKey && isSettingsContentKey(key))
-      : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
+    const targets = runtime.store.lifecycle().flatMap((state) => {
+      if (state.state === "settled" || state.state === "removed") return [];
+      const { kind, name, canRepair } = state.target;
+      if (kind === "language") {
+        log.warn({ kind }, "Payload retained without a supported recovery identity");
+        return [];
+      }
+      return [{ kind, name, canRepair }];
+    });
+    const recovery = targets.map(({ kind, name }) => `${kind}:${name}`);
+    const repair = targets.filter(({ canRepair }) => canRepair).map(({ kind, name }) => `${kind}:${name}`);
     return { ok: true, content: {
       ...content,
-      ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),
+      ...(recovery.length || runtime.store.hasRecoveryHold() ? { marketplaceRecoveryPackages: recovery } : {}),
+      ...(repair.length ? { marketplaceRepairPackages: repair } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });

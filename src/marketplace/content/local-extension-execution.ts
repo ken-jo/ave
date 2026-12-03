@@ -43,6 +43,7 @@ export class LocalExtensionExecution {
     private readonly activity: Pick<ConversationActivityCoordinator, "isBusy" | "onIdle">,
     private readonly trust: PluginContributionTrustStore,
     private readonly workspace: () => string | undefined,
+    private readonly withPackage: <T>(name: string, run: () => Promise<T>) => Promise<T>,
   ) {}
 
   static async open(
@@ -50,9 +51,10 @@ export class LocalExtensionExecution {
     runtime: ConstructorParameters<typeof LocalExtensionExecution>[1],
     activity: ConstructorParameters<typeof LocalExtensionExecution>[2],
     workspace: () => string | undefined,
+    withPackage: ConstructorParameters<typeof LocalExtensionExecution>[5],
   ): Promise<LocalExtensionExecution> {
     return new LocalExtensionExecution(marketplace, runtime, activity,
-      new PluginContributionTrustStore("extensionEntry", await contributionTrustPath("extensionEntry", true)), workspace);
+      new PluginContributionTrustStore("extensionEntry", await contributionTrustPath("extensionEntry", true)), workspace, withPackage);
   }
 
   reviews(sourceId: string): LocalExtensionReview[] {
@@ -113,7 +115,7 @@ export class LocalExtensionExecution {
     if (decision.action !== "use") {
       if (decision.action === "revoke") {
         this.trust.revokeLocal(owner);
-        await this.remove(active);
+        await this.withdrawActivation(active);
       } else {
         await this.waitForIdle(signal);
         signal.throwIfAborted();
@@ -162,16 +164,20 @@ export class LocalExtensionExecution {
   retireUnavailable(): void {
     for (const active of this.builds.values()) {
       if (!active.candidate.source.isCurrent(this.workspace())) {
-        void this.remove(active).catch((error: unknown) => log.warn({ error }, "Local extension retirement failed"));
+        void this.withdrawActivation(active).catch((error: unknown) => log.warn({ error }, "Local extension retirement failed"));
       }
     }
   }
 
   async withdraw(sourceId?: string, forget = false): Promise<void> {
     const retiring = [...this.builds.values()].filter(({ candidate }) => sourceId === undefined || candidate.source.sourceId === sourceId)
-      .map((active) => this.remove(active));
-    if (forget) this.trust.reconcileLocalReceipts((receipt) => receipt.sourceId !== sourceId);
-    await Promise.all(retiring);
+      .map((active) => this.withdrawActivation(active));
+    await Promise.all([
+      ...retiring,
+      Promise.resolve().then(() => {
+        if (forget) this.trust.reconcileLocalReceipts((receipt) => receipt.sourceId !== sourceId);
+      }),
+    ]);
   }
 
   private owner({ capture, candidate }: LocalExtensionActivation) {
@@ -228,13 +234,13 @@ export class LocalExtensionExecution {
     const binding = this.trust.bindLocalExtensionStart(this.owner(active), capture, controller.signal,
       () => assertCurrent(this.workspace()), (currentWorkspace) => assertCurrent(currentWorkspace), candidate.source.refreshPolicy);
     try {
-      const result = await this.runtime.activateLocalArtifact({
+      const result = await this.withPackage(candidate.build.name, () => this.runtime.activateLocalArtifact({
         localCapture: binding, confirmSwitch,
         assertPublicationAllowed: () => {
           assertCurrent(workspace);
           if (this.activity.isBusy()) throw new Error("Local extension publication requires an idle conversation");
         },
-      });
+      }));
       active.published = true;
       logPermissionEvent("local_extension_started", {
         sourceId: permissionLogId(candidate.source.sourceId), scope: candidate.source.scope,
@@ -271,13 +277,17 @@ export class LocalExtensionExecution {
     const { candidate } = active;
     // Keep the binding live until the runtime closes admission and drains the generation.
     try {
-      if (this.isServing(active)) await this.runtime.retireLocalArtifact(candidate.build.name, candidate.binding, mode);
+      if (this.isServing(active)) {
+        const retire = () => this.runtime.retireLocalArtifact(candidate.build.name, candidate.binding, mode);
+        if (mode === "switch") await this.withPackage(candidate.build.name, retire);
+        else await retire();
+      }
     } finally {
-      if (!this.isServing(active)) await this.remove(active, false);
+      if (!this.isServing(active)) await this.withdrawActivation(active, false);
     }
   }
 
-  private remove(active: LocalExtensionActivation, withdraw = true): Promise<void> {
+  private withdrawActivation(active: LocalExtensionActivation, withdraw = true): Promise<void> {
     const { candidate, capture } = active;
     if (this.builds.get(candidate.binding) !== active) return Promise.resolve();
     if (withdraw) active.controller.abort(new Error("Local extension generation was withdrawn"));

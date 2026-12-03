@@ -1,5 +1,6 @@
+import { proveRemoval, removeContent } from "./removal.js";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
+import { contributionTrustPath, PluginContributionTrustStore, type PluginContributionTrustKind } from "../../plugins/plugin-contribution-trust.js";
 import type { PendingWorkspaceRootRemoval } from "../../permissions/permission-settings-store.js";
 import type { LocalExecution, LocalExecutionCandidate } from "./local-execution.js";
 import type { LocalExtensionCandidate, LocalExtensionExecution } from "./local-extension-execution.js";
@@ -135,9 +136,12 @@ export async function forgetRemovedWorkspaceReceipts(intent: PendingWorkspaceRoo
   await forgetSavedReceipts(removedWorkspaceSources(intent, readRegistrations()));
 }
 
-async function forgetSavedReceipts(sources: ReadonlySet<string>): Promise<void> {
+async function forgetSavedReceipts(
+  sources: ReadonlySet<string>,
+  kinds: readonly PluginContributionTrustKind[] = ["hook", "mcpServer", "extensionEntry"],
+): Promise<void> {
   if (!sources.size) return;
-  for (const kind of ["hook", "mcpServer", "extensionEntry"] as const) {
+  for (const kind of kinds) {
     const store = new PluginContributionTrustStore(kind, await contributionTrustPath(kind, true));
     store.reconcileLocalReceipts(({ sourceId }) => !sources.has(sourceId));
   }
@@ -237,9 +241,19 @@ export class LocalContent {
     await this.serialize(() => this.refresh());
   }
 
-  private async persist(): Promise<void> {
+  private async persist(detachedId?: string): Promise<void> {
     const entries = [...this.sources.values()].flatMap(({ registration }) => registration ? [registration] : []);
-    await SOURCE_REGISTRY.writeJson(SOURCE_REGISTRY_FILE, entries);
+    if (detachedId === undefined) {
+      await SOURCE_REGISTRY.writeJson(SOURCE_REGISTRY_FILE, entries);
+      return;
+    }
+    const path = join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE);
+    const before = readAveHomeInputSync(path, { requireRegularFile: true });
+    if (before.status !== "trusted") throw new Error("Local content registry is unavailable for unlink");
+    const proof = await proveRemoval({ kind: "replace", path, previous: before.bytes, body: `${JSON.stringify(entries, null, 2)}\n` },
+      () => this.revoking.has(detachedId) && !this.sources.has(detachedId));
+    if (!proof) throw new Error("Local source changed before unlink");
+    await removeContent(proof);
   }
 
   private async open(source: LocalSource, path: string): Promise<FolderTree> {
@@ -303,11 +317,12 @@ export class LocalContent {
       if (this.options.execution) {
         await this.options.execution.reconcileReceipts(({ sourceId }) => sourceId === id ? undefined : "unobserved");
       } else {
-        await forgetSavedReceipts(new Set([id]));
+        await forgetSavedReceipts(new Set([id]), ["hook", "mcpServer"]);
       }
+      if (!this.options.extensions) await forgetSavedReceipts(new Set([id]), ["extensionEntry"]);
       this.sources.delete(id);
       if (source?.registration) {
-        try { await this.persist(); }
+        try { await this.persist(id); }
         catch (error) { this.sources.set(id, source); throw error; }
       }
       if (source) logPermissionEvent("local_content_unlinked", { sourceId: permissionLogId(id), scope: source.registration?.workspace ? "project" : "profile" });
@@ -323,13 +338,17 @@ export class LocalContent {
     return this.serialize(async () => {
       const sources = removedWorkspaceSources(intent, readRegistrations());
       if (!sources.size) return;
-      if (!this.options.execution) {
-        await forgetSavedReceipts(sources);
-        return;
+      if (this.options.execution) {
+        await this.options.execution.reconcileReceipts(({ sourceId }) => sources.has(sourceId) ? undefined : "unobserved");
+        await Promise.all([...sources].map((id) => this.options.execution?.withdraw(id)));
+      } else {
+        await forgetSavedReceipts(sources, ["hook", "mcpServer"]);
       }
-      await this.options.execution.reconcileReceipts(({ sourceId }) => sources.has(sourceId) ? undefined : "unobserved");
-      await Promise.all([...sources].map((id) => this.options.execution?.withdraw(id)));
-      await Promise.all([...sources].map((id) => this.options.extensions?.withdraw(id, true)));
+      if (this.options.extensions) {
+        await Promise.all([...sources].map((id) => this.options.extensions?.withdraw(id, true)));
+      } else {
+        await forgetSavedReceipts(sources, ["extensionEntry"]);
+      }
     });
   }
 
@@ -408,10 +427,10 @@ export class LocalContent {
     return this.executableReload.signal;
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.closed = true;
     this.executableReload?.abort(new Error("Local content runtime has closed"));
-    this.options.execution?.close();
+    const executionClosed = this.options.execution?.close();
     void this.options.extensions?.withdraw().catch(() => undefined);
     this.unsubscribe();
     clearTimeout(this.timer);
@@ -420,6 +439,7 @@ export class LocalContent {
     this.dirtySources.clear();
     for (const { watcher } of this.watchers.values()) watcher?.close();
     this.watchers.clear();
+    return executionClosed ?? Promise.resolve();
   }
 
   private view(source: LocalSource): LocalContentSourceView {

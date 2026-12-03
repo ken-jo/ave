@@ -36,6 +36,7 @@ main/storage/feature-namespace.ts#writeFileAtomicAtPathIf: preparePrivateFileDir
 main/storage/feature-namespace.ts#writeFileAtomicAtPathUnguarded: ensureDir(), guardAtomicWritePhase(), guardAtomicWritePhase(), handle.sync(), handle.close(), renameStagedFile(), fs.rm().catch(), syncDirectoryEntry()
 main/storage/feature-namespace.ts#writeJson: writeAuthorityFileAtomicAtPath(), writeJsonAtomic()
 main/storage/feature-namespace.ts#writeJsonAtomic: writeFileAtomicAtPath()
+main/storage/feature-namespace.ts#writeNewNamespaceFile: namespace.createFile(), handle.writeFile(), handle.sync(), handle.close()
 main/storage/rewrite-keeping-bytes.ts#copyHolds: lstat(), lstat().catch(), open(), handle.stat(), handle.readFile(), handle.close()
 main/storage/rewrite-keeping-bytes.ts#rewriteKeepingBytes: readAveHomeInput(), copyHolds(), write().then(), write()
 main/tailnet-work-decisions.ts#applyDecision: gate.answerRequestedOutputCard(), templates.get(), templates.confirmDraft(), attachWorkflowSchedule(), board.get(), engine.retryOutput(), engine.decideStageJoin(), engine.readTemplateRuns(), engine.decideStageGate(), decideOutputs(), engine.decidePlan(), engine.decideStageGate()

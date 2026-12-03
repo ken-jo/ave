@@ -1,6 +1,10 @@
 vi.mock("../../../shared/windows-path-facts.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../../shared/windows-configuration-handles.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+vi.mock("../../../lib/windows-write-through-rename.js", async () => {
+  const { renameSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  return { renameWindowsFileThrough: renameSync };
+});
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
@@ -21,7 +25,7 @@ import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import * as windowsPathKind from "../../../main/windows-path-kind-launcher.js";
-import { AveHomeConfigurationRefusedWriteError, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -63,7 +67,7 @@ beforeEach(async () => {
   } });
   registerPluginStudioHandlers({ mcpManager: {
     getStudioStoredCredentialValues: async () => [],
-  } } as never, async () => ({ store: content, reload } as never));
+  } } as never, async () => ({ store: content, reload } as never), unavailableMarketplace);
 });
 afterEach(async () => {
   setAppRelaunchRequested(false);
@@ -74,6 +78,10 @@ afterEach(async () => {
   else process.env.AVE_HOME = originalHome;
   await rm(root, { recursive: true, force: true });
 });
+
+async function unavailableMarketplace(): Promise<never> {
+  throw new Error("Marketplace is unavailable");
+}
 
 async function invoke(channel: string, event: unknown, ...args: unknown[]): Promise<unknown> {
   const handler = handlers.get(channel);
@@ -297,7 +305,7 @@ describe("plugin Studio IPC", () => {
       getConfigs: vi.fn(async () => [{ id: "sample", transport: "stdio" as const, command: "node", auth: "api-key" as const, apiKeyEnv: "SAMPLE_KEY" }]),
       getStudioConnectorSummary: vi.fn(async () => ({ digest: (await previewStudioConnector(manager as never, "sample")).specDigest, argsCount: 1, envCount: 1 })) };
     registerPluginStudioHandlers({ mcpManager: manager } as never,
-      async () => ({ store: content, reload } as never));
+      async () => ({ store: content, reload } as never), unavailableMarketplace);
     const draft = await invoke(CHANNELS.pluginStudio.writeDraft, hostFrameEvent(), { name: "team-kit", version: "1.0.0",
       description: "A team plugin", references: [{ kind: "connector", name: "sample" }] });
     expect(draft).toMatchObject({ ok: true });
@@ -317,7 +325,7 @@ describe("plugin Studio IPC", () => {
     const key = "stored-\"-credential";
     registerPluginStudioHandlers({ mcpManager: {
       getStudioStoredCredentialValues: async () => [key],
-    } } as never, async () => ({ store: content, reload } as never));
+    } } as never, async () => ({ store: content, reload } as never), unavailableMarketplace);
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "mcp.json", text: JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
@@ -399,7 +407,7 @@ describe("plugin Studio IPC", () => {
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });
     // Windows selects agent plugins through the ledger; only settings-owned content gets a settings validator.
     expect(activate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
-      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function), undefined] : []));
+      expect.any(String), [consent], expect.any(Function), undefined);
     const zipPath = join(root, "installed-export.zip");
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: zipPath } as never);
     expect(await invoke(CHANNELS.pluginStudio.exportInstalled, hostFrameEvent(), "team-kit", true))
@@ -530,7 +538,7 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
     loaded[0].content.files.find(({ path }) => path === "skills/z-valid/SKILL.md")?.data.toString()).toContain("description: Notes");
 });
 
-it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {
+it("repairs a withheld folder journal from the reviewed Studio capture", async () => {
   const path = join(root, "source");
   const name = "team-kit";
   await mkdir(path);
@@ -558,16 +566,17 @@ it("refuses a reviewed Studio reinstall while a folder journal is withheld", asy
   content = await ContentStore.open({ root: packages, activation: {
     activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
   } });
-  expect(content.heldInstall).toEqual(previous);
+  expect(content.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
   expect((await content.load()).loaded).toEqual([]);
-  const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
   expect(await invoke(channels.installFromFile, hostFrameEvent(), previewId, []))
-    .toEqual({ ok: false, code: "unavailable", message: refusal.message });
-  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-  expect(content.heldInstall).toEqual(previous);
-  expect(await content.load()).toEqual({ loaded: [], broken: [] });
-  expect(activate).toHaveBeenCalledTimes(1);
-  expect(reload).toHaveBeenCalledTimes(1);
+    .toMatchObject({ ok: true, value: { name, sourceId: null } });
+  const committed = JSON.parse(await readFile(ledgerPath, "utf8"));
+  expect(committed).toMatchObject({ version: 3, retainedEntries: [candidate, previous] });
+  expect(committed.pendingInstall).toBeUndefined();
+  expect(content.lifecycle()).toMatchObject([{ state: "settled", generation: { name } }]);
+  expect((await content.load()).loaded).toHaveLength(1);
+  expect(activate).toHaveBeenCalledTimes(2);
+  expect(reload).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {

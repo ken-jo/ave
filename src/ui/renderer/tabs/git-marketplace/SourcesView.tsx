@@ -268,6 +268,9 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                     {statusDetail !== null && (
                       <p className="mt-0.5 min-w-48 max-w-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid={`git-marketplace:source:${source.id}:status-detail`}>{statusDetail}</p>
                     )}
+                    {"retainedArchive" in status && status.retainedArchive && (
+                      <p className="mt-0.5 text-muted-foreground">{t("gitMarketplace.sources.retainedArchive")}</p>
+                    )}
                     {allowable !== null && (status.state === "unreachable" || status.state === "auth-required") && (
                       <Button
                         size="sm"

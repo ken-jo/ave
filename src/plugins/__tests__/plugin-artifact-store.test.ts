@@ -63,9 +63,9 @@ import {
 } from "../plugin-artifact-store.js";
 import { assertLocalExtensionStart, PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
 import { verifyInstallReceiptRaw } from "../plugin-install-receipt.js";
 import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "../plugin-contributions.js";
-import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
 import { PLUGIN_SOCKET_DISCARD_DIR_NAME } from "../plugin-storage-layout.js";
 import * as installedEntryFs from "../installed-entry-fs.js";
 import { cleanupTmpDir, makeStore, makeTmpDir } from "./artifact-store-test-helpers.js";

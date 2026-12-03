@@ -288,7 +288,7 @@ it("keeps the active linked generation serving after a wildcard config refresh",
   await expect(runtime.restartPlugin(LINKED_EXTENSION_ID)).rejects.toThrow("Reload local content");
 });
 
-it("switches an installed extension to a consented local entry and restores the installed payload", async () => {
+it.each(["switch", "withdraw"] as const)("retires a consented local entry with %s", async (mode) => {
   setIsPackaged(true);
   const tool = { name: "read_build", inputSchema: { type: "object" as const, properties: {} } };
   const raw = JSON.stringify(agentPluginsDocument(makeTestManifest({ id: PLUGIN_ID, entry: "entry.mjs", tools: [tool] })));
@@ -322,6 +322,14 @@ it("switches an installed extension to a consented local entry and restores the 
   };
   const failedCapture = await retain();
   const refused = bind(failedCapture);
+  const installed = { id: PLUGIN_ID, manifestPath, enabled: true };
+  const recovering = { ...installed, pendingCleanup: [{ kind: "obsolete-artifact" as const, path: join(pluginDir, "obsolete") }] };
+  await writeTestPluginRegistry(fixture, [recovering]);
+  await expect(runtime.activateLocalArtifact({ localCapture: refused, confirmSwitch: true, assertPublicationAllowed: () => {} }))
+    .rejects.toThrow("Extension install recovery");
+  expect(await runtime.call("read_build")).toBe("installed");
+  await refused.capture.verify();
+  await writeTestPluginRegistry(fixture, [installed]);
   await expect(runtime.activateLocalArtifact({ localCapture: refused, confirmSwitch: false, assertPublicationAllowed: () => {} }))
     .rejects.toThrow("explicit switch");
   await expect(runtime.activateLocalArtifact({ localCapture: refused, confirmSwitch: true,
@@ -335,6 +343,25 @@ it("switches an installed extension to a consented local entry and restores the 
   expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBe(localCapture);
   expect(await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8")).toBe(savedReceipt);
   expect(await readFile(join(pluginDir, "entry.mjs"), "utf8")).toBe(entry("installed"));
+  if (mode === "withdraw") {
+    const heldDisabled = { ...recovering, enabled: false };
+    await writeTestPluginRegistry(fixture, [heldDisabled]);
+    await runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "withdraw");
+    expect(runtime.listPluginIds()).not.toContain(PLUGIN_ID);
+    expect(runtime.isPluginEnabled(PLUGIN_ID)).toBe(false);
+    expect(JSON.parse(await readFile(fixture.registryPath, "utf8")).plugins).toEqual([heldDisabled]);
+    await writeTestPluginRegistry(fixture, [{ ...installed, enabled: false }]);
+    await runtime.setPluginEnabled(PLUGIN_ID, true);
+    expect(JSON.parse(await readFile(fixture.registryPath, "utf8")).plugins).toEqual([
+      expect.objectContaining({ id: PLUGIN_ID, enabled: true }),
+    ]);
+    expect(await runtime.call("read_build")).toBe("installed");
+    return;
+  }
+  await writeTestPluginRegistry(fixture, [recovering]);
+  await expect(runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "switch")).rejects.toThrow("unavailable for restoration");
+  expect(await runtime.call("read_build")).toBe("local");
+  await writeTestPluginRegistry(fixture, [installed]);
   // The installed receipt must verify before the serving local generation is displaced.
   await writeFile(join(pluginDir, "entry.mjs"), entry("damaged"));
   await expect(runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "switch")).rejects.toThrow(/receipt|digest|hash/i);

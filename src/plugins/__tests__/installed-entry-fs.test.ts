@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdir, mkdtemp, open, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { removePluginTreeNowOrAtBoot, tombstoneAndDeferredRemove, TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
+import { removePluginTreeNowOrAtBoot, tombstoneAndDeferredRemove } from "../installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 
 describe("tombstoneAndDeferredRemove", () => {

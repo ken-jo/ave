@@ -33,7 +33,6 @@ vi.mock("../gated.js", () => ({
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
-import { deferred } from "../../__tests__/support/deferred.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../data/settings-store.js";
@@ -48,7 +47,6 @@ import { ContentStore, type StagedContent } from "../../marketplace/content/stor
 import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
 import { retainedCommitsFrom } from "../../marketplace/sources/retained.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { folderService } from "../../marketplace/__tests__/fixtures/folder-service.js";
 import { FakeVolume, TEST_FOLDER_LIMITS } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
@@ -61,7 +59,7 @@ import { createContentActivation, loadInstalledContent, registerMarketplaceConte
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
 /** No installed package here has an MCP server: the runtime only registers its lease source. */
-const LEASE_ONLY_MCP = { registerGenerationLeaseSource: () => undefined, registerBundledCredentialSource: () => undefined };
+const LEASE_ONLY_MCP = { registerGenerationLeaseSource: () => undefined, registerBundledCredentialSource: () => undefined, hasRetainedAgentPluginOAuth: async () => false };
 function agentPluginStoreFixture() {
   const setInstalledAgentPlugins = vi.fn();
   return {
@@ -76,7 +74,7 @@ const port = {
   servedFile: () => null,
 };
 const runtime = (service: typeof port) => ({
-  store: { list: () => [] } as unknown as ContentStore,
+  store: { list: () => [], lifecycle: () => [], hasRecoveryHold: () => false } as unknown as ContentStore,
   service,
   reload: async () => {},
   removeAgentPluginData: async () => {},
@@ -122,54 +120,30 @@ describe("registerMarketplaceContentHandlers", () => {
     expect(content.routineTemplates).toEqual([]);
   });
 
-  it("carries keys-only repairs through preload while excluding a held journal key", async () => {
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      const repair = new Map([["provider:fixture-router", null], ["messaging-connection:fixture-chat", null]]);
-      registerMarketplaceContentHandlers(installedDeps([], { status: "verified", selections: {}, repair }), TOKEN, async () => ({
-        ...runtime(port), store: { heldInstall: { kind: "messaging-connection", name: "fixture-chat" } } as unknown as ContentStore,
-      }));
-      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-        ok: true, content: { ...content, marketplaceRecoveryPackages: ["provider:fixture-router"] },
-      });
-    } finally {
-      platform.mockRestore();
-    }
+  it.each([true, false])("projects recovery capabilities through preload (admitted repair: %s)", async (canRepair) => {
+    const key = "provider:fixture-router";
+    registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
+      ...runtime(port), store: {
+        lifecycle: () => [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair } }],
+        hasRecoveryHold: () => false,
+      } as unknown as ContentStore,
+    }));
+    await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+      ok: true, content: {
+        ...content, marketplaceRecoveryPackages: [key],
+        ...(canRepair ? { marketplaceRepairPackages: [key] } : {}),
+      },
+    });
   });
 
-  it.runIf(process.platform === "win32").each(["verified", "unavailable"] as const)(
-    "projects validated marketplace recovery keys and the empty notice from a %s selection",
-    async (status) => {
-      const repair = ["provider:fixture-router", "provider:Legacy.Router_2", "messaging-connection:fixture-chat"];
-      const marked = new Map(repair.map((key) => [key, null]));
-      const selection: MarketplaceContentSelection = status === "verified"
-        ? { status, selections: {}, repair: marked }
-        : { status, retainedPayload: true, repair: marked };
-      registerMarketplaceContentHandlers(installedDeps([], selection), TOKEN, async () => runtime(port));
-      const installed = electron.handlers.get(CHANNELS.marketplaceContent.installed);
-      if (!installed) throw new Error("Installed content handler was not registered");
-      await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: repair } });
-      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-        ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
-      });
-      marked.set("provider:invalid/path", null);
-      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-        ok: true, content: { ...content, marketplaceRecoveryPackages: repair },
-      });
-      marked.clear();
-      await expect(installed({})).resolves.toEqual({ ok: true, content: { ...content, marketplaceRecoveryPackages: [] } });
-    },
-  );
-
-  it.runIf(process.platform === "win32").each([undefined, true] as const)(
-    "only adds a global notice to an unavailable selection without a repair map when retained payload is reported (%s)",
-    async (retainedPayload) => {
-      registerMarketplaceContentHandlers(installedDeps([], { status: "unavailable", retainedPayload }), TOKEN, async () => runtime(port));
-      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-        ok: true, content: retainedPayload ? { ...content, marketplaceRecoveryPackages: [] } : content,
-      });
-    },
-  );
+  it("projects a namespace hold without manufacturing a package row", async () => {
+    registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
+      ...runtime(port), store: { lifecycle: () => [], hasRecoveryHold: () => true } as unknown as ContentStore,
+    }));
+    await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+      ok: true, content: { ...content, marketplaceRecoveryPackages: [] },
+    });
+  });
 
   it("serves an asset request through the same load, even before the renderer asks", async () => {
     const servedFile = vi.fn(() => null);
@@ -200,9 +174,9 @@ function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarket
   return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }) };
 }
 
-describe("loadInstalledContent", () => {
-  withSourceHostResources();
+withSourceHostResources();
 
+describe("loadInstalledContent", () => {
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "ave-installed-content-"));
@@ -257,7 +231,7 @@ describe("loadInstalledContent", () => {
     { phase: "initial load", ruleSource: "acme" },
     { phase: "feed-triggered reload", ruleSource: "other-source" },
     { phase: "feed-triggered reload", ruleSource: "acme" },
-  ])("refuses a version revoked by $ruleSource on $phase", async ({ phase, ruleSource }) => {
+  ])("uses the exact source binding for a $ruleSource revocation on $phase", async ({ phase, ruleSource }) => {
     const { revocationSink } = await import("../domains/git-marketplace.js");
     const rule: RevocationRule = { kind: "skill", name: "review", sourceId: ruleSource, versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
@@ -278,8 +252,8 @@ describe("loadInstalledContent", () => {
         broken: loaded.service.installed().broken,
         activeSkills: skillStore.setInstalledPackages.mock.lastCall?.[0],
       }).toEqual({
-        broken: [{ kind: "skill", name: "review", problem: `revoked by ${ruleSource}: Withdrawn` }],
-        activeSkills: [],
+        broken: ruleSource === "acme" ? [{ kind: "skill", name: "review", problem: `revoked by ${ruleSource}: Withdrawn` }] : [],
+        activeSkills: ruleSource === "acme" ? [] : installedSkills,
       });
     } finally {
       revocationRegistry.resetForTesting();
@@ -293,11 +267,11 @@ describe("loadInstalledContent", () => {
     await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager } as unknown as IpcDeps, TOKEN, root);
     expect(sources).toHaveLength(1);
     expect(await sources[0]!.installedPackages()).toEqual(
-      process.platform === "win32" && inventory === "missing" ? undefined : new Set(),
+      inventory === "missing" ? undefined : new Set(),
     );
   });
 
-  it.each(["language", "theme"])("keeps agent-plugin ownership known with a retired %s ledger entry", async (kind) => {
+  it.each(["language", "theme"])("projects the installed agent plugin with a retired %s ledger entry", async (kind) => {
     const files = { "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }) };
     const bytes = Object.entries(files).map(([path, data]) => ({ path, data: Buffer.from(data) }));
     await install("agent-plugin", "writer-plugin", files, { kind: "agent-plugin", components: deriveAgentPluginComponents(bytes), files: bytes });
@@ -311,10 +285,13 @@ describe("loadInstalledContent", () => {
     saved.packages.push(legacy);
     await writeFile(path, JSON.stringify(saved));
     const register = vi.fn();
-    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [],
+    const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
+    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), skillStore, getAppWindows: () => [],
       mcpManager: { ...LEASE_ONLY_MCP, registerBundledCredentialSource: register } } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
+    expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([expect.objectContaining({ name: "writer-plugin" })]);
     expect(register).toHaveBeenCalledTimes(1);
+    // Credential collection requires durable inventory even when the plugin can be projected.
     expect(await register.mock.calls[0]![1].installedPackages()).toEqual(new Set(["writer-plugin"]));
   });
 
@@ -417,7 +394,7 @@ describe("loadInstalledContent", () => {
       }
       const ledger = await readFile(ledgerPath, "utf8");
       if (scenario === "refused replacement") {
-        expect(JSON.parse(ledger)).toEqual({ version: 1, packages: [entry] });
+        expect(JSON.parse(ledger)).toEqual({ version: 3, packages: [entry], selectionPublication: "write-through" });
       }
 
       const [loaded] = (await store.load()).loaded;
@@ -455,20 +432,7 @@ describe("loadInstalledContent", () => {
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const personaPromptStore = agentPluginStoreFixture();
     const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
-    // Wait for the actual removal to finish before teardown starts removing its parent.
-    const payloadRemoval = deferred<{ done: Promise<void> }>();
-    let removalTarget: string;
-    const bindFiles = aveHomeAuthority.bindAveHomeFiles;
-    const spy = vi.spyOn(aveHomeAuthority, "bindAveHomeFiles").mockImplementation((destination, home) => {
-      const files = bindFiles(destination, home);
-      if (destination !== root) return files;
-      return { ...files, remove(path, options) {
-        const done = files.remove(path, options);
-        if (path === removalTarget) payloadRemoval.resolve({ done });
-        return done;
-      } };
-    });
-    const loaded = await loadInstalledContent(deps, TOKEN, root).finally(() => spy.mockRestore());
+    const loaded = await loadInstalledContent(deps, TOKEN, root);
     const files = {
       "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }),
       "skills/draft/SKILL.md": "---\nname: draft\ndescription: Draft text\n---\nDraft the text.",
@@ -488,14 +452,15 @@ describe("loadInstalledContent", () => {
       expect.objectContaining({ name: "writer-plugin" }),
     ]);
     const payloadDir = loaded.store.packageDir(entry);
-    removalTarget = process.platform === "win32" ? payloadDir : join(root, "agent-plugin", "writer-plugin");
+    await expect(access(payloadDir)).resolves.toBeUndefined();
     await loaded.store.uninstall("agent-plugin", "writer-plugin", EMPTY_MARKETPLACE_POLICY);
-    await (await payloadRemoval.promise).done;
+    // Windows keeps retired payloads until ledger selection can prove durability.
+    if (process.platform === "win32") await expect(access(payloadDir)).resolves.toBeUndefined();
+    else await vi.waitFor(() => expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT"));
     await loaded.reload();
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(agentProfileStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
-    await expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT");
   });
 });
 
@@ -503,7 +468,7 @@ vi.mock("../../shared/windows-path-facts.js", async (original) =>
   (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const journalRefusalCases = [1, 2].flatMap((version) => (["reinstall", "uninstall"] as const).map((action) => ({ version, action })));
-it.each(journalRefusalCases)("refuses v$version journal $action before any write and preserves retained snapshots and IPC rows", async ({ version, action }) => {
+it.each(journalRefusalCases)("refuses v$version journal $action before selection and preserves retained snapshots and IPC rows", async ({ version, action }) => {
   const root = mkdtempSync(join(tmpdir(), "ave-review-"));
   const { settingsFilePath } = await import("../../data/settings-store.js");
   const packages = join(root, "packages");
@@ -574,18 +539,16 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
     const expectHeld = async (service = settings, store = pending) => {
       listedStore = store;
       expect(store.list()).toEqual([]);
-      expect(store.heldInstall).toMatchObject({ kind, name });
-      expect(store.list("admission")).toEqual([]);
-      expect(store.list("management")).toMatchObject([{ kind, name }]);
+      expect(store.lifecycle()).toMatchObject([{ state: "withheld-ambiguous", target: { kind, name } }]);
       const installed = await preload.installed();
       expect(installed.ok).toBe(true);
       if (!installed.ok) throw new Error("Expected the installed-content view");
-      expect(installed.content.marketplaceRecoveryPackages ?? []).not.toContain(key);
+      expect(installed.content.marketplaceRecoveryPackages).toContain(key);
       for (const view of [service.get("marketplace"), service.getSaved("marketplace"), service.getAll().marketplace]) {
         expect(view.installedMessagingConnections).toEqual([]);
         expect(view.contentSelections?.[key]).toBeUndefined();
       }
-      expect(service.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", withheld: key });
+      expect(service.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified" });
       expect(await contentLedgerOrigins(ledgerPath, () => service.getSavedMarketplaceContentSelection())()).toEqual([]);
       expect(await retained("fixture")).toEqual(new Set(["a".repeat(40), "b".repeat(40)]));
     };
@@ -595,20 +558,21 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
     const unsubscribe = preload.onChanged(() => { refreshed.push(preload.installed()); });
     try {
       if (action === "reinstall") {
-        const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
-        await expect(pending.install(update)).rejects.toMatchObject(refusal);
+        await expect(pending.install(update)).rejects.toThrow("Content recovery requires an admitted repair");
       } else {
-        await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY))
-          .rejects.toThrow("Marketplace content recovery required for selection");
+        writer.mockRejectedValueOnce(new Error("Repair stage refused"));
+        await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)).rejects.toThrow("Repair stage refused");
       }
-      expect(writer).not.toHaveBeenCalled();
-      expect(replace).not.toHaveBeenCalled();
+      expect(writer).toHaveBeenCalledTimes(action === "uninstall" ? 1 : 0);
+      expect(replace).toHaveBeenCalledTimes(action === "uninstall" ? 1 : 0);
       expect(send).not.toHaveBeenCalled();
       expect(refreshed).toEqual([]);
       await expectHeld();
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       expect(await readFile(path, "utf8")).toBe(savedBeforeAttempt);
-      await expect(access(join(packages, "recovery-identities.json"))).rejects.toHaveProperty("code", "ENOENT");
+      const protectedKeys = join(packages, "recovery-identities.json");
+      if (action === "uninstall") expect(JSON.parse(await readFile(protectedKeys, "utf8"))).toEqual({ version: 1, keys: [key] });
+      else await expect(access(protectedKeys)).rejects.toHaveProperty("code", "ENOENT");
     } finally {
       unsubscribe();
       writer.mockRestore();
@@ -623,9 +587,11 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
       await mkdir(snapshots, { recursive: true });
       const historical = ["a", "b"].map((letter) => join(snapshots, `${letter.repeat(40)}.json`));
       const unreferenced = join(snapshots, `${"e".repeat(40)}.json`);
-      await Promise.all([...historical, unreferenced].map((snapshot) => writeFile(snapshot, "{}")));
+      const pin = "c".repeat(40);
+      await Promise.all([...historical, unreferenced, join(snapshots, `${pin}.json`)].map((snapshot) => writeFile(snapshot, "{}")));
+      await writeFile(join(snapshots, "..", "state.json"), JSON.stringify({ pinnedCommit: pin, enabled: true }));
       // biome-ignore lint/complexity/useLiteralKeys: Exercise the source sync keep set with independently chosen pins.
-      await harness.syncer["prune"]("fixture", "c".repeat(40), "d".repeat(40));
+      await harness.syncer["prune"]("fixture", pin, "d".repeat(40));
       for (const snapshot of historical) expect(await readFile(snapshot, "utf8")).toBe("{}");
       await expect(access(unreferenced)).rejects.toHaveProperty("code", "ENOENT");
     } finally {

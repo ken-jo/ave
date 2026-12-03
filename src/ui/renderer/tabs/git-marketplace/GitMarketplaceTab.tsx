@@ -1,3 +1,4 @@
+import { useInstalledContent } from "../../installed-content.js";
 import { useAppSettingsControls, useSettingsDocumentRead, useSettingsEditor } from "../../context/SettingsEditorContext.js";
 import { EmptyState } from "../../../../components/ui/empty-state.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -77,6 +78,7 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
   const { t } = useTranslation();
   const initials = entry.displayName.replace(/[^A-Za-z0-9가-힣]/gu, "").slice(0, 2) || entry.key.kind.slice(0, 2);
   const bound = entry.key.sourceId !== null;
+  const repair = useInstalledContent().marketplaceRepairPackages?.includes(`${entry.key.kind}:${entry.key.name}`);
   return (
     <div
       className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-left"
@@ -120,7 +122,7 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
-        ) : entry.state.state === "unavailable" ? (
+        ) : entry.state.state === "unavailable" && !repair ? (
           <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
         ) : (
           <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-dense" onClick={onUninstallUnbound}>
@@ -220,11 +222,13 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
       void loadCatalogRef.current();
     });
     const offSync = market.onSyncProgress(() => void loadSources());
+    const offRecovery = api.installedContent?.onChanged(() => void loadCatalogRef.current());
     return () => {
       offCatalog();
       offSync();
+      offRecovery?.();
     };
-  }, [market, loadSources]);
+  }, [api.installedContent, market, loadSources]);
 
   // A deep link opens the confirming UI only: the package sheet or the Add dialog.
   useEffect(() => {

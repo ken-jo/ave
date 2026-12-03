@@ -1,3 +1,4 @@
+import { replaceContentDocumentIf } from "../marketplace/content/removal.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { dirname, isAbsolute, join } from "node:path";
@@ -288,11 +289,11 @@ export class PluginContributionTrustStore {
       })) next.delete(id);
     }
     if (next.size === this.approvals.size) return;
-    this.persist(next);
+    this.persist(next, true);
     this.approvals = next;
   }
 
-  private persist(approvals: ReadonlyMap<string, PluginContributionTrustRecord>): void {
+  private persist(approvals: ReadonlyMap<string, PluginContributionTrustRecord>, removing = false): void {
     if (!this.path) return;
     const path = this.path;
     bindAveHomeFilesSync(path).mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -301,7 +302,18 @@ export class PluginContributionTrustStore {
       kind: this.kind,
       approvals: [...approvals.values()],
     };
-    writeAveHomeAuthorityFile(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
+    const encoded = `${JSON.stringify(body, null, 2)}\n`;
+    if (removing) {
+      const before = readAveHomeInputSync(path, { requireRegularFile: true });
+      const approvalsBefore = this.approvals;
+      const replaced = before.status === "trusted" && replaceContentDocumentIf(path, encoded, () => {
+        const current = readAveHomeInputSync(path, { requireRegularFile: true });
+        return this.approvals === approvalsBefore && current.status === "trusted" && current.bytes.equals(before.bytes);
+      });
+      if (!replaced) throw new Error("Local component receipts changed before removal");
+    } else {
+      writeAveHomeAuthorityFile(path, encoded, 0o600);
+    }
   }
 }
 

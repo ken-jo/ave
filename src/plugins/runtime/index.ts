@@ -16,7 +16,7 @@ import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
-import { readPluginRegistry, updatePluginRegistry } from "../registry.js";
+import { readPluginRegistry, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
@@ -4674,17 +4674,27 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       || revocationRegistry.evaluate("plugin", manifest.id, manifest.version).kind !== "allow") {
       throw new Error("Local extension is not admitted for this app version");
     }
-    return this.activateArtifact({
-      pluginRoot: capture.pluginRoot, receiptRaw: capture.receiptRaw, manifest,
-      durableCommit: async () => {
-        await capture.verify();
-        const claim = this.getPluginInstallClaim(manifest.id);
-        if (claim) await assertDisableAllowed(false, claim, manifest.id, this.deploymentGuard);
-        await localCapture.refreshPolicy();
-        assertLocalExtensionStart(localCapture);
-        input.assertPublicationAllowed();
-      },
-    }, input);
+    const registryPath = this.registryPath;
+    if (!registryPath) throw new Error("Installed extension storage is unavailable");
+    return withPluginInstallLock(manifest.id, async () => {
+      const assertInstallSettled = async () => {
+        const state = resolveExtensionInstall(await readPluginRegistry(registryPath), this.getPluginInstallClaim(manifest.id) ?? manifest.id);
+        if (state.state !== "settled" && state.state !== "removed") throw new Error("Extension install recovery prevents using the local build");
+      };
+      await assertInstallSettled();
+      return this.activateArtifact({
+        pluginRoot: capture.pluginRoot, receiptRaw: capture.receiptRaw, manifest,
+        durableCommit: async () => {
+          await capture.verify();
+          await assertInstallSettled();
+          const claim = this.getPluginInstallClaim(manifest.id);
+          if (claim) await assertDisableAllowed(false, claim, manifest.id, this.deploymentGuard);
+          await localCapture.refreshPolicy();
+          assertLocalExtensionStart(localCapture);
+          input.assertPublicationAllowed();
+        },
+      }, input);
+    });
   }
 
   async retireLocalArtifact(pluginId: string, sourceBinding: string, mode: "switch" | "withdraw" = "withdraw"): Promise<void> {
@@ -4697,15 +4707,16 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         throw new Error("Installed extension storage is unavailable for restoration");
       }
       if (!this.isShuttingDown() && installId && this.registryPath && this.installReceiptCacheRoot) {
-        const registry = await readPluginRegistry(this.registryPath);
-        const entry = registry.plugins.find(({ id }) => id === installId);
-        if (mode === "switch" && (!entry || entry.pendingUpdate || entry.pendingCleanup)) {
-          throw new Error("Installed extension is unavailable for restoration");
-        }
-        if (entry?.enabled === false) this.inactivePluginIds.add(pluginId);
-        if (entry && entry.enabled !== false && !entry.pendingUpdate && !entry.pendingCleanup) {
-          const manifestPath = resolve(dirname(this.registryPath), entry.manifestPath);
-          try {
+        try {
+          const registry = await readPluginRegistry(this.registryPath);
+          const installed = resolveExtensionInstall(registry, installId);
+          const entry = installed.state === "settled" ? installed.generation : undefined;
+          if (mode === "switch" && !entry) {
+            throw new Error("Installed extension is unavailable for restoration");
+          }
+          if (installed.retained[0]?.enabled === false) this.inactivePluginIds.add(pluginId);
+          if (entry && entry.enabled !== false) {
+            const manifestPath = resolve(dirname(this.registryPath), entry.manifestPath);
             const pluginRoot = dirname(manifestPath);
             const manifest = await this.readManifest(manifestPath);
             const receiptRaw = await readInstallReceiptText(this.installReceiptCacheRoot, installId);
@@ -4713,12 +4724,12 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
               installId, manifest, pluginRoot, receiptRaw, registryEntry: entry, durableCommit: async () => {},
             }, undefined, local);
             return;
-          } catch (error) {
-            if (mode === "withdraw" && this.getRuntimeGenerationProjection(pluginId)?.localCapture === local) {
-              await lifecycle.deactivate(pluginId);
-            }
-            throw error;
           }
+        } catch (error) {
+          if (mode === "withdraw" && this.getRuntimeGenerationProjection(pluginId)?.localCapture === local) {
+            await lifecycle.deactivate(pluginId);
+          }
+          throw error;
         }
       }
       await lifecycle.deactivate(pluginId);

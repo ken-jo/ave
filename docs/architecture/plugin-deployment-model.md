@@ -133,7 +133,16 @@ The desktop owner approves the captured execution definition and its source.
 Before publication and dispatch, the host rechecks scope and live consent.
 An explicit switch can replace the active runtime for an installed ID. The
 installed artifact and receipt remain available for restoration, and the
-linked build uses source-qualified storage and host authority.
+linked build uses source-qualified storage and host authority. The switch
+shares the marketplace package lock for that extension ID. The package
+lifecycle resolver uses registry evidence to withhold a switch while the
+installed copy needs recovery. A staged local build does not claim a
+marketplace install or prevent a same-ID install.
+
+Capture cleanup removes only operation-owned staging or drained retained
+payloads through the content removal proof. Unlink revokes the source
+and its receipts through conditional authority writes. The original folder
+remains available to its owner.
 
 JavaScript entries use the existing child route. A process-kind build starts
 through the confined holder on macOS or Linux. This admission requires the

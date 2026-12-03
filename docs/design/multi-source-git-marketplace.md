@@ -73,7 +73,7 @@ interface SourceEntry {
 interface SourceState {       // marketplaces/<id>/state.json, every origin
   pinnedCommit: string | null;   // 40-hex for a git source, `local-<64 hex>` for a folder (§7.7); null until the first successful sync
   enabled: boolean;              // browsing and installing only (§7.3)
-  lastSync?: { at: string; result: "ok" | ErrorCode; candidate?: string };
+  lastSync?: { at: string; result: "ok" | ErrorCode; candidate?: string; retainedArchive?: true };
   pendingRewrite?: { candidate: string; seenAt: string };   // custom/direct awaiting review
   acknowledged?: StoredConfirmations;  // official and managed sources' confirmations (§7.4)
   folder?: { dev: string; ino: string };  // a folder source: the directory's identity when it was added (§7.7)
@@ -112,8 +112,9 @@ type SourceWarning = "unencrypted" | "token-unencrypted" | "internal-network" | 
 - Tokens live in the existing encrypted secret store under
   `marketplace.gitToken.<normalized host>`; no file above holds a secret.
 - `snapshots/` keeps the current pin, the previous pin, and every commit that
-  an installed package's `origin.commit` still references; older files are
-  pruned after each successful sync.
+  a retained install's `origin.commit` still references. After publishing the
+  new pin, sync rechecks retention before retiring each older snapshot. If
+  retention is unavailable, the published pin and older snapshots remain.
 - A `sources.json` entry that no longer passes the id and URL checks — a
   reserved id, an id a managed source now uses, a URL not in normalized form —
   stays in the file untouched but is not served; the Sources view lists it as
@@ -131,25 +132,26 @@ type SourceWarning = "unencrypted" | "token-unencrypted" | "internal-network" | 
   A snapshot at the pin that cannot be read or names another source or commit
   is the same code, and so is a source repository git cannot open (a sync
   records it as `repository-damaged`, never as a network failure). The
-  Sources row then offers *Repair*, for every origin. Under the source lock
-  it is crash-safe: when the old state still reads, it first writes the pin
-  and switch back atomically in place, then renames every other entry of
-  `marketplaces/<id>` into a `.trash-<id>-<random>` sibling (a source id never
-  starts with a dot), so `state.json` never leaves and a failure or crash at
-  any step keeps the pin. Without a readable state the whole directory is
-  renamed aside at once. The trash is then walked with `lstat`, never
-  following a link; a leftover is swept at the next open or Repair. A failed
-  write is `repair-write-failed`, a failed rename `repair-failed` (or
-  `repair-failed-unpinned` when there was no pin to keep), and none changes
-  what a readable pin says. The sweep never fails an open or a Repair: a
-  folder it cannot list is logged and left for later. A source repository
-  git cannot open is shown as Repair even while a rewritten history waits
-  for review, and accepting that review reports it the same way. Without a readable state the
-  source starts unpinned, so the user's Repair is what accepts the history
-  served then, and the row's sentence says so before they choose it
-  (`state-missing`, `state-invalid`, `state-unreadable`); the snapshot and
-  repository reasons keep the pin. Installed packages, tokens, policy and
-  `sources.json` live elsewhere and are not touched.
+  Sources row then offers *Repair*, for every origin. Repair preserves a
+  readable pin and switch and leaves snapshots available for resync. It moves
+  the Git repository aside so sync can download a fresh active copy. A retained
+  install or unavailable inventory keeps the archived copy alongside the
+  active repository and snapshots. If the remote cannot supply a replacement,
+  `repair-download-failed` reports the download failure and the preserved files.
+  Removing a source records its id in `sources.json` under
+  `pendingReclamation` in the same write that detaches it. Registry open and
+  sweep retry collection while the id is unregistered. A fresh retention check
+  must prove that no installed origin references the source. The record
+  reserves the id until collection succeeds.
+
+  Source repair uses a `.trash-<id>-<random>` sibling for admitted moves.
+  The sweep rechecks the identified source's retained origins before removing
+  that tree and walks with `lstat` so it does not follow links. Repair and boot
+  retain unattributed trash. A failed write is `repair-write-failed` and a
+  failed move is `repair-failed` or `repair-failed-unpinned`. A repository
+  problem is shown as Repair even while a rewritten history waits for review.
+  Recreating missing state starts the source unpinned. The reviewed Repair
+  accepts the version served then while keeping earlier retained evidence.
 
 ### 2.2 Snapshot
 
@@ -2556,7 +2558,7 @@ subject in both catalogs.
 | `SOURCE_INDEX_INVALID` | index failed validation; or a direct package (or a pasted `server.json`) has a name, version or component name with a credential's shape (below). A marketplace's package with one is dropped with a diagnostic instead | `name-reserved-prefix`, `version-reserved-prefix`, `component-reserved-prefix` (each `prefix`, `issuer`), `name-holds-credential`, `version-holds-credential`, `component-holds-credential` | `.indexInvalid`, `.indexInvalid.<reason>` |
 | `SOURCE_HISTORY_REWRITTEN` | non-descendant candidate | — | `.historyRewritten` |
 | `SOURCE_DISABLED` | install or update requested from a hidden source (it still syncs for packages bound to it, §7.3) | — | `.sourceDisabled` |
-| `SOURCE_LOCAL_DATA_DAMAGED` | the source's downloaded copy cannot be used (§2.1); a Repair that could not move it aside or write the kept pin back | pin lost: `state-missing`, `state-invalid`, `state-unreadable`; pin kept: `snapshot-invalid`, `snapshot-unreadable`, `repository-damaged`; Repair: `repair-failed` (a pin was kept), `repair-failed-unpinned` (none to keep), `repair-write-failed` (sourceId) — a message names files relative to the source and an fs error by its code, never a home path; a sentence names the source as its row does (the official source by its origin's name, another by its label, the id only when no listed source is known) | `.localDataDamaged`, `.localDataDamaged.<reason>` |
+| `SOURCE_LOCAL_DATA_DAMAGED` | the source's downloaded copy cannot be used (§2.1); a Repair that could not move it aside or write the kept pin back | pin lost: `state-missing`, `state-invalid`, `state-unreadable`; pin kept: `snapshot-invalid`, `snapshot-unreadable`, `repository-damaged`; Repair: `repair-download-failed` (the remote could not supply a replacement), `repair-failed` (a pin was kept), `repair-failed-unpinned` (none to keep), `repair-write-failed` (sourceId) — a message names files relative to the source and an fs error by its code, never a home path; a sentence names the source as its row does (the official source by its origin's name, another by its label, the id only when no listed source is known) | `.localDataDamaged`, `.localDataDamaged.<reason>` |
 | `SOURCE_LIST_UNREADABLE` | `marketplaces/sources.json`, the list of sources the user added, cannot be read or is not in Ave's format; every source change is refused until the user fixes or deletes it (no repair: it is the user's data) | `unreadable` (fsCode), `invalid` — the message names the file and an fs error by its code, never a home path | `.listUnreadable`, `.listUnreadable.<reason>` |
 | `SOURCE_LOCAL_UNREADABLE` | a folder source, or a folder being added, cannot be read (§7.7); the last good snapshot stays served and the next read tries again | `not-found` (path), `permission` (path, message), `io` (path, message), `moved` (path, target: the stored path now leads elsewhere, which is not read), `not-a-directory` (path), `ambiguous-case` (path: the volume resolves the typed name and two entries match it ignoring case), `changed-during-read` (path), `classifier-unavailable` (path: the Windows folder classifier is missing or broken, so Ave cannot tell whether the folder is on another computer) — `message` is the system's, scrubbed | `.localUnreadable`, `.localUnreadable.<reason>`; `notFound` with `.entry` (a folder being typed) and `.managed`, `moved` with `.managed` |
 | `PLAN_EXPIRED` | plan/preview id expired or reused, made under another managed policy (§12), a plan whose package is no longer installed as it was when the plan was made, or a component approval for a generation that is no longer installed (§15.6) | `policy-changed`, `package-changed` | `.planExpired`, `.planExpired.policyChanged`, `.planExpired.packageChanged` |
@@ -5010,6 +5012,7 @@ the slice that adds the code or reason.
 | `SOURCE_LOCAL_DATA_DAMAGED` · `state-missing`, `state-invalid`, `state-unreadable` | W | "The downloaded copy of source <id> is damaged: <its record of the trusted version is missing, unreadable, or cannot be opened>." | "Repair downloads it again and trusts the version the source serves now, without checking it against the one you had." *Repair* on the row (every origin), in place of Refresh and the switch; for `state-unreadable`, fixing the folder's permissions keeps the check; *Copy details* | "복구하면 이전 버전과 대조하지 않은 채 지금 제공되는 버전을 신뢰합니다. 소스에서 복구를 누르세요." |
 | · `snapshot-invalid`, `snapshot-unreadable`, `repository-damaged` | E | "The downloaded copy of source <id> is damaged: <its package list or its git repository>." | *Repair*; "the version Ave trusts is kept" | "Ave가 신뢰하는 버전은 유지됩니다." |
 | · `repair-failed`, `repair-failed-unpinned` | E | "Ave could not move the damaged copy of the <source> source aside, so it was not downloaded again", adding "the version Ave trusts is kept" only for `repair-failed`. | "Quit other Ave windows and choose Repair again"; *Copy details* for the administrator | "다른 Ave 창을 닫고 복구를 다시 누르세요." |
+| · `repair-download-failed` | E | The remote could not supply a replacement. The previous repository and saved snapshots are kept. | Check access to the source and choose Repair again. | "소스에 접근할 수 있는지 확인한 뒤 복구를 다시 누르세요." |
 | · `repair-write-failed` | E | "Ave could not save the <source> source's record of the version it trusts, so the source was not downloaded again." | "Check the free disk space and that your account can write the Ave data folder, then choose Repair again." | "디스크 공간과 쓰기 권한을 확인한 뒤 복구를 다시 누르세요." |
 | `SOURCE_LIST_UNREADABLE` · `unreadable`, `invalid` | E | "Ave cannot read the list of sources you added, `marketplaces/sources.json` in the Ave data folder (<fsCode>, or not in the format Ave writes), so it changes no source until it is fixed." | "Fix the file or delete it, then restart Ave. Deleting it removes only the sources you added: the official and organization sources and your installed packages stay." *Copy details* for an invalid file | "직접 추가한 소스 목록(Ave 데이터 폴더의 marketplaces/sources.json)을 읽을 수 없습니다. 고치거나 지운 뒤 Ave를 다시 시작하세요. 지우면 직접 추가한 소스만 사라집니다." |
 | `SOURCE_NAME_RESERVED`, `SOURCE_ID_INVALID` | E | "<id> is reserved or not a valid id (2–63 lowercase letters, digits and `-`)." | "Choose another id." | "다른 ID를 고르세요." |

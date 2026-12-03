@@ -1,3 +1,4 @@
+import { contentRemovalViolations } from "./lib/content-removal-gate.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
@@ -59,7 +60,7 @@ const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync"
 const adapterImports = new Map([
   ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError", "PRIVATE_DIR_MODE", "PRIVATE_FILE_MODE"])],
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
-  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf"])],
+  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf", "writeNewNamespaceFile"])],
   ["with-file-lock.js", new Set(["createSerialQueue", "FileLockReleaseError", "withInProcessFileQueue"])],
   ["ave-home-trust.js", new Set(["approveAveHomeTrustItems", "assertAveHomeInputWritable", "aveHomeTreeDigest", "AVE_HOME_INPUT_MAX_BYTES", "AveHomeInputSizeLimitError", "AveHomeTrustReviewError", "batchAveHomeInputWritesSync", "evaluateAveHomeTrustAtBoot", "forgetAveHomeInputSync", "getAveHomeTrustReview", "isWindowsAveHomeAuthorityPath", "readAveHomeEntrySync", "readAveHomeInput", "readAveHomeInputSync", "readAveHomeTreeDigestSync", "removeAveHomeTrustItem", "writeAveHomeInputFileSync"])],
   ["transient-fs-lock-retry.js", new Set(["retryOnTransientFsLock", "scheduleTransientFsLockRetry", "isTransientFsLockError"])],
@@ -273,6 +274,7 @@ function isAuthorityDependency(entry, source) {
 
 // These adapters implement the checked effects and may depend directly on the OS.
 const authorityAdapters = new Set([
+  "src/marketplace/content/removal.ts",
   "src/main/storage/feature-namespace.ts",
   "src/main/storage/rewrite-keeping-bytes.ts",
   // Lock ownership is established before the Ave home can be sealed.
@@ -311,6 +313,10 @@ do {
 } while (changed);
 for (const file of paths) {
   const source = sources.get(resolve(file));
+  for (const violation of contentRemovalViolations(file, source)) {
+    console.error(`${file}: use the content absence proof in place of ${violation}`);
+    process.exitCode = 1;
+  }
   if (authorityAdapters.has(file)) continue;
   if (!namedBoundaries.has(file) && !importsByFile.get(file).some((entry) => isAuthorityDependency(entry, source))) continue;
   for (const violation of violations(source)) {

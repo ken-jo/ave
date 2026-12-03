@@ -4,8 +4,9 @@ import AdmZip from "adm-zip";
 import type { MarketplaceArtifactLimits } from "../../plugins/marketplace-artifact-limits.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import type { McpServerConfig } from "../../mcp/types.js";
+import { discardMarketplaceScratch } from "../content/removal.js";
 import { HTTP_HEADER_NAME_RE, MAX_NAME_LEN, RESERVED_HEADERS, isSafeMcpEnvironmentName } from "../../mcp/safe-names.js";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CatalogRow } from "../catalog/aggregate.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
@@ -318,7 +319,7 @@ async function exportServerFiles(plan: McpInstallPlan, deps: McpResolveDeps): Pr
     for (const file of files) zip.addFile(file.path, file.data, "", file.executable ? 0o755 : 0o644);
     return { zipBuffer: zip.toBuffer(), digest: treeDigest(files) };
   } finally {
-    await rm(dest, { recursive: true, force: true });
+    await discardMarketplaceScratch(dest);
   }
 }
 
