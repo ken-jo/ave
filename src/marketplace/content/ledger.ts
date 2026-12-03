@@ -22,6 +22,7 @@ import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
 import { agentPluginStorageName, isPortablePluginName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
+import { treeDigest } from "../resolve/tree-digest.js";
 import { checkContentFiles, CONTENT_KINDS, CONTENT_RULES, type ContentKind } from "./rules.js";
 import { parseContent } from "./kinds.js";
 import { InstalledDigestMismatchError, readInstalledFiles } from "./installed-files.js";
