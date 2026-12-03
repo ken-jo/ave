@@ -18,6 +18,7 @@ import { SettingsService, settingsFilePath } from "../../../data/settings-store.
 import * as settingsNormalization from "../../../data/settings-normalization.js";
 import { LlmProviderSettingsError } from "../../../shared/custom-provider.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as homeAuthority from "../../../shared/ave-home-authority.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -39,6 +40,28 @@ describe("installed content mutation admission", () => {
   const fixture = registerSupplementalMutationAdmissionFixture();
   const { activation, bootStore: bootFixture, restamp } = fixture;
   registerSupplementalRecoveryTests(fixture);
+
+  describe("retained retired content", () => {
+    withSourceHostResources();
+
+    it.each(["theme", "language"] as const)("publishes a valid global notice through preload for unrecorded %s content", async (kind) => {
+      if (process.platform === "win32") await bootFixture();
+      else vi.stubEnv("AVE_HOME", fixture.root);
+      try {
+        const packages = join(fixture.root, "packages");
+        const payload = join(packages, kind, "fixture", "1.0.0", `${kind}.json`);
+        await fs.mkdir(join(payload, ".."), { recursive: true });
+        await fs.writeFile(payload, "{}");
+        const { view } = await reopenRecovery({ userDataPath: fixture.root, encryption: unavailableSecretEncryption }, packages);
+        expect(view.marketplaceRecoveryPackages).toEqual([]);
+        expect(view.marketplaceRepairPackages).toBeUndefined();
+        expect(readFileSync(payload, "utf8")).toBe("{}");
+      } finally {
+        if (process.platform !== "win32") vi.unstubAllEnvs();
+      }
+    });
+  });
+
 
   it.runIf(process.platform === "win32").each(["committed", "refused"] as const)(
     "refreshes an open renderer after an ordinary settings save discovers a recovery key (%s)", async (outcome) => {

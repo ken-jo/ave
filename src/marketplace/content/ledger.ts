@@ -14,7 +14,7 @@ import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js"
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeFiles, openReadOnlyFile, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
-import { CONTENT_INSTALL_ID as INSTALL_ID, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
+import { CONTENT_INSTALL_ID as INSTALL_ID, isMarketplaceContentKey, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
@@ -686,7 +686,9 @@ function retainedPayloadKeys(root: string): string[] {
       if (!lstatSync(path).isDirectory()) continue;
       for (const entry of readdirSync(path, { withFileTypes: true })) {
         if (entry.isDirectory() && (isPackageName(entry.name) || kind === "agent-plugin" && isPortablePluginName(entry.name))) {
-          keys.push(`${kind}:${entry.name}`);
+          const key = `${kind}:${entry.name}`;
+          if (kind !== "language" && isMarketplaceContentKey(key)) keys.push(key);
+          else log.warn({ kind }, "Payload retained without a supported recovery identity");
         }
       }
     } catch (error) {
@@ -955,9 +957,10 @@ export class ContentLedger {
       for (const key of settings.declaredKeys ?? []) keys.add(key);
     }
     if (settings && settings.status !== "missing") for (const key of settings.repair?.keys() ?? []) keys.add(key);
-    return [...keys].map((key) => {
+    return [...keys].flatMap((key) => {
       const separator = key.indexOf(":");
-      return this.lifecycle(key.slice(0, separator) as ContentKind, key.slice(separator + 1), settings);
+      const kind = CONTENT_KINDS.find((value) => value === key.slice(0, separator));
+      return kind && isMarketplaceContentKey(key) ? [this.lifecycle(kind, key.slice(separator + 1), settings)] : [];
     });
   }
 

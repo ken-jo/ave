@@ -408,8 +408,15 @@ export function registerMarketplaceContentHandlers(
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
-    const targets = runtime.store.lifecycle().flatMap((state) =>
-      state.state === "settled" || state.state === "removed" ? [] : [state.target]);
+    const targets = runtime.store.lifecycle().flatMap((state) => {
+      if (state.state === "settled" || state.state === "removed") return [];
+      const { kind, name, canRepair } = state.target;
+      if (kind === "language") {
+        log.warn({ kind }, "Payload retained without a supported recovery identity");
+        return [];
+      }
+      return [{ kind, name, canRepair }];
+    });
     const recovery = targets.map(({ kind, name }) => `${kind}:${name}`);
     const repair = targets.filter(({ canRepair }) => canRepair).map(({ kind, name }) => `${kind}:${name}`);
     return { ok: true, content: {
