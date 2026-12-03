@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { captureLocalCandidate, captureLocalExtensionBuild, openLocalFolder } from "../local-content-capture.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../../plugins/public-contract.js";
 import { LocalContent } from "../local-content.js";
@@ -136,7 +137,7 @@ describe("local content capture", () => {
 });
 
 describe("local content publication", () => {
-  it("reconciles an extension review after edits and withdraws the generation at detach", async () => {
+  it("drains an edited extension before restaging and aborts it on detach", async () => {
     const home = join(fixture, "profile");
     const root = join(fixture, "build");
     const activity = createConversationActivityCoordinator();
@@ -184,14 +185,38 @@ describe("local content publication", () => {
       const prior = admitted;
       if (!prior) throw new Error("Local build was not admitted");
       await writeFile(program, "second");
-      const next = await getReview();
+      const retirementStarted = deferred<void>();
+      const finishWork = deferred<void>();
+      retireLocalArtifact.mockImplementationOnce(async () => {
+        retirementStarted.resolve();
+        await finishWork.promise;
+        try {
+          prior.signal.throwIfAborted();
+        } finally {
+          await prior.capture.release();
+          admitted = undefined;
+        }
+      });
+      const reload = getReview();
+      try {
+        await Promise.race([retirementStarted.promise, reload]);
+        expect(prior.signal.aborted).toBe(false);
+        await prior.capture.verify();
+      } finally {
+        finishWork.resolve();
+        await reload.catch(() => undefined);
+      }
+      const next = await reload;
       expect(next.digest).not.toBe(first.digest);
-      expect(prior.signal.aborted).toBe(true);
+      expect(prior.signal.aborted).toBe(false);
+      await expect(prior.capture.verify()).rejects.toThrow();
       await expect(content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, confirm))
         .rejects.toThrow("review changed");
       await content.decideExtension(next.id, { kind: "extension", digest: next.digest, action: "use" }, undefined, confirm);
       expect(confirm).toHaveBeenCalledTimes(2);
+      const detached = admitted;
       await content.detach(source.id);
+      expect(detached?.signal.aborted).toBe(true);
       expect(retireLocalArtifact).toHaveBeenCalledTimes(2);
     } finally {
       await extensions.withdraw();

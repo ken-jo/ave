@@ -68,8 +68,8 @@ export class LocalExtensionExecution {
       if (!present.has(active.candidate.binding) && active.candidate.source.isCurrent(workspace)) {
         await this.waitForIdle(signal);
         signal.throwIfAborted();
+        await this.retireGracefully(active, "withdraw");
         this.trust.revokeLocal(this.owner(active));
-        await this.remove(active);
       }
     }
     for (const candidate of candidates) {
@@ -87,13 +87,13 @@ export class LocalExtensionExecution {
         signal.throwIfAborted();
         if (!candidate.source.isCurrent(workspace)) throw new Error("Local build source changed before staging completed");
         if (this.builds.get(candidate.binding) !== previous) throw new Error("Local build changed during staging");
-        this.trust.reconcileLocalReceipts(({ pluginId, digest }) =>
-          pluginId !== candidate.binding || digest === capture.receipt.artifactSha256);
-        if (previous) await this.remove(previous);
+        if (previous) await this.retireGracefully(previous, "withdraw");
         signal.throwIfAborted();
         if (this.builds.has(candidate.binding) || !candidate.source.isCurrent(workspace)) {
           throw new Error("Local build changed before staging was published");
         }
+        this.trust.reconcileLocalReceipts(({ pluginId, digest }) =>
+          pluginId !== candidate.binding || digest === capture.receipt.artifactSha256);
         const active = { id: randomUUID(), candidate, capture, controller: new AbortController(), active: false };
         this.builds.set(candidate.binding, active);
       } catch (error) {
@@ -118,11 +118,7 @@ export class LocalExtensionExecution {
       } else {
         await this.waitForIdle(signal);
         signal.throwIfAborted();
-        const pluginId = active.candidate.build.name;
-        if (this.runtime.getRuntimeGenerationProjection(pluginId)?.localCapture?.capture === active.capture) {
-          await this.runtime.retireLocalArtifact(pluginId, active.candidate.binding, "switch");
-        }
-        await this.remove(active, false);
+        await this.retireGracefully(active, "switch");
       }
       return;
     }
@@ -244,6 +240,17 @@ export class LocalExtensionExecution {
           }
         },
       });
+    }
+  }
+
+  private async retireGracefully(active: LocalExtensionActivation, mode: "switch" | "withdraw"): Promise<void> {
+    const { candidate, capture } = active;
+    const isServing = () => this.runtime.getRuntimeGenerationProjection(candidate.build.name)?.localCapture?.capture === capture;
+    // Keep the binding live until the runtime closes admission and drains the generation.
+    try {
+      if (isServing()) await this.runtime.retireLocalArtifact(candidate.build.name, candidate.binding, mode);
+    } finally {
+      if (!isServing()) await this.remove(active, false);
     }
   }
 
