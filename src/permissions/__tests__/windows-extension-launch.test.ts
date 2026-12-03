@@ -8,7 +8,9 @@ import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
+import { admittedMxcChild, nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
+import { consumePluginChildInput } from "../../__tests__/support/plugin-child-input.js";
+import { servePluginChild } from "../../plugins/isolation/plugin-child-main.js";
 import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
@@ -423,8 +425,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
     const run = (version: string, prepareMxcChild?: () => Promise<ReturnType<typeof nativePluginLaunch>>) => {
       const entry = join(cwd, `plugin-${version}.js`);
-      writeFileSync(entry, "fixture entry");
-      const manifest = { id: pluginId, name: pluginId, version, entry, description: "Fixture", requires: { hostProtocol: "5" } };
+      writeFileSync(entry, "module.exports = async () => ({ handlers: {} });");
+      const manifest = { id: pluginId, name: pluginId, version, entry, description: "Fixture",
+        requires: { hostProtocol: "5" }, tools: [] };
       const pluginDataDir = join(cwd, "data");
       const factory = createOutOfProcessPluginFactory({
         manifest,
@@ -457,6 +460,83 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.spawn.mockRejectedValue(new Error("Unexpected host create"));
     await expect(run("2.0.0")).rejects.toThrow("Trusted Windows extension start was refused");
     expect(runtime.spawn).not.toHaveBeenCalled();
+  });
+
+  it("blocks plugin-child activation replacement until the retiring child reports verified exit", async () => {
+    const { run, registration } = pluginChildFixture("plugin-activation");
+    const finish = deferred<void>();
+    const retiring = deferred<void>();
+    const completion = deferred<{ exitCode: number; timedOut: boolean }>();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const service = servePluginChild(consumePluginChildInput(stdin, stdout), stdout);
+    let holdExit = false;
+    const dispose = vi.fn(async () => {
+      retiring.resolve();
+      if (holdExit) await finish.promise;
+      completion.resolve({ exitCode: 0, timedOut: false });
+    });
+    runtime.ready = true;
+    runtime.spawnPluginChild.mockImplementation(async (spec: MxcConfinedChildSpec) => {
+      spec.assertStillValid?.("create");
+      return admittedMxcChild({
+        id: 5, stdin, stdout, stderr: new PassThrough(), completion: completion.promise, dispose,
+        diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
+        startEvidence: undefined, fenceInput() {},
+      });
+    });
+
+    const first = await run("1.0.0", async () => nativePluginLaunch());
+    holdExit = true;
+    try {
+      runtime.ready = false;
+      answer("yes");
+      const createReplacement = vi.fn();
+      runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+        await admission.beforeCreate?.();
+        admission.assertCreate();
+        createReplacement();
+        const input = new PassThrough();
+        const output = new PassThrough();
+        const replacement = servePluginChild(consumePluginChildInput(input, output), output);
+        const reported = deferred<{ kind: "verified"; code: number }>();
+        return {
+          pid: 6, stdin: input, stdout: output, stderr: new PassThrough(), exit: reported.promise,
+          stop: async () => {
+            replacement.hostGone();
+            const verified = { kind: "verified", code: 0 } as const;
+            reported.resolve(verified);
+            return verified;
+          },
+        };
+      });
+      await expect(run("2.0.0")).rejects.toThrow("Trusted Windows extension start was refused");
+      expect(dispose).not.toHaveBeenCalled();
+
+      const stopped = Promise.resolve(first.stop?.());
+      await Promise.race([retiring.promise, stopped]);
+      try {
+        expect(dispose).toHaveBeenCalledOnce();
+        await expect(run("2.0.0")).rejects.toThrow("Trusted Windows extension start was refused");
+        expect(createReplacement).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        await stopped;
+      }
+
+      const second = await run("2.0.0");
+      try {
+        expect(createReplacement).toHaveBeenCalledOnce();
+        expect(registration.terminating).toHaveBeenCalledOnce();
+        expect(dispose).toHaveBeenCalledOnce();
+      } finally {
+        await second.stop?.();
+      }
+    } finally {
+      finish.resolve();
+      await first.stop?.();
+      service.hostGone();
+    }
   });
 
   function pluginHookFixture(pluginId = "fixture") {
@@ -496,6 +576,68 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC hook start"));
     await expect(run("second session")).resolves.toMatchObject({ decision: "deny" });
     expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
+  });
+
+  it("refuses a new hook activation until the incumbent holder releases exactly once", async () => {
+    const pluginId = "hook-activation";
+    const { manager, run, publish } = pluginHookFixture(pluginId);
+    const started = deferred<void>();
+    const retiring = deferred<void>();
+    const verifyExit = deferred<void>();
+    const completion = deferred<{ exitCode: number; timedOut: boolean }>();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    stdin.once("data", () => started.resolve());
+    const release = vi.fn(async () => {
+      retiring.resolve();
+      await verifyExit.promise;
+    });
+    runtime.ready = true;
+    runtime.spawnHolder.mockImplementation(async (spec: { assertStillValid(phase: "create"): void }) => {
+      spec.assertStillValid("create");
+      return { confinement: "windows-mxc", release,
+        process: { stdin, stdout, stderr: new PassThrough(), completion: completion.promise } };
+    });
+    const first = run("first session");
+    try {
+      await Promise.race([started.promise, first]);
+      expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+      runtime.ready = false;
+      publish("second activation", "second generation", "strict", "PreToolUse#1.0");
+      manager.removePluginGeneration(pluginId, "first activation");
+      answer("yes");
+      const verified = { kind: "verified", code: 0 } as const;
+      const stop = vi.fn(async () => verified);
+      runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+        await admission.beforeCreate?.();
+        admission.assertCreate();
+        const output = new PassThrough();
+        output.end("{}");
+        return { pid: 6, stdin: new PassThrough(), stdout: output, stderr: new PassThrough(), exit: Promise.resolve(verified), stop };
+      });
+      const refused = { decision: "deny", reason: expect.stringContaining("Trusted Windows extension start was refused") };
+      await expect(run("second session")).resolves.toMatchObject(refused);
+      expect(release).not.toHaveBeenCalled();
+
+      stdout.end("{}");
+      completion.resolve({ exitCode: 0, timedOut: false });
+      await Promise.race([retiring.promise, first]);
+      expect(release).toHaveBeenCalledOnce();
+      await expect(run("second session")).resolves.toMatchObject(refused);
+      expect(runtime.spawn).not.toHaveBeenCalled();
+
+      verifyExit.resolve();
+      await expect(first).resolves.toMatchObject({ decision: "allow" });
+      await expect(run("second session")).resolves.toMatchObject({ decision: "allow" });
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      stdout.end();
+      completion.resolve({ exitCode: 0, timedOut: false });
+      verifyExit.resolve();
+      await first;
+    }
   });
 
   it.each([

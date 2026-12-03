@@ -173,7 +173,10 @@ Notes that are part of the contract:
 
   After H, only the known, typed staging or protected-name limitation or a completed probe returning a documented platform incompatibility code with optional isolation qualifies for this branch at F, and only after all other admission checks pass. The reason code is part of the trust receipt key. An indeterminate or changed judgment takes U3. Ineligible starts are refused. An eligible start requires the exact local desktop question or a valid trust receipt for its exact launch definition. General rules, remembered tool approvals, modes and the reviewer supply no authority here. Both answers and receipts pass the launch's LIVE-equivalent recheck of origin, identity, current authority, admission, deny rules, eligibility and cancellation before spawn. If confined admission now succeeds, use MXC. UI and audit identify a trusted host launch as unconfined.
 
-  A start on this plan, or a start that replaces a process on this plan, waits for the predecessor’s verified exit. An unverified exit refuses the component on every plan until the host restarts. For account and legacy routes, “verified exit” means the direct child closed. A second invocation of a hook is refused while a trusted-host invocation of it is live or waiting.
+  A replacement involving a trusted host launch requires verified predecessor exit before creation. Known limits follow.
+
+  - account/legacy "verified exit" means the direct child closed
+  - a second invocation of a hook is refused while a trusted-host invocation of it is live or waiting
 - 질문† (ask-human) triggers, listed once here: protected paths (files the host runs later outside confinement: .git .vscode .idea .husky .cargo .devcontainer .yarn
   .mvn .config/git .bashrc .zshrc .zprofile .profile .envrc .gitconfig .npmrc .mcp.json; of agent folders only .agents
   and Ave's own config/home dirs, not other agents' folders such as .claude or .codex — owner decision 2026-11-25), critical delete, project escape, other-principal turn, the no-confinement floor, and the shell analysis-limit floor.

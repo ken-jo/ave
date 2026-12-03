@@ -14,5 +14,16 @@ it("documents the F decision as implemented", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   const decision = tree.match(/\bF\{"[^"\n]+"\}/u)?.[0];
   expect(decision).toContain("Windows");
+  expect(tree).toMatch(/^  H -->\|[^\n]+\| F\{/mu);
+  expect(tree).toMatch(/^  F -->\|예\| WT\{/mu);
   expect(decision).not.toMatch(/구현 대기|pending implementation/iu);
+});
+
+it("states the Windows trusted host lifecycle limits verbatim", () => {
+  const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
+  const limits = tree.split("**Windows trusted host extension starts**")[1]?.split("\n- 질문†")[0] ?? "";
+  expect(limits).toContain('account/legacy "verified exit" means the direct child closed');
+  expect(limits).toContain("a second invocation of a hook is refused while a trusted-host invocation of it is live or waiting");
+  expect(tree).not.toContain("waits for the predecessor’s verified exit");
+  expect(tree).not.toContain("An unverified exit refuses the component on every plan");
 });
