@@ -9,6 +9,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installProgramsOnPath } from "../../__tests__/support/planted-program-posix.js";
 import { t } from "../../i18n/runtime.js";
+import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
 
 const state = vi.hoisted(() => ({
   selected: true,
@@ -116,6 +117,30 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
+  it.each(["confined", "unproven"] as const)("keeps a deferred exact start exclusive when the backend is %s", async outcome => {
+    const id = `deferred-exact-${outcome}`;
+    const instance = client({ id, command: process.execPath });
+    const server = containedServer(LEGACY_HANDSHAKE);
+    state.selected = outcome === "confined";
+    state.holderSpawn.mockResolvedValue(server.holder);
+    state.legacySpawn.mockRejectedValue(new Error("Legacy start reached"));
+    deferExtensionStart({
+      key: `mcp-stdio:${id}`, identity: id, kind: "mcp-stdio", label: id, cause: "no-backend",
+      trustedWindowsTakeover: { cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: id },
+      recheck: () => outcome === "confined" ? "confined" : "no-backend",
+      retry: () => instance.connect(),
+    });
+    try {
+      if (outcome === "confined") await settlePendingExtensionStarts();
+      else await trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
+        () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
+      expect(state.holderSpawn).toHaveBeenCalledTimes(outcome === "confined" ? 1 : 0);
+      expect(state.legacySpawn).not.toHaveBeenCalled();
+    } finally {
+      await instance.disconnect();
+    }
+  });
+
   it("reserves the server across ordinary and MXC routes until it exits", async () => {
     state.selected = false;
     const incumbent = containedServer(LEGACY_HANDSHAKE);

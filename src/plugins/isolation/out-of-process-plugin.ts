@@ -43,7 +43,7 @@ import {
   unregisterWorkerUnixSocketDir,
   userDenyInsidePierceNotices,
 } from "../../permissions/asrt-sandbox.js";
-import { extensionStartIdentity, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
+import { extensionStartIdentity, getTrustedWindowsRetry, pluginChildStartKey, type ExtensionStartAuthority } from "../../permissions/extension-start-consent.js";
 import { assertWindowsPluginGrantRequests, holdWindowsFilesystemGrant, type HeldWindowsGrant } from "../../permissions/windows-acl-grant-holder.js";
 import { assertWriteGrantsOutsideConfinementState, ConfinementStateWriteGrantError, declaredConfinementStatePaths } from "../../permissions/confinement-state-paths.js";
 import {
@@ -865,7 +865,13 @@ export function createOutOfProcessPluginFactory(
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
     const platformCandidate = spec.launch.kind === "entry" && windowsExtensionPlatformCandidate();
-    const nativePath = spec.prepareMxcChild !== undefined || platformCandidate;
+    const retry = getTrustedWindowsRetry(pluginChildStartKey(pluginId));
+    const tryMxc = spec.prepareMxcChild !== undefined || (retry !== undefined && isMxcExtensionBackendSelected());
+    if (retry && (spec.launch.kind !== "entry" || (!tryMxc
+      && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")))) {
+      throw new MxcProcessContractError("The deferred Windows plugin admission no longer stands");
+    }
+    const nativePath = tryMxc || platformCandidate;
     if (nativePath && !spec.registerSandboxEnvelope) {
       throw new MxcProcessContractError("Managed plugin launch requires a sandbox envelope registration");
     }
@@ -934,7 +940,7 @@ export function createOutOfProcessPluginFactory(
         };
         let native: MxcPluginChild | undefined;
         let limitation: MxcProtectedNameLimitationError | undefined;
-        if (spec.prepareMxcChild) {
+        if (tryMxc) {
           try {
             native = await startMxc();
           } catch (error) {

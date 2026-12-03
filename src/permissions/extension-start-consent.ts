@@ -8,6 +8,7 @@ import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "..
 import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
 import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
+import type { TrustedHostCause } from "./windows-extension-launch.js";
 
 const log = createLogger("extension-start-consent");
 
@@ -96,7 +97,7 @@ export interface PendingExtensionStart {
   readonly label: string;
   readonly cause: ExtensionStartUnconfinedCause;
   readonly trustedWindows?: TrustedWindowsExtensionDisclosure;
-  readonly trustedWindowsTakeover?: boolean;
+  readonly trustedWindowsTakeover?: TrustedWindowsRetry;
   /** Re-runs the start after a yes; it picks the parked consent up by key. Absent: the owner's next start does. */
   readonly retry?: () => Promise<void>;
   /** Asked again before any card: the backend may have become ready since the start was refused. */
@@ -167,7 +168,23 @@ export interface TrustedWindowsStartAuthorization {
 
 export const trustedWindowsDesktopOwner = new AsyncLocalStorage<{ readonly sessionId: string; readonly signal?: AbortSignal }>();
 
-export class TrustedWindowsDesktopRequiredError extends ExtensionStartConsentRequiredError {}
+interface TrustedWindowsRetry {
+  readonly cause: TrustedHostCause;
+  readonly generation: string;
+}
+
+const trustedWindowsRetry = new AsyncLocalStorage<{ readonly key: string; readonly admission: TrustedWindowsRetry }>();
+
+export function getTrustedWindowsRetry(key: string | undefined): TrustedWindowsRetry | undefined {
+  const retry = trustedWindowsRetry.getStore();
+  return retry?.key === key ? retry?.admission : undefined;
+}
+
+export class TrustedWindowsDesktopRequiredError extends ExtensionStartConsentRequiredError {
+  constructor(start: ExtensionStartIdentity, readonly admission: TrustedWindowsRetry, readonly recheck: () => ExtensionStartRecheck) {
+    super("no-backend", start);
+  }
+}
 
 const trustedWindowsAttempts = new Map<string, { readonly deadline: number }>();
 
@@ -483,10 +500,12 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
   // Every waiting start is sorted before anything is awaited, so the ones that need a person all reach the same card.
   for (const waiting of [...entries.values()]) {
     if (asking.has(waiting.key)) continue;
-    if (waiting.trustedWindowsTakeover) {
-      if (!session?.attended || trustedWindowsDesktopOwner.getStore()?.sessionId !== session.sessionId) continue;
+    if (waiting.trustedWindowsTakeover !== undefined) {
+      const now = waiting.recheck?.();
+      const desktopOwner = session?.attended === true && trustedWindowsDesktopOwner.getStore()?.sessionId === session.sessionId;
+      if (now === undefined || now === "refused" || (now !== "confined" && !desktopOwner)) continue;
       forget(waiting.key);
-      await retryStart(waiting);
+      await trustedWindowsRetry.run({ key: waiting.key, admission: waiting.trustedWindowsTakeover }, () => retryStart(waiting));
       continue;
     }
     let entry = waiting;

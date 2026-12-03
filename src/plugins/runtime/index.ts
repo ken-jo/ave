@@ -2738,8 +2738,9 @@ abstract class PluginRuntimeState {
       label: pluginStartLabel(manifest.id, manifest.name),
       cause: error.unconfinedCause,
       retry: async () => { await this.addPlugin(manifest.id); },
-      trustedWindowsTakeover: error instanceof TrustedWindowsDesktopRequiredError,
-      recheck: () => probeExtensionStart(),
+      ...(error instanceof TrustedWindowsDesktopRequiredError
+        ? { trustedWindowsTakeover: error.admission, recheck: error.recheck }
+        : { recheck: () => probeExtensionStart() }),
     });
     return true;
   }

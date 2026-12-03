@@ -69,7 +69,7 @@ import {
   assertExtensionStartAllowed,
   cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
-import { mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
+import { getTrustedWindowsRetry, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,
   isMxcExtensionBackendSelected,
@@ -1861,7 +1861,12 @@ class StdioTransport implements McpTransport {
         limitation = error;
       }
     }
-    if (limitation || windowsExtensionPlatformCandidate()) {
+    const platformCandidate = windowsExtensionPlatformCandidate();
+    const retry = getTrustedWindowsRetry(mcpStdioStartKey(this.config.id));
+    if (retry && !limitation && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")) {
+      throw new Error("The deferred Windows MCP admission no longer stands");
+    }
+    if (limitation || platformCandidate) {
       assertConfiguredLauncherEnvironment(holderEnv);
       const safeEnvironment = buildSafeChildEnv(holderEnv);
       const cwd = this.config.cwd === undefined ? this.config.sandboxRoot : this.config.cwd;

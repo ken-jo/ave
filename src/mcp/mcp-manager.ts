@@ -894,8 +894,9 @@ export class McpManager {
       if (isExtensionStartConsentRequired(err) && this.unconfinedStarts.get(config.id) === waitedAtEntry) {
         this.unconfinedStarts.set(config.id, config);
         deferExtensionStart({ key: mcpStdioStartKey(config.id), identity: mcpStdioStartIdentity(config), kind: "mcp-stdio", label: config.id, cause: err.unconfinedCause,
-          trustedWindowsTakeover: err instanceof TrustedWindowsDesktopRequiredError,
-          recheck: () => probeExtensionStart(),
+          ...(err instanceof TrustedWindowsDesktopRequiredError
+            ? { trustedWindowsTakeover: err.admission, recheck: err.recheck }
+            : { recheck: () => probeExtensionStart() }),
           // Only the config that was refused is retried: a removed server is not reconnected from here.
           retry: async () => {
             if (this.unconfinedStarts.get(config.id) !== config) return;
