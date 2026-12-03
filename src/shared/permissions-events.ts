@@ -34,7 +34,15 @@ export function isBrowserSiteChoice(value: unknown): value is BrowserSiteChoice 
   return value === "this-site" || value === "any-site";
 }
 
-export type ExtensionStartChoice = "yes" | "no";
+export type ExtensionStartChoice = "yes" | "no" | "trust-definition";
+
+export interface TrustedWindowsExtensionDisclosure {
+  readonly source: string;
+  readonly command: string;
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly reason: "writable-deny-ancestor" | "mxc-base-container-unavailable";
+}
 
 /** One start on the shared extension-start card. `id` names the row for this card only; the host keeps what it stands for. */
 export interface ExtensionStartApprovalRow {
@@ -42,6 +50,7 @@ export interface ExtensionStartApprovalRow {
   readonly label: string;
   readonly kind: "plugin-child" | "mcp-stdio" | "worker" | "plugin-hook";
   readonly cause: "no-backend" | "readiness-deadline" | "home-privacy-unverified";
+  readonly trustedWindows?: TrustedWindowsExtensionDisclosure;
 }
 
 const EXTENSION_START_ROW_KINDS: readonly string[] = ["plugin-child", "mcp-stdio", "worker", "plugin-hook"];
@@ -53,20 +62,29 @@ export function extensionStartApprovalRows(args: unknown): readonly ExtensionSta
   const rows: ExtensionStartApprovalRow[] = [];
   for (const start of starts as unknown[]) {
     if (typeof start !== "object" || start === null) return undefined;
-    const { id, label, kind, cause } = start as Record<string, unknown>;
+    const { id, label, kind, cause, trustedWindows } = start as Record<string, unknown>;
     if (typeof id !== "string" || id.length === 0 || typeof label !== "string" || typeof kind !== "string" || !EXTENSION_START_ROW_KINDS.includes(kind)
       || (cause !== "no-backend" && cause !== "readiness-deadline" && cause !== "home-privacy-unverified")) return undefined;
-    rows.push({ id, label, kind: kind as ExtensionStartApprovalRow["kind"], cause });
+    const row: ExtensionStartApprovalRow = { id, label, kind: kind as ExtensionStartApprovalRow["kind"], cause };
+    if (trustedWindows === undefined) rows.push(row);
+    else {
+      if (kind === "worker" || typeof trustedWindows !== "object" || trustedWindows === null) return undefined;
+      const { source, command, argv, cwd, reason } = trustedWindows as Record<string, unknown>;
+      if (typeof source !== "string" || typeof command !== "string" || typeof cwd !== "string"
+        || !Array.isArray(argv) || !argv.every(value => typeof value === "string")
+        || (reason !== "writable-deny-ancestor" && reason !== "mxc-base-container-unavailable")) return undefined;
+      rows.push({ ...row, trustedWindows: { source, command, argv, cwd, reason } });
+    }
   }
   return new Set(rows.map((row) => row.id)).size === rows.length ? rows : undefined;
 }
 
-/** A per-row answer map: plain own string keys, each "yes" or "no". Which rows it must cover is the host's check. */
+/** A per-row answer map. Which rows may receive each answer is the host's check. */
 export function isExtensionStartChoices(value: unknown): value is Readonly<Record<string, ExtensionStartChoice>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value) as unknown;
   if (prototype !== Object.prototype && prototype !== null) return false;
-  return Object.values(value).every((choice) => choice === "yes" || choice === "no");
+  return Object.values(value).every((choice) => choice === "yes" || choice === "no" || choice === "trust-definition");
 }
 
 export type UserOwnedSurface = "browser" | "host-terminal";

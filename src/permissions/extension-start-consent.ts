@@ -1,10 +1,12 @@
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
+import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
 import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
+import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
 
 const log = createLogger("extension-start-consent");
 
@@ -39,12 +41,12 @@ declare const EXTENSION_START_CONSENT: unique symbol;
 interface ExtensionStartConsent { readonly [EXTENSION_START_CONSENT]: true }
 export interface ExtensionStartAuthority extends ExtensionStartIdentity { readonly consent: ExtensionStartConsent }
 
-const liveConsents = new WeakMap<ExtensionStartConsent, ExtensionStartIdentity>();
+const liveConsents = new WeakMap<ExtensionStartConsent, ExtensionStartIdentity & { readonly expiresAt?: number }>();
 
-function mintAuthority(start: ExtensionStartIdentity): ExtensionStartAuthority {
+function mintAuthority(start: ExtensionStartIdentity, expiresAt?: number): ExtensionStartAuthority {
   const consent = Object.freeze({}) as ExtensionStartConsent;
   const bound = Object.freeze({ key: start.key, identity: start.identity });
-  liveConsents.set(consent, bound);
+  liveConsents.set(consent, expiresAt === undefined ? bound : { ...bound, expiresAt });
   return Object.freeze({ ...bound, consent });
 }
 
@@ -67,6 +69,7 @@ export function presentExtensionStartConsent(start: ExtensionStartPresentation |
   if (start === undefined || !isConsentObject(start.authority)) return false;
   const bound = liveConsents.get(start.authority.consent);
   const live = typeof start.identity === "string" && start.identity.length > 0 && bound !== undefined
+    && (bound.expiresAt === undefined || Date.now() < bound.expiresAt)
     && bound.key === start.key && bound.identity === start.identity
     && start.authority.key === start.key && start.authority.identity === start.identity;
   if (start.spend === true) liveConsents.delete(start.authority.consent);
@@ -91,6 +94,7 @@ export interface PendingExtensionStart {
   /** Shown on the card and the notice. */
   readonly label: string;
   readonly cause: ExtensionStartUnconfinedCause;
+  readonly trustedWindows?: TrustedWindowsExtensionDisclosure;
   /** Re-runs the start after a yes; it picks the parked consent up by key. Absent: the owner's next start does. */
   readonly retry?: () => Promise<void>;
   /** Asked again before any card: the backend may have become ready since the start was refused. */
@@ -137,7 +141,7 @@ interface ExtensionStartCardSession {
 }
 
 /** The person's answer for each start on one card, by start key. A start with no entry was not answered. */
-type ExtensionStartAnswers = ReadonlyMap<string, "yes" | "no">;
+type ExtensionStartAnswers = ReadonlyMap<string, ExtensionStartChoice>;
 
 export interface ExtensionStartAsker {
   /** One card for every start waiting in one session. */
@@ -152,6 +156,66 @@ type Entry = PendingExtensionStart & { state: "pending" | "asking" | "declined" 
 
 /** How long a consent waits for a start that has no retry of its own. */
 export const EXTENSION_START_GRANT_TTL_MS = 5 * 60_000;
+
+export interface TrustedWindowsStartAuthorization {
+  readonly spend: () => boolean;
+  readonly discard: () => void;
+}
+
+const trustedWindowsAttempts = new Map<string, { readonly deadline: number }>();
+
+/** The WTRUST → WASK → WLIVE decision in docs/architecture/permission-decision-tree.md. */
+export async function authorizeTrustedWindowsStart(input: {
+  readonly start: PendingExtensionStart & { readonly trustedWindows: TrustedWindowsExtensionDisclosure };
+  readonly session: ExtensionStartSession;
+  readonly trust: WindowsExtensionTrust;
+  /** The caller checks live deny rules, owner/session, origin, exact identity and current admission in order. */
+  readonly isCurrent: () => boolean;
+}): Promise<TrustedWindowsStartAuthorization | undefined> {
+  const { start, session, trust } = input;
+  const current = () => input.isCurrent() && session.abortSignal?.aborted !== true;
+  if (!session.attended || !current()) return undefined;
+  const now = Date.now();
+  if ((trustedWindowsAttempts.get(start.key)?.deadline ?? 0) > now) return undefined;
+  const deadline = now + EXTENSION_START_GRANT_TTL_MS;
+  const pending = { deadline };
+  trustedWindowsAttempts.set(start.key, pending);
+  const attempt = { ...start, key: `${start.key}:${randomUUID()}` };
+  const active = () => trustedWindowsAttempts.get(start.key) === pending && Date.now() < deadline && current();
+  const release = () => {
+    if (trustedWindowsAttempts.get(start.key) === pending) trustedWindowsAttempts.delete(start.key);
+  };
+  let authority: ExtensionStartAuthority | undefined;
+  try {
+    let revision = trust.revision(start.identity);
+    if (revision === undefined) {
+      const answers = await asker?.ask([attempt], session);
+      if (answers === undefined || typeof answers === "string" || !active()) return undefined;
+      const answer = answers.get(attempt.key);
+      if (answer !== "yes" && answer !== "trust-definition") return undefined;
+      if (answer === "trust-definition") revision = trust.remember(start.identity, active);
+    }
+    const permit = mintAuthority(attempt, deadline);
+    authority = permit;
+    const discard = () => {
+      release();
+      burnExtensionStartConsent(permit);
+    };
+    return {
+      spend: () => {
+        try {
+          if (!active() || trust.revision(start.identity) !== revision) return false;
+          return presentExtensionStartConsent({ ...attempt, authority: permit, spend: true });
+        } finally {
+          discard();
+        }
+      },
+      discard,
+    };
+  } finally {
+    if (authority === undefined) release();
+  }
+}
 
 const entries = new Map<string, Entry>();
 const parked = new Map<string, { authority: ExtensionStartAuthority; expiresAt: number }>();
@@ -343,7 +407,7 @@ async function showCards(sessionId: string, waitingForCard: Asked[]): Promise<vo
       for (const asked of batch) {
         const answer = typeof answers === "string" ? answers
           : asked.session.abortSignal?.aborted ? "cancelled" : answers.get(asked.entry.key) ?? "rejected";
-        settleAsked(asked, answer);
+        settleAsked(asked, answer === "trust-definition" ? "rejected" : answer);
       }
     }
   } finally {

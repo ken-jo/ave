@@ -16,7 +16,10 @@ export function createExtensionStartAsker(deps: {
       if (session.abortSignal?.aborted) return "cancelled";
       if (starts.length === 0) return "unavailable";
       // A row id names one start on this card only. What it stands for stays here, so an answer can only name a start that was shown.
-      const shown = starts.map((start) => ({ start, row: { id: randomUUID(), label: start.label, kind: start.kind, cause: start.cause } satisfies ExtensionStartApprovalRow }));
+      const shown = starts.map((start) => ({ start, row: {
+        id: randomUUID(), label: start.label, kind: start.kind, cause: start.cause,
+        ...(start.trustedWindows === undefined ? {} : { trustedWindows: start.trustedWindows }),
+      } satisfies ExtensionStartApprovalRow }));
       const requestId = randomUUID();
       const decision = await deps.approvalGate.requestAndWait({
         id: requestId,
@@ -48,10 +51,10 @@ export function createExtensionStartAsker(deps: {
       for (const { start, row } of shown) {
         if (choices !== undefined) {
           const choice = Object.hasOwn(choices, row.id) ? choices[row.id] : undefined;
-          if (choice === "yes" || choice === "no") answers.set(start.key, choice);
+          if (choice === "yes" || choice === "no" || (choice === "trust-definition" && start.trustedWindows !== undefined)) answers.set(start.key, choice);
         } else if (admitted.decision === "deny") answers.set(start.key, "no");
         // An allow that names no start speaks for a start only when it was the only one on the card.
-        else if (shown.length === 1) answers.set(start.key, "yes");
+        else if (shown.length === 1 && start.trustedWindows === undefined) answers.set(start.key, "yes");
       }
       return answers;
     },
