@@ -209,6 +209,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   let cwd: string;
   let command: string;
   let signal: AbortController;
+  let policyEpoch: string;
   const owner = {};
   const startMxc = vi.fn(async () => "confined");
   const input = () => ({
@@ -243,8 +244,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     cwd = mkdtempSync(join(tmpdir(), "ordinary-windows-start-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
+    policyEpoch = "first policy";
     configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: () => {} }),
-      surface: () => owner, policyEpoch: () => "first policy" });
+      surface: () => owner, policyEpoch: () => policyEpoch });
     signal = new AbortController();
     runtime.ready = false;
     runtime.realEvidence = false;
@@ -1398,6 +1400,39 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     startMxc.mockRejectedValue(limitation);
     return limitation;
   }
+
+  it("keeps the incumbent when only the configured-deny policy epoch changes during the card", async () => {
+    const limitation = setupProtectedNameLimitation();
+    const offered = deferred<string>();
+    const decision = deferred<ReadonlyMap<string, "yes">>();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(([request]) => {
+      offered.resolve(request!.key);
+      return decision.promise;
+    });
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const retire = vi.fn(async () => {});
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { beforeCreate(): Promise<void>; assertCreate(): void }) => {
+      await admission.beforeCreate();
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    const launch = begin({ ...input(), limitation }, retire);
+    const earlySettlement = () => { throw new Error("Launch settled before offering the card"); };
+    const key = await Promise.race([offered.promise, launch.then(earlySettlement, earlySettlement)]);
+    policyEpoch = "second policy";
+    decision.resolve(new Map([[key, "yes"]]));
+
+    const failure = await launch.catch((error: unknown) => error);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(retire).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(startMxc).not.toHaveBeenCalled();
+    expect(failure).toMatchObject({ message: "Trusted Windows extension start was refused" });
+  });
 
   it("refuses saved host trust after a configured write deny overlaps the protected name", async () => {
     const limitation = setupProtectedNameLimitation();
