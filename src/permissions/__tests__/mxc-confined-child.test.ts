@@ -64,7 +64,8 @@ vi.mock("../sandbox-home-registry.js", async (original) => ({
   heldIssuedContainerHome: (issued: { readonly home: string } | undefined) => state.liveHome(issued),
 }));
 vi.mock("../asrt-sandbox.js", () => ({
-  assertExtensionStartAllowed: () => state.allowed(), admitMxcExtensionFilesystem: (...args: unknown[]) => state.admit(...args),
+  assertExtensionStartAllowed: () => state.allowed(),
+  admitMxcExtensionFilesystem: (...args: unknown[]) => ({ configuredWriteDenies: [], ...state.admit(...args) }),
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
   userDenyInsidePierceNotices: state.pierceNotices,
   getDefaultSensitiveReadDenyPaths: () => ["C:\\private"], getDefaultSensitiveWriteDenyEntries: () => ["D:\\work\\.git"],
@@ -482,12 +483,12 @@ describe("native confined holder admission", () => {
     expect(state.spawn).not.toHaveBeenCalled();
   });
 
-  it("refuses a host limitation when a second write deny overlaps a required protected name", async () => {
+  it.each([false, true])("refuses a host limitation when a second write deny overlaps a required protected name (configured: %s)", async configured => {
     const work = "D:\\work";
     const deny = win32.join(work, ".ave", "commands");
     state.missing.add(deny);
-    state.admit.mockReturnValueOnce({ model: buildPolicyModel({
-      floors: [policyFloorRow(deny, "ro", "user-deny", true), requiredWriteDenyRow(deny)],
+    state.admit.mockReturnValueOnce({ configuredWriteDenies: configured ? [deny] : [], model: buildPolicyModel({
+      floors: [policyFloorRow(deny, "ro", "protected-name", true), requiredWriteDenyRow(deny)],
       userGrants: [], launchGrants: [],
       extensionManifests: [policyGrantRow(work, "rw", "extension-manifest", true),
         policyGrantRow("C:\\runtime", "ro", "extension-manifest", true),

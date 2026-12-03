@@ -64,6 +64,7 @@ export function inspectMxcProtectedNameLimitation(
   ranked: readonly MxcRankedPath[],
   stagingRoot: string | undefined,
   backendLossEpoch: number,
+  configuredWriteDenies: readonly string[],
 ): MxcProtectedNameLimitationError | undefined {
   const conflicts = [...writableDenyAncestorConflicts(grants, admitted)];
   const [first] = conflicts;
@@ -77,7 +78,8 @@ export function inspectMxcProtectedNameLimitation(
     const match = ranked.filter(row => row.obligation.polarity.effect === "deny" && samePath(row.path, denied));
     const observed = admitted.get(denied);
     if (match.length === 0 || observed === undefined || match.some(row => row.obligation.polarity.access !== "write"
-      || !samePath(row.obligation.target, denied) || obligationIdentity(row.obligation) !== obligationIdentity(observed))) throw first;
+      || !samePath(row.obligation.target, denied) || obligationIdentity(row.obligation) !== obligationIdentity(observed)
+      || configuredWriteDenies.some(path => samePath(path, row.obligation.origin.row) || samePath(path, denied)))) throw first;
     const identities = Object.freeze([...new Set([denied, ...grants.readwrite.filter(path => {
       const target = admitted.get(path)?.target;
       return [path, target].some(form => form !== undefined && [denied, observed.target].some(name => strictlyUnder(name, form)));
@@ -86,12 +88,12 @@ export function inspectMxcProtectedNameLimitation(
       if (!entry) throw first;
       return Object.freeze({ path, fingerprint: obligationIdentity(entry) });
     }));
-    const denyRows = Object.freeze(match.map(({ obligation: { origin } }) =>
-      Object.freeze({ row: stablePath(origin.row), source: origin.source })));
+    const denyRows = Object.freeze(match.map(({ obligation: { origin }, requiredWriteDeny }) =>
+      Object.freeze({ row: stablePath(origin.row), source: requiredWriteDeny ? "floor" as const : origin.source })));
     if (match.every(row => row.requiredWriteDeny === true)) {
       scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "required-protected-name", denyRows, identities });
     } else if (stagingName !== undefined && samePath(denied, stagingName)
-      && match.every(row => row.obligation.origin.source === "per-command" && samePath(row.obligation.origin.row, stagingName))) {
+      && match.every(row => samePath(row.obligation.origin.row, stagingName))) {
       scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "staging", denyRows, identities });
     } else {
       throw first;

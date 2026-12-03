@@ -489,7 +489,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   const { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation, assertWindowsPolicy } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
-    let rankedPaths: readonly MxcRankedPath[] | undefined;
+    let rankedPolicy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] } | undefined;
     let assertWindowsPolicy: (() => void) | undefined;
     if (seatbeltFloors !== undefined && labels !== undefined) {
       // The same rows the launch renders; the proxy port does not change them.
@@ -526,7 +526,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }, spec.filesystemOwnership, spec.stagingRoot);
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
-        ? paths => { rankedPaths = paths; } : undefined);
+        ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
       assertWindowsPolicy = windows.assertStillValid;
       const ranked = grants;
       admitted = { assertStillValid: () => {
@@ -554,8 +554,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       // Windows: the footprint and the cwd identity are read in one observation.
       const lookup = admitWindowsLookupPaths(footprintList, "mxc-launch");
       assertCwd(lookup);
-      if (rankedPaths === undefined) assertMxcNoWritableDenyAncestorExposure(grants, lookup);
-      else protectedNameLimitation = inspectMxcProtectedNameLimitation(grants, lookup, rankedPaths, spec.stagingRoot, backendLossEpoch);
+      if (rankedPolicy === undefined) assertMxcNoWritableDenyAncestorExposure(grants, lookup);
+      else protectedNameLimitation = inspectMxcProtectedNameLimitation(
+        grants, lookup, rankedPolicy.paths, spec.stagingRoot, backendLossEpoch, rankedPolicy.configuredWriteDenies);
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
     const forms = (list: readonly string[]): readonly string[] => Object.freeze([...new Set(list.flatMap(path => {

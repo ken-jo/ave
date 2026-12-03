@@ -935,6 +935,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
   stagingRoot?: string): {
   /** The holder's admitted policy as rows, every path literal. */
   readonly model: PolicyModel;
+  readonly configuredWriteDenies: readonly string[];
   readonly assertStillValid: () => void;
 } {
   if (process.platform !== "win32") throw new Error("Container filesystem admission requires win32");
@@ -1007,16 +1008,19 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
   ]);
   const requiredWrites = new Set(mandatory.windowsRequiredWriteDenies);
   // Only the mandatory floor's own copy of a required row gives way to it; sensitive and configured denies keep their outcome.
-  const configuredWriteDenies = literalDenies(admitted.denyWrite, true);
+  const sensitiveWriteFloor = literalDenies(sensitiveWriteDenies, true);
+  const callerWriteDenies = literalDenies(filesystem.denyWrite ?? [], true);
+  const configuredWriteDenies = literalDenies(_baseTrustedSettings?.denyWrite ?? [], true);
   const writeFloor = [...new Set([
-    ...literalDenies(sensitiveWriteDenies, true),
+    ...sensitiveWriteFloor,
+    ...callerWriteDenies,
     ...configuredWriteDenies,
     ...literalDenies(mandatory.denyWrite.filter(entry => !requiredWrites.has(typeof entry === "string" ? entry : entry.path)), true),
   ])];
   const model = buildPolicyModel({
     floors: [
       ...readDenies.map((path) => policyFloorRow(path, "denied", "read-boundary", true)),
-      ...writeFloor.map((path) => policyFloorRow(path, "ro", configuredWriteDenies.includes(path) ? "user-deny" : "protected-name", true)),
+      ...writeFloor.map((path) => policyFloorRow(path, "ro", "protected-name", true)),
       ...[...requiredWrites].map((path) => requiredWriteDenyRow(path)),
       ...protectedFloor.map((path) => policyFloorRow(path, "denied", "secrets", true)),
       // The user's denies stay spellings: a pattern is expanded when the launch is ranked.
@@ -1042,7 +1046,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
     assertWriteGrantsOutsideConfinementState(windowsPinnedPaths(pinned.allowWrite ?? []), declaredConfinementStatePaths(), stagingRoot);
   });
   assertStillValid();
-  return { model, assertStillValid };
+  return { model, configuredWriteDenies, assertStillValid };
 }
 
 export function buildPerCommandSandboxCustomConfig(

@@ -1228,8 +1228,12 @@ function* listMxcPatternDirectory(directory: string): Iterable<MxcDirectoryEntry
 // the launch is ranked.
 function obligationRowsOf(model: PolicyModel): {
   readonly rows: readonly ObligationRow[]; readonly patterns: readonly string[]; readonly userPatterns: readonly string[];
+  readonly required: ReadonlySet<string>;
+  readonly otherWriteDenies: ReadonlySet<string>;
 } {
   const rows: ObligationRow[] = [];
+  const required = new Set<string>();
+  const otherWriteDenies = new Set<string>();
   const patterns = new Set<string>();
   const userPatterns = new Set<string>();
   let sessionRoot: string | undefined;
@@ -1237,8 +1241,9 @@ function obligationRowsOf(model: PolicyModel): {
     const spelling = { path: expandMxcPolicyPath(row.path), literal: true } as const;
     if (isPolicyFloorRow(row)) {
       if (row.access === "ro") {
-        const source = row.reason === "required-write-deny" ? "floor" : row.reason === "user-deny" ? "settings" : "per-command";
-        rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source });
+        rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command" });
+        if (row.reason === "required-write-deny") required.add(spelling.path);
+        else otherWriteDenies.add(foldPath(spelling.path));
       }
       else if (isMxcReadPattern(row.path)) {
         patterns.add(stripExtendedPathPrefix(spelling.path));
@@ -1255,7 +1260,7 @@ function obligationRowsOf(model: PolicyModel): {
       rows.push({ spelling, polarity: { effect: "allow", access: row.access === "rw" ? "write" : "read" }, source: row.reason === "user-grant" ? "settings" : "per-command" });
     }
   }
-  return { rows, patterns: [...patterns], userPatterns: [...userPatterns] };
+  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required, otherWriteDenies };
 }
 
 interface CanonicalPatternDeny extends SpelledPatternDeny {
@@ -1404,18 +1409,23 @@ export interface MxcRankedPath {
 
 export function rankMxcFilesystem(model: PolicyModel, retainPaths?: (paths: readonly MxcRankedPath[]) => void): MxcFilesystemGrants {
   return withLocalityDecision(() => {
-    const { patterns, userPatterns } = obligationRowsOf(model);
-    return rankAdmittedMxcFilesystem(admitMxcFilesystem(model), patterns, userPatterns, retainPaths);
+    const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
+    return rankAdmittedMxcFilesystem(admitMxcObligationRows(rows), patterns, userPatterns, required, otherWriteDenies, retainPaths);
   });
 }
 
 /** The model's literal rows admitted for one container launch; pattern denies are admitted when the launch is ranked. */
 export function admitMxcFilesystem(model: PolicyModel): ObligationSet {
-  return withLocalityDecision(() => admitObligations({ purpose: "mxc-launch", principal: "mxc", rows: obligationRowsOf(model).rows }));
+  return withLocalityDecision(() => admitMxcObligationRows(obligationRowsOf(model).rows));
+}
+
+function admitMxcObligationRows(rows: readonly ObligationRow[]): ObligationSet {
+  return admitObligations({ purpose: "mxc-launch", principal: "mxc", rows });
 }
 
 function rankAdmittedMxcFilesystem(
-  set: ObligationSet, requestedPatterns: readonly string[], userPatterns: readonly string[],
+  set: ObligationSet, requestedPatterns: readonly string[], userPatterns: readonly string[], required: ReadonlySet<string>,
+  otherWriteDenies: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
 ): MxcFilesystemGrants {
   requireEnforceable(set);
@@ -1489,8 +1499,7 @@ function rankAdmittedMxcFilesystem(
     winPath.join(deny.anchorTarget, winPath.relative(deny.anchorTarget, deny.target).split("\\")[0] ?? "");
   const inexact = (deny: AdmittedObligation): boolean => deny.kind === "missing" && writes.some(grant => inside(grant, deny))
     && foldPath(firstMissingOf(deny)) !== foldPath(deny.target);
-  const requiredPaths = new Set(writeDenies.filter(deny => deny.origin.source === "floor").map(deny => deny.origin.row));
-  const missingCarriers = new Set(denied.filter(deny => deny.polarity.access === "write" && requiredPaths.has(deny.origin.row) && inexact(deny))
+  const missingCarriers = new Set(denied.filter(deny => deny.polarity.access === "write" && required.has(deny.origin.row) && inexact(deny))
     .map(deny => foldPath(firstMissingOf(deny))));
   const watched: AdmittedObligation[] = [];
   const deniedPaths = denied.flatMap(deny => {
@@ -1503,7 +1512,7 @@ function rankAdmittedMxcFilesystem(
       if (!allows.some(grant => isWindowsPathAtOrUnder(grant.target, firstMissing)) && denied.some(parent =>
         parent.kind === "missing" && foldPath(parent.target) === foldPath(firstMissing)
         && parent.anchor.volumeSerial === deny.anchor.volumeSerial && parent.anchor.fileId === deny.anchor.fileId)) return [];
-      if (deny.polarity.access !== "write" || !requiredPaths.has(deny.origin.row)
+      if (deny.polarity.access !== "write" || !required.has(deny.origin.row)
         || writes.some(grant => isWindowsPathAtOrUnder(deny.target, grant.target) && !isPinnedWatchedAncestor(grant, deny))) {
         throw new Error(t("sandboxPolicy.windowsProtectedWriteRefused", { path: deny.origin.row }));
       }
@@ -1540,7 +1549,8 @@ function rankAdmittedMxcFilesystem(
     const emitted = new Set([...result.readwrite, ...result.readonly, ...result.denied].map(foldPath));
     retainPaths([...writes.map(obligation => ({ path: obligation.target, obligation })),
       ...reads.map(obligation => ({ path: obligation.target, obligation })), ...deniedPaths.map(entry => (
-        entry.obligation.polarity.access === "write" && entry.obligation.origin.source === "floor"
+        entry.obligation.polarity.access === "write" && required.has(entry.obligation.origin.row)
+          && !otherWriteDenies.has(foldPath(entry.obligation.origin.row))
           ? { ...entry, requiredWriteDeny: true as const } : entry
       ))]
       .filter(({ path }) => emitted.has(foldPath(path))));
