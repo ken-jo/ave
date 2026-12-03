@@ -310,7 +310,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
 
   it("keeps the split value of a dotted Windows credential option out of the serialized card", async () => {
     const value = "opaqueFixtureValue42";
-    const requestAndWait = vi.fn(async (_request: ApprovalRequestInput) => ({ choice: "deny-once" as const }));
+    const requestAndWait = vi.fn(async (request: ApprovalRequestInput) => ({ requestId: request.id, choice: "deny-once" as const }));
     setExtensionStartAsker(createExtensionStartAsker({
       approvalGate: { requestAndWait },
       reason: () => "Windows extension start",
