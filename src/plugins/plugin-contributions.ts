@@ -8,7 +8,11 @@ import { verifyInstallReceiptRaw, type LocalCaptureBinding } from "./plugin-inst
 import { canonicalZipEntryPathIdentity } from "./zip-entry-path.js";
 import { assertPayloadOnlyPluginTree } from "./plugin-storage-layout.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { createLogger } from "../lib/logger.js";
+import { errorMessage } from "../shared/error-message.js";
 import { parseAgentPluginRoutineTemplates, parsePackagePrompt } from "../marketplace/content/agent-plugin-components.js";
+
+const log = createLogger("plugin-contributions");
 
 /** Contributions may extend agent actions, never who may address the agent; channel-shaped additions change the security boundary. */
 type PluginContributionKind = "skill" | "hook" | "mcpServer" | "prompt" | "routineTemplate";
@@ -44,6 +48,7 @@ export interface MaterializedPluginContribution extends ResolvedPluginContributi
 const LOCAL_ID_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const MAX_DECLARATIONS_PER_KIND = 64;
 const AMBIGUOUS_PERCENT_ENCODING_RE = /%(?:2e|2f|5c)/i;
+const TEMPORARY_GENERATION_NAME = /^\.[a-f0-9]{64}\.[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.tmp$/u;
 
 export class PluginContributionError extends Error {
   constructor(
@@ -332,6 +337,7 @@ export async function materializePluginGenerationRoot(
   await bindAveHomeFiles(generationsRoot).mkdir(generationsRoot, { recursive: true, mode: 0o700 });
   const temporaryRoot = resolve(generationsRoot, `.${generationId}.${randomUUID()}.tmp`);
   const temporaryPayload = resolve(temporaryRoot, "payload");
+  let failure: { error: unknown } | undefined;
   try {
     await bindAveHomeFiles(temporaryPayload).mkdir(temporaryPayload, { recursive: true, mode: 0o700 });
     const pluginRootReal = await realpath(pluginRoot);
@@ -372,12 +378,21 @@ export async function materializePluginGenerationRoot(
         throw new Error(`plugin '${pluginId}' concurrent retained generation changed while sealing: ${sealedRace.reason}`);
       }
     }
-    return finalPayload;
-  } finally {
-    // The temporary root never becomes a published generation.
+  } catch (error) {
+    failure = { error };
+  }
+  // The temporary root never becomes a published generation.
+  try {
     await makeRetainedGenerationRemovable(temporaryRoot);
     await removeMarketplacePath(temporaryRoot, () => true);
+  } catch (cleanupError) {
+    if (failure) {
+      throw new AggregateError([failure.error, cleanupError], errorMessage(failure.error), { cause: failure.error });
+    }
+    log.warn({ pluginId, generationId, err: cleanupError }, "temporary plugin generation cleanup deferred");
   }
+  if (failure) throw failure.error;
+  return finalPayload;
 }
 
 async function sealRetainedGeneration(directory: string): Promise<void> {
@@ -421,6 +436,20 @@ export async function removeRetainedPluginGeneration(
   const generationsRoot = resolve(cacheRoot, pluginId, "generations");
   const target = resolve(generationsRoot, generationId);
   if (dirname(target) !== generationsRoot) throw new Error("retained plugin generation path escaped cache root");
+  await removePayloadOnlyGeneration(target);
+}
+
+/** Boot recovery runs before any new generation is materialized. */
+export async function recoverTemporaryPluginGeneration(generationsRoot: string, name: string): Promise<void> {
+  if (!TEMPORARY_GENERATION_NAME.test(name)) return;
+  try {
+    await removePayloadOnlyGeneration(resolve(generationsRoot, name));
+  } catch (error) {
+    log.warn({ name, err: error }, "temporary plugin generation recovery could not remove the directory");
+  }
+}
+
+async function removePayloadOnlyGeneration(target: string): Promise<void> {
   // Retained roots are read-only; runtime directories violate the premise for immediate deletion.
   await assertPayloadOnlyPluginTree(target);
   await makeRetainedGenerationRemovable(target);

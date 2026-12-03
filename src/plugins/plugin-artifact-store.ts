@@ -43,7 +43,7 @@ import {
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { PackageEntryIndex } from "../marketplace/content/package-entry-index.js";
 import { validatePluginManifestShape } from "./agent-plugin-manifest.js";
-import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "./plugin-contributions.js";
+import { materializePluginGenerationRoot, recoverTemporaryPluginGeneration, removeRetainedPluginGeneration } from "./plugin-contributions.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 export { assertSafeArtifactSlug } from "./plugin-id.js";
 
@@ -107,9 +107,14 @@ export async function recoverLocalCaptureGenerations(cacheRoot: string): Promise
   });
   for (const source of await list(localCache)) {
     if (!source.isDirectory() || !/^[a-f0-9]{64}$/u.test(source.name)) continue;
-    for (const generation of await list(resolve(localCache, source.name, "generations"))) {
-      if (!generation.isDirectory() || !/^[a-f0-9]{64}$/u.test(generation.name)) continue;
-      await removeRetainedPluginGeneration(localCache, source.name, generation.name);
+    const generationsRoot = resolve(localCache, source.name, "generations");
+    for (const generation of await list(generationsRoot)) {
+      if (!generation.isDirectory()) continue;
+      if (/^[a-f0-9]{64}$/u.test(generation.name)) {
+        await removeRetainedPluginGeneration(localCache, source.name, generation.name);
+      } else {
+        await recoverTemporaryPluginGeneration(generationsRoot, generation.name);
+      }
     }
   }
 }
