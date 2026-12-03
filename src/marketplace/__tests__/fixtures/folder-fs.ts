@@ -235,6 +235,13 @@ export class FakeVolume implements FolderFs {
     return [...node.children.values()].filter((child) => !child.unlisted).map((child) => child.name);
   }
 
+  async entryKinds(path: string): Promise<Map<string, FolderStat["kind"]>> {
+    this.record("readdir", path);
+    const node = this.walk(path, true, 0);
+    if (node.kind !== "directory") throw fsError("ENOTDIR", path);
+    return new Map([...node.children.values()].filter(child => !child.unlisted).map(child => [child.name, child.kind]));
+  }
+
   async open(path: string): Promise<FolderFileHandle> {
     this.record("open", path);
     // O_NOFOLLOW on macOS and Linux; Windows follows a final reparse point.

@@ -16,6 +16,7 @@ import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-h
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
 import { installPayloadDir } from "../../../marketplace/content/ledger.js";
 import { PluginStudioStore } from "../../../studio/store.js";
+import { studioExportFiles } from "../../../studio/package.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -165,20 +166,22 @@ describe("plugin Studio IPC", () => {
     const replacement = join(root, "replacement.json");
     await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
     let replaced = false;
-    const nativeStat = windowsPathKind.statWindowsFolderEntry;
-    const probe = vi.spyOn(windowsPathKind, "statWindowsFolderEntry").mockImplementation(async (...args) => {
+    const { lstat: ordinaryStat } = await vi.importActual<typeof fs>("node:fs/promises");
+    const lookup = async (...args: Parameters<typeof ordinaryStat>) => {
       if (args[0] === file && !replaced) {
         replaced = true;
-        return nativeStat(replacement, args[1]);
+        return ordinaryStat(replacement, args[1]);
       }
-      return nativeStat(...args);
-    });
+      return ordinaryStat(...args);
+    };
+    vi.mocked(fs.lstat).mockImplementation(lookup as typeof fs.lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
         ok: false, code: "capture-stale-object", message: "Package capture failed",
       });
+      expect(replaced).toBe(true);
     } finally {
-      probe.mockRestore();
+      vi.mocked(fs.lstat).mockReset();
     }
   });
 
@@ -396,6 +399,72 @@ describe("plugin Studio IPC", () => {
   });
 });
 
+it.runIf(process.platform === "win32").each([false, true])(
+  "previews and installs an authored skill with an unreadable reference (independent change: %s)",
+  async (changed) => {
+    const path = join(root, "authored");
+    const optional = "skills/partial/references/denied.md";
+    const healthy = "skills/partial/references/healthy.md";
+    const independent = "skills/independent/SKILL.md";
+    const skill = (name: string) => `---\nname: ${name}\ndescription: Notes\n---\nBody\n`;
+    const files = studioExportFiles([
+      { path: "plugin.json", data: Buffer.from(JSON.stringify({
+        $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0", description: "Notes",
+      })) },
+      { path: "skills/partial/SKILL.md", data: Buffer.from(skill("partial")) },
+      { path: independent, data: Buffer.from(skill("independent")) },
+      { path: optional, data: Buffer.from("denied fixture bytes") },
+      { path: healthy, data: Buffer.from("healthy fixture bytes") },
+    ], false, []);
+    for (const file of files) {
+      const parts = file.path.split("/");
+      await mkdir(join(path, ...parts.slice(0, -1)), { recursive: true });
+      await writeFile(join(path, ...parts), file.data);
+    }
+    if (changed) await writeFile(join(path, ...independent.split("/")), `${skill("independent")}Changed body\n`);
+    const openFile = fs.open;
+    const actualFs = await vi.importActual<typeof fs>("node:fs/promises");
+    const denied = join(path, ...optional.split("/"));
+    vi.mocked(openFile).mockImplementation(async (file, ...args) => {
+      if (file === denied) throw Object.assign(new Error("Fixture file is unreadable"), { code: "EACCES" });
+      return actualFs.open(file, ...args);
+    });
+    try {
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+      const channels = CHANNELS.pluginStudio;
+      const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as
+        { ok: true; value: { previewId: string } } | { ok: false; message: string };
+      expect(openFile).toHaveBeenCalledWith(denied, expect.anything());
+      if (changed) {
+        expect(preview).toMatchObject({ ok: false, message: expect.stringContaining("descriptor components differ") });
+        return;
+      }
+      const skills = [{ name: "independent" }, { name: "partial" }].map(item => expect.objectContaining(item));
+      expect(preview).toMatchObject({ ok: true, value: {
+        components: { skills },
+        diagnostics: [expect.objectContaining({ path: optional })],
+      } });
+      if (!preview.ok) throw new Error(preview.message);
+      expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+      const { loaded, broken } = await content.load();
+      expect(broken).toEqual([]);
+      expect(loaded[0]?.content).toMatchObject({
+        kind: "agent-plugin", components: { skills },
+        references: { skills: [
+          { name: "independent", entry: independent, resources: [] },
+          { name: "partial", entry: "skills/partial/SKILL.md", resources: [healthy] },
+        ] },
+      });
+      const installed = loaded[0]?.content;
+      if (installed?.kind !== "agent-plugin") throw new Error("Installed package was not loaded");
+      expect(installed.files.map(file => file.path)).not.toContain(optional);
+      expect(installed.files.find(file => file.path === healthy)?.data.toString()).toBe("healthy fixture bytes");
+    } finally {
+      vi.mocked(openFile).mockRestore();
+    }
+  },
+);
+
 it("installs and reloads the healthy skill from a folder with refused entries", async () => {
   const path = join(root, "mixed");
   await mkdir(join(path, "skills", "a", "SKILL.md"), { recursive: true });
@@ -445,6 +514,8 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   });
   expect(loaded[0]?.content.kind === "agent-plugin" && loaded[0].content.files.map(({ path }) => path))
     .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
+  expect(loaded[0]?.content.kind === "agent-plugin" &&
+    loaded[0].content.files.find(({ path }) => path === "skills/z-valid/SKILL.md")?.data.toString()).toContain("description: Notes");
 });
 
 it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {
@@ -682,6 +753,42 @@ it("rejects traversal in archive directory records before considering components
   vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
 });
+
+it.runIf(process.platform === "win32").each(["previewInstallFromFile", "importPackage"] as const)(
+  "%s reads a Windows ZIP whose parent cannot be listed", async (action) => {
+    const parent = join(root, "unlistable");
+    const path = join(parent, "package.zip");
+    const payload = { path: "skills/notes/SKILL.md", text: "---\nname: notes\ndescription: Notes\n---\nRead from ZIP.\n" };
+    const zip = new AdmZip();
+    zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" })));
+    zip.addFile(payload.path, Buffer.from(payload.text));
+    const archive = zip.toBuffer();
+    await mkdir(parent);
+    await writeFile(path, archive);
+
+    const actual = await vi.importActual<typeof fs>("node:fs/promises");
+    const denied = Object.assign(new Error("Directory listing denied by fixture"), { code: "EACCES" });
+    const readdir = vi.mocked(fs.readdir).mockImplementation((target, options) => {
+      if (target === parent) return Promise.reject(denied);
+      return actual.readdir(target, options);
+    });
+    const hold = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection");
+    const read = vi.spyOn(windowsPathKind, "readWindowsFolderFile");
+    try {
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+      const result = await invoke(CHANNELS.pluginStudio[action], hostFrameEvent());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, value: { files: expect.arrayContaining([payload]) } });
+      expect(hold).toHaveBeenCalledExactlyOnceWith(path, expect.any(Array));
+      expect(read).toHaveBeenCalledExactlyOnceWith(path, expect.objectContaining({ kind: "file" }), expect.any(Number), expect.any(Array));
+      await expect(read.mock.results[0]?.value).resolves.toEqual(archive);
+      expect(readdir.mock.calls.some(([target]) => target === parent)).toBe(false);
+    } finally {
+      readdir.mockReset();
+      hold.mockRestore();
+      read.mockRestore();
+    }
+  },
+);
 
 it.runIf(process.platform === "win32")("previews a ZIP using its held file when its cross-open ID is missing", async () => {
   const path = join(root, "package.zip");

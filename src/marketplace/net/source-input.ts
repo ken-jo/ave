@@ -7,6 +7,7 @@ import { ConfirmationRequiredError, MarketplaceError, type MarketplaceErrorDetai
 import type { FolderFs, FolderIdentity, FolderStat } from "../sources/folder-fs.js";
 import { isFolderPathInput, normalizeSourceUrl, type NormalizedSourceUrl } from "./source-url.js";
 import { MARKETPLACE_INDEX_FILE } from "../catalog/types.js";
+import { StudioCaptureError } from "../../shared/plugin-studio.js";
 
 export type SourceInput =
   | { kind: "git"; url: NormalizedSourceUrl }
@@ -207,10 +208,14 @@ async function classifyDrive(drive: string, fs: FolderFs, depth: number, subject
 /** Only known local devices and subst chains ending at one count as local. */
 export async function classifyDosDeviceMapping(mapping: string, fs: FolderFs, depth: number, subject: string): Promise<FolderNetwork> {
   if (LOCAL_VOLUME_DEVICE.test(mapping)) return { network: false };
-  if (fs.proveWindowsVolume && /^\\Device\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/iu.test(mapping)) return { network: false };
+  if (fs.proveWindowsVolume && isWindowsVolumeDevice(mapping)) return { network: false };
   const subst = windowsSubstTarget(mapping);
   if (subst) return depth >= MAX_SUBST_DEPTH ? { network: true, server: null } : classifyDrive(subst.drive, fs, depth + 1, subject);
   return { network: true, server: serverOfMapping(mapping) };
+}
+
+export function isWindowsVolumeDevice(mapping: string): boolean {
+  return /^\\Device\\Volume\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/iu.test(mapping);
 }
 
 export function windowsSubstTarget(mapping: string): { drive: string; prefix: string } | null {
@@ -291,11 +296,18 @@ export function fenceFolderFs(fs: FolderFs, platform: NodeJS.Platform, consent: 
     ]);
   };
   const readPinnedFile = fs.readPinnedFile?.bind(fs);
+  const readdirKinds = fs.readdirKinds?.bind(fs);
   return {
     ...classifier,
     lstat: async (path) => (await check(path), fs.lstat(path)),
     readlink: async (path) => (await check(path), fs.readlink(path)),
     readdir: async (path, expected) => (await check(path), fs.readdir(path, expected)),
+    ...(readdirKinds && {
+      async readdirKinds(path: string) {
+        await check(path);
+        return readdirKinds(path);
+      },
+    }),
     ...(readPinnedFile && {
       readPinnedFile: async (path, expected, maxBytes) => {
         await check(path);
@@ -379,6 +391,48 @@ export function folderMoved(path: string, target: string): MarketplaceError {
 
 function folded(name: string): string {
   return name.normalize("NFC").toLowerCase();
+}
+
+/** This path is already screened and its parent admitted. Always use a fresh parent listing. */
+export async function listedWindowsChild(fs: FolderFs, parent: string, name: string) {
+  if (!fs.readdirKinds) throw new Error("Windows Studio requires typed directory entries");
+  const entries = await fs.readdirKinds(parent).catch((error: unknown) => { throw folderUnreadable(parent, error); });
+  const matches = [...entries.keys()].filter(entry => folded(entry) === folded(name));
+  if (matches.length > 1) {
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${name} collides with another directory entry`, {
+      detail: { reason: "case-collision", path: name },
+    });
+  }
+  const spelling = matches[0];
+  const kind = spelling === undefined ? undefined : entries.get(spelling);
+  return spelling === undefined || kind === undefined ? null : { name: spelling, kind };
+}
+
+/** The backing drive has already been screened, including every substituted prefix. */
+export async function resolveWindowsStudioSelection(path: string, fs: FolderFs) {
+  const { root, segments } = splitFolderPath(path, "win32");
+  const chain: FolderStat[] = [];
+  let current = root;
+  let stat = await fs.lstat(current);
+  for (const name of segments) {
+    if (stat.kind !== "directory") throw unreadable("not-a-directory", current, "Selection has a non-directory ancestor");
+    const child = await listedWindowsChild(fs, current, name);
+    if (!child) throw Object.assign(new Error("Selected package path does not exist"), { code: "ENOENT" });
+    if (child.kind === "link") throw new StudioCaptureError("capture-stale-object", "Selected package path contains a reparse point");
+    if (child.kind === "special") throw new StudioCaptureError("capture-stale-object", "Selected package path kind could not be verified");
+    chain.push(stat);
+    const parent = current.endsWith("\\") ? current : `${current}\\`;
+    current = `${parent}${child.name}`;
+    stat = await fs.lstat(current);
+    if (stat.kind !== child.kind) throw new StudioCaptureError("capture-stale-object", "Selected package path changed during admission");
+    if (name !== child.name) {
+      const alias = await fs.lstat(`${parent}${name}`);
+      if (alias.kind !== stat.kind || !stat.dev || !stat.ino || alias.dev !== stat.dev || alias.ino !== stat.ino) {
+        throw new StudioCaptureError("capture-stale-object", "Selected package alias could not be verified");
+      }
+    }
+  }
+  return { path: current, stat, chain };
 }
 
 /** Prefer exact spelling; fold only when the volume resolves that spelling, rejecting ambiguous matches. */

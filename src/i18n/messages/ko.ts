@@ -4864,7 +4864,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginStudio.connectorChanged": "커넥터 설정이 변경되었습니다. 현재 값을 다시 확인하세요.",
   "pluginStudio.captureStaleObject": "확인하는 동안 선택한 패키지가 변경되었습니다. 패키지를 다시 선택하세요.",
   "pluginStudio.captureDriveChanged": "패키지를 확인하는 동안 드라이브 매핑이 변경되었습니다. 현재 로컬 드라이브에서 패키지를 다시 선택하세요.",
-  "pluginStudio.captureVolumeEvidence": "Windows 볼륨에서 패키지 항목의 파일 식별자를 확인할 수 없습니다. ZIP 파일을 선택하거나 파일 식별자를 제공하는 로컬 볼륨으로 패키지를 옮기세요.",
+  "pluginStudio.captureVolumeEvidence": "스튜디오에서 선택한 Windows 볼륨이 로컬 볼륨인지 확인할 수 없습니다.",
   "pluginStudio.captureRemoteTarget": "스튜디오에서는 로컬 패키지만 열 수 있습니다. 패키지를 로컬 드라이브로 복사한 뒤 다시 선택하세요.",
   "pluginStudio.captureMetadataFile": "이 파일은 패키지가 아닌 파일 시스템 메타데이터입니다. 패키지 ZIP 파일 자체를 선택하세요.",
   "pluginStudio.saveConnectorConfirmation": "값 확인 저장",

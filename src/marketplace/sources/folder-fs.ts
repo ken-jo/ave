@@ -15,6 +15,9 @@ export interface FolderIdentity {
 export interface FolderStat extends FolderIdentity {
   kind: FolderEntryKind;
   size: number;
+  mtimeNs?: bigint;
+  ctimeNs?: bigint;
+  nlink?: bigint;
   /** An execute bit is set (macOS and Linux; never on Windows). */
   executable: boolean;
 }
@@ -29,6 +32,8 @@ export interface FolderFs {
   lstat(path: string): Promise<FolderStat>;
   readlink(path: string): Promise<string>;
   readdir(path: string, expected?: FolderIdentity): Promise<string[]>;
+  /** Directory-entry kinds come from the parent listing, without a lookup through the entry. */
+  readdirKinds?(path: string): Promise<Map<string, FolderEntryKind>>;
   /** Where available, open without following links and read only if the handle matches the expected object. */
   readPinnedFile?(path: string, expected: FolderIdentity, maxBytes: number): Promise<Buffer>;
   /** Open for reading; refuses a final component that is a link where the OS can. */
@@ -62,7 +67,7 @@ function nodeHandle(handle: FolderFileHandle): FileHandle {
 const NO_FOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const READ_CHUNK = 64 * 1024;
 
-export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; queryDosDevice: (drive: string) => Promise<string | null>; windowsBindings?: () => readonly string[] }): FolderFs {
+export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; studioWindows?: boolean; queryDosDevice: (drive: string) => Promise<string | null>; windowsBindings?: () => readonly string[] }): FolderFs {
   const guardedWindows = options.platform === "win32" && options.proveWindowsKind === true;
   const executable = (mode: bigint) => options.platform !== "win32" && (mode & 0o111n) !== 0n;
   const stat = (info: BigIntStats): FolderStat => ({
@@ -70,6 +75,7 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     dev: info.dev,
     ino: info.ino,
     size: Number(info.size),
+    ...(options.studioWindows && { mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, nlink: info.nlink }),
     executable: executable(info.mode),
   });
   const bindings = () => options.windowsBindings?.() ?? [];
@@ -93,6 +99,12 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
       if (!expected) throw new Error("Windows directory listing requires a pinned identity");
       return listWindowsFolder(path, expected, bindings());
     },
+    ...(options.studioWindows && {
+      async readdirKinds(path: string) {
+        const entries = await readdir(path, { withFileTypes: true });
+        return new Map(entries.map(entry => [entry.name, kindOf(entry)]));
+      },
+    }),
     ...(guardedWindows && {
       readPinnedFile: (path, expected, maxBytes) => readWindowsFolderFile(path, expected, maxBytes, bindings()),
     }),

@@ -4,13 +4,14 @@ import { parsePortableSkill, parseFrontmatterBlock } from "../../main/skill-stor
 import { parsePortableMcp, projectPortableMcp, type BundledMcpAuth } from "../../mcp/portable-mcp.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { isPortableSkillName } from "../../shared/plugin-skill-selector.js";
-import { isAgentPluginComponentLocation, type AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
+import { isAgentPluginComponentLocation, isScopedStudioFolderDenial, type AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "./package-entry-index.js";
 import { isStraySkillFile } from "./rules.js";
 import type { AgentPluginComponents } from "../catalog/types.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { MarketplaceError } from "../errors.js";
 import { parseAgentPluginManifest, type AgentPluginManifestIdentity } from "../../plugins/agent-plugin-manifest.js";
+import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
 import type { RoutineSchedule, RoutineRepeat } from "../../shared/routines-types.js";
 import { isValidCronExpression } from "../../routines/cron-evaluator.js";
@@ -308,6 +309,66 @@ export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], e
   const first = result.diagnostics[0];
   if (first) fail(first.subject, agentPluginDiagnosticMessage(first));
   return result.components;
+}
+
+export function windowsStudioMcpPaths(server: { command: string; cwd?: string }) {
+  return {
+    command: server.command.startsWith("./") ? server.command.slice(2) : undefined,
+    cwd: /^(?:\.\/|\$\{PLUGIN_ROOT\}\/)(.+)$/u.exec(server.cwd ?? "")?.[1],
+  };
+}
+
+/** Remove only claims made unusable by a Windows Studio folder refusal. */
+export function projectWindowsStudioComponents<T extends AgentPluginFile>(files: readonly T[], evidence: AgentPluginFolderEvidence) {
+  const omitted = evidence.omissions.filter(isScopedStudioFolderDenial);
+  const pathKey = (path: string) => path.normalize("NFC").toLowerCase();
+  const isDenied = (path: string) => {
+    const key = pathKey(path);
+    return omitted.some(entry => {
+      const prefix = pathKey(entry.path);
+      return key === prefix || key.startsWith(`${prefix}/`);
+    });
+  };
+  const isSkillDenied = (name: string) => isDenied(`skills/${name}/SKILL.md`);
+  const removedServers = new Set<string>();
+  const mcpDenied = isDenied("mcp.json");
+  if (!omitted.length) return { files, isSkillDenied, mcpDenied, removedServers };
+
+  const manifestFile = files.find(file => file.path === "plugin.json");
+  const mcpFile = files.find(file => file.path === "mcp.json");
+  const manifest = manifestFile && parseAgentPluginManifest(manifestFile.data);
+  const auth = manifest?.extensions?.[AVE_EXTENSION_NAMESPACE]?.mcpAuth as BundledMcpAuth | undefined;
+  let mcpBytes: Buffer | undefined;
+  if (mcpFile) {
+    const document = parsePortableMcp(mcpFile.data);
+    if (auth) projectPortableMcp(document, auth);
+    for (const [name, server] of Object.entries(document.mcpServers)) {
+      if (server.type !== "stdio") continue;
+      const { command, cwd } = windowsStudioMcpPaths(server);
+      if (!(command && isDenied(command)) && !(cwd && isDenied(cwd))) continue;
+      removedServers.add(name);
+      delete document.mcpServers[name];
+    }
+    if (removedServers.size) mcpBytes = Buffer.from(JSON.stringify(document));
+  }
+  let manifestBytes: Buffer | undefined;
+  if (manifestFile && auth && (mcpDenied || Object.keys(auth).some(name => removedServers.has(name)))) {
+    // The original manifest is validated above. Preserve fields outside the affected auth declarations.
+    const original = json(manifestFile.data, "plugin.json");
+    const own = (original.extensions as Record<string, Record<string, unknown>>)[AVE_EXTENSION_NAMESPACE];
+    if (!own) throw new Error("Missing validated auth extension");
+    const declarations = Object.fromEntries(Object.entries(auth).filter(([name]) => !mcpDenied && !removedServers.has(name)));
+    if (Object.keys(declarations).length) own.mcpAuth = declarations;
+    else delete own.mcpAuth;
+    manifestBytes = Buffer.from(JSON.stringify(original));
+  }
+  const projected = files.flatMap(file => {
+    const skill = /^skills\/([^/]+)\//u.exec(file.path)?.[1];
+    if (skill && isSkillDenied(skill)) return [];
+    const data = file === manifestFile ? manifestBytes : file === mcpFile ? mcpBytes : undefined;
+    return [data ? { ...file, data } : file];
+  });
+  return { files: projected, isSkillDenied, mcpDenied, removedServers };
 }
 
 /** Read only captured package bytes and their structural evidence. */
