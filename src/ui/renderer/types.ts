@@ -46,7 +46,7 @@ import type {
   SubscriptionUsageSource,
   SubscriptionRuntimeStatusUpdatedEvent,
 } from "../../shared/subscription-runtime.js";
-import type { ChatSendInputOrigin } from "../../shared/chat-origin.js";
+import type { ChatSendInputOrigin, ChatSendOptions } from "../../shared/chat-origin.js";
 import type { TailnetSharingOwnerApi } from "../../shared/tailnet-sharing.js";
 import type { TailnetObserverConfigApi } from "../../shared/tailnet-observer-config.js";
 import type { GitMarketplaceApi, PackageUpdateView } from "../../shared/git-marketplace.js";
@@ -689,7 +689,7 @@ export type AvePreloadApi = {
     inputOrigin: ChatSendInputOrigin,
     userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot,
     personaPromptId?: string,
-    options?: { interrupt?: boolean; pluginPromptId?: string; sendRequestId?: string },
+    options?: ChatSendOptions,
   ) => Promise<unknown>;
   /** `userIntent` is the composer gesture's one-shot keyboard intent; without a valid one main queues the text as another principal's. */
   chatGuide: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot, appSource?: string) => Promise<unknown>;

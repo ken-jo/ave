@@ -28,6 +28,7 @@ import {
   findSessionByIdPrefix,
 } from "../../../shared/session-lookup.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
+import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
 
@@ -62,6 +63,9 @@ export interface UseSendMessageDeps {
   api: Api;
   t: TranslateFn;
   streaming: boolean;
+  currentSessionId: string;
+  currentSessionIdRef: Readonly<{ current: string }>;
+  canSend: () => boolean;
   checkApiKey: () => Promise<boolean>;
   composeOutgoing: ComposeOutgoingFn;
   appendUserEntry: ChatState["appendUserEntry"];
@@ -76,7 +80,6 @@ export interface UseSendMessageDeps {
   handleCompactCommand: ChatState["handleCompactCommand"];
   sessionLoad: Sessions["handleLoadSession"];
   applyLoadedSession: ChatState["applyLoadedSession"];
-  refreshSessionId: Sessions["refreshSessionId"];
   refreshSessions: () => void | Promise<void>;
   attachments: Attachment[];
   setAttachments: Dispatch<SetStateAction<Attachment[]>>;
@@ -162,13 +165,13 @@ export interface UseSendMessageResult {
 /** Keep the interrupt/stale-turn guard local and refresh handleAskRef each render for routine-overlay callbacks. */
 export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
   const {
-    api, t, streaming, checkApiKey, composeOutgoing,
+    api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators, beginStreamingRequest, finishStreamingRequest,
     markLastAssistantInterrupted,
     unmarkLastAssistantInterrupted,
     appendSystemEntry,
     setErrorWithThought, handleCompactCommand, sessionLoad, applyLoadedSession,
-    refreshSessionId, refreshSessions, attachments, setAttachments,
+    refreshSessions, attachments, setAttachments,
     llmVendor, llmModel, llmRouteModalities, llmReadyWithoutApiKey, activeChatModel, subscriptionRuntimePolicy,
     settingsReady = true,
     onOpenSettings, setQuestion, handleAskRef,
@@ -203,7 +206,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       }
       // Do not let a fast legacy-key probe race ahead of the authoritative runtime selection. Until settings resolves we cannot
       // know whether a subscription login, rather than an API-key provider, is selected.
-      if (!settingsReady) {
+      if (!settingsReady || !canSend()) {
         notifyRefused();
         return;
       }
@@ -245,7 +248,6 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
             notifyRefused();
             return;
           }
-          await refreshSessionId();
           await refreshSessions();
           if (debugStreamEnabled) debugLog("handleAsk", "load-session:handled", { sessionId: match.id });
           notifyRefused();
@@ -311,6 +313,10 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         notifyRefused();
         return;
       }
+      if (!canSend()) {
+        notifyRefused();
+        return;
+      }
       const requestId = ++turnRequestRef.current;
       const streamingRequestId = beginStreamingRequest();
       if (debugStreamEnabled) debugLog("handleAsk", "begin", { requestId, streamingRequestId });
@@ -361,11 +367,12 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           opts?.inputOrigin === "queue-auto"
             ? undefined
             : mode === "default" ? composed.personaPromptId : undefined,
-          ...(interrupt || pluginPromptId || opts?.queueDelivery ? [{
+          {
+            expectedSessionId: currentSessionId,
             ...(interrupt ? { interrupt: true } : {}),
             ...(pluginPromptId ? { pluginPromptId } : {}),
             ...(opts?.queueDelivery ? { sendRequestId: opts.queueDelivery.sendRequestId } : {}),
-          }] : []),
+          },
         );
         const refusal = chatSendRefusal(result);
         if (refusal !== undefined) throw new ChatSendRefusedError(refusal.code, refusal.interrupted);
@@ -373,13 +380,22 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         if (debugStreamEnabled) debugLog("handleAsk", "chatSend:resolved", { requestId });
         // After successful send, clear attachments — the textarea was already cleared by setQuestion(""). N counter persists
         // across turns so re-attached items get fresh numbers.
-        if (opts?.inputOrigin !== "queue-auto" && (outgoingAttachments.length > 0 || attachments.length > 0)) {
+        if (currentSessionIdRef.current === currentSessionId && opts?.inputOrigin !== "queue-auto"
+          && (outgoingAttachments.length > 0 || attachments.length > 0)) {
           setAttachments([]);
         }
       } catch (err) {
         const queueDeliveryAccepted = opts?.queueDelivery?.accepted === true;
         if (queueDeliveryAccepted) notifyAccepted();
         else notifyRefused();
+        const restoreDraft = mode === "default" && opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto";
+        if (currentSessionIdRef.current !== currentSessionId) {
+          if (!queueDeliveryAccepted && restoreDraft) {
+            const parked = takeComposerDraft(currentSessionId);
+            parkComposerDraft(currentSessionId, parked.text || q, parked.appSource, parked.pendingAppDrafts);
+          }
+          return;
+        }
         if (debugStreamEnabled) {
           debugLog("handleAsk", "chatSend:rejected", {
             requestId,
@@ -413,7 +429,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           } else {
             setErrorWithThought(message);
           }
-          if (mode === "default" && opts?.queueDelivery === undefined && opts?.inputOrigin !== "queue-auto") {
+          if (restoreDraft) {
             // Text AND attachments, together. They are one thing: the composer derives its
             // chips from the markers in the body, so a body restored without its
             // attachments is a draft with dangling references. Restored only when the
@@ -442,6 +458,9 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
     [
       api,
       streaming,
+      currentSessionId,
+      currentSessionIdRef,
+      canSend,
       checkApiKey,
       composeOutgoing,
       appendUserEntry,
@@ -455,7 +474,6 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       handleCompactCommand,
       sessionLoad,
       applyLoadedSession,
-      refreshSessionId,
       refreshSessions,
       // attachments is read directly at the post-send cleanup branch
       // (line ~260) and is also a transitive dep via composeOutgoing,

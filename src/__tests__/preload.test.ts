@@ -668,12 +668,12 @@ describe("preload — plugin webview asset URLs", () => {
     expect(mockInvoke).toHaveBeenCalledWith(channel, ...args);
   });
 
-  it("forwards queue correlation without minting keyboard authority", async () => {
+  it("forwards queue correlation and session identity without minting keyboard authority", async () => {
     const api = await loadAveApi();
     const chatSend = api.chatSend as (...args: unknown[]) => Promise<unknown>;
-    await chatSend("queued", undefined, "queue-auto", undefined, undefined, { sendRequestId: "queued-request" });
+    await chatSend("queued", undefined, "queue-auto", undefined, undefined, { sendRequestId: "queued-request", expectedSessionId: "session-for-draft" });
     expect(mockInvoke).toHaveBeenCalledWith("ave:chat:send", expect.objectContaining({
-      input: "queued", inputOrigin: "queue-auto", sendRequestId: "queued-request",
+      input: "queued", inputOrigin: "queue-auto", sendRequestId: "queued-request", expectedSessionId: "session-for-draft",
     }), "main");
     expect(mockInvoke.mock.calls[0]?.[1]).not.toHaveProperty("userActivation");
   });

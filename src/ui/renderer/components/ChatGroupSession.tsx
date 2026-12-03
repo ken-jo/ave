@@ -381,7 +381,8 @@ export function ChatGroupSession({
 
   const {
     currentSessionId, currentSessionKind, currentSessionTitle: storedSessionTitle, currentSessionProject,
-    refreshSessionId, handleLoadSession: sessionLoad, handleFork: sessionFork,
+    sessionChangePending, isSessionChangePending, invalidateSession, runSessionChange, reconcileHeldSession,
+    handleLoadSession: sessionLoad, handleFork: sessionFork,
   } = useCurrentSession(api, {
     applyInitialSession,
     onLoadedSession: resetForNewSession,
@@ -540,13 +541,17 @@ export function ChatGroupSession({
     turnSignalTracker.clearUserStop();
     unmarkLastAssistantInterrupted();
   }, [turnSignalTracker, unmarkLastAssistantInterrupted]);
+  const canSend = useCallback(
+    () => currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
+    [currentSessionId, isSessionChangePending],
+  );
   const { handleAsk: sendMessage } = useSendMessage({
-    api, t, streaming, checkApiKey: env.checkApiKey, composeOutgoing,
+    api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators,
     beginStreamingRequest, finishStreamingRequest,
     markLastAssistantInterrupted: markInterruptedBySend, unmarkLastAssistantInterrupted: unmarkInterruptedBySend,
     appendSystemEntry, setErrorWithThought, handleCompactCommand, sessionLoad, applyLoadedSession,
-    refreshSessionId, refreshSessions: env.refreshSessions, attachments, setAttachments,
+    refreshSessions: env.refreshSessions, attachments, setAttachments,
     llmVendor: env.llmVendor, llmModel: env.llmModel, llmRouteModalities: env.llmRouteModalities,
     llmReadyWithoutApiKey: env.chatReadyWithoutApiKey,
     activeChatModel: env.activeChatModel,
@@ -701,47 +706,54 @@ export function ChatGroupSession({
     await handleLoadSessionAndRefresh(sessionId);
   }, [env, handleLoadSessionAndRefresh]);
 
-  const [newChatPending, setNewChatPending] = useState(false);
   const newChatPendingRef = useRef(false);
   const startNewChat = useCallback(
     async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => {
       if (streaming) { console.warn("new chat blocked during streaming"); return false; }
       if (newChatPendingRef.current) return false;
-      // Keep input with its current owner until the tile has the new conversation ID.
       newChatPendingRef.current = true;
-      setNewChatPending(true);
+      const carryDraft = entries.length === 0 && !isSessionChangePending();
       try {
-        const created = await api.chatNew(project);
-        if (!created.ok) {
-          // Main kept the loop on what it held, so the tile keeps showing that: a blank transcript would claim a fresh conversation
-          // that does not exist. The refusal is said out loud, never read as success.
-          reportChatNewRefused(created.error);
-          return false;
-        }
-        if (entries.length === 0) draftCarryFromRef.current = currentSessionId;
-        clearForNewChat();
-        resetForNewSession();
-        const applied = await refreshSessionId();
-        // Clear the carry if this request did not switch conversations.
-        if (applied === null || applied === currentSessionId) draftCarryFromRef.current = null;
-        if (opening !== undefined && applied !== null) {
-          // Apply the opening draft when this tile takes ownership of the new conversation.
-          if (draftSessionIdRef.current === applied) {
-            if (opening.appSource) stageAppMessage(opening.draft, opening.appSource);
-            else setQuestion(withOpeningText(opening.draft, questionRef.current));
-          } else {
-            newChatDraftRef.current = { sessionId: applied, text: opening.draft, appSource: opening.appSource };
+        const started = await runSessionChange(async (isLatest) => {
+          const previous = currentSessionIdRef.current;
+          let created: Awaited<ReturnType<typeof api.chatNew>>;
+          try {
+            created = await api.chatNew(project);
+          } catch {
+            invalidateSession();
+            await reconcileHeldSession(applyLoadedSession);
+            reportChatNewRefused("session-mismatch");
+            return false;
           }
-          setMemoryFix(opening.fixMemory ? { sessionId: applied, memory: opening.fixMemory } : null);
-        }
+          if (!created.ok) {
+            reportChatNewRefused(created.error);
+            return false;
+          }
+          invalidateSession();
+          const verify = (carry: boolean) => reconcileHeldSession((loaded) => {
+            clearForNewChat();
+            if (loaded.length > 0) applyLoadedSession(loaded);
+          }, (sessionId) => {
+            if (sessionId === previous) return;
+            if (carry && isLatest()) draftCarryFromRef.current = previous;
+            if (opening) {
+              newChatDraftRef.current = { sessionId, text: opening.draft, appSource: opening.appSource };
+              setMemoryFix(opening.fixMemory ? { sessionId, memory: opening.fixMemory } : null);
+            }
+          });
+          const applied = (await verify(carryDraft)) ?? await verify(false);
+          if (applied !== null && applied !== previous) return true;
+          reportChatNewRefused("session-mismatch");
+          return false;
+        });
+        if (started) await env.refreshSessions();
+        return started;
       } finally {
         newChatPendingRef.current = false;
-        setNewChatPending(false);
       }
-      await env.refreshSessions();
-      return true;
     },
-    [api, streaming, entries.length, currentSessionId, clearForNewChat, resetForNewSession, refreshSessionId, env, reportChatNewRefused],
+    [api, streaming, entries.length, isSessionChangePending, runSessionChange, invalidateSession, reconcileHeldSession,
+      applyLoadedSession, clearForNewChat, env, reportChatNewRefused],
   );
 
   const handleAttachmentWarning = useCallback((message: string) => {
@@ -1068,7 +1080,7 @@ export function ChatGroupSession({
     <ChatContextProvider value={chatContextValue}>
       <ChatView
         api={api}
-        newChatPending={newChatPending}
+        sessionChangePending={sessionChangePending}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
         onMessageRevealHandled={onMessageRevealHandled}

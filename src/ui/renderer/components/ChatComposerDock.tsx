@@ -61,7 +61,7 @@ export interface ChatComposerDockProps {
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   attachmentNCounter: { current: number };
   onComposerSend: (intent: UserKeyboardIntentSnapshot) => void;
-  newChatPending: boolean;
+  sessionChangePending: boolean;
   composerSubmitBlocked: boolean;
   suggestedReplies: SuggestedRepliesSnapshot;
   commandActions: QuickAction[];
@@ -267,7 +267,7 @@ export function ChatComposerDock({
   setAttachments,
   attachmentNCounter,
   onComposerSend,
-  newChatPending,
+  sessionChangePending,
   composerSubmitBlocked,
   suggestedReplies,
   commandActions,
@@ -348,7 +348,7 @@ export function ChatComposerDock({
     llmModel,
     llmRouteModalities,
   });
-  const composerInputDisabled = newChatPending || viewMode !== null || (hasApiKey === false && (
+  const composerInputDisabled = sessionChangePending || viewMode !== null || (hasApiKey === false && (
     runtimeUnavailable
     || runtimePending
     || !question.trimStart().startsWith("/")
@@ -454,7 +454,7 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
-          textareaDisabled={newChatPending}
+          textareaDisabled={sessionChangePending}
           sendDisabled={composerSendDisabled}
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
@@ -504,7 +504,7 @@ export function ChatComposerDock({
           slashPickerOpen={slashPickerOpen}
           onSlashPickerOpenChange={onSlashPickerOpenChange}
           attachDisabled={
-            newChatPending ||
+            sessionChangePending ||
             attachmentSlotsFull(attachments) ||
             !attachmentInputsReady ||
             hasApiKey === false ||
