@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
   executableMtime: 1n,
   // Synthetic junctions (lexical prefix -> target) and not-yet-created paths for canonical spelling.
   junctions: new Map<string, string>(),
+  replacedPaths: new Set<string>(),
   nativeRoot: undefined as string | undefined,
   missing: new Set<string>(),
   spawn: vi.fn(), close: vi.fn(), admit: vi.fn(), validate: vi.fn(), allowed: vi.fn(), lease: vi.fn(),
@@ -111,7 +112,7 @@ vi.mock("../../shared/windows-path-facts.js", async original => {
     const exists = ![...state.missing].some(parent => path.toLowerCase() === parent.toLowerCase()
       || path.toLowerCase().startsWith(`${parent.toLowerCase()}\\`));
     const volume = exists ? "0x0000000000000007" : null;
-    const fileIndex = exists ? `0x${createHash("md5").update(path.toLowerCase()).digest("hex")}` : null;
+    const fileIndex = exists ? `0x${createHash("md5").update(path.toLowerCase()).update(state.replacedPaths.has(path) ? "replaced" : "").digest("hex")}` : null;
     const directory = exists && !path.endsWith(".exe");
     return {
       exists, canonical: exists ? path : null, directory, attributes: directory ? 16 : 0,
@@ -228,6 +229,7 @@ beforeEach(() => {
   state.onExecutableStat = undefined;
   state.executableMtime = 1n;
   state.junctions.clear();
+  state.replacedPaths.clear();
   state.nativeRoot = undefined;
   state.missing.clear();
   state.plan = planWindowsExtensionHolder({ requested: true, mxc: { state: "available" },
@@ -379,6 +381,27 @@ describe("native confined holder admission", () => {
       scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name" }] });
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it("changes the limitation proof when a vacant protected name's anchor is replaced", async () => {
+    const deny = "D:\\work\\.ave\\commands";
+    state.missing.add(deny);
+    const preflight = async () => {
+      state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+        allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+        denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+      }), assertStillValid: state.validate });
+      return spawnMxcConfinedChild({
+        ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+      }).catch(error => error);
+    };
+    const first = await preflight();
+    expect(first).toMatchObject({ name: "MxcProtectedNameLimitationError" });
+    state.replacedPaths.add("D:\\work\\.ave");
+    const changed = await preflight();
+    expect(changed).toMatchObject({ name: "MxcProtectedNameLimitationError" });
+    expect(changed.scope).not.toEqual(first.scope);
+    expect(state.lease).not.toHaveBeenCalled();
   });
 
   it("keeps a direct child denied if it becomes occupied before native start", async () => {

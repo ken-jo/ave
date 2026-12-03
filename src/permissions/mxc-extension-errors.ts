@@ -28,6 +28,7 @@ export type ProtectedNameScope = readonly {
   readonly denied: string;
   readonly grant: string;
   readonly kind: "staging" | "required-protected-name";
+  readonly identities: readonly Readonly<{ path: string; fingerprint: string }>[];
 }[];
 
 /** Issued only by the holder preflight before native admission begins. */

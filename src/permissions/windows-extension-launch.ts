@@ -13,6 +13,7 @@ import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { authorizeTrustedWindowsStart, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError, type ExtensionStartUnconfinedCause } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type ProtectedNameScope } from "./mxc-extension-errors.js";
+import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
@@ -250,6 +251,7 @@ export async function startTrustedWindowsExtension<T>(
       input.assertCurrent();
       assertManagedChildProcessAdmissionOpen(startKey);
       return getAveHomePrivacyFailure() === undefined
+        && (cause.kind !== "verified-mxc-limitation" || protectedNameScopeIsCurrent(cause.scope))
         && sealWindowsExtensionDefinition(definition(), key) === identity && !signal.aborted;
     };
     const containerReady = () => {

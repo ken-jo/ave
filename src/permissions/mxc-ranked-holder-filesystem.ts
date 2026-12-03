@@ -1,9 +1,24 @@
 import { win32 } from "node:path";
+import { canonicalStringify } from "../shared/canonical-json.js";
 import { admitWindowsLookupPaths, type AdmittedObligation } from "./admitted-obligation.js";
 import { MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { isWindowsPathAtOrUnder, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
 
 const samePath = (left: string, right: string): boolean => isWindowsPathAtOrUnder(left, right) && isWindowsPathAtOrUnder(right, left);
+
+function obligationIdentity(entry: AdmittedObligation): string {
+  return canonicalStringify([entry.kind, entry.target, entry.identity, entry.anchor, entry.anchorTarget, entry.chain]);
+}
+
+/** Staging has already been retired. Re-observe every persistent name in the sealed scope. */
+export function protectedNameScopeIsCurrent(scope: ProtectedNameScope): boolean {
+  const proofs = scope.flatMap(entry => entry.identities);
+  const admitted = admitWindowsLookupPaths(proofs.map(proof => proof.path), "mxc-launch");
+  return proofs.every(({ path, fingerprint }) => {
+    const observed = admitted.get(path);
+    return observed !== undefined && obligationIdentity(observed) === fingerprint;
+  });
+}
 
 /**
  * Refuse an emitted deny that a holder could move out from under its name by renaming a writable ancestor. Both the
@@ -52,8 +67,6 @@ export function inspectMxcProtectedNameLimitation(
   const conflicts = [...writableDenyAncestorConflicts(grants, admitted)];
   const [first] = conflicts;
   if (first === undefined) return undefined;
-  const identity = (entry: AdmittedObligation | undefined) => entry === undefined ? undefined
-    : JSON.stringify([entry.kind, entry.identity, entry.anchor, entry.chain]);
   const stagingName = stagingRoot === undefined ? undefined : win32.join(stagingRoot, ".ave");
   // The private staging incarnation is retired before F. Seal its namespace and relative name.
   const stablePath = (path: string) => stagingRoot !== undefined && isWindowsPathAtOrUnder(path, stagingRoot)
@@ -61,14 +74,22 @@ export function inspectMxcProtectedNameLimitation(
   const scope: ProtectedNameScope[number][] = [];
   for (const { denied, grant } of conflicts) {
     const match = ranked.filter(row => row.obligation.polarity.effect === "deny" && samePath(row.path, denied));
-    const observed = identity(admitted.get(denied));
+    const observed = admitted.get(denied);
     if (match.length === 0 || observed === undefined || match.some(row => row.obligation.polarity.access !== "write"
-      || !samePath(row.obligation.target, denied) || identity(row.obligation) !== observed)) throw first;
+      || !samePath(row.obligation.target, denied) || obligationIdentity(row.obligation) !== obligationIdentity(observed))) throw first;
+    const identities = Object.freeze([...new Set([denied, ...grants.readwrite.filter(path => {
+      const target = admitted.get(path)?.target;
+      return [path, target].some(form => form !== undefined && [denied, observed.target].some(name => strictlyUnder(name, form)));
+    })])].filter(path => stablePath(path) === path).sort().map(path => {
+      const entry = admitted.get(path);
+      if (!entry) throw first;
+      return Object.freeze({ path, fingerprint: obligationIdentity(entry) });
+    }));
     if (match.every(row => row.requiredWriteDeny === true)) {
-      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "required-protected-name" });
+      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "required-protected-name", identities });
     } else if (stagingName !== undefined && samePath(denied, stagingName)
       && match.every(row => row.obligation.origin.source === "per-command" && samePath(row.obligation.origin.row, stagingName))) {
-      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "staging" });
+      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "staging", identities });
     } else {
       throw first;
     }
