@@ -1,4 +1,5 @@
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
@@ -8,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { PluginMarketplaceService, type PreparedMarketplacePluginActivation } from "../marketplace.js";
 import { ArtifactRollbackError, PluginArtifactStore } from "../plugin-artifact-store.js";
-import { installReceiptPath } from "../plugin-install-receipt.js";
+import { hashReceiptFiles, installReceiptPath, verifyInstallReceiptRaw, writeInstallReceipt } from "../plugin-install-receipt.js";
+import { drainPluginInstallLockOperations } from "../install-lifecycle.js";
+import { uninstallPluginWithLifecycle } from "../uninstall-lifecycle.js";
 import { readPluginRegistry } from "../registry.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
@@ -60,7 +63,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 import {
   makeTestPluginPaths,
+  makeTestPluginRuntime,
   preparedActivationOptionsForTest,
+  stopTestPluginRuntimes,
   TestPluginMarketplaceService,
 } from "./test-helpers.js";
 import { manifestSha } from "../../__tests__/support/manifest-sha-fixture.js";
@@ -74,6 +79,7 @@ import {
 } from "./test-helpers.js";
 
 describe("PluginMarketplaceService.installLocal", () => {
+  withSourceHostResources();
   let testDir: string;
   let pluginsDir: string;
   let registryPath: string;
@@ -140,6 +146,57 @@ describe("PluginMarketplaceService.installLocal", () => {
     });
     return new TestPluginMarketplaceService(paths);
   }
+
+  it("reopens and retires a legacy development install in a packaged profile", async () => {
+    const pluginId = "test-plugin";
+    const pluginRoot = join(pluginsDir, pluginId);
+    const manifestPath = `${pluginId}/plugin.json`;
+    const installedAt = new Date(0).toISOString();
+    await mkdir(join(pluginRoot, "dist"), { recursive: true });
+    for (const file of ["plugin.json", "dist/hostPlugin.js"]) {
+      await writeFile(join(pluginRoot, file), await readFile(join(sourceDir, file)));
+    }
+    await writeFile(registryPath, JSON.stringify({
+      version: 1, plugins: [{ id: pluginId, manifestPath, installSource: "local-dev", enabled: false, installedAt }],
+    }));
+    await writeInstallReceipt(cacheRoot, {
+      schemaVersion: 3, pluginId, version: "1.2.3", installSource: "local-dev",
+      artifactSha256: null, signerKeyId: null, admission: null, installedAt,
+      files: await hashReceiptFiles(pluginRoot, ["plugin.json", "dist/hostPlugin.js"]),
+    });
+    setIsPackaged(true);
+    const receiptPath = installReceiptPath(cacheRoot, pluginId);
+    expect((await readPluginRegistry(registryPath)).plugins).toEqual([
+      expect.objectContaining({ id: pluginId, installSource: "local-dev" }),
+    ]);
+    await expect(verifyInstallReceiptRaw(await readFile(receiptPath, "utf8"), pluginId, pluginRoot))
+      .resolves.toMatchObject({ ok: true, receipt: { installSource: "local-dev" } });
+    const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: pluginsDir }, {
+      installReceiptCacheRoot: cacheRoot,
+    });
+    try {
+      await runtime.load();
+      expect(runtime.listPluginIds()).not.toContain(pluginId);
+      await expect(uninstallPluginWithLifecycle(pluginId, {
+        pluginRuntime: runtime,
+        pluginMarketplace: makeService(),
+        pluginPaths: { cacheRoot },
+        settingsService: {
+          deletePluginConfig: vi.fn(async () => undefined),
+          deletePluginSecrets: vi.fn(async () => 0),
+        },
+        clearAuthPartitionService: vi.fn(async () => undefined),
+        listPluginAuthPartitionsService: () => [],
+        forgetPluginAuthPartitionsService: vi.fn(async () => undefined),
+        drainPluginInstallLockOperationsService: drainPluginInstallLockOperations,
+      })).resolves.toEqual({ pluginId, uninstalled: true });
+      expect((await readPluginRegistry(registryPath)).plugins).toEqual([]);
+      expect(existsSync(pluginRoot)).toBe(false);
+      expect(existsSync(receiptPath)).toBe(false);
+    } finally {
+      expect(await stopTestPluginRuntimes()).toEqual({ unfinished: [], leftHomes: [] });
+    }
+  });
 
   it.runIf(process.platform === "win32")("refuses the local rollback backup after reading predecessor metadata", async () => {
     const fixture = bootWindowsHomeDriftFixture(testDir);
