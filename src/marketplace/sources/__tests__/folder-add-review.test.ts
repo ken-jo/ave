@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeVolume, TEST_FOLDER_LIMITS } from "../../__tests__/fixtures/folder-fs.js";
+import { readLocalAgentPlugin } from "../../../studio/package.js";
+import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
 
 import { ContentStore, stagedConsent, type ContentActivation } from "../../content/store.js";
@@ -16,6 +17,7 @@ import { SkillStore } from "../../../main/skill-store.js";
 import * as agentPluginManifest from "../../../plugins/agent-plugin-manifest.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
+import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
 
 const MANIFEST = JSON.stringify({
@@ -968,4 +970,67 @@ it("rejects changed staged bytes before recording or activating a folder install
   await expect(service.executeInstall(plan.planId)).rejects.toThrow("staged files do not match the package digest");
   expect(store.list()).toEqual([]);
   expect(activation.activate).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === "win32").each(["descriptor", "skill"] as const)(
+  "uses the same contained %s link for Studio and Marketplace", async (linked) => {
+    const folder = join(root, "bundle");
+    const state = join(root, "state");
+    const skillPath = "skills/keep/SKILL.md";
+    const skill = "---\nname: keep\ndescription: Local notes\n---\nCaptured body.\n";
+    await mkdir(state);
+    writeFolderFiles(folder, { "plugin.json": MANIFEST, [skillPath]: skill });
+    if (linked === "descriptor") {
+      const components = deriveAgentPluginComponents([
+        { path: "plugin.json", data: Buffer.from(MANIFEST) }, { path: skillPath, data: Buffer.from(skill) },
+      ], { version: "1.0.0" });
+      const descriptor = { ...JSON.parse(DESCRIPTOR), payload: { manifest: "plugin.json", components } };
+      writeFolderFiles(folder, { "server/descriptor.json": JSON.stringify(descriptor) });
+      await symlink("server/descriptor.json", join(folder, "ave-package.json"));
+    } else {
+      await rm(join(folder, skillPath));
+      writeFolderFiles(folder, { "server/leaf.md": skill });
+      await symlink("../../server/leaf.md", join(folder, skillPath));
+    }
+
+    harness = await folderService({ root: state, folders: nodeFolders() });
+    const reviewed = await preview(folder);
+    const added = await harness.service.addSource({ previewId: reviewed.previewId });
+    const plan = await harness.service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+    const studio = await readLocalAgentPlugin(folder);
+    expect(plan.components?.skills.map(({ name }) => name)).toEqual(["keep"]);
+    expect(studio.descriptor.payload.components).toEqual(plan.components);
+    expect(studio.record?.hasAuthoredDescriptor).toBe(linked === "descriptor");
+    expect(studio.files.find(({ path }) => path === skillPath)?.data.toString()).toBe(skill);
+  },
+);
+
+it.skipIf(process.platform === "win32")("stages the filesystem referent when a parent segment follows an intermediate link", async () => {
+  const folder = join(root, "bundle");
+  const state = join(root, "state");
+  await mkdir(state);
+  writeFolderFiles(folder, {
+    "plugin.json": MANIFEST,
+    "server/note.md": "lexical leaf",
+    "server/nested/note.md": "filesystem leaf",
+  });
+  await mkdir(join(folder, "server/nested/inner"));
+  await symlink("nested/inner", join(folder, "server/hop"), "dir");
+  await symlink("hop/../note.md", join(folder, "server/readme.md"));
+  const referent = await readFile(join(folder, "server/readme.md"), "utf8");
+  expect(referent).toBe("filesystem leaf");
+
+  const { platform, fs } = nodeFolders();
+  await mkdir(join(folder, "server/nested/package"));
+  await symlink("hop/../package", join(folder, "server/package-link"), "dir");
+  const selected = await resolveFolderRoot(join(folder, "server/package-link"), platform, fs, false);
+  expect(selected.path).toBe(await fsPromises.realpath(join(folder, "server/nested/package")));
+  await rm(join(folder, "server/package-link"));
+
+  harness = await folderService({ root: state, folders: nodeFolders() });
+  const reviewed = await preview(folder);
+  const added = await harness.service.addSource({ previewId: reviewed.previewId });
+  const plan = await harness.service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  await harness.service.executeInstall(plan.planId);
+  expect(harness.content[0]?.files.find(({ path }) => path === "server/readme.md")?.data.toString()).toBe(referent);
 });

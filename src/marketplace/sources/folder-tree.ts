@@ -15,12 +15,13 @@ import {
   linkLeavesForNetwork,
   MAX_LINKS_PER_RESOLUTION,
   resolveLinkText,
+  splitLinkTarget,
   splitFolderPath,
   unreadable,
   type FolderRoot,
 } from "../net/source-input.js";
 import { treeDigest } from "../resolve/tree-digest.js";
-import { isAgentPluginComponentEntry, isAgentPluginComponentLocation, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
+import { isAgentPluginComponentEntry, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "../content/package-entry-index.js";
 import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES } from "../content/rules.js";
 import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
@@ -69,6 +70,12 @@ interface CapturedSlot {
   scope: CaptureScope;
 }
 
+interface LinkTarget {
+  path: string;
+  dir: string;
+  text: string;
+}
+
 interface LinkObservation {
   segments: string[];
   stat: FolderStat;
@@ -83,6 +90,7 @@ interface CaptureScope {
 interface PackageWalk {
   base: Resolved;
   scope: CaptureScope;
+  evidence: AgentPluginFolderEvidence;
   directories: string[];
   metadata: ReadonlyMap<string, CapturedSlot | null>;
   bytes: Map<string, CapturedBytes>;
@@ -119,6 +127,7 @@ export interface FolderTreeOptions {
   limits: ExportLimits;
   /** Network paths require network-folder consent before access. */
   networkConsented: boolean;
+  /** Keep host-selected archive and draft reads strict. Package captures have their own link fence. */
   rejectLinks?: boolean;
 }
 
@@ -154,12 +163,35 @@ export class FolderTree implements SourceTree {
     return joinFolderPath({ root: this.rootSplit.root, segments: [...this.rootSplit.segments, ...segments] }, this.options.platform);
   }
 
-  private inside(path: string): string[] | null {
-    const split = splitFolderPath(path, this.options.platform);
-    if (split.root !== this.rootSplit.root) return null;
-    const base = this.rootSplit.segments;
-    if (split.segments.length < base.length || base.some((segment, index) => split.segments[index] !== segment)) return null;
-    return split.segments.slice(base.length);
+  /** Admit only the known fence prefix, proving alternate spellings through the adapter. */
+  private async inside(target: NonNullable<ReturnType<typeof splitLinkTarget>>, fence: readonly string[]): Promise<string[] | null> {
+    if (target.root !== this.rootSplit.root) return null;
+    const prefix = [...this.rootSplit.segments, ...fence];
+    let offset = 0;
+    const aliases: Array<{ index: number; typed: string; listed: string }> = [];
+    for (const [index, name] of prefix.entries()) {
+      while (target.segments[offset] === ".") offset += 1;
+      const typed = target.segments[offset++];
+      if (typed === name) continue;
+      if (typed === undefined || folded(typed) !== folded(name)) return null;
+      aliases.push({ index, typed, listed: name });
+    }
+    for (const { index, typed, listed } of aliases) {
+      const parent = prefix.slice(0, index);
+      const canonical = joinFolderPath({ root: target.root, segments: [...parent, listed] }, this.options.platform);
+      const alias = joinFolderPath({ root: target.root, segments: [...parent, typed] }, this.options.platform);
+      try {
+        const expected = await this.fs.lstat(canonical);
+        const found = await this.fs.lstat(alias);
+        if (expected.kind !== "directory" || found.kind !== "directory" || expected.ino === 0n ||
+          expected.dev === 0n || identity(expected) !== identity(found)) return null;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") return null;
+        throw folderUnreadable(alias, error);
+      }
+    }
+    return target.segments.slice(offset);
   }
 
   private async lstat(segments: readonly string[]): Promise<FolderStat | null> {
@@ -175,6 +207,13 @@ export class FolderTree implements SourceTree {
 
   private changed(segments: readonly string[], why: string): MarketplaceError {
     return unreadable("changed-during-read", this.abs(segments), why);
+  }
+
+  private recordedDirectory(segments: readonly string[]): FolderStat {
+    const key = segments.join("/");
+    const recorded = this.dirs.get(key);
+    if (!recorded) throw new Error(`The folder walk did not record ${key || "the root"}`);
+    return recorded;
   }
 
   /** A previously recorded directory identity must not change during the read. */
@@ -193,8 +232,7 @@ export class FolderTree implements SourceTree {
     const at = this.abs(segments);
     let listing = fresh ? undefined : this.listings.get(at);
     if (!listing) {
-      const expected = this.dirs.get(segments.join("/"));
-      if (!expected) throw new Error("The walk did not record the directory before listing it");
+      const expected = this.recordedDirectory(segments);
       listing = this.fs.readdir(at, expected).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code === "ESTALE") throw this.changed(segments, "Directory changed before it could be listed");
         throw folderUnreadable(at, error);
@@ -220,18 +258,55 @@ export class FolderTree implements SourceTree {
     return null;
   }
 
-  /** Resolve links lexically before access; reject network, escaping and skipped targets without touching them. */
+  private async outsideLink(link: LinkTarget, parent?: string, remaining?: string[]): Promise<never> {
+    const { path, dir, text } = link;
+    const target = resolveLinkText(parent ?? dir, remaining?.join("/") ?? text, this.options.platform);
+    if (target !== null && await linkLeavesForNetwork(dir, target, this.options.platform, this.fs)) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} links to a network location (${text})`, {
+        detail: { reason: "link-to-network", path, target: text },
+      });
+    }
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} links outside the folder (${text})`, {
+      detail: { reason: "link-outside-folder", path, target: text },
+    });
+  }
+
+  /** Follow each component before applying the next one, and keep every target inside its fence. */
   private async resolve(path: string, scope?: CaptureScope, listedLeaf?: string[]): Promise<Resolved | null> {
     let stack: string[] = [];
-    let queue = path.split("/").filter((segment) => segment !== "").map((name) => ({ name, linked: null as string | null }));
+    const fence = scope?.fence ?? [];
+    let queue = path.split("/").filter((segment) => segment !== "").map((name) => ({ name, linked: null as LinkTarget | null }));
     let links = 0;
     let stat: FolderStat = this.rootStat;
     while (queue.length > 0) {
       const { name: typed, linked } = queue.shift()!;
-      const found = await this.lstat([...stack, typed]);
+      if (linked && typed === ".") continue;
+      if (linked && typed === "..") {
+        if (stack.length === fence.length) {
+          await this.outsideLink(linked, this.abs(stack), [typed, ...queue.map(({ name }) => name)]);
+        }
+        stack.pop();
+        stat = this.recordedDirectory(stack);
+        continue;
+      }
+      const candidate = [...stack, typed];
+      if (linked) {
+        if (this.options.platform !== "win32" &&
+          await linkLeavesForNetwork(linked.dir, this.abs(candidate), this.options.platform, this.fs)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} links to a network location (${linked.text})`, {
+            detail: { reason: "link-to-network", path: linked.path, target: linked.text },
+          });
+        }
+        if (scope && isSkippedFolderEntry(typed)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} links to an excluded name`, {
+            detail: { reason: "link-to-skipped", path: linked.path, target: candidate.join("/") },
+          });
+        }
+      }
+      const found = await this.lstat(candidate);
       if (!found) {
-        if (scope && linked !== null) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked} has a missing link target`, {
-          detail: { reason: "unproved-link", path: linked },
+        if (scope && linked !== null) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} has a missing link target`, {
+          detail: { reason: "unproved-link", path: linked.path },
         });
         return null;
       }
@@ -240,14 +315,14 @@ export class FolderTree implements SourceTree {
       if (equivalents && equivalents.length > 1) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} collides with another name after NFC or ignoring case`, { detail: { reason: "case-collision", path } });
       }
-      const name = equivalents ? equivalents[0] ?? null : await this.onDisk(stack, typed, found);
+      const name = equivalents && equivalents.length === 0 ? null : await this.onDisk(stack, typed, found);
       if (name === null) {
         if (scope) throw this.changed([...stack, typed], "Listed name could not be verified during capture");
         return null;
       }
       if (isSkippedFolderEntry(name)) {
         if (linked === null) return null;
-        const shown = linked;
+        const shown = linked.path;
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links into ${[...stack, name].join("/")}, which is never read`, {
           detail: { reason: "link-to-skipped", path: shown, target: [...stack, name].join("/") },
         });
@@ -258,7 +333,7 @@ export class FolderTree implements SourceTree {
       if (entry.kind === "link") {
         links += 1;
         const shown = segments.join("/");
-        if (this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
+        if (!scope && this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
         if (scope && (entry.ino === 0n || entry.dev === 0n)) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown}: link identity cannot be proved on this filesystem`, {
             detail: { reason: "unproved-link", path: shown },
@@ -273,44 +348,37 @@ export class FolderTree implements SourceTree {
         const text = prior?.text ?? await this.readlink(segments);
         if (prior && identity(prior.stat) !== identity(entry)) throw this.changed(segments, "Link was replaced during capture");
         scope?.links.set(shown, { segments, stat: entry, text });
-        const linkDir = this.abs(stack);
-        const target = resolveLinkText(linkDir, text, this.options.platform);
+        const dir = this.abs(stack);
+        const link = { path: shown, dir, text };
+        const platform = this.options.platform;
+        const target = splitLinkTarget(dir, text, platform);
         if (
-          (await isNetworkLinkText(text, this.options.platform, this.fs)) ||
-          (target !== null && (await linkLeavesForNetwork(linkDir, target, this.options.platform, this.fs)))
+          (await isNetworkLinkText(text, platform, this.fs)) ||
+          (target !== null && await linkLeavesForNetwork(dir, joinFolderPath(target, platform), platform, this.fs))
         ) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links to a network location (${text})`, {
             detail: { reason: "link-to-network", path: shown, target: text },
           });
         }
-        const within = target === null ? null : this.inside(target);
-        if (within === null || scope?.fence.some((part, index) => within[index] !== part)) {
-          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links outside the folder (${text})`, {
-            detail: { reason: "link-outside-folder", path: shown, target: text },
-          });
-        }
-        if (scope && within.some(isSkippedFolderEntry)) {
-          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links to an excluded name`, {
-            detail: { reason: "link-to-skipped", path: shown, target: within.join("/") },
-          });
-        }
-        stack = [];
-        queue = [...within.map((segment) => ({ name: segment, linked: shown })), ...queue];
-        stat = this.rootStat;
+        const within = target && await this.inside(target, fence);
+        if (within === null) return this.outsideLink(link);
+        stack = [...fence];
+        queue = [...within.map((name) => ({ name, linked: link })), ...queue];
+        stat = this.recordedDirectory(stack);
         continue;
       }
       if (queue.length > 0) {
         if (entry.kind !== "directory") {
-          if (scope && linked !== null) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked} does not link to a directory`, {
-            detail: { reason: "unproved-link", path: linked },
+          if (scope && linked !== null) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} does not link to a directory`, {
+            detail: { reason: "unproved-link", path: linked.path },
           });
           return null;
         }
         this.recordDir(segments, entry);
       }
       if (scope && linked !== null && (entry.ino === 0n || entry.dev === 0n)) {
-        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked}: link target identity cannot be proved`, {
-          detail: { reason: "unproved-link", path: linked },
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path}: link target identity cannot be proved`, {
+          detail: { reason: "unproved-link", path: linked.path },
         });
       }
       stack = segments;
@@ -381,8 +449,7 @@ export class FolderTree implements SourceTree {
   private async recheckChain(segments: readonly string[]): Promise<void> {
     for (let depth = 0; depth <= segments.length; depth += 1) {
       const prefix = segments.slice(0, depth);
-      const recorded = this.dirs.get(prefix.join("/"));
-      if (!recorded) throw new Error(`the walk never recorded ${prefix.join("/") || "the root"}`);
+      const recorded = this.recordedDirectory(prefix);
       const now = await this.lstat(prefix);
       if (!now || now.kind !== "directory" || now.dev !== recorded.dev || now.ino !== recorded.ino) {
         throw this.changed(prefix, `${prefix.join("/") || "the folder"} changed while a file in it was read`);
@@ -444,24 +511,6 @@ export class FolderTree implements SourceTree {
   async readFiles(path: string, limits = this.options.limits): Promise<FolderFile[]> {
     const { files } = await this.walk(path, null, limits, true);
     return files;
-  }
-
-  /** Host-selected local packages retain component evidence from this exact walk. */
-  async readLocalAgentPluginFiles(): Promise<AgentPluginFolderCapture> {
-    if (!this.options.rejectLinks) throw new Error("Local package capture requires strict folder link policy");
-    const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
-    const { files } = await this.walk("", null, this.options.limits, true, evidence);
-    const descriptor = files.find(({ path }) => path === MARKETPLACE_DESCRIPTOR_FILE);
-    if (descriptor && descriptor.data.length > DESCRIPTOR_ALLOWANCE_BYTES) {
-      throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package descriptor exceeds its byte limit");
-    }
-    return {
-      files: files.filter(({ path }) => path !== MARKETPLACE_DESCRIPTOR_FILE),
-      descriptor: descriptor ? { ...descriptor, listedPath: descriptor.path } : null,
-      manifest: files.some(({ path }) => path === "plugin.json") ? { listedPath: "plugin.json" } : null,
-      evidence,
-      directories: evidence.directories,
-    };
   }
 
   private async verifyLinks(scope: CaptureScope): Promise<void> {
@@ -588,7 +637,7 @@ export class FolderTree implements SourceTree {
     const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
     const directories: string[] = [];
     const scope: CaptureScope = { fence: base.segments, links: new Map() };
-    const { files } = await this.walk(path, null, limits, true, evidence, { base, scope, directories, metadata, bytes: new Map() });
+    const { files } = await this.walk(path, null, limits, true, { base, scope, evidence, directories, metadata, bytes: new Map() });
     await this.verifyLinks(scope);
     for (const slot of retained) {
       if (!slot) continue;
@@ -669,10 +718,11 @@ export class FolderTree implements SourceTree {
   }
 
   /** Read only installed payload when kind is specified; abort at the first resource limit. */
-  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false, evidence?: AgentPluginFolderEvidence, packageWalk?: PackageWalk): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
+  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false, packageWalk?: PackageWalk): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
     const files: FolderFile[] = [];
     const notInstalled: string[] = [];
     const identities = new Set<string>();
+    const evidence = packageWalk?.evidence;
     const index = evidence && new PackageEntryIndex();
     const listings: CapturedDirectoryListing[] = [];
     const visited = new Set<string>();
@@ -763,9 +813,6 @@ export class FolderTree implements SourceTree {
           index?.add(logicalPath, "excluded");
           continue;
         }
-        if (!packageWalk && evidence && logicalPath === MARKETPLACE_DESCRIPTOR_FILE && entry.kind !== "file") {
-          throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package descriptor is not a regular file");
-        }
         let omission: "link" | "special" | undefined;
         let denialReason: string | undefined;
         if (entry.kind === "link" && packageWalk) {
@@ -785,16 +832,13 @@ export class FolderTree implements SourceTree {
             omission = "link";
             denialReason = error.detail?.reason ?? "unproved-target";
           }
-        } else if (entry.kind === "link" && !(evidence && isAgentPluginComponentLocation(logicalPath))) {
+        } else if (entry.kind === "link") {
           const target = await this.resolve(childSegments.join("/"));
           if (!target) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown(childRelative)} links to something that does not exist`);
           entry = target.stat;
           at = target.segments;
         }
-        if ((entry.kind === "special" && packageWalk)
-          || (evidence && isAgentPluginComponentLocation(logicalPath) && (entry.kind === "link" || entry.kind === "special"))) {
-          omission = entry.kind === "link" ? "link" : "special";
-        }
+        if (entry.kind === "special" && packageWalk) omission = "special";
         index?.add(logicalPath, omission ? "excluded" : entry.kind === "directory" ? "directory" : "file");
         if (omission && evidence) {
           evidence.omissions.push({ path: logicalPath, kind: omission, ...(denialReason ? { reason: denialReason } : {}) });

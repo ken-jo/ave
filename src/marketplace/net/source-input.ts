@@ -144,7 +144,7 @@ export function splitFolderPath(path: string, platform: NodeJS.Platform): SplitP
       const [server, share, ...rest] = path.slice(2).split("\\");
       return { root: `\\\\${server}\\${share}\\`, segments: rest.filter(Boolean) };
     }
-    return { root: `${path.slice(0, 2)}\\`, segments: path.slice(3).split("\\").filter(Boolean) };
+    return { root: `${path.slice(0, 2).toUpperCase()}\\`, segments: path.slice(3).split("\\").filter(Boolean) };
   }
   return { root: "/", segments: path.slice(1).split("/").filter(Boolean) };
 }
@@ -293,22 +293,33 @@ export function fenceFolderFs(fs: FolderFs, platform: NodeJS.Platform, consent: 
   };
 }
 
-/** Resolve link text lexically with root clamping; drive-relative text cannot name a target. */
-export function resolveLinkText(linkDir: string, text: string, platform: NodeJS.Platform): string | null {
+/** Parse a link target without consuming parent segments before the filesystem walk. */
+export function splitLinkTarget(linkDir: string, text: string, platform: NodeJS.Platform): SplitPath | null {
+  const base = splitFolderPath(linkDir, platform);
   if (platform === "win32") {
     const stripped = text.replace(/^(?:[\\/]{2}\?|\\\?\?)[\\/](?=[A-Za-z]:)/u, "");
     if (DRIVE_ABSOLUTE.test(stripped)) {
-      return joinFolderPath({ root: `${stripped[0]!.toUpperCase()}:\\`, segments: lexicalSegments(stripped.slice(3).split(/[\\/]+/u), null) }, platform);
+      return { root: `${stripped.charAt(0).toUpperCase()}:\\`, segments: linkSegments(stripped.slice(3), /[\\/]+/u) };
     }
     if (DRIVE_ANY.test(stripped)) return null;
-    const base = splitFolderPath(linkDir, platform);
-    // `\x` is the root of the link's own drive or share.
-    const segments = /^[\\/]/u.test(stripped) ? [] : base.segments;
-    return joinFolderPath({ root: base.root, segments: lexicalSegments([...segments, ...stripped.split(/[\\/]+/u)], null) }, platform);
+    const prefix = /^[\\/]/u.test(stripped) ? [] : base.segments;
+    return { root: base.root, segments: [...prefix, ...linkSegments(stripped, /[\\/]+/u)] };
   }
-  if (text.startsWith("/")) return `/${lexicalSegments(text.slice(1).split("/"), null).join("/")}`;
-  const base = splitFolderPath(linkDir, platform);
-  return joinFolderPath({ root: "/", segments: lexicalSegments([...base.segments, ...text.split("/")], null) }, platform);
+  const prefix = text.startsWith("/") ? [] : base.segments;
+  return { root: base.root, segments: [...prefix, ...linkSegments(text, /\/+/u)] };
+}
+
+function linkSegments(text: string, separator: RegExp): string[] {
+  const segments = text.split(separator);
+  // A trailing separator requires the preceding entry to be a directory.
+  if (text && segments.at(-1) === "") segments[segments.length - 1] = ".";
+  return segments.filter(Boolean);
+}
+
+/** Lexical spelling for network classification when refusing a link at the containment boundary. */
+export function resolveLinkText(linkDir: string, text: string, platform: NodeJS.Platform): string | null {
+  const target = splitLinkTarget(linkDir, text, platform);
+  return target && joinFolderPath({ root: target.root, segments: lexicalSegments(target.segments, null) }, platform);
 }
 
 type UnreadableReason = MarketplaceErrorDetail<"SOURCE_LOCAL_UNREADABLE">["reason"];
@@ -399,7 +410,7 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
   const fs = fenceFolderFs(unfenced, platform, { consented: networkConsented, address: path });
   const start = splitFolderPath(path, platform);
   let current: SplitPath = { root: start.root, segments: [] };
-  let queue = [...start.segments];
+  let queue = start.segments.map((name) => ({ name, link: null as { path: string; dir: string; text: string } | null }));
   let links = 0;
   let selectedLink = false;
   const lstatAt = async (at: string): Promise<FolderStat> => {
@@ -411,17 +422,37 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
   };
   let last = await lstatAt(joinFolderPath(current, platform));
   if (last.kind !== "directory") throw unreadable("not-a-directory", path, `${current.root} is not a directory`);
-  let chain: FolderIdentity[] = [last];
+  let chain: FolderStat[] = [last];
+  const lastDirectory = (): FolderStat => {
+    const directory = chain.at(-1);
+    if (!directory) throw new Error("Folder walk lost the volume root");
+    return directory;
+  };
   while (queue.length > 0) {
-    const name = queue.shift()!;
+    const { name, link } = queue.shift()!;
+    if (link && name === ".") continue;
+    if (link && name === "..") {
+      if (current.segments.length > 0) {
+        current.segments.pop();
+        chain.pop();
+        last = lastDirectory();
+      }
+      continue;
+    }
     const dir = joinFolderPath(current, platform);
+    const typed = joinFolderPath({ root: current.root, segments: [...current.segments, name] }, platform);
+    if (link && platform !== "win32" && await linkLeavesForNetwork(link.dir, typed, platform, fs)) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${link.path} links to a network location (${link.text})`, {
+        detail: { reason: "link-to-network", path: link.path, target: link.text },
+      });
+    }
     let entries: string[];
     try {
       entries = await fs.readdir(dir, last);
     } catch (error) {
       throw folderUnreadable(path, error);
     }
-    const spelled = await onDiskSpelling(entries, name, joinFolderPath({ root: current.root, segments: [...current.segments, name] }, platform), path, platform, fs);
+    const spelled = await onDiskSpelling(entries, name, typed, path, platform, fs);
     const next: SplitPath = { root: current.root, segments: [...current.segments, spelled] };
     const candidate = joinFolderPath(next, platform);
     const entry = await lstatAt(candidate);
@@ -438,18 +469,27 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
       } catch (error) {
         throw folderUnreadable(path, error);
       }
-      const target = resolveLinkText(dir, text, platform);
-      if ((await isNetworkLinkText(text, platform, fs)) || (target !== null && (await linkLeavesForNetwork(dir, target, platform, fs)))) {
+      const target = splitLinkTarget(dir, text, platform);
+      if ((await isNetworkLinkText(text, platform, fs)) ||
+        (target !== null && await linkLeavesForNetwork(dir, joinFolderPath(target, platform), platform, fs))) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${candidate} links to a network location (${text})`, {
           detail: { reason: "link-to-network", path: candidate, target: text },
         });
       }
       if (target === null) throw unreadable("io", path, `${candidate} links to ${text}, which names no folder here`);
-      const split = splitFolderPath(target, platform);
-      current = { root: split.root, segments: [] };
-      queue = [...split.segments, ...queue];
-      last = await lstatAt(joinFolderPath(current, platform));
-      chain = [last];
+      if (target.root !== current.root) {
+        current = { root: target.root, segments: [] };
+        chain = [await lstatAt(joinFolderPath(current, platform))];
+      }
+      // Start from the known prefix of the link's directory. Only the remaining
+      // components need to be walked again.
+      const mismatch = current.segments.findIndex((segment, index) => segment !== target.segments[index]);
+      const common = mismatch === -1 ? current.segments.length : mismatch;
+      current.segments.length = common;
+      chain.length = common + 1;
+      last = lastDirectory();
+      const origin = { path: candidate, dir, text };
+      queue = [...target.segments.slice(common).map((name) => ({ name, link: origin })), ...queue];
       continue;
     }
     if (entry.kind === "directory") {

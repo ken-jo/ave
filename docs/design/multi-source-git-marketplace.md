@@ -1456,14 +1456,15 @@ is contacted.
    preview carries the canonical `path`, and `resolvedFrom` (what was typed)
    when they differ.
 
-**Reading** (`FolderTree`, `src/marketplace/sources/folder-tree.ts`). Inside the folder a link is judged by its text before
-any call touches its target: one that leaves the folder is
+**Reading** (`FolderTree`, `src/marketplace/sources/folder-tree.ts`). Inside the folder a link is followed one component at a time.
+Parent segments apply after resolving the preceding component. A target path that crosses the fence is refused before traversal as
 `link-outside-folder`, one naming another computer, or resolving onto a
 network location other than its own, `link-to-network`, a loop or too many
 links `limit`; one that stays inside is read as a regular file holding its
 target's bytes. Each component a path names takes the spelling its parent
 lists, the entry with the same identity when the spelling differs (case, an
-8.3 or trailing-dot alias); a link whose target passes through a skipped
+8.3 or trailing-dot alias). Alternate case in the source or package fence
+must resolve to the same directory identity through the adapter. A link whose target passes through a skipped
 entry is `link-to-skipped`, and a path naming one finds nothing. A hard
 link is a regular file and is read like one. A file is opened without following a final
 link, its `fstat` must be the file `lstat` saw, and after each read the
@@ -1490,11 +1491,11 @@ Publisher validation and authored Studio folders use strict admission.
 
 Add retains the reviewed snapshot. Install and update plans stage the held
 record's file projection and can execute while the original folder is
-unavailable. Studio's guarded one-time folder route uses the same record
-builder after its own capture and legacy export filtering. Its archive and
-draft routes keep their existing interpretation.
+unavailable. Studio's guarded one-time folder route uses the same capture and
+record builder. It uses the guarded Windows adapter, filters legacy exports
+from the captured payload, and applies its strict authored validation.
 
-**Studio folder capture.** The final verification pass checks every
+**Package capture verification.** The final verification pass checks every
 traversed directory against its original identity and compares the exact
 child names from the walk. It also compares each retained entry's original
 kind and identity, then lists the directory once more to detect additions

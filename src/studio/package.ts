@@ -207,7 +207,7 @@ export async function readLocalAgentPlugin(path: string) {
   const stat = await lstat(path, { bigint: true });
   if (stat.isSymbolicLink()) throw new Error("A package file cannot be a symbolic link");
   if (stat.isDirectory()) {
-    const capture = await (await openStudioFolder(path, stat)).readLocalAgentPluginFiles();
+    const capture = await (await openStudioFolder(path, stat)).readAgentPluginPackage("");
     let descriptor: PackageDescriptor | null = null;
     if (capture.descriptor) {
       const checked = validateDescriptorText(capture.descriptor.data.toString("utf8"), { direct: true });
