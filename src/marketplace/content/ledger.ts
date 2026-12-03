@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { hasStoredMcpOAuthIndex } from "../../data/secret-document-store.js";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
+import { isTransientFsLockError } from "../../lib/transient-fs-lock-retry.js";
 import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { AVE_HOME_INPUT_MAX_BYTES, readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
@@ -865,6 +866,16 @@ async function retiredPathExists(root: string, relative: string): Promise<boolea
 
 class RetiredPayloadDigestMismatchError extends Error {}
 
+const RETIREMENT_IO_CODES: ReadonlySet<string> = new Set([
+  "EAGAIN", "EDQUOT", "EINTR", "EIO", "EMFILE", "ENFILE", "ENOSPC", "EROFS", "ESTALE", "ETIMEDOUT",
+]);
+
+function canDeferRetirement(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return error instanceof RetiredPayloadDigestMismatchError || isTransientFsLockError(error)
+    || (typeof code === "string" && RETIREMENT_IO_CODES.has(code));
+}
+
 /** Validate all receipt digests before beginning retirement. */
 async function verifyRetiredPayloads(root: string, payloads: readonly RetiredPayload[]): Promise<string[]> {
   const existing: string[] = [];
@@ -1046,33 +1057,31 @@ export class ContentLedger {
     let storedVersion = version;
     if (retiredPayloads.length > 0) {
       await withInstalledStateMutation(async () => {
-        const root = dirname(path);
-        const canonicalRoot = realpathSync(root);
-        const sameLedger = () => {
-          const current = readAveHomeInputSync(path, { requireRegularFile: true });
-          return input.status === "trusted" && current.status === "trusted" && input.bytes.equals(current.bytes);
-        };
-        // The store root may be an alias. Payload paths below it still reject links.
-        const check = () => realpathSync(root) === canonicalRoot && sameLedger()
-          && proveContentAbsence(path, { purpose: "migration", retiring: retiredPayloads, settings: selections?.() }).complete;
-        if (!check()) return;
-        let payloadsRemoved: string[] | undefined;
         try {
-          payloadsRemoved = await removeRetiredPayloads(canonicalRoot, retiredPayloads, check);
+          const root = dirname(path);
+          const canonicalRoot = realpathSync(root);
+          const sameLedger = () => {
+            const current = readAveHomeInputSync(path, { requireRegularFile: true });
+            return input.status === "trusted" && current.status === "trusted" && input.bytes.equals(current.bytes);
+          };
+          // The store root may be an alias. Payload paths below it still reject links.
+          const check = () => realpathSync(root) === canonicalRoot && sameLedger()
+            && proveContentAbsence(path, { purpose: "migration", retiring: retiredPayloads, settings: selections?.() }).complete;
+          if (!check()) return;
+          const payloadsRemoved = await removeRetiredPayloads(canonicalRoot, retiredPayloads, check);
+          if (!payloadsRemoved || input.status !== "trusted") return;
+          const file = ledgerFile(version, { packages: entries, ...metadata });
+          const proof = await proveRemoval({
+            kind: "replace", path, previous: input.bytes, body: `${JSON.stringify(file, null, 2)}\n`,
+          }, check);
+          if (!proof) return;
+          await removeContent(proof);
+          storedVersion = file.version;
+          log.info({ entriesRemoved: retiredPayloads.length, payloadsRemoved: payloadsRemoved.length }, "Retired content migrated");
         } catch (error) {
-          if (!(error instanceof RetiredPayloadDigestMismatchError)) throw error;
+          if (!canDeferRetirement(error)) throw error;
           log.warn({ err: error }, "Retired theme payloads retained");
-          return;
         }
-        if (!payloadsRemoved || input.status !== "trusted") return;
-        const file = ledgerFile(version, { packages: entries, ...metadata });
-        const proof = await proveRemoval({
-          kind: "replace", path, previous: input.bytes, body: `${JSON.stringify(file, null, 2)}\n`,
-        }, check);
-        if (!proof) return;
-        await removeContent(proof);
-        storedVersion = file.version;
-        log.info({ entriesRemoved: retiredPayloads.length, payloadsRemoved: payloadsRemoved.length }, "Retired content migrated");
       });
     }
     const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),

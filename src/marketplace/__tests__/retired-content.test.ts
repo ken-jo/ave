@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as installedFiles from "../content/installed-files.js";
 import { ContentLedger, contentLedgerOrigins } from "../content/ledger.js";
 import { AppliedDefaults } from "../boot-installs/applied.js";
 import { updateHistoryStore } from "../updates/history.js";
@@ -42,6 +43,32 @@ function write(path: string, value: unknown): string {
 }
 
 describe("retired installed content migration", () => {
+  it.each(["EACCES", "EBUSY", "EPERM", "EIO"])("defers a retired payload read refused with %s", async (code) => {
+    const path = join(root, "packages", "ledger.json");
+    const retired = join(dirname(path), retiredEntry.origin.payloadDir);
+    const payload = join(retired, "theme.json");
+    mkdirSync(retired, { recursive: true });
+    writeFileSync(payload, "{}");
+    const surviving = survivingEntries[0];
+    if (!surviving) throw new Error("Missing surviving package fixture");
+    write(join(dirname(path), surviving.origin.payloadDir, "language.json"), {});
+    const original = write(path, { version: 1, packages: [retiredEntry, surviving] });
+    const read = vi.spyOn(installedFiles, "readInstalledFiles")
+      .mockRejectedValueOnce(Object.assign(new Error("Retired payload read refused"), { code }));
+    try {
+      expect((await ContentLedger.open(path)).list()).toEqual([surviving]);
+      expect(read).toHaveBeenCalledWith(retired);
+      expect(readFileSync(path, "utf8")).toBe(original);
+      expect(readFileSync(payload, "utf8")).toBe("{}");
+    } finally {
+      read.mockRestore();
+    }
+    // A later open can finish retirement when the original payload is readable.
+    expect((await ContentLedger.open(path)).list()).toEqual([surviving]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, packages: [surviving] });
+    expect(existsSync(retired)).toBe(false);
+  });
+
   it.runIf(process.platform === "win32")("keeps a retired theme whose bytes do not match the ledger", async () => {
     const path = join(root, "packages", "ledger.json");
     const payload = join(dirname(path), retiredEntry.origin.payloadDir, "theme.json");
