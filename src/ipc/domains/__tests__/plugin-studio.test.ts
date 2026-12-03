@@ -19,7 +19,7 @@ import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
-import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -424,7 +424,7 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
     .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
 });
 
-it("reinstalls an unbound folder package through a fresh Studio review after interrupted replacement", async () => {
+it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {
   const path = join(root, "source");
   const name = "team-kit";
   await mkdir(path);
@@ -439,12 +439,14 @@ it("reinstalls an unbound folder package through a fresh Studio review after int
   expect(await invoke(channels.installFromFile, hostFrameEvent(), await review(), [])).toMatchObject({ ok: true });
   const [previous] = content.list();
   if (!previous) throw new Error("Expected an installed folder projection");
-  const repair = await review();
+  const previewId = await review();
   const installId = randomUUID();
   const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(previous.kind, name, installId) } };
   await writeFile(join(content.packageDir(previous), "plugin.json"), "Changed after install");
   const packages = join(root, "packages");
-  await writeFile(join(packages, "ledger.json"), JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } }));
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
 
   setProcessPlatform("win32");
   content = await ContentStore.open({ root: packages, activation: {
@@ -452,9 +454,14 @@ it("reinstalls an unbound folder package through a fresh Studio review after int
   } });
   expect(content.list("repair")).toEqual([previous]);
   expect((await content.load()).loaded).toEqual([]);
-  expect(await invoke(channels.installFromFile, hostFrameEvent(), repair, [])).toMatchObject({ ok: true });
-  expect(content.list("repair")).toEqual([]);
-  expect((await content.load()).loaded).toHaveLength(1);
+  const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), previewId, []))
+    .toEqual({ ok: false, code: "unavailable", message: refusal.message });
+  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+  expect(content.list("repair")).toEqual([previous]);
+  expect(await content.load()).toEqual({ loaded: [], broken: [] });
+  expect(activate).toHaveBeenCalledTimes(1);
+  expect(reload).toHaveBeenCalledTimes(1);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {

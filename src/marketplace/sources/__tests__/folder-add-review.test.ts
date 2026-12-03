@@ -22,6 +22,7 @@ import { agentPluginComponentDigests } from "../../../plugins/contribution-appro
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
 
 vi.mock("../../../shared/windows-path-facts.js", async (original) =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -957,7 +958,7 @@ it("recovers the previous folder projection from an interrupted install journal"
   expect((await reopened.load()).loaded).toHaveLength(1);
 });
 
-it.each(["reinstall", "uninstall"] as const)("withholds an unprovable folder replacement until explicit %s", async (action) => {
+it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder replacement", async (action) => {
   const { fs } = recordFixture("portable");
   const { service, open, store, packages, activation, installers } = await useInstalledStore(fs);
   const reviewed = await preview();
@@ -991,31 +992,28 @@ it.each(["reinstall", "uninstall"] as const)("withholds an unprovable folder rep
     expect(await reopened.sweep()).toEqual([]);
     expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).not.toBe("Changed after install");
 
-    installers.content.list = async () => reopened.list("management").map(({ kind, name, version, origin }) => ({
+    installers.content.list = async (purpose) => reopened.list(purpose ?? "management").map(({ kind, name, version, origin }) => ({
       kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
     }));
     installers.content.install = (staged, options) => reopened.install(staged, options);
+    const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
     if (action === "reinstall") {
       const unattended = await service.planInstall(key);
-      await expect(service.executeInstall(unattended.planId)).rejects.toThrow();
-      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-      const repair = await service.planInstall(key);
-      await service.executeInstall(repair.planId, [], true);
-      const [installed] = reopened.list();
-      expect(installed?.origin.installId).toBeDefined();
-      expect(installed?.origin.installId).not.toBe(installId);
-      expect(installed?.origin.installId).not.toBe(previous.origin.installId);
-      expect(activation.activate).toHaveBeenCalledTimes(2);
-      expect(activation.activate).toHaveBeenLastCalledWith(expect.anything(), installed, null, false, expect.any(String), [], expect.any(Function), undefined);
+      await expect(service.executeInstall(unattended.planId)).rejects.toMatchObject(refused);
+      const reviewed = await service.planInstall(key);
+      await expect(service.executeInstall(reviewed.planId, [], true)).rejects.toMatchObject(refused);
     } else {
-      await expect(reopened.uninstall(key.kind, key.name, EMPTY_MARKETPLACE_POLICY)).resolves.toEqual(previous);
-      expect(activation.deactivate).toHaveBeenCalledWith(previous, null, undefined, expect.any(Function), undefined, undefined);
-      expect(activation.activate).toHaveBeenCalledTimes(1);
+      await expect(service.uninstall(key)).rejects.toMatchObject({
+        code: "PACKAGE_ID_CONFLICT", message: `agent-plugin bundle is not installed from ${key.sourceId}`,
+      });
+      await expect(reopened.uninstall(key.kind, key.name, EMPTY_MARKETPLACE_POLICY)).rejects.toMatchObject(refused);
     }
+    expect(activation.activate).toHaveBeenCalledTimes(1);
+    expect(activation.deactivate).not.toHaveBeenCalled();
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
     const restarted = await open();
-    expect(restarted.list("repair")).toEqual([]);
-    expect((await restarted.load()).loaded).toHaveLength(action === "reinstall" ? 1 : 0);
-    expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
+    expect(restarted.list("repair")).toEqual([previous]);
+    expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
   } finally {
     platform.mockRestore();
   }
@@ -1025,7 +1023,7 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
   describe.each(["folder", "git", "zip"] as const)("%s Agent Plugin source", (source) => {
     const actions = source === "folder" && version === 2
       ? ["reinstall", "uninstall", "recover"] as const : ["reinstall", "uninstall"] as const;
-    it.each(actions)("resolves the journal through %s", async (action) => {
+    it.each(actions)("preserves journal safety during %s", async (action) => {
       const { fs } = recordFixture("portable");
       const { service, open, store, packages, activation, installers, workRoot } = await useInstalledStore(fs);
       const files = [{ path: "plugin.json", data: Buffer.from(MANIFEST) }];
@@ -1101,35 +1099,28 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).toBe(MANIFEST);
       expect(activation.activate).toHaveBeenCalledTimes(1);
+      const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
       if (action === "reinstall") {
-        await expect(reopened.install(staged)).rejects.toThrow();
-        expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-        const { entry } = await reopened.install(staged, { repairPendingInstall: true });
-        expect(entry.origin.installId).not.toBe(installId);
-        expect(entry.origin.installId).not.toBe(previous.origin.installId);
-        expect(activation.activate).toHaveBeenCalledTimes(2);
-        expect(activation.activate).toHaveBeenLastCalledWith(expect.anything(), entry, null, false, expect.any(String), undefined, expect.any(Function), undefined);
+        await expect(reopened.install(staged)).rejects.toMatchObject(refused);
       } else {
-        await expect(reopened.uninstall("agent-plugin", "bundle", EMPTY_MARKETPLACE_POLICY)).resolves.toMatchObject({ name: "bundle" });
-        expect(activation.deactivate).toHaveBeenCalledWith(expect.objectContaining({ name: "bundle" }), null, undefined, expect.any(Function), undefined, undefined);
-        expect(activation.activate).toHaveBeenCalledTimes(1);
+        await expect(reopened.uninstall("agent-plugin", "bundle", EMPTY_MARKETPLACE_POLICY)).rejects.toMatchObject(refused);
       }
+      expect(activation.activate).toHaveBeenCalledTimes(1);
+      expect(activation.deactivate).not.toHaveBeenCalled();
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       const restarted = await open();
-      expect(restarted.list("repair")).toEqual([]);
-      expect((await restarted.load()).loaded).toHaveLength(action === "reinstall" ? 1 : 0);
-      expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
+      expect(restarted.list("repair")).toEqual(reopened.list("repair"));
+      expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
     });
   });
 });
 
 it.each(([1, 2] as const).flatMap((version) =>
-  (["reinstall", "uninstall", "settings admission failure", "settings write failure",
-    "revocation feed", "revocation recheck", "revocation removal"] as const).map((action) => ({ version, action })),
+  (["revocation feed", "revocation recheck", "revocation removal"] as const).map((action) => ({ version, action })),
 ))("keeps a v$version settings-owned journal withheld through $action", async ({ version, action }) => {
   const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
   const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
   const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
-  const homeAuthority = await import("../../../shared/ave-home-authority.js");
   const packages = join(root, "packages");
   const profile = join(root, "profile");
   const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
@@ -1162,15 +1153,6 @@ it.each(([1, 2] as const).flatMap((version) =>
     marketplace: { installedMessagingConnections: [connection] },
   });
   await writeFile(path, original);
-  const replacement = { ...connection, label: "Replacement" };
-  const replacementFiles = [{ ...connectionFile, data: Buffer.from(JSON.stringify(replacement)) }];
-  const update: StagedContent = {
-    ...staged,
-    plan: { ...staged.plan, version: "2.0.0" },
-    content: { kind: "messaging-connection", connection: replacement },
-    files: replacementFiles,
-    contentSha256: expectedPayloadDigest(replacementFiles),
-  };
   const key = `${kind}:${name}`;
 
   vi.stubEnv("AVE_HOME", root);
@@ -1194,99 +1176,41 @@ it.each(([1, 2] as const).flatMap((version) =>
       expect(selection.selections[key]).toBeUndefined();
       expect(selection.withheld === key || selection.repair?.has(key)).toBe(true);
     };
-    const expectSelected = (settings: InstanceType<typeof SettingsService>, store: ContentStore, entry: typeof previous) => {
-      const installId = entry.origin.installId;
-      expect(installId).toBeDefined();
-      expect(installId).not.toBe(previous.origin.installId);
-      const view = { installedMessagingConnections: [replacement], contentSelections: { [key]: installId } };
-      expect(settings.get("marketplace")).toMatchObject(view);
-      expect(settings.getSaved("marketplace")).toMatchObject(view);
-      expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [key]: installId } });
-      expect(store.list()).toEqual([entry]);
-      expect(store.list("repair")).toEqual([]);
-    };
-
     const settings = makeSettings();
     const pending = await open(settings);
     expectWithheld(settings, pending);
     expect(pending.list("repair")).toEqual([previous]);
-    await expect(pending.install(update)).rejects.toThrow();
-    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-    if (action === "revocation feed" || action === "revocation recheck" || action === "revocation removal") {
-      // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
-      const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
-      installers.content.list = async () => pending.list("management").map(entry => ({
-        kind: entry.kind, name: entry.name, version: entry.version, sourceId: entry.origin.sourceId,
-        originCommit: entry.origin.commit, digest: entry.origin.contentSha256,
-      }));
-      const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
-      let reads = 0;
-      installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
-      const uninstall = vi.fn<typeof installers.content.uninstall>(async (_kind, _name, options) => {
-        await pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY, options?.expectedSelection);
-      });
-      installers.content.uninstall = uninstall;
-      const feed = vi.spyOn(syncer, "readRevocations").mockResolvedValue([
-        { kind, name, versions: "*", action: "uninstall", reason: "Fixture", at: "2026-01-01T00:00:00Z" },
-      ]);
-      await service.enforceRevocations();
-      expect.soft(feed).toHaveBeenCalledTimes(selectedReads);
-      if (action === "revocation removal") {
-        expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous });
-        expect.soft(service.takeRevocationNotice()?.revoked).toMatchObject([{ outcome: "failed", message: "Content selection changed before removal" }]);
-      } else {
-        expect.soft(uninstall).not.toHaveBeenCalled();
-        expect.soft(service.takeRevocationNotice()).toBeNull();
-      }
-      expect.soft(pending.list("repair")).toEqual([previous]);
-      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-      expect((await open(makeSettings())).list("repair")).toEqual([previous]);
-      return;
-    }
-    let selected: typeof previous | undefined;
-    if (action === "settings admission failure" || action === "settings write failure") {
-      const failure = new Error("Injected settings selection failure");
-      const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
-      const patch = settings.patch.bind(settings);
-      const observeHandoff = vi.spyOn(settings, "patch").mockImplementationOnce((...args) => {
-        expectWithheld(settings, pending);
-        if (action === "settings admission failure") return Promise.reject(failure);
-        return patch(...args);
-      });
-      const refuseWrite = action === "settings write failure"
-        ? vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
-          if (args[0] === path) throw failure;
-          return replace(...args);
-        }) : undefined;
-      await expect(pending.install(update, { repairPendingInstall: true })).rejects.toThrow(failure);
-      refuseWrite?.mockRestore();
-      observeHandoff.mockRestore();
-      expectWithheld(settings, pending);
-      const persisted = JSON.parse(await readFile(path, "utf8")).marketplace;
-      expect(persisted.installedMessagingConnections).toEqual([connection]);
-      expect(persisted.contentSelections?.[key]).toBeUndefined();
-
-      const nextSettings = makeSettings();
-      const retry = await open(nextSettings);
-      expectWithheld(nextSettings, retry);
-      selected = (await retry.install(update, { repairPendingInstall: true, switchSource: true })).entry;
-      expectSelected(nextSettings, retry, selected);
-    } else if (action === "reinstall") {
-      selected = (await pending.install(update, { repairPendingInstall: true })).entry;
-      expectSelected(settings, pending, selected);
+    // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
+    const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
+    installers.content.list = async () => pending.list("management").map(entry => ({
+      kind: entry.kind, name: entry.name, version: entry.version, sourceId: entry.origin.sourceId,
+      originCommit: entry.origin.commit, digest: entry.origin.contentSha256,
+    }));
+    const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
+    let reads = 0;
+    installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
+    const uninstall = vi.fn<typeof installers.content.uninstall>(async (_kind, _name, options) => {
+      await pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY, options?.expectedSelection);
+    });
+    installers.content.uninstall = uninstall;
+    const feed = vi.spyOn(syncer, "readRevocations").mockResolvedValue([
+      { kind, name, versions: "*", action: "uninstall", reason: "Fixture", at: "2026-01-01T00:00:00Z" },
+    ]);
+    await service.enforceRevocations();
+    expect.soft(feed).toHaveBeenCalledTimes(selectedReads);
+    if (action === "revocation removal") {
+      expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous });
+      expect.soft(service.takeRevocationNotice()?.revoked).toMatchObject([{ outcome: "failed", message: "Content selection changed before removal" }]);
     } else {
-      await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)).resolves.toEqual(previous);
+      expect.soft(uninstall).not.toHaveBeenCalled();
+      expect.soft(service.takeRevocationNotice()).toBeNull();
     }
-
+    expect.soft(pending.list("repair")).toEqual([previous]);
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
     const restartedSettings = makeSettings();
     const restarted = await open(restartedSettings);
-    if (selected) expectSelected(restartedSettings, restarted, selected);
-    else {
-      expect(restarted.list()).toEqual([]);
-      expect(restartedSettings.get("marketplace").installedMessagingConnections).toEqual([]);
-      expect(restartedSettings.getSaved("marketplace").installedMessagingConnections).toEqual([]);
-    }
-    expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
+    expectWithheld(restartedSettings, restarted);
+    expect(restarted.list("repair")).toEqual([previous]);
   } finally {
     platform.mockRestore();
     vi.unstubAllEnvs();

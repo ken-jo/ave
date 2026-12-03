@@ -202,9 +202,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const runtime = await content();
     if (!runtime) throw new Error("Installed content is unavailable");
     const installed = runtime.store.installed("agent-plugin", staged.plan.name);
-    const repairPendingInstall = installed?.sourceId === null
-      && runtime.store.list("repair").some((entry) => entry.kind === "agent-plugin" && entry.name === staged.plan.name);
-    if (installed?.sourceId === null && installed.version !== null && !repairPendingInstall) {
+    if (installed?.sourceId === null && installed.version !== null) {
       const action = classifyInstall(staged.plan, installed);
       if (action.action === "replace" && (action.direction === "downgrade" || action.direction === "reinstall")) {
         throw new Error("A local plugin update needs a higher version or changed contents");
@@ -231,7 +229,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       seenMcp.add(item.name);
       return { name: item.name, digest: item.digest };
     });
-    await runtime.store.install(staged, { componentConsents, ...(repairPendingInstall ? { repairPendingInstall: true } : {}) });
+    await runtime.store.install(staged, { componentConsents });
     await runtime.reload();
     return { name: staged.plan.name, version: staged.plan.version, sourceId: null };
   });

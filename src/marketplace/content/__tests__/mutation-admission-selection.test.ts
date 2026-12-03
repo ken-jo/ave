@@ -546,7 +546,7 @@ describe("installed content mutation admission", () => {
   it("classifies every exported store and ledger member", async () => {
     const storeReads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory"];
     const storeWrites = ["install", "uninstall", "sweep", "approveComponents"];
-    const ledgerReads = ["open", "get", "list", "hasPendingInstall", "hasHeldJournal"];
+    const ledgerReads = ["open", "get", "list", "hasPendingInstall"];
     const ledgerWrites = ["put", "remove", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall"];
     const ledger = await ContentLedger.open(join(mutationFixture.root, "packages", "ledger.json"));
     expect(members(ContentStore, mutationFixture.store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());

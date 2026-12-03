@@ -86,7 +86,7 @@ export type MarketplaceContentSelection =
   | { status: "missing" }
   | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null> };
 type SettingsSelections = () => MarketplaceContentSelection;
-type LedgerSelection = { validate(): void; publish(): void; repairPendingInstall?: boolean };
+type LedgerSelection = { validate(): void; publish(): void };
 
 function isFolderAgentPlugin(entry: LedgerEntry): boolean {
   return entry.kind === "agent-plugin" && (entry.origin.agentPluginReceipt?.provenance === "folder-record"
@@ -714,7 +714,7 @@ export class ContentLedger {
     return process.platform === "win32" ? this.list(kind).find((entry) => entry.name === name) : this.entries.get(ledgerKey(kind, name));
   }
 
-  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" | "repair" = "active"): LedgerEntry[] {
+  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" | "repair" | "admission" = "active"): LedgerEntry[] {
     const journal = this.#pendingInstallView();
     const repair = journal?.withheld;
     const repairs = new Map<string, LedgerEntry>();
@@ -739,7 +739,7 @@ export class ContentLedger {
         if (withheld) selected.delete(withheld);
         for (const [key, installId] of settings.repair ?? []) {
           selected.delete(key);
-          if ((purpose !== "management" && purpose !== "repair") || key === withheld || !isSettingsContentKey(key)) continue;
+          if ((purpose !== "management" && purpose !== "repair" && purpose !== "admission") || key === withheld || !isSettingsContentKey(key)) continue;
           // Repair rows supply package controls only. Only the original selector can attribute a source.
           const evidence = settings.status === "verified" ? findSettingsRevision(this.settingsRevisions, key, installId) : undefined;
           const kind = key.startsWith("provider:") ? "provider" : "messaging-connection";
@@ -753,11 +753,11 @@ export class ContentLedger {
         selected.delete(journal.key);
         repairs.delete(journal.key);
         if (journal.predecessor) selected.set(journal.key, journal.predecessor);
-        else if (repair) repairs.set(journal.key, repair);
+        else if (repair && purpose !== "admission") repairs.set(journal.key, repair);
       }
     }
     const all = purpose === "repair" ? [...repairs.values()]
-      : purpose === "management" ? [...selected.values(), ...repairs.values()] : [...selected.values()];
+      : purpose === "management" || purpose === "admission" ? [...selected.values(), ...repairs.values()] : [...selected.values()];
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
@@ -765,20 +765,13 @@ export class ContentLedger {
     return this.pendingInstall !== undefined;
   }
 
-  hasHeldJournal(kind: ContentKind, name: string): boolean {
-    const journal = this.#pendingInstallView();
-    return journal?.key === ledgerKey(kind, name) && journal.withheld !== undefined;
-  }
-
   async put(entry: LedgerEntry, selection?: LedgerSelection): Promise<void> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
-      const repair = selection?.repairPendingInstall === true;
-      this.assertNoPendingInstall(entry.kind, entry.name, repair);
+      this.assertNoPendingInstall(entry.kind, entry.name);
       const next = new Map(this.entries);
       next.set(ledgerKey(entry.kind, entry.name), entry);
-      const pending = repair && this.pendingCandidate()?.[0] === ledgerKey(entry.kind, entry.name) ? null : this.pendingInstall;
-      await this.write(next, selection, this.settingsRevisions, pending);
+      await this.write(next, selection);
     });
   }
 
@@ -907,9 +900,8 @@ export class ContentLedger {
     return predecessor ? { key, predecessor } : { key, withheld: this.pendingInstall.previous ?? entry };
   }
 
-  assertNoPendingInstall(kind: ContentKind, name: string, repair = false): void {
-    const key = ledgerKey(kind, name);
-    if (this.pendingCandidate()?.[0] === key && !(repair && this.#pendingInstallView()?.withheld)) {
+  assertNoPendingInstall(kind: ContentKind, name: string): void {
+    if (this.pendingCandidate()?.[0] === ledgerKey(kind, name)) {
       throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "permissions");
     }
   }
@@ -917,14 +909,12 @@ export class ContentLedger {
   async remove(kind: ContentKind, name: string, selection?: LedgerSelection): Promise<boolean> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
-      const repair = selection?.repairPendingInstall === true;
-      this.assertNoPendingInstall(kind, name, repair);
+      this.assertNoPendingInstall(kind, name);
       const key = ledgerKey(kind, name);
       if (!this.entries.has(key)) return false;
       const next = new Map(this.entries);
       next.delete(key);
-      const pending = repair && this.pendingCandidate()?.[0] === key ? null : this.pendingInstall;
-      await this.write(next, selection, this.settingsRevisions, pending);
+      await this.write(next, selection);
       return true;
     });
   }

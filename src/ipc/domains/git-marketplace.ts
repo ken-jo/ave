@@ -190,7 +190,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     return loaded;
   };
   return {
-    list: async () => (await runtime()).store.list("management").map(contentInstallRecord),
+    list: async (purpose) => (await runtime()).store.list(purpose ?? "management").map(contentInstallRecord),
     selected: async () => (await runtime()).store.list(),
     baseline: async (kind, name, descriptor) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);

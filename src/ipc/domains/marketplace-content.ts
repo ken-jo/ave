@@ -135,8 +135,8 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
   };
 
   const activation: ContentActivation = {
-    async prepareHeldSettingsRepair(key, releaseJournal) {
-      await settings.prepareHeldSettingsRepair(key, releaseJournal);
+    async prepareHeldSettingsRepair(key) {
+      settings.prepareHeldSettingsRepair(key);
     },
     assertSettingsSelectionChange(kind, name) {
       settings.assertMarketplaceContentSelectionChange(kind, name);
