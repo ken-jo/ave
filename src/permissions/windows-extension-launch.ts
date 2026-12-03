@@ -21,7 +21,7 @@ import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfine
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getSandboxGenerationForMcpHandoff, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
-import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
+import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
@@ -297,7 +297,9 @@ export async function startTrustedWindowsExtension<T>(
   const services = desktop;
   const policy = turnExtensionPolicyContext.getStore();
   const startKey = `${input.kind}:${input.componentId}`;
-  const hasLimitation = input.limitation !== undefined;
+  const limitation = input.limitation;
+  const hasLimitation = limitation !== undefined;
+  const limitationCurrent = () => limitation === undefined || limitation.backendLossEpoch === getWindowsContainerBackendLossEpoch();
   const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
   if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
     || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
@@ -343,7 +345,7 @@ export async function startTrustedWindowsExtension<T>(
     if (input.limitation !== undefined) {
       cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };
       probeCurrent = () => {
-        if (getExtensionBackendPlan() !== expectedPlan) return false;
+        if (!limitationCurrent() || getExtensionBackendPlan() !== expectedPlan) return false;
         resolveMxcExtensionSupervisor();
         return true;
       };
@@ -410,7 +412,7 @@ export async function startTrustedWindowsExtension<T>(
       return sealWindowsExtensionDefinition(definition(), key) === identity && !signal.aborted;
     };
     const containerReady = windowsExtensionContainerReady;
-    const live = () => liveDefinition() && (ordinaryCurrent() || containerReady());
+    const live = () => limitationCurrent() && liveDefinition() && (ordinaryCurrent() || containerReady());
     const admission = admitWindowsExtensionStart({
       definition: exact, ownerPresent: true, origin: "local-desktop",
       isolation: isolationAllowsHost() ? "optional" : "required", component: input.kind,
@@ -442,7 +444,8 @@ export async function startTrustedWindowsExtension<T>(
           return { route: "mxc", process: confined };
         } catch (error) {
           if (!(error instanceof MxcProtectedNameLimitationError)
-            || input.limitation === undefined || canonicalStringify(error.scope) !== canonicalStringify(input.limitation.scope)) throw error;
+            || limitation === undefined || error.backendLossEpoch !== limitation.backendLossEpoch
+            || canonicalStringify(error.scope) !== canonicalStringify(limitation.scope)) throw error;
         }
       }
       const retireIncumbent = input.retireIncumbent;

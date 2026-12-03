@@ -35,7 +35,7 @@ export type ProtectedNameScope = readonly {
 
 /** Issued only by the holder preflight before native admission begins. */
 export class MxcProtectedNameLimitationError extends MxcWritableDenyAncestorError {
-  constructor(conflict: MxcWritableDenyAncestorError, readonly scope: ProtectedNameScope) {
+  constructor(conflict: MxcWritableDenyAncestorError, readonly scope: ProtectedNameScope, readonly backendLossEpoch: number) {
     super(conflict.denied, conflict.grant);
     this.name = "MxcProtectedNameLimitationError";
   }

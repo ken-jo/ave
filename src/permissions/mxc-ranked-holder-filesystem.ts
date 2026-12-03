@@ -63,6 +63,7 @@ export function inspectMxcProtectedNameLimitation(
   admitted: ReadonlyMap<string, AdmittedObligation>,
   ranked: readonly MxcRankedPath[],
   stagingRoot: string | undefined,
+  backendLossEpoch: number,
 ): MxcProtectedNameLimitationError | undefined {
   const conflicts = [...writableDenyAncestorConflicts(grants, admitted)];
   const [first] = conflicts;
@@ -96,5 +97,5 @@ export function inspectMxcProtectedNameLimitation(
       throw first;
     }
   }
-  return new MxcProtectedNameLimitationError(first, Object.freeze(scope.map(entry => Object.freeze(entry))));
+  return new MxcProtectedNameLimitationError(first, Object.freeze(scope.map(entry => Object.freeze(entry))), backendLossEpoch);
 }

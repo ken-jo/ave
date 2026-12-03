@@ -1,3 +1,4 @@
+import { getWindowsContainerBackendLossEpoch } from "../../../permissions/windows-confinement-evidence.js";
 /** Stop-path holder ordering: a stopped child's grant holders are released only after its process has really exited.
  * The child process, its loopback channel and the grant holder are in-memory stand-ins; no socket, process or wall-clock wait. */
 import { EventEmitter } from "node:events";
@@ -362,7 +363,7 @@ it.runIf(process.platform === "win32")("uses the ordinary boundary and framed pr
   const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
   const denied = join(root, "protected");
   const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
-    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }]);
+    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }], getWindowsContainerBackendLossEpoch());
   const prepareMxcChild = vi.fn(async () => { throw limitation; });
   const { register } = registration();
   const onChildSpawned = vi.fn();
@@ -396,7 +397,7 @@ it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine 
   const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
   const denied = join(root, "protected");
   const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
-    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }]);
+    [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }], getWindowsContainerBackendLossEpoch());
   const prepareMxcChild = vi.fn<NonNullable<OutOfProcessPluginSpec["prepareMxcChild"]>>()
     .mockRejectedValueOnce(limitation)
     .mockImplementation(async () => nativePluginLaunch());

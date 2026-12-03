@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, mcpStdioStartKey, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
-import type { WindowsBackendEvidence } from "../windows-confinement-evidence.js";
+import { getWindowsContainerBackendLossEpoch, observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
 import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
@@ -127,7 +127,8 @@ vi.mock("../windows-extension-release-gate.js", async (original) => ({
   getMxcExtensionReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" }
     : runtime.releaseRegistered ? { state: "available" } : undefined,
 }));
-vi.mock("../windows-confinement-evidence.js", () => ({
+vi.mock("../windows-confinement-evidence.js", async original => ({
+  ...await original<typeof import("../windows-confinement-evidence.js")>(),
   WINDOWS_BACKEND_EVIDENCE: { account: runtime.account, container: runtime.container },
 }));
 vi.mock("../admitted-obligation.js", async original => ({
@@ -722,7 +723,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
-    ]);
+    ], getWindowsContainerBackendLossEpoch());
     startMxc.mockRejectedValue(limitation);
     return limitation;
   }
@@ -751,6 +752,32 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledOnce();
   });
 
+  it.each(["before approval", "during retirement"] as const)("creates no protected-name target after reported backend loss %s", async when => {
+    const limitation = setupProtectedNameLimitation();
+    const observation = observeWindowsBackend("container", "extension");
+    const reportLoss = () => { expect(reportWindowsBackendLoss(observation)).toBe(true); };
+    const retireIncumbent = vi.fn(async () => {
+      await Promise.resolve();
+      if (when === "during retirement") reportLoss();
+    });
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "yes"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { beforeCreate(): Promise<void>; assertCreate(): void }) => {
+      await admission.beforeCreate();
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+    if (when === "before approval") reportLoss();
+
+    await expect(begin({ ...input(), limitation, retireIncumbent })).rejects.toThrow();
+    expect(create).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(when === "before approval" ? 0 : 1);
+    expect(retireIncumbent).toHaveBeenCalledTimes(when === "before approval" ? 0 : 1);
+  });
+
   it.each(["before the offer", "at helper readiness"] as const)("refuses a protected-name host launch with a supervisor missing %s", async when => {
     runtime.ready = true;
     runtime.resourcePath = cwd;
@@ -761,7 +788,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
       { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
-    ]);
+    ], getWindowsContainerBackendLossEpoch());
     startMxc.mockRejectedValueOnce(limitation);
     const create = vi.fn();
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {

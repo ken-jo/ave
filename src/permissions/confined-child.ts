@@ -56,7 +56,7 @@ import {
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, assertMxcReleaseGateEvidence, createMxcExtensionAdmission, consumeMxcExtensionAdmission, getMxcReleaseGateState, onMxcReleaseGateChanged } from "./mxc-extension-admission.js";
-import { onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
+import { getWindowsContainerBackendLossEpoch, onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess, type MxcHolderProcess } from "./holder-admission-darwin.js";
 import { captureSeatbeltHolderFloors, composeSeatbeltHolderLaunch, startSeatbeltHolder, type SeatbeltHolderFloors, type SeatbeltHolderLaunchInput } from "./seatbelt-holder-launch.js";
 import { newHolderLabels } from "./holder-label-sweep.js";
@@ -483,6 +483,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
+  const backendLossEpoch = getWindowsContainerBackendLossEpoch();
   const { admitted, grants, ownRoots, footprintPaths, protectedNameLimitation } = await runWithSandboxWritePreflight(spec.signal, () => boundary.run(() => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
@@ -551,7 +552,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       const lookup = admitWindowsLookupPaths(footprintList, "mxc-launch");
       assertCwd(lookup);
       if (rankedPaths === undefined) assertMxcNoWritableDenyAncestorExposure(grants, lookup);
-      else protectedNameLimitation = inspectMxcProtectedNameLimitation(grants, lookup, rankedPaths, spec.stagingRoot);
+      else protectedNameLimitation = inspectMxcProtectedNameLimitation(grants, lookup, rankedPaths, spec.stagingRoot, backendLossEpoch);
       if (protectedNameLimitation !== undefined) assertWindowsPolicy?.();
       footprintPaths = new Map(footprintList.map((path) => [path, lookup.get(path)?.target]));
     }
