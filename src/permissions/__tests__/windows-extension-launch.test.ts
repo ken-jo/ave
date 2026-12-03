@@ -308,6 +308,51 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("refuses a changed installed MCP package at recovered MXC creation", async () => {
+    const tree = join(cwd, "server");
+    mkdirSync(tree);
+    const support = join(tree, "support.js");
+    writeFileSync(support, "original package support");
+    const digest = readAveHomeTreeDigestSync(tree);
+    const id = "installed-mcp-fallback";
+    const config = { id, transport: "stdio" as const, command, cwd, marketplacePayloadRoot: tree };
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
+    const client = new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch,
+      undefined, undefined, undefined, undefined, { id: cwd, root: cwd }, {
+        root: tree, digest,
+        assertCurrent: () => {
+          if (readAveHomeTreeDigestSync(tree) !== digest) throw new Error("Package files changed");
+        },
+      });
+    const preparing = deferred<void>();
+    const resume = deferred<void>();
+    const create = vi.fn();
+    answer("yes", () => { runtime.ready = true; });
+    runtime.spawnHolder.mockImplementation(async ({ assertStillValid }: {
+      assertStillValid(phase?: "create"): void;
+    }) => {
+      assertStillValid();
+      preparing.resolve();
+      await resume.promise;
+      assertStillValid("create");
+      create();
+      throw new Error("Fixture reached MXC create");
+    });
+
+    const connection = runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect());
+    const earlySettlement = () => { throw new Error("MCP connection settled before MXC preparation"); };
+    try {
+      await Promise.race([preparing.promise, connection.then(earlySettlement, earlySettlement)]);
+      writeFileSync(support, "changed package support");
+    } finally {
+      resume.resolve();
+    }
+    const failure = await connection.catch((error: unknown) => error);
+    expect(create).not.toHaveBeenCalled();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(failure).toMatchObject({ message: "Package files changed" });
+  });
+
   it.each(["failed preflight", "denied"] as const)(
     "does not retire the incumbent after %s",
     async outcome => {

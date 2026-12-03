@@ -1893,8 +1893,8 @@ class StdioTransport implements McpTransport {
 
     // A selected container backend runs the server as its own extension holder through the native entry; the legacy
     // wrap below would be refused by the start guard (`native-entry-required`).
-    const startMxc = (assertHostApprovalCurrent?: () => void) =>
-      this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, assertHostApprovalCurrent);
+    const startMxc = (assertFallbackCurrent?: (phase?: "create") => void) =>
+      this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, assertFallbackCurrent);
     let limitation: MxcProtectedNameLimitationError | undefined;
     if (isMxcExtensionBackendSelected()) {
       try {
@@ -1936,7 +1936,10 @@ class StdioTransport implements McpTransport {
           this.windowsLifecycle?.assertHostApprovalCurrent?.();
         },
         ...(limitation ? { limitation } : {}),
-      }, () => startMxc(this.windowsLifecycle?.assertHostApprovalCurrent));
+      }, () => startMxc(phase => {
+        this.windowsLifecycle?.assertHostApprovalCurrent?.();
+        if (phase === "create") this.marketplacePackage?.assertCurrent();
+      }));
       this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));
       if (start.route === "ordinary-windows" && this.closedExternally) {
         await this.close(true);
@@ -2124,7 +2127,7 @@ class StdioTransport implements McpTransport {
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
     holderEnv: Record<string, string>,
-    assertHostApprovalCurrent?: () => void,
+    assertFallbackCurrent?: (phase?: "create") => void,
   ): Promise<MxcBundledHolder> {
     // The per-server sandbox root is persistent and already write-granted, so it is the default working directory; the
     // private staging HOME (removed with every incarnation) is the default only for a server without one.
@@ -2155,7 +2158,7 @@ class StdioTransport implements McpTransport {
       ...(process.platform === "win32" ? {
         assertStillValid: (phase) => {
           this.admitStart?.();
-          assertHostApprovalCurrent?.();
+          assertFallbackCurrent?.(phase);
           if (phase === "create") this.attempt.assertCreate("mxc");
         },
         ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),
