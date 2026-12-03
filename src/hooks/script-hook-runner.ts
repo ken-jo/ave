@@ -438,6 +438,10 @@ export async function runOneHookScript(
     }
     admitHook?.();
   };
+  const stopHookChild = (child: ChildProcess, reason: string) => {
+    attempt?.closing();
+    return forceKillManagedChildProcess(child, reason);
+  };
   if (containedRoute || platformCandidate) {
     // Its own holder: generation read and data write for a plugin hook, the admitted script read and cwd write for a user
     // hook, each beside a private staging HOME/temp. The cwd is a workspace for the executable and concurrency rules.
@@ -541,7 +545,10 @@ export async function runOneHookScript(
           assertHookStillAdmitted();
           if (phase === "create") attempt?.assertCreate("account");
         },
-        ...(attempt ? { assertRelayCreate: attempt.assertCreate.bind(attempt, "account") } : {}),
+        ...(attempt ? { assertRelayCreate: () => {
+          assertHookStillAdmitted();
+          attempt.assertCreate("account");
+        } } : {}),
         ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,
       });
@@ -591,12 +598,12 @@ export async function runOneHookScript(
     refreshError = error;
   }
   if (abortSignal?.aborted) {
-    if (windowsSpawn) await forceKillManagedChildProcess(windowsSpawn.child, "hook caller aborted");
+    if (windowsSpawn) await stopHookChild(windowsSpawn.child, "hook caller aborted");
     settlePreparedResources();
     return deny("Hook execution cancelled");
   }
   if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
-    if (windowsSpawn) forceKillManagedChildProcess(windowsSpawn.child, "hook shell policy changed");
+    if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook shell policy changed");
     settlePreparedResources();
     return deny("hook shell execution policy changed before spawn");
   }
@@ -604,7 +611,7 @@ export async function runOneHookScript(
     if (refreshError !== undefined) throw refreshError;
     assertHookStillAdmitted();
   } catch (error) {
-    if (windowsSpawn) forceKillManagedChildProcess(windowsSpawn.child, "hook command permission changed");
+    if (windowsSpawn) void stopHookChild(windowsSpawn.child, "hook command permission changed");
     settlePreparedResources();
     return deny(`hook command denied before spawn: ${(error as Error).message}`);
   }
@@ -657,7 +664,7 @@ export async function runOneHookScript(
       cancelled = true;
       clearTimeout(timer);
       clearTimeout(timeoutFallback);
-      if (child !== undefined) void forceKillManagedChildProcess(child, "hook caller aborted");
+      if (child !== undefined) void stopHookChild(child, "hook caller aborted");
     };
     abortSignal?.addEventListener("abort", onAbort, { once: true });
 
@@ -735,7 +742,7 @@ export async function runOneHookScript(
 
     timer = setTimeout(() => {
       timedOut = true;
-      forceKillManagedChildProcess(child, "hook timeout");
+      void stopHookChild(child, "hook timeout");
       timeoutFallback = setTimeout(() => {
         attempt?.settle("unconfirmed");
         finish(child.exitCode);
@@ -775,7 +782,7 @@ export async function runOneHookScript(
       settled = true;
       clearTimeout(timer);
       abortSignal?.removeEventListener("abort", onAbort);
-      forceKillManagedChildProcess(child, "hook stdin write failed");
+      void stopHookChild(child, "hook stdin write failed");
       settlePreparedResources();
       resolve({
         ...forensics,

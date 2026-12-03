@@ -1,6 +1,7 @@
 /** Hooks as extension container holders (design row 5): the user-hook shell-plan selector, bash-incompatible before admission, hook JSON in,
  * stdout/status out, admitted cwd/env and teardown. The holder adapter is mocked; its layout has its own tests. */
 import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,9 @@ import { registerMxcReleaseGateRefusal } from "../../permissions/windows-extensi
 import { deferred } from "../../__tests__/support/deferred.js";
 import { __issueHostShellExecutionPlanForTest } from "../../permissions/sandbox-capability.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { startFakeRelayPeer } from "../../__tests__/support/fake-relay-peer.js";
+import { relayStdioOverLoopback } from "../../plugins/isolation/child-loopback-link.js";
+import type { spawnWindowsBundledProcess } from "../../sandbox/wrap-bundled-command.js";
 
 const state = vi.hoisted(() => ({
   selected: true as boolean | undefined,
@@ -23,6 +27,7 @@ const state = vi.hoisted(() => ({
   startTrusted: vi.fn(),
   legacySpawn: vi.fn(),
   plainSpawn: vi.fn(),
+  treeKill: vi.fn(),
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
@@ -72,6 +77,8 @@ vi.mock("../../main/managed-child-processes.js", async (original) => {
   return {
     ...actual,
     assertManagedChildProcessAdmissionOpen: () => undefined,
+    forceKillManagedChildProcess: (...args: Parameters<typeof actual.forceKillManagedChildProcess>) =>
+      state.treeKill.getMockImplementation() ? state.treeKill(...args) : actual.forceKillManagedChildProcess(...args),
     spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) =>
       process.platform === "win32" ? state.plainSpawn(...args) : actual.spawnManaged(...args),
   };
@@ -169,12 +176,59 @@ beforeEach(() => {
   state.plainSpawn.mockReset();
   state.plainSpawn.mockImplementation(() => { throw new Error("unexpected plain launch"); });
   state.legacySpawn.mockReset();
+  state.treeKill.mockReset();
   state.legacySpawn.mockRejectedValue(new Error("legacy route reached"));
   state.startAllowed.mockReset();
   state.shellPlan = shellPlan("asrt");
 });
 
 afterEach(() => setProcessPlatform(REAL_PLATFORM));
+
+it.each(["cancellation", "timeout"] as const)("sends no account relay target request after hook %s starts", async termination => {
+  state.selected = false;
+  const controller = new AbortController();
+  const killed = deferred<void>();
+  state.treeKill.mockImplementationOnce(async () => { killed.resolve(); });
+  const wrapperOutput = new PassThrough();
+  const announcement = new PassThrough();
+  const peer = await startFakeRelayPeer(announcement);
+  const child = Object.assign(new EventEmitter(), {
+    pid: 1, exitCode: null, stdout: wrapperOutput, stderr: new PassThrough(),
+  });
+  const relayFailed = deferred<undefined>();
+  const exited = deferred<string>();
+  const readingInput = deferred<void>();
+  state.legacySpawn.mockImplementationOnce((input: Parameters<typeof spawnWindowsBundledProcess>[0]) => {
+    input.assertStillValid?.("create");
+    input.onChildAcquired?.(child as unknown as ChildProcess);
+    const relay = relayStdioOverLoopback({
+      stdout: wrapperOutput, exited: exited.promise, request: { command: input.command, args: input.args, env: {} },
+      timeoutMs: 5_000, assertCreate: input.assertRelayCreate, onFailure: () => relayFailed.resolve(undefined),
+    });
+    const end = relay.stdin.end.bind(relay.stdin);
+    vi.spyOn(relay.stdin, "end").mockImplementation(() => {
+      readingInput.resolve();
+      return end();
+    });
+    return { child, ...relay, releaseHold: () => undefined };
+  });
+  const run = runOneHookScript(pluginHook(), PAYLOAD, {
+    abortSignal: controller.signal, timeoutMs: termination === "timeout" ? 100 : 5_000,
+  });
+  try {
+    await Promise.race([readingInput.promise, run.then(result => { throw new Error(result.reason); })]);
+    if (termination === "cancellation") controller.abort();
+    await killed.promise;
+    announcement.pipe(wrapperOutput, { end: false });
+    expect(await Promise.race([peer.request, relayFailed.promise])).toBeUndefined();
+  } finally {
+    wrapperOutput.end();
+    child.emit("close", 1);
+    exited.resolve("wrapper closed");
+    peer.close();
+    await run;
+  }
+});
 
 it("uses the ordinary consent path for a plugin hook with typed container absence and missing release evidence", async () => {
   const { ExtensionStartConsentRequiredError } = await import("../../permissions/extension-start-consent.js");
