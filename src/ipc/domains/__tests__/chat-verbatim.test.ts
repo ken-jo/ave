@@ -1353,7 +1353,11 @@ B${i}
   });
 
   it("resolves personaPromptId through PersonaPromptStore at the chat boundary", async () => {
-    const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
+    const workspace = path.join(os.tmpdir(), "ave-persona-workspace");
+    const loop = {
+      ...makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []),
+      getSessionProjectRoot: () => workspace,
+    };
     loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
     const personaPromptStore = {
       get: vi.fn(async () => ({
@@ -1371,7 +1375,7 @@ B${i}
       personaPromptId: "reviewer",
     }, "main");
 
-    expect(personaPromptStore.get).toHaveBeenCalledWith("reviewer");
+    expect(personaPromptStore.get).toHaveBeenCalledExactlyOnceWith("reviewer", workspace);
     expect(loop.runTurn).toHaveBeenCalledWith(
       "hello",
       expect.any(Object),
