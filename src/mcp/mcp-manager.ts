@@ -1,3 +1,4 @@
+import { MCP_OAUTH_INDEX_KEY } from "../data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -95,7 +96,6 @@ interface McpConfigFile {
   selection?: McpSelection;
 }
 
-const OAUTH_CREDENTIAL_INDEX_KEY = "mcp.oauth.index";
 // The NUL prefix keeps withheld evidence outside the server-ID key space.
 const WITHHELD_OAUTH_PREFIX = "\0withheld:";
 
@@ -988,7 +988,7 @@ export class McpManager {
   private async readOAuthIndex(secrets: McpOAuthSecrets): Promise<Record<string, string> | undefined> {
     let parsed: unknown;
     try {
-      const raw = await secrets.getSecret(OAUTH_CREDENTIAL_INDEX_KEY);
+      const raw = await secrets.getSecret(MCP_OAUTH_INDEX_KEY);
       if (!raw) return {};
       parsed = JSON.parse(raw) as unknown;
     } catch {
@@ -1006,7 +1006,7 @@ export class McpManager {
   }
 
   private async writeOAuthIndex(secrets: McpOAuthSecrets, index: Record<string, string>): Promise<void> {
-    await secrets.setSecret(OAUTH_CREDENTIAL_INDEX_KEY, JSON.stringify(index));
+    await secrets.setSecret(MCP_OAUTH_INDEX_KEY, JSON.stringify(index));
   }
 
   /** Index credential keys because the encrypted store cannot enumerate records after identity changes. */

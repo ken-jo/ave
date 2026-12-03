@@ -345,8 +345,11 @@ async function createGitMarketplaceService(
     root,
     retainedCommits: retainedCommitsFrom([
       pluginRegistryOrigins(pluginPaths.registryPath),
-      contentLedgerOrigins(join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained", deps.settingsService),
       mcpInstallOrigins(mcpRecordsPath),
+      contentLedgerOrigins(
+        join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained",
+        deps.settingsService, () => deps.mcpManager.hasRetainedAgentPluginOAuth(),
+      ),
     ]),
     onCatalogChanged: events.onCatalogChanged,
     folders,

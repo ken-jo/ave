@@ -548,7 +548,7 @@ describe("installed content mutation admission", () => {
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageAgentPluginRecord", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "hasContentPayloadSync", "installPayloadDir", "isSettingsOwnedContent",
+      "ContentLedger", "collectRecoveryIdentities", "contentLedgerOrigins", "contentStorageName", "absentLedgerInventory", "installPayloadDir", "isSettingsOwnedContent",
       "recordLegacySettingsSupersession", "requiresAgentPluginReceipt", "hasSettingsRepairIntent", "settingsRepairProof", "settingsSelectionsResolve", "updateRecoveryIdentities",
     ].sort());
   });

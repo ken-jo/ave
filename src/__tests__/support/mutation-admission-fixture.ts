@@ -114,7 +114,7 @@ export function members(type: { prototype: object }, instance: object): string[]
 
 
 export const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "settingsAdmission", "syncPayloadDirectories", "syncDirectory"];
-export const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "version", "retainedEntries", "settingsRepairs", "admitJournalMutation", "retainForRollback", "readSnapshot", "resolve", "hasRecoveryHold", "refreshMissingInventory", "lostInventory"];
+export const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "version", "retainedEntries", "settingsRepairs", "admitJournalMutation", "retainForRollback", "readSnapshot", "resolve", "hasRecoveryHold", "refreshMissingInventory", "applyInventoryProof", "canCollectRetiredPayload", "lostInventory"];
 
 export function registerSupplementalMutationAdmissionFixture() {
   const fixture = registerMutationAdmissionFixture();

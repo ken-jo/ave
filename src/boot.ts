@@ -1,3 +1,4 @@
+import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
 import { readPluginRegistry, vouchedInstalledPluginIds } from "./plugins/registry.js";
@@ -518,6 +519,7 @@ export async function bootstrap(
     pluginRegistryPath: resolvePluginPaths().registryPath,
     contentAuthority: settingsService,
     contentSelections: () => settingsService.getSavedMarketplaceContentSelection(),
+    hasRetainedContentOAuth: () => settingsService.hasStoredSecret(MCP_OAUTH_INDEX_KEY),
   });
 
   // PermissionManager is built BEFORE initPluginRuntime

@@ -321,6 +321,10 @@ function checkState(raw: unknown, platform: NodeJS.Platform): SourceState {
   return state as unknown as SourceState;
 }
 
+export function parseSourceState(text: string, platform: NodeJS.Platform): SourceState {
+  return checkState(parseStrictJson(text), platform);
+}
+
 /** Folder state permits revisions only; git state permits commits only and no folder identity. */
 function transportProblem(source: Pick<ResolvedSource, "transport">, state: SourceState): string | null {
   if (source.transport === "folder") {
@@ -383,7 +387,7 @@ export async function readSourceState(
   }
   const text = input.bytes.toString("utf8");
   try {
-    return checkState(parseStrictJson(text), platform);
+    return parseSourceState(text, platform);
   } catch (error) {
     throw new MarketplaceError("SOURCE_LOCAL_DATA_DAMAGED", `state.json of source ${id} is invalid: ${errorMessage(error)}`, {
       cause: error,

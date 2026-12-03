@@ -292,7 +292,7 @@ describe("installed content mutation admission", () => {
       const first = await reopenRecovery(options, packages);
       expect(first.view.marketplaceRecoveryPackages).toEqual(keys);
       expect(contentInstallRecords(first.content)).toHaveLength(keys.length);
-      expect(ledgerModule.hasContentPayloadSync(packages)).toBe(true);
+      expect(ledgerModule.absentLedgerInventory(join(packages, "ledger.json"))).toBe(true);
       await first.settings.patch({});
       expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired)
         .toEqual(keys.length ? { "provider:fixture-router": null } : true);

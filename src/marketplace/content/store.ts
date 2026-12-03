@@ -251,7 +251,7 @@ export class ContentStore {
     const path = join(options.root, "ledger.json");
     const ledger = options.sharedAuthority && options.settingsSelections
       ? await ContentLedger.shared(path, options.settingsSelections, options.sharedAuthority) : await ContentLedger.open(path, options.settingsSelections);
-    if (options.hasRetainedInventory) await ledger.refreshMissingInventory(options.hasRetainedInventory);
+    await ledger.refreshMissingInventory(options.hasRetainedInventory);
     try { await ledger.recoverPendingInstall(); }
     catch (error) {
       if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
@@ -497,7 +497,7 @@ export class ContentStore {
     const dir = this.packageDir(previous);
     void retired
       .then(() => withInstalledStateMutation(async () => {
-        if (!this.ledger.selectionDurable || this.hasRecoveryHold()) return;
+        if (!this.ledger.selectionDurable || this.hasRecoveryHold() || !this.ledger.canCollectRetiredPayload(previous)) return;
         if (this.ledger.list(previous.kind, undefined, "retained").some((entry) => this.packageDir(entry) === dir)) return;
         await this.#files.remove(dir, { recursive: true, force: true });
       }))

@@ -18,6 +18,7 @@ export interface RevocationBootstrapInput {
   pluginRegistryPath: string;
   contentAuthority?: object;
   contentSelections?: () => MarketplaceContentSelection;
+  hasRetainedContentOAuth?: () => Promise<boolean>;
 }
 
 /** Unreadable snapshots leave covered packages without revocations until sync; log errors and continue boot. */
@@ -25,7 +26,9 @@ export async function feedRevocationsFromSnapshots(input: RevocationBootstrapInp
   const packagesRoot = join(input.home, "packages");
   const readers: Array<[string, OriginReader]> = [
     ["plugins", pluginRegistryOrigins(input.pluginRegistryPath)],
-    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"), input.contentSelections, "active", input.contentAuthority)],
+    ["content", contentLedgerOrigins(
+      join(packagesRoot, "ledger.json"), input.contentSelections, "active", input.contentAuthority, input.hasRetainedContentOAuth,
+    )],
     ["mcp", mcpInstallOrigins(join(packagesRoot, "mcp-installs.json"))],
   ];
   const installed: InstalledOrigin[] = [];

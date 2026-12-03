@@ -1,10 +1,11 @@
 /** Ledger entries bind installed bytes and provenance; unreadable ledgers stop the store.
  * Current installs have unique payload directories; legacy installs use version directories. */
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
+import { hasStoredMcpOAuthIndex } from "../../data/secret-document-store.js";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { createMarketplaceLogger } from "../log.js";
@@ -18,7 +19,8 @@ import { CONTENT_INSTALL_ID as INSTALL_ID, isMarketplaceContentKey, isSettingsCo
 import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
-import type { SourceOrigin } from "../sources/registry.js";
+import { parseSourceState, type SourceOrigin } from "../sources/registry.js";
+import { SOURCE_ID_RE } from "../sources/official.js";
 import type { OriginReader } from "../sources/retained.js";
 import { agentPluginStorageName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
@@ -542,17 +544,26 @@ export function settingsSelectionsResolve(
       for (const [key, digest] of Object.entries(unrecorded)) if (legacySettings[key] !== digest) invalid.add(key);
       return invalid;
     }
-    if (input.status === "absent" && hasContentPayloadSync(dirname(path))) return null;
+
     const oldFormat = Object.keys(selectors).length === 0 && settingsRevisions.length === 0 && !pendingInstall;
     if (!oldFormat || invalid.size > 0) {
       for (const key of Object.keys(unrecorded)) invalid.add(key);
-    } else if (sealLegacy) {
+    } else if (sealLegacy && proveContentAbsence(path, { purpose: "seal", settingsPath }).complete) {
       // Older profiles may have settings-owned declarations without any package payload.
       // Record their original declaration and base credential slot before publishing them.
       const file: LedgerFile = { version: 1, packages: entries, legacySettings: unrecorded };
       // Preserve every original ledger field, including entries migrated by ContentLedger.open.
       const original = input.status === "trusted" ? parseStrictJson(input.bytes.toString("utf8")) as object : file;
-      writeAveHomeAuthorityFile(path, `${JSON.stringify({ ...original, legacySettings: unrecorded }, null, 2)}\n`);
+      let stagedFile: string | undefined;
+      const replaced = replaceAveHomeAuthorityFileIf(path, `${JSON.stringify({ ...original, legacySettings: unrecorded }, null, 2)}\n`, () => {
+        const current = readAveHomeInputSync(path, { requireRegularFile: true });
+        const same = input.status === "absent" ? current.status === "absent"
+          : current.status === "trusted" && input.bytes.equals(current.bytes);
+        return same && proveContentAbsence(path, { purpose: "seal", settingsPath, stagedFile }).complete;
+      }, undefined, (_identity, file) => { stagedFile = basename(file); });
+      if (!replaced) return null;
+    } else if (sealLegacy) {
+      for (const key of Object.keys(unrecorded)) invalid.add(key);
     }
     return invalid;
   } catch (error) {
@@ -656,19 +667,135 @@ export function collectRecoveryIdentities(
 
 const PAYLOAD_KINDS = [...CONTENT_KINDS, "theme"] as const;
 
-export function hasContentPayloadSync(root: string): boolean {
-  const namespace = lstatSync(root, { throwIfNoEntry: false });
-  if (!namespace) return false;
-  if (!namespace.isDirectory()) return true;
-  for (const kind of PAYLOAD_KINDS) {
-    try {
-      const path = join(root, kind);
-      if (!lstatSync(path).isDirectory() || readdirSync(path).length > 0) return true;
-    } catch (error) {
-      if (!isMissingPathError(error)) throw error;
+type AbsenceProof = { complete: boolean; synthesized: boolean; missing: boolean; entries: readonly LedgerEntry[] };
+
+type AbsenceRequest =
+  | { purpose: "seal"; settingsPath: string; stagedFile?: string }
+  | { purpose: "inventory" | "prune" | "sweep" | "migration"; retiring?: readonly RetiredPayload[]; settings?: MarketplaceContentSelection; retainedOAuth?: boolean };
+
+function directoryEntries(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return [];
+  if (!stat.isDirectory()) throw new Error("Content evidence path is not a directory");
+  return readdirSync(path, { withFileTypes: true });
+}
+
+function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean): boolean {
+  for (const source of directoryEntries(root)) {
+    const dir = join(root, source.name);
+    if (source.name === "sources.json" && source.isFile()) continue;
+    // Preview clones are detached from persisted source and package identities.
+    if (source.name === ".previews" && source.isDirectory()) continue;
+    if (!SOURCE_ID_RE.test(source.name) || !source.isDirectory()) return true;
+    const files = directoryEntries(dir);
+    const snapshots = directoryEntries(join(dir, "snapshots"));
+    if (files.some((file) => file.name !== "state.json" && file.name !== "snapshots" && file.name !== "repo.git")) return true;
+    const input = readAveHomeInputSync(join(dir, "state.json"), { requireRegularFile: true });
+    if (input.status === "untrusted") return true;
+    if (input.status === "absent") {
+      if (snapshots.length || files.some((file) => file.name === "repo.git")) return true;
+      continue;
     }
+    const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
+    if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
+    if (!inventoryEstablished && (state.pendingRewrite || snapshots.some((file) => file.name !== `${state.pinnedCommit}.json`)
+      || state.pinnedCommit !== null && !snapshots.some((file) => file.name === `${state.pinnedCommit}.json`))) return true;
   }
   return false;
+}
+
+/** Account for durable content evidence before claiming an inventory or deleting anything. */
+function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProof {
+  let missing = false;
+  let synthesized = false;
+  try {
+    const input = readAveHomeInputSync(path, { requireRegularFile: true });
+    if (input.status === "untrusted") return { complete: false, synthesized, missing, entries: [] };
+    missing = input.status === "absent";
+    const ledger = input.status === "trusted" ? parse(input.bytes.toString("utf8"), path) : undefined;
+    const entries = [...ledger?.entries ?? [], ...ledger?.settingsRevisions ?? [], ...ledger?.retainedEntries ?? [],
+      ...(ledger?.pendingInstall?.previous ? [ledger.pendingInstall.previous] : [])];
+    synthesized = ledger?.legacySettings !== undefined && !ledger.entries.length && !ledger.retainedEntries?.length;
+    const settings = request.purpose === "seal" ? undefined : request.settings;
+    const settingsPath = request.purpose === "seal" ? request.settingsPath
+      : settings?.status !== "unavailable" ? settings?.settingsPath : undefined;
+    let selectors: Record<string, unknown> = {};
+    if (settingsPath) {
+      const saved = readAveHomeInputSync(settingsPath, { requireRegularFile: true });
+      if (saved.status === "untrusted") return { complete: false, synthesized, missing, entries };
+      if (saved.status === "trusted") {
+        const document: unknown = parseStrictJson(saved.bytes.toString("utf8"));
+        if (!isRecord(document) || (document.marketplace !== undefined && !isRecord(document.marketplace))) {
+          return { complete: false, synthesized, missing, entries };
+        }
+        if (isRecord(document.marketplace) && document.marketplace.contentSelections !== undefined) {
+          if (!isRecord(document.marketplace.contentSelections)) return { complete: false, synthesized, missing, entries };
+          selectors = document.marketplace.contentSelections;
+        }
+      }
+    } else if (settings?.status === "verified") selectors = settings.selections;
+    const unresolvedSelectors = Object.entries(selectors).some(([key, id]) => !isSettingsContentKey(key)
+      || id !== null && (typeof id !== "string" || !findSettingsRevision(ledger?.settingsRevisions ?? [], key, id)));
+    if (synthesized && !unresolvedSelectors && Object.values(selectors).some((id) => typeof id === "string")) {
+      synthesized = false;
+    }
+    const established = !missing && !synthesized;
+    const root = dirname(path);
+    const namespace = established && lstatSync(root, { throwIfNoEntry: false }) ? realpathSync(root) : root;
+    const retiring = request.purpose === "seal" ? [] : request.retiring ?? [];
+    const known = [
+      ...entries.filter((entry) => !entry.settingsBinding?.removed).map((entry) => entry.origin.payloadDir
+        ?? `${entry.kind}/${contentStorageName(entry.kind, entry.name)}/${entry.version}`),
+      ...ledger?.retiredPayloads.map(({ relative }) => relative) ?? [],
+      ...retiring.map(({ relative }) => relative),
+    ];
+    const containsUnknown = (relative: string): boolean => {
+      if (known.includes(relative)) return !lstatSync(join(namespace, relative)).isDirectory();
+      const depth = relative.split("/").length;
+      if (depth >= 3 && !relative.endsWith("/.installs")) return true;
+      const children = directoryEntries(join(namespace, relative));
+      return depth === 2 && children.length === 0 || children.some((child) =>
+        !child.isDirectory() || containsUnknown(`${relative}/${child.name}`));
+    };
+    // A released retired record authorizes only its exact, digest-checked version.
+    const checkPayloads = request.purpose !== "migration" && (!established || request.purpose !== "inventory");
+    const payload = checkPayloads && directoryEntries(namespace).some((item) => {
+      if (PAYLOAD_KINDS.some((kind) => kind === item.name)) return !item.isDirectory() || containsUnknown(item.name);
+      // These authorities are owned by their respective readers, outside the content ledger.
+      return ![basename(path), "recovery-identities.json", "mcp-installs.json", "legacy-migration.json"].includes(item.name)
+        && !(request.purpose === "seal" && item.isFile() && item.name === request.stagedFile);
+    });
+    const recovery = readRecoveryIdentities(join(root, "recovery-identities.json")).keys;
+    const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established);
+    // A keys-only hold may still admit explicitly reviewed settings repair. It cannot
+    // certify absence to an observer that is about to discard independent evidence.
+    const accountedKeys = new Set([
+      ...entries.map(({ kind, name }) => ledgerKey(kind, name)),
+      ...Object.keys(ledger?.legacySettings ?? {}),
+    ]);
+    const repairKeys = settings?.status === "missing" ? [] : settings?.repair?.keys() ?? [];
+    const unresolvedSettings = unresolvedSelectors || [...recovery, ...repairKeys]
+      .some((key) => !accountedKeys.has(key))
+      || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
+        || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
+    const sealing = request.purpose === "seal";
+    const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath)) : request.retainedOAuth;
+    const complete = !payload && !source && (established || !retainedOAuth)
+      && (request.purpose === "inventory" || !unresolvedSettings)
+      && (!sealing || recovery.size === 0)
+      && (request.purpose !== "prune" || !ledger?.retiredPayloads.length)
+      && (request.purpose !== "sweep" || !ledger?.pendingInstall)
+      && (request.purpose !== "migration" || isDeepStrictEqual(ledger?.retiredPayloads, retiring));
+    return { complete, synthesized, missing, entries };
+  } catch (error) {
+    log.warn({ err: error }, "Content absence could not be verified");
+    return { complete: false, synthesized, missing, entries: [] };
+  }
+}
+
+export function absentLedgerInventory(path: string, settings?: MarketplaceContentSelection): boolean | undefined {
+  const proof = proveContentAbsence(path, { purpose: "inventory", settings });
+  return proof.missing || proof.synthesized && !proof.complete ? !proof.complete : undefined;
 }
 
 /** Paths identify recovery targets without proving that a generation was selected. */
@@ -776,7 +903,7 @@ export class ContentLedger {
 
   /** Settings startup verifies declarations before the asynchronous runtime is opened. */
   static settingsSnapshot(path: string, settings: MarketplaceContentSelection, owner: object) {
-    const ledger = ContentLedger.current(path, owner) ?? ContentLedger.readSnapshot(path);
+    const ledger = ContentLedger.current(path, owner) ?? ContentLedger.readSnapshot(path, settings);
     const journal = ledger.pendingCandidate()?.[1];
     const state = journal && isSettingsOwnedContent(journal.kind) ? ledger.lifecycle(journal.kind, journal.name, settings) : undefined;
     const settingsJournal: MarketplaceContentRecovery | undefined = ledger.pendingReview || ledger.lostInventory
@@ -784,17 +911,19 @@ export class ContentLedger {
       : state && state.state !== "settled" && state.state !== "removed" && isSettingsOwnedContent(state.target.kind)
         ? { kind: state.target.kind, name: state.target.name } : undefined;
     return { states: ledger.states(settings), hold: ledger.hasRecoveryHold(settings), settingsJournal,
-      absentInventory: ledger.missing ? ledger.lostInventory : undefined };
+      absentInventory: ledger.missing || ledger.lostInventory ? ledger.lostInventory : undefined };
   }
 
-  private static readSnapshot(path: string): ContentLedger {
+  private static readSnapshot(path: string, settings?: MarketplaceContentSelection): ContentLedger {
     try {
       const input = readAveHomeInputSync(path, { requireRegularFile: true });
       const { entries, pendingInstall, settingsRevisions, legacySettings, version, retainedEntries, settingsRepairs } = input.status === "trusted"
         ? parse(input.bytes.toString("utf8"), path) : { entries: [] };
-      return new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
+      const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
         input.status === "untrusted", pendingInstall, undefined, settingsRevisions, input.status === "absent",
         legacySettings, version, retainedEntries, settingsRepairs);
+      ledger.applyInventoryProof(proveContentAbsence(path, { purpose: "inventory", settings }));
+      return ledger;
     } catch (error) {
       log.warn({ err: error }, "Content authority unavailable at settings startup");
       return new ContentLedger(path, new Map(), true);
@@ -845,27 +974,22 @@ export class ContentLedger {
     private version: LedgerFile["version"] = 1,
     private retainedEntries: LedgerEntry[] = [],
     private settingsRepairs: NonNullable<LedgerFile["settingsRepairs"]> = {},
-  ) {
-    if (missing) {
-      try {
-        this.#lostInventory = hasContentPayloadSync(dirname(path));
-      } catch {
-        this.#lostInventory = true;
-      }
-    }
-    if (this.#lostInventory) this.#payloadKeys = retainedPayloadKeys(dirname(path));
-  }
+  ) {}
 
   get lostInventory(): boolean { return this.#lostInventory; }
 
-  async refreshMissingInventory(hasRetainedInventory?: () => Promise<boolean>): Promise<void> {
-    if (!this.missing) return;
-    try {
-      this.#lostInventory = hasContentPayloadSync(dirname(this.path)) || await hasRetainedInventory?.() === true;
-    } catch {
-      this.#lostInventory = true;
-    }
+  private applyInventoryProof(proof: ReturnType<typeof proveContentAbsence>): void {
+    this.#lostInventory = !proof.complete && (proof.missing || proof.synthesized);
     this.#payloadKeys = this.#lostInventory ? retainedPayloadKeys(dirname(this.path)) : [];
+  }
+
+  async refreshMissingInventory(hasRetainedInventory?: () => Promise<boolean>): Promise<void> {
+    let proof = proveContentAbsence(this.path, { purpose: "inventory", settings: this.selections?.() });
+    if ((proof.missing || proof.synthesized) && hasRetainedInventory) {
+      const retainedOAuth = await hasRetainedInventory().catch(() => true);
+      proof = proveContentAbsence(this.path, { purpose: "inventory", retainedOAuth, settings: this.selections?.() });
+    }
+    this.applyInventoryProof(proof);
   }
 
   hasRecoveryHold(settings = this.selections?.()): boolean {
@@ -876,12 +1000,17 @@ export class ContentLedger {
     // The ledger's digests vouch for installed packages, like a plugin install receipt: one verified buffer, and a ledger
     // pending review installs nothing.
     const input = await readAveHomeInput(path);
-    if (input.status === "untrusted") return new ContentLedger(path, new Map(), true, undefined, selections);
+    if (input.status === "untrusted") {
+      const ledger = new ContentLedger(path, new Map(), true, undefined, selections);
+      ledger.applyInventoryProof(proveContentAbsence(path, { purpose: "inventory", settings: selections?.() }));
+      return ledger;
+    }
     const { entries, retiredPayloads, version, ...metadata }: ReturnType<typeof parse> = input.status === "absent"
       ? { version: 1, entries: [], retiredPayloads: [] } : parse(input.bytes.toString("utf8"), path);
     let storedVersion = version;
     if (retiredPayloads.length > 0) {
       await withInstalledStateMutation(async () => {
+        if (!proveContentAbsence(path, { purpose: "migration", retiring: retiredPayloads, settings: selections?.() }).complete) return;
         const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), retiredPayloads);
         const file = ledgerFile(version, { packages: entries, ...metadata });
         await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify(file, null, 2)}\n`);
@@ -891,6 +1020,7 @@ export class ContentLedger {
     }
     const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
       false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings, storedVersion, metadata.retainedEntries, metadata.settingsRepairs);
+    ledger.applyInventoryProof(proveContentAbsence(path, { purpose: "inventory", settings: selections?.() }));
     const previous = metadata.pendingInstall?.previous;
     const candidate = ledger.pendingCandidate()?.[1];
     if (candidate && isFolderAgentPlugin(candidate)
@@ -1095,15 +1225,25 @@ export class ContentLedger {
     });
   }
 
+  canCollectRetiredPayload(entry: LedgerEntry): boolean {
+    const relative = entry.origin.payloadDir ?? `${entry.kind}/${contentStorageName(entry.kind, entry.name)}/${entry.version}`;
+    const proof = proveContentAbsence(this.path, {
+      purpose: "sweep", retiring: [{ relative, digest: entry.origin.contentSha256 }], settings: this.selections?.(),
+    });
+    return proof.complete && !proof.missing && !proof.synthesized && !proof.entries.some((current) =>
+      (current.origin.payloadDir ?? `${current.kind}/${contentStorageName(current.kind, current.name)}/${current.version}`) === relative);
+  }
+
   async sweepRetired(): Promise<string[]> {
     if (this.#sweepCandidates.length === 0 || !this.selectionDurable || this.hasRecoveryHold()) return [];
     const settings = this.selections?.();
-    const disk = ContentLedger.readSnapshot(this.path);
+    const disk = ContentLedger.readSnapshot(this.path, settings);
     if (disk.missing || disk.hasRecoveryHold(settings)) return [];
     const states = [...this.states(settings), ...disk.states(settings)];
     if (states.some((state) => state.state === "settled" ? state.pendingRollback : state.state !== "removed")) return [];
     const retained = new Set(states.flatMap(({ retained }) => retained.map((entry) => entry.origin.payloadDir)));
     const unreachable = this.#sweepCandidates.filter(({ relative }) => !retained.has(relative));
+    if (!proveContentAbsence(this.path, { purpose: "sweep", retiring: unreachable, settings }).complete) return [];
     const removed = await removeRetiredPayloads(dirname(this.path), unreachable, true);
     this.#sweepCandidates = this.#sweepCandidates.filter((entry) => !unreachable.includes(entry));
     return removed;
@@ -1236,23 +1376,31 @@ export class ContentLedger {
   }
 }
 
-export function contentLedgerOrigins(ledgerPath: string, selections?: SettingsSelections, purpose: "active" | "retained" = "active", owner?: object): OriginReader {
+export function contentLedgerOrigins(
+  ledgerPath: string, selections?: SettingsSelections, purpose: "active" | "retained" = "active", owner?: object,
+  hasRetainedInventory?: () => Promise<boolean>,
+): OriginReader {
   return async () => {
     const ledger = owner && selections
       ? await ContentLedger.shared(ledgerPath, selections, owner) : await ContentLedger.open(ledgerPath, selections);
     if (ledger.pendingReview || readAveHomeInputSync(ledgerPath).status === "untrusted") {
       throw new Error("Installed content provenance unavailable");
     }
-    if (purpose === "retained" && ledger.lostInventory) {
-      throw new Error("Settings provenance unavailable");
-    }
     if (purpose === "retained" && process.platform !== "win32" && !ledger.missing) {
       const directory = await openReadOnlyFile(dirname(ledgerPath));
       try { await directory.sync(); }
       finally { await directory.close(); }
     }
-    return ledger.list(undefined, undefined, purpose)
-      .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
+    await ledger.refreshMissingInventory(hasRetainedInventory);
+    const entries = ledger.list(undefined, undefined, purpose);
+    if (purpose === "retained") {
+      const proof = proveContentAbsence(ledgerPath, { purpose: "prune", settings: selections?.() });
+      if (ledger.lostInventory || !proof.complete || ledger.missing !== proof.missing) {
+        throw new Error("Content provenance unavailable");
+      }
+      for (const entry of proof.entries) if (!entries.some((current) => isDeepStrictEqual(current, entry))) entries.push(entry);
+    }
+    return entries.filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)
       .map((entry) => ({ kind: entry.kind, name: entry.name, sourceId: entry.origin.sourceId!, commit: entry.origin.commit! }));
   };
 }

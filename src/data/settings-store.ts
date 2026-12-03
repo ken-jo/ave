@@ -18,7 +18,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, hasContentPayloadSync, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -770,15 +770,6 @@ type SettingsRecovery = {
   absentLedger?: "retained" | "unidentified";
 };
 
-// Only a clean absence can establish or lift a retained-payload hold.
-function absentLedgerPayload(path: string): boolean | undefined {
-  try {
-    if (readAveHomeInputSync(path, { requireRegularFile: true }).status === "absent") {
-      return hasContentPayloadSync(dirname(path));
-    }
-  } catch { /* Neither unreadable ledger nor indeterminate inventory proves absence. */ }
-}
-
 function recoveryMarker(repair: ReadonlyMap<string, string | null>, global: boolean) {
   return repair.size ? Object.fromEntries(repair) : global ? true : undefined;
 }
@@ -1007,7 +998,7 @@ export class SettingsService {
     let absentInventory: boolean | undefined;
     if (this.managedMarketplace) {
       const path = marketplaceLedgerPath();
-      const snapshot = ContentLedger.settingsSnapshot(path, { status: "missing" }, this);
+      const snapshot = ContentLedger.settingsSnapshot(path, { status: "missing", settingsPath: this.settingsPath }, this);
       this.pendingMarketplaceContent = snapshot.settingsJournal;
       absentInventory = snapshot.absentInventory;
       this.captureRecovery(path, absentInventory);
@@ -1181,7 +1172,7 @@ export class SettingsService {
     const path = marketplaceLedgerPath();
     if (!this.managedMarketplace || (!this.contentRepair.has(key) && pendingKey !== key)
       || !source || !this.settingsRecoverySourceMatches(source.bytes)
-      || pending?.kind === "unavailable" || this.settingsRecovery?.absentLedger === "retained" && absentLedgerPayload(path) !== false
+      || pending?.kind === "unavailable" || this.settingsRecovery?.absentLedger === "retained" && absentLedgerInventory(path, this.getSavedMarketplaceContentSelection()) !== false
       || updateRecoveryIdentities(path) === undefined) return;
     if (this.settingsRecovery && isWindows()) {
       try {
@@ -2432,7 +2423,7 @@ export class SettingsService {
           let hold = recovery?.absentLedger;
           if (this.managedMarketplace) {
             const path = marketplaceLedgerPath();
-            const retained = absentLedgerPayload(path);
+            const retained = absentLedgerInventory(path, this.getSavedMarketplaceContentSelection());
             const previousPresets = this.saved.marketplace.installedProviderPresets;
             if (retained !== undefined) {
               const { marketplace } = this.saved;
@@ -2645,7 +2636,7 @@ export class SettingsService {
       throw new Error("Marketplace content repair selection could not be verified");
     }
     const bytes = Buffer.from(body);
-    const recoveredHold = recovery && hold && absentLedgerPayload(marketplaceLedgerPath()) === false && this.recoveryRecord !== undefined
+    const recoveredHold = recovery && hold && absentLedgerInventory(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection()) === false && this.recoveryRecord !== undefined
       ? repair.size ? undefined : "unidentified" : hold;
     const committed = () => {
       if (recovery) {
