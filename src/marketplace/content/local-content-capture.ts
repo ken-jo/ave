@@ -30,28 +30,7 @@ function folderContains(parent: string, path: string): boolean {
   return rel === "" || (!isAbsolute(rel) && !/^\.\.(?:[/\\]|$)/u.test(rel));
 }
 
-function observeCapturePaths(fs: FolderFs, observe: (path: string) => void): FolderFs {
-  const { readPinnedFile } = fs;
-  return {
-    ...fs,
-    readdir(path, expected) {
-      observe(path);
-      return fs.readdir(path, expected);
-    },
-    open(path) {
-      observe(path);
-      return fs.open(path);
-    },
-    ...(readPinnedFile && {
-      readPinnedFile(path, expected, maxBytes) {
-        observe(path);
-        return readPinnedFile(path, expected, maxBytes);
-      },
-    }),
-  };
-}
-
-export async function openLocalFolder(path: string, options?: { networkConsented?: boolean; studio?: boolean; observeCapturePath?: (path: string) => void }): Promise<FolderTree> {
+export async function openLocalFolder(path: string, options?: { networkConsented?: boolean; studio?: boolean; directories?: Map<string, FolderIdentity> }): Promise<FolderTree> {
   const platform = process.platform;
   const folderFs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: options?.studio === true });
   const input = normalizeFolderPath(path, platform, aveHome());
@@ -69,7 +48,16 @@ export async function openLocalFolder(path: string, options?: { networkConsented
   } else if (folderContains(aveHome(), input) || folderContains(canonicalHome(), root.path)) {
     throw new Error("Use Home Trust for managed content");
   }
-  const fs = options?.observeCapturePath ? observeCapturePaths(folderFs, options.observeCapturePath) : folderFs;
+  const directories = options?.directories;
+  directories?.set(root.path, root);
+  const fs: FolderFs = directories ? {
+    ...folderFs,
+    async readdir(path, expected) {
+      const entries = await folderFs.readdir(path, expected);
+      if (expected) directories.set(path, expected);
+      return entries;
+    },
+  } : folderFs;
   const tree = new FolderTree({ fs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
     limits: CAPTURE_LIMITS, networkConsented, rejectLinks: options?.studio === true, rejectHardLinks: true });
   const chain = folderFs.proveWindowsVolume ? windowsFolderStatIdentities(root) : [...root.ancestors, root];

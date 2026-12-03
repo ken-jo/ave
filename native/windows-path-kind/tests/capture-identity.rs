@@ -167,6 +167,31 @@ fn held_capture_reports_the_on_disk_leaf_name() {
 }
 
 #[test]
+fn held_watch_parent_reports_a_reopenable_volume_path() {
+    let root = TestDirectory::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ave-path-kind"))
+        .args(["--dir-capture-watch", root.0.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&[1]).unwrap();
+    let output = child.wait_with_output().unwrap();
+    status(&output, 0);
+    let reply = String::from_utf8(output.stdout).unwrap();
+    let spelling = reply.split_whitespace().last().unwrap().as_bytes();
+    let units: Vec<_> = spelling.chunks_exact(4).map(|chunk| {
+        let decode = |digits| u8::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap();
+        u16::from_le_bytes([decode(&chunk[..2]), decode(&chunk[2..])])
+    }).collect();
+    let path = String::from_utf16(&units).unwrap();
+    assert!(path.starts_with(r"\\?\Volume{"));
+    assert!(path.ends_with(root.0.file_name().unwrap().to_str().unwrap()));
+    assert!(fs::metadata(path).unwrap().is_dir());
+}
+
+#[test]
 fn comparison_checks_high_word_with_a_u64_input() {
     let root = TestDirectory::new();
     let file = root.0.join("selected");

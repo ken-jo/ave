@@ -204,7 +204,7 @@ function parseCaptureStat(bytes: Buffer): WindowsFolderStat {
   return { kind: kind as WindowsFolderStat["kind"], dev: BigInt(dev), ino: BigInt(ino), size: Number(size), executable: false };
 }
 
-// A held selection appends its on-disk leaf name as UTF-16LE hex.
+// A held entry appends its on-disk spelling as UTF-16LE hex.
 function parseHeldStat(bytes: Buffer): { stat: WindowsFolderStat; name: string } {
   const match = /^([a-z]+ \d+ \d+ \d+) ((?:[0-9a-f]{4})+)\n$/u.exec(bytes.toString("ascii"));
   if (!match) throw new Error("Invalid Windows folder metadata");
@@ -253,9 +253,21 @@ export async function statWindowsFolderEntry(path: string, bindings: readonly st
   return parseCaptureStat(await captureWindowsFolderEntry("--dir-capture-stat", path, 256, bindings));
 }
 
-export function holdWindowsFolderSelection(path: string, bindings: readonly string[]): Promise<{
+export function holdWindowsFolderSelection(path: string, bindings: readonly string[]) {
+  return holdWindowsFolderEntry("--dir-capture-hold", path, bindings);
+}
+
+export async function holdWindowsFolderWatchParent(path: string) {
+  const held = await holdWindowsFolderEntry("--dir-capture-watch", path, []);
+  if (held.stat.kind !== "directory" || !/^\\\\\?\\Volume\{[a-f0-9-]{36}\}\\/iu.test(held.name)) {
+    await held.close();
+    throw new Error("Invalid Windows watch parent");
+  }
+  return { path: held.name, finish: held.finish, close: held.close };
+}
+
+function holdWindowsFolderEntry(mode: "--dir-capture-hold" | "--dir-capture-watch", path: string, bindings: readonly string[]): Promise<{
   stat: WindowsFolderStat;
-  /** On-disk leaf name read from the held handle, not from the entered path. */
   name: string;
   readFile(maxBytes: number): Promise<Buffer>;
   finish(): Promise<void>;
@@ -264,7 +276,7 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
   return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
     let exited: (error: Error | null) => void = () => {};
     const done = new Promise<Error | null>(resolve => { exited = resolve; });
-    const child = execFile(helper, ["--dir-capture-hold", path, ...bindings], {
+    const child = execFile(helper, [mode, path, ...bindings], {
       windowsHide: true, encoding: "buffer", maxBuffer: MAX_CAPTURE_BYTES + 4096,
     }, (error) => {
       clearTimeout(timer);
