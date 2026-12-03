@@ -392,6 +392,7 @@ describe("ChatView", () => {
         "user-keyboard",
         expect.objectContaining({ inputOrigin: "user-keyboard" }),
         undefined,
+        { expectedSessionId: MOCK_DEFAULT_SESSION_ID },
       );
     });
     expect(api.hasApiKey.mock.calls.length).toBe(apiKeyChecksBeforeSend);
@@ -1304,6 +1305,130 @@ describe("ChatView", () => {
     await waitFor(() => expect(textarea().value).toBe(""));
   });
 
+  it("waits for the new conversation before accepting a composer draft", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Previous conversation" }] },
+    });
+    await waitFor(() => expect(container.textContent).toContain("Previous conversation"));
+    const textarea = () => within(container).getByTestId(TEST_IDS.composerTextarea);
+    const send = () => within(container).getByTestId("composer-send-button");
+    fireEvent.change(textarea(), { target: { value: "Draft for the previous conversation" } });
+    expect(send()).toBeEnabled();
+
+    const create = deferred<{ ok: true }>();
+    const history = deferred<{ sessionId: string; messages: [] }>();
+    api.chatNew.mockReturnValueOnce(create.promise);
+    api.chatGetHistory.mockReturnValueOnce(history.promise);
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+    expect(textarea()).toBeDisabled();
+    expect(send()).toBeDisabled();
+
+    await act(async () => { create.resolve({ ok: true }); });
+    expect(textarea()).toBeDisabled();
+    expect(textarea()).toHaveValue("Draft for the previous conversation");
+    expect(send()).toBeDisabled();
+
+    await act(async () => { history.resolve({ sessionId: "sess-new-composer", messages: [] }); });
+    expect(textarea()).toBeEnabled();
+    expect(textarea()).toHaveValue("");
+    fireEvent.change(textarea(), { target: { value: "Question for the new conversation" } });
+    expect(send()).toBeEnabled();
+    await act(async () => { fireEvent.click(send()); });
+    expect(api.chatSend.mock.calls[0]?.[0]).toBe("Question for the new conversation");
+  });
+
+  it("keeps the old draft parked when a sidebar switch overlapping New Chat is refused", async () => {
+    const oldId = MOCK_DEFAULT_SESSION_ID;
+    const refusedId = "sess-held-elsewhere";
+    const freshId = "sess-created";
+    const oldHistory = { sessionId: oldId, messages: [{ index: 0, role: "user", content: "Original conversation" }] };
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: oldHistory,
+      historyBySession: { [oldId]: oldHistory },
+      sessions: [
+        { id: oldId, title: "Original", modifiedAt: new Date(2, 0, 2).toISOString() },
+        { id: refusedId, title: "Held elsewhere", modifiedAt: new Date(2, 0, 1).toISOString() },
+      ],
+    });
+    await waitFor(() => expect(container.textContent).toContain("Original conversation"));
+    const chat = within(container);
+    const textarea = () => chat.getByTestId(TEST_IDS.composerTextarea);
+    const send = () => chat.getByTestId("composer-send-button");
+    fireEvent.change(textarea(), { target: { value: "Original draft" } });
+    const freshHistory = deferred<{ sessionId: string; messages: [] }>();
+    api.chatGetHistory.mockReturnValueOnce(freshHistory.promise);
+    api.chatSessionResume.mockResolvedValueOnce({ ok: false, compacted: false, compactedAt: null, removedMessageCount: 0 });
+
+    await act(async () => { fireEvent.click(chat.getByTestId("sidebar-new-chat")); });
+    await act(async () => { fireEvent.click(chat.getByTestId(`sidebar-session-${refusedId}`)); });
+    expect(send()).toBeDisabled();
+    await act(async () => { freshHistory.resolve({ sessionId: freshId, messages: [] }); });
+    expect(api.chatSessionResume).toHaveBeenCalledWith(refusedId);
+    expect(send()).toBeDisabled();
+    expect(textarea()).toBeEnabled();
+    expect(textarea()).toHaveValue("");
+    expect(container.textContent).not.toContain("Original conversation");
+
+    fireEvent.change(textarea(), { target: { value: "Fresh draft" } });
+    await act(async () => { fireEvent.click(send()); });
+    expect(api.chatSend.mock.calls[0]?.[5]).toMatchObject({ expectedSessionId: freshId });
+    await act(async () => { fireEvent.click(chat.getByTestId(`sidebar-session-${oldId}`)); });
+    expect(textarea()).toHaveValue("Original draft");
+  });
+
+  it("keeps Send closed after creation until a failed history read is recovered", async () => {
+    const oldId = MOCK_DEFAULT_SESSION_ID;
+    const freshId = "sess-created-after-read-failure";
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: oldId, messages: [{ index: 0, role: "user", content: "Previous transcript" }] },
+      sessions: [{ id: oldId, title: "Previous", modifiedAt: new Date(2, 0, 2).toISOString() }],
+    });
+    await waitFor(() => expect(container.textContent).toContain("Previous transcript"));
+    const chat = within(container);
+    const textarea = () => chat.getByTestId(TEST_IDS.composerTextarea);
+    fireEvent.change(textarea(), { target: { value: "Previous draft" } });
+    const recovered = deferred<{ sessionId: string; messages: [] }>();
+    api.chatGetHistory.mockRejectedValueOnce(new Error("history unavailable")).mockReturnValueOnce(recovered.promise);
+
+    await act(async () => { fireEvent.click(chat.getByTestId("sidebar-new-chat")); });
+    expect(chat.getByTestId("composer-send-button")).toBeDisabled();
+    expect(textarea()).toBeDisabled();
+    expect(textarea()).toHaveValue("Previous draft");
+    expect(container.textContent).toContain("Previous transcript");
+
+    await act(async () => { recovered.resolve({ sessionId: freshId, messages: [] }); });
+    expect(textarea()).toBeEnabled();
+    expect(textarea()).toHaveValue("");
+    expect(container.textContent).not.toContain("Previous transcript");
+    await act(async () => { fireEvent.click(chat.getByTestId(`sidebar-session-${oldId}`)); });
+    expect(textarea()).toHaveValue("Previous draft");
+    expect(api.chatSend).not.toHaveBeenCalled();
+  });
+
+  it("unlocks the current draft when the host refuses New Chat", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Current conversation" }] },
+    });
+    await waitFor(() => expect(container.textContent).toContain("Current conversation"));
+    const textarea = () => within(container).getByTestId(TEST_IDS.composerTextarea);
+    fireEvent.change(textarea(), { target: { value: "An unsent draft" } });
+
+    const create = deferred<{ ok: false; error: string }>();
+    api.chatNew.mockReturnValueOnce(create.promise);
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+    expect(textarea()).toBeDisabled();
+
+    await act(async () => { create.resolve({ ok: false, error: "project-not-allowed" }); });
+    expect(container.textContent).toContain("Current conversation");
+    expect(textarea()).toBeEnabled();
+    expect(textarea()).toHaveValue("An unsent draft");
+    expect(within(container).getByTestId("composer-send-button")).toBeEnabled();
+  });
+
   it("does not reconstruct sub-agent rows from loaded parent history", async () => {
     const now = new Date().toISOString();
     const { container } = await renderApp({
@@ -1517,6 +1642,7 @@ describe("ChatView", () => {
         "plugin-emitted",
         undefined,
         undefined,
+        { expectedSessionId: expect.any(String) },
       );
       // The accepted turn's card shows the staged prompt it ran, as a reload does.
       expect(container.textContent).toContain("overlay:meeting-summary");
@@ -1607,6 +1733,7 @@ describe("ChatView", () => {
         "plugin-emitted",
         undefined,
         undefined,
+        { expectedSessionId: expect.any(String) },
       );
       expect(container.textContent).toContain("overlay:meeting-summary");
     });

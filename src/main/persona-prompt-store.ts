@@ -1,4 +1,4 @@
-import type { LocalContentOrigin } from "../marketplace/content/local-content-origin.js";
+import type { LocalContentOrigin, LocalExtensionText } from "../marketplace/content/local-content-origin.js";
 // Persona bodies are per-turn prompts; agent profiles and approval-gated skills have separate stores.
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
@@ -85,7 +85,19 @@ export class PersonaPromptStore {
     this.prepareInstalledAgentPlugins(packages)();
   }
 
-  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[], local = false): () => void {
+  prepareLocalContent(packages: readonly InstalledAgentPlugin[], extensions: readonly LocalExtensionText[]): () => void {
+    return this.preparePackagePrompts(packages, true, extensions);
+  }
+
+  prepareInstalledAgentPlugins(
+    packages: readonly InstalledAgentPlugin[],
+  ): () => void {
+    return this.preparePackagePrompts(packages, false, []);
+  }
+
+  private preparePackagePrompts(
+    packages: readonly InstalledAgentPlugin[], local: boolean, extensions: readonly LocalExtensionText[],
+  ): () => void {
     const next = new Map<string, PersonaPrompt>();
     const nextTemplates = new Map<string, AgentPluginTemplatePrompt>();
     const origins = new Map<string, LocalContentOrigin>();
@@ -124,6 +136,20 @@ export class PersonaPromptStore {
         }
       }
     }
+    for (const { origin, version, contributions } of extensions) {
+      const { personas, templates } = this.projectExtensionPrompts({
+        pluginId: origin.id, pluginVersion: version, contributions,
+      }, origin);
+      for (const [id, prompt] of personas) {
+        if (next.has(id) || nextTemplates.has(id)) throw new Error(`Duplicate local extension prompt: ${id}`);
+        next.set(id, prompt);
+      }
+      for (const [id, prompt] of templates) {
+        if (next.has(id) || nextTemplates.has(id)) throw new Error(`Duplicate local extension prompt: ${id}`);
+        nextTemplates.set(id, prompt);
+        origins.set(id, origin);
+      }
+    }
     const localTemplates = new Map([...nextTemplates].flatMap(([id, prompt]) => {
       const origin = origins.get(id);
       return origin ? [[id, { prompt, origin }] as const] : [];
@@ -142,6 +168,14 @@ export class PersonaPromptStore {
   // Prepare prompt replacement for one receipt-covered extension generation.
   preparePluginGeneration(generation: ActivePluginGeneration): { publish(): void } {
     // Only this plugin's prompts: ids are plugin-scoped, and publish applies them to the live maps so a plugin published in between is kept.
+    const { personas, templates } = this.projectExtensionPrompts(generation);
+    return { publish: () => this.replacePluginPrompts(generation.pluginId, personas, templates) };
+  }
+
+  private projectExtensionPrompts(
+    generation: Pick<ActivePluginGeneration, "pluginId" | "pluginVersion" | "contributions">,
+    localOrigin?: LocalContentOrigin,
+  ) {
     const personas = new Map<string, PersonaPrompt>();
     const templates = new Map<string, AgentPluginTemplatePrompt>();
     for (const contribution of generation.contributions) {
@@ -152,13 +186,15 @@ export class PersonaPromptStore {
       if (!basename) throw new Error(`extension prompt ${contribution.localId} has no file name`);
       const parsed = parsePackagePrompt(Buffer.from(file.content), contribution.path, basename);
       const { fields, body } = parseFrontmatterBlock(file.content);
-      const id = `extension:${generation.pluginId}:${parsed.name}`;
+      const scheme = localOrigin ? "local" : "extension";
+      const id = `${scheme}:${generation.pluginId}:${parsed.name}`;
       const description = new Map(fields).get("description") ?? "";
       if (personas.has(id) || templates.has(id)) throw new Error(`duplicate extension prompt ${id}`);
       if (parsed.kind === "persona") {
         personas.set(id, {
-          id, name: `${parsed.name} (${generation.pluginId})`, description,
-          systemPromptAdd: body.trim(), filePath: `extension://${generation.pluginId}/${parsed.name}.md`,
+          id, name: `${parsed.name} (${localOrigin?.label ?? generation.pluginId})`, description,
+          ...(localOrigin ? { localOrigin } : {}),
+          systemPromptAdd: body.trim(), filePath: `${scheme}://${generation.pluginId}/${parsed.name}.md`,
           origin: { kind: "plugin", package: generation.pluginId, version: generation.pluginVersion },
         });
       } else {
@@ -169,7 +205,7 @@ export class PersonaPromptStore {
         });
       }
     }
-    return { publish: () => this.replacePluginPrompts(generation.pluginId, personas, templates) };
+    return { personas, templates };
   }
 
   preparePluginRemoval(pluginId: string): { publish(): void } {

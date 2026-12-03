@@ -9,6 +9,7 @@ import type { PreparedPluginMcpProjection } from "../mcp/plugin-mcp-projection.j
 import type { PluginGenerationLease } from "./plugin-generation-coordinator.js";
 import type { HostApiGenerationScope } from "./plugin-host-effect-scope.js";
 import type { PluginConfinementReport, PluginLoadArm } from "./runtime/types.js";
+import type { LocalExtensionStartBinding } from "./plugin-contribution-trust.js";
 
 type DeepReadonly<T> =
   T extends (...args: never[]) => unknown ? T
@@ -26,6 +27,7 @@ export interface PluginRuntimeGenerationProjection {
   readonly activationId: string;
   /** Raw registry identity, or null for a statically configured plugin. */
   readonly installId: string | null;
+  readonly localCapture?: LocalExtensionStartBinding;
   readonly manifest: PluginManifest;
   readonly pluginRoot: string;
   readonly instance: RuntimePlugin;

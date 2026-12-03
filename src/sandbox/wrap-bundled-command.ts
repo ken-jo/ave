@@ -890,6 +890,7 @@ export type MxcBundledHolder = MxcHolderIncarnation & {
 export function prepareMxcHolderStart(input: {
   readonly label: string;
   readonly executable: string;
+  readonly interpretedFiles?: readonly string[];
   readonly baseEnv: Readonly<Record<string, string | undefined>>;
   readonly allowWrite: readonly string[];
 }): {
@@ -906,6 +907,7 @@ export function prepareMxcHolderStart(input: {
   const executable = resolveHolderExecutable(input.executable, {});
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
   assertExecutableAdmissible(executable, input.allowWrite, []);
+  for (const file of input.interpretedFiles ?? []) assertExecutableAdmissible(file, input.allowWrite, []);
   assertNoLiveWorkspaceWriter(input.allowWrite, []);
   // Caller writes only, before this holder's own staging root, which the state root holds, joins them.
   assertWriteGrantsOutsideConfinementState(input.allowWrite, declaredConfinementStatePaths());

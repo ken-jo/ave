@@ -44,7 +44,6 @@ import {
   assertProcessEntryAdmitted,
   ProcessEntryRequiresPinnedArtifactError,
   ProcessEntryUnconfinedError,
-  resolveProcessLaunch,
 } from "../process-entry.js";
 import { revocationRegistry } from "../revocation/revocation-registry.js";
 import { isPluginRuntimeDetachedOperationError, PluginRuntimeDetachedOperationError } from "./detached-operation.js";
@@ -62,6 +61,10 @@ import { probeExtensionStart } from "../../permissions/asrt-sandbox.js";
 import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
+import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
+import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
+import { currentToolExecutionCwd } from "../../tools/execution-context.js";
+import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import {
   HOST_PROTOCOL_VERSION,
   IncompatibleHostProtocolError,
@@ -191,6 +194,12 @@ interface PreparedArtifactRuntimeActivationInput<T> {
   >;
   approvedPluginAccess?: PluginAccessSpec;
   durableCommit(): Promise<T>;
+}
+
+interface LocalArtifactRuntimeActivationInput {
+  localCapture: LocalExtensionStartBinding;
+  assertPublicationAllowed(): void;
+  confirmSwitch: boolean;
 }
 
 export interface PluginHostApiIncarnation {
@@ -3085,6 +3094,12 @@ abstract class PluginRuntimeState {
     next.set(pluginId, lease.generation.generationId);
     let work: Promise<T>;
     try {
+      const localCapture = lease.generation.state.runtime.localCapture;
+      if (localCapture) {
+        await localCapture.refreshPolicy();
+        assertLocalExtensionStart(localCapture);
+        localCapture.assertDispatch(currentToolExecutionCwd());
+      }
       work = access.runWithLease(
         lease,
         () => this.pinnedGenerations.run(
@@ -3141,7 +3156,10 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
     if (!plugin) return undefined;
     return Object.freeze({
       activationId: plugin.activationId,
-      installId: this.requirePluginInstallClaim(pluginId),
+      ...(plugin.localCapture ? { localCapture: plugin.localCapture } : {}),
+      installId: plugin.localCapture
+        ? this.getPluginInstallClaim(pluginId) ?? null
+        : this.requirePluginInstallClaim(pluginId),
       manifest: plugin.manifest,
       pluginRoot: plugin.pluginRoot,
       instance: plugin.instance,
@@ -3193,6 +3211,7 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
     this.methodMapWith(pluginId, runtime.methods);
     const plugin: LoadedPlugin = {
       activationId: runtime.activationId,
+      ...(runtime.localCapture ? { localCapture: runtime.localCapture } : {}),
       manifest: runtime.manifest,
       pluginRoot: runtime.pluginRoot,
       instance: runtime.instance,
@@ -3229,7 +3248,10 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         const nextMethods = this.methodMapWith(pluginId, runtime.methods);
         this.plugins.get(pluginId)?.hostEffects?.supersede();
         publishHostEffects?.();
-        this.publishValidatedPluginInstallAlias(pluginId, runtime.installId ?? undefined);
+        // A linked generation leaves installed and static provenance unchanged.
+        if (!runtime.localCapture) {
+          this.publishValidatedPluginInstallAlias(pluginId, runtime.installId ?? undefined);
+        }
         this.methodMap = nextMethods;
         this.plugins = new Map(this.plugins).set(pluginId, plugin);
         this.disposers = new Map(this.disposers).set(pluginId, disposers);
@@ -3244,6 +3266,7 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         // A committed generation supersedes earlier refused attempts.
         this.lastAttemptRefusal.delete(pluginId);
         this.disabledPluginIds.delete(pluginId);
+        if (runtime.localCapture) this.inactivePluginIds.delete(pluginId);
         // Retain the live auth bridge; erase mutable state only for the exact predecessor generation.
         if (predecessorAuthKey !== undefined) {
           this.pluginAccountHashes.delete(predecessorAuthKey);
@@ -3371,6 +3394,8 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     source: PluginFactorySource,
     manifest: PluginManifest,
     verified: PluginIntegrityEvidence | undefined,
+    localCapture?: LocalExtensionStartBinding,
+    principal?: string,
   ): Promise<RoutedPluginFactory>;
 
   protected abstract startLoadedPluginAtBoot(
@@ -4208,7 +4233,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
   protected capabilityDependencies(): CapabilityDependencies {
     return new CapabilityDependencies(
       this.knownPluginManifests,
-      (pluginId) => this.isPluginGenerationActive(pluginId),
+      (pluginId) => this.isPluginGenerationActive(pluginId) && !this.plugins.get(pluginId)?.localCapture,
     );
   }
 
@@ -4633,31 +4658,123 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
   async activatePreparedArtifact<T>(
     input: PreparedArtifactRuntimeActivationInput<T>,
   ): Promise<CommittedPluginGeneration<T>> {
+    return this.activateArtifact(input);
+  }
+
+  async activateLocalArtifact(input: LocalArtifactRuntimeActivationInput): Promise<CommittedPluginGeneration<void>> {
+    const { localCapture } = input;
+    assertLocalExtensionStart(localCapture);
+    const { capture } = localCapture;
+    await capture.verify();
+    const manifest = await this.readManifest(resolve(capture.pluginRoot, "plugin.json"));
+    if (manifest.id !== capture.receipt.pluginId || manifest.version !== capture.receipt.version) {
+      throw new Error("Local extension manifest differs from the retained capture");
+    }
+    if ((manifest.requires?.minAppVersion && !appVersionSatisfiesMin(getAveAppVersion(), manifest.requires.minAppVersion))
+      || revocationRegistry.evaluate("plugin", manifest.id, manifest.version).kind !== "allow") {
+      throw new Error("Local extension is not admitted for this app version");
+    }
+    return this.activateArtifact({
+      pluginRoot: capture.pluginRoot, receiptRaw: capture.receiptRaw, manifest,
+      durableCommit: async () => {
+        await capture.verify();
+        const claim = this.getPluginInstallClaim(manifest.id);
+        if (claim) await assertDisableAllowed(false, claim, manifest.id, this.deploymentGuard);
+        await localCapture.refreshPolicy();
+        assertLocalExtensionStart(localCapture);
+        input.assertPublicationAllowed();
+      },
+    }, input);
+  }
+
+  async retireLocalArtifact(pluginId: string, sourceBinding: string, mode: "switch" | "withdraw" = "withdraw"): Promise<void> {
+    const lifecycle = this.requireCapabilityCommitLifecycle("local artifact retirement");
+    await withPluginInstallLock(pluginId, () => lifecycle.runInLifecycleQueue(pluginId, async () => {
+      const local = this.getRuntimeGenerationProjection(pluginId)?.localCapture;
+      if (local?.capture.receipt.sourceBinding !== sourceBinding) return;
+      const installId = this.getPluginInstallClaim(pluginId);
+      if (mode === "switch" && installId && (!this.registryPath || !this.installReceiptCacheRoot)) {
+        throw new Error("Installed extension storage is unavailable for restoration");
+      }
+      if (!this.isShuttingDown() && installId && this.registryPath && this.installReceiptCacheRoot) {
+        const registry = await readPluginRegistry(this.registryPath);
+        const entry = registry.plugins.find(({ id }) => id === installId);
+        if (mode === "switch" && (!entry || entry.pendingUpdate || entry.pendingCleanup)) {
+          throw new Error("Installed extension is unavailable for restoration");
+        }
+        if (entry?.enabled === false) this.inactivePluginIds.add(pluginId);
+        if (entry && entry.enabled !== false && !entry.pendingUpdate && !entry.pendingCleanup) {
+          const manifestPath = resolve(dirname(this.registryPath), entry.manifestPath);
+          try {
+            const pluginRoot = dirname(manifestPath);
+            const manifest = await this.readManifest(manifestPath);
+            const receiptRaw = await readInstallReceiptText(this.installReceiptCacheRoot, installId);
+            await this.activateArtifact({
+              installId, manifest, pluginRoot, receiptRaw, registryEntry: entry, durableCommit: async () => {},
+            }, undefined, local);
+            return;
+          } catch (error) {
+            if (mode === "withdraw" && this.getRuntimeGenerationProjection(pluginId)?.localCapture === local) {
+              await lifecycle.deactivate(pluginId);
+            }
+            throw error;
+          }
+        }
+      }
+      await lifecycle.deactivate(pluginId);
+    }));
+  }
+
+  private async activateArtifact<T>(
+    input: Omit<PreparedArtifactRuntimeActivationInput<T>, "installId" | "registryEntry"> &
+      Partial<Pick<PreparedArtifactRuntimeActivationInput<T>, "installId" | "registryEntry">>,
+    local?: LocalArtifactRuntimeActivationInput,
+    restoring?: LocalExtensionStartBinding,
+  ): Promise<CommittedPluginGeneration<T>> {
     const generationLifecycle = this.requireCapabilityCommitLifecycle("prepared artifact activation");
     if (!this.installReceiptCacheRoot) throw new Error("prepared artifact activation requires installReceiptCacheRoot");
     const manifestPath = resolve(input.pluginRoot, "plugin.json");
     const manifestRaw = await readFile(manifestPath, "utf8");
     const manifestDocument: unknown = JSON.parse(manifestRaw);
-    const manifest = flattenAgentPluginsManifest(manifestDocument);
+    const manifest = local ? input.manifest : flattenAgentPluginsManifest(manifestDocument);
     recordManifestDocument(manifest, manifestDocument);
     if (manifest.id !== input.manifest.id || manifest.version !== input.manifest.version) {
       throw new Error(`prepared artifact manifest identity changed for '${input.manifest.id}'`);
     }
-    dropPluginExtensionStarts(manifest.id, "generation");
+    const capture = local?.localCapture.capture;
+    const principal = capture ? localExtensionPrincipal(capture.receipt.sourceBinding) : manifest.id;
+    if (!local) dropPluginExtensionStarts(manifest.id, "generation");
+    const knownClaim = this.getPluginInstallClaim(manifest.id);
+    const incumbent = this.plugins.get(manifest.id);
+    if (!local && incumbent?.localCapture !== restoring) {
+      throw new Error("Stop using the local build before changing the installed extension");
+    }
+    if (local && knownClaim === null) {
+      throw new Error("A built-in extension already uses this ID");
+    }
+    if (local && knownClaim && (!incumbent?.localCapture || incumbent.localCapture.capture.receipt.sourceBinding !== capture?.receipt.sourceBinding)) {
+      if (!local.confirmSwitch) throw new Error("Use local build requires an explicit switch from the installed extension");
+      await assertDisableAllowed(false, knownClaim, manifest.id, this.deploymentGuard);
+    }
     this.assertActiveCapabilityDependencies(manifest, "prepared artifact activation");
     this.assertActiveCapabilityDependentsRemainSatisfied(
       manifest.id,
-      manifest,
+      local ? undefined : manifest,
       "prepared artifact activation",
     );
-    return this.trackCandidateConstruction(manifest.id, (construction) => this.withPreparedInstallIdentity(manifest.id, input.installId, async (installId) => {
-    const candidateRegistryEntry = this.validatePreparedRegistryEntry(
+    return this.trackCandidateConstruction(manifest.id, (construction) => {
+    const activate = async (installId: string | null) => {
+    const requireManagedInstallId = () => {
+      if (installId === null) throw new Error("Managed artifact activation is missing its install ID");
+      return installId;
+    };
+    const candidateRegistryEntry = local ? undefined : this.validatePreparedRegistryEntry(
       manifest,
       input.registryEntry,
       manifestDocument,
     );
     // Marketplace activation starts from verified staging without restart preparation; unmet dependencies roll the atomic update back.
-    const preparationResult = await this.preparePluginStart?.({
+    const preparationResult = local ? undefined : await this.preparePluginStart?.({
         pluginId: manifest.id,
         manifest,
         manifestPath: resolve(input.pluginRoot, "plugin.json"),
@@ -4667,7 +4784,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       preparationResult && typeof preparationResult === "object"
         ? preparationResult.configOverride
         : undefined;
-    const candidateConfigOverrides = candidateConfigOverride
+    const candidateConfigOverrides = local
+      ? { [manifest.id]: this.configOverrides[principal] ?? {} }
+      : candidateConfigOverride
       ? {
           ...this.configOverrides,
           [manifest.id]: {
@@ -4678,19 +4797,20 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       : this.configOverrides;
     const activationId = randomUUID();
     const artifactGenerationId = pluginArtifactGenerationId(manifestRaw, input.receiptRaw);
-    const generationId = createHash("sha256")
+    const generationId = capture?.generationId ?? createHash("sha256")
       .update(artifactGenerationId)
       .update("\0")
       .update(activationId)
       .digest("hex");
-    const payloadRoot = await materializePluginGenerationRoot(
+    const payloadRoot = capture?.pluginRoot ?? await materializePluginGenerationRoot(
       input.pluginRoot,
       this.installReceiptCacheRoot!,
       manifest.id,
       generationId,
       input.receiptRaw,
-      installId,
+      requireManagedInstallId(),
     );
+    const removePayload = () => capture?.release() ?? this.removeRetainedGenerationPayload(manifest.id, generationId);
     const releasePreparedConstruction = async (hostEffects?: HostApiGenerationScope): Promise<void> => {
       const step = async (action: () => unknown): Promise<void> => {
         try {
@@ -4706,20 +4826,28 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         }
       };
       if (hostEffects) await step(() => hostEffects.discard());
-      await step(() => this.removeRetainedGenerationPayload(manifest.id, generationId));
+      await step(removePayload);
     };
     let routed: RoutedPluginFactory;
     try {
       // Verify the staged receipt against its own payload instead of trusting installer provenance claims.
-      const staged = await verifyInstallReceiptRaw(input.receiptRaw, installId, payloadRoot);
-      if (!staged.ok) {
-        throw new Error(`prepared artifact '${manifest.id}' receipt does not verify against its payload: ${staged.reason}`);
+      let verified: PluginIntegrityEvidence | undefined;
+      if (local) {
+        assertLocalExtensionStart(local.localCapture);
+      } else {
+        const staged = await verifyInstallReceiptRaw(input.receiptRaw, requireManagedInstallId(), payloadRoot);
+        if (!staged.ok) {
+          throw new Error(`prepared artifact '${manifest.id}' receipt does not verify against its payload: ${staged.reason}`);
+        }
+        verified = integrityEvidence(staged.receipt);
       }
       routed = await this.importPluginFactoryForLifecycle(
         manifest.id,
         this.pluginFactorySource(manifest, payloadRoot),
         manifest,
-        integrityEvidence(staged.receipt),
+        verified,
+        local?.localCapture,
+        principal,
       );
     } catch (error) {
       await releasePreparedConstruction();
@@ -4730,13 +4858,17 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     let pluginDataDir: string;
     let hostApiIncarnation: PreparedArtifactHostApiIncarnation;
     try {
-      pluginDataDir = this.ensureDataDir(manifest.id, payloadRoot);
+      if (local && this.pluginsRoot) {
+        const namespace = openFeatureNamespace(basename(this.pluginsRoot), dirname(this.pluginsRoot), { role: "authority" });
+        await namespace.childDir(principal);
+      }
+      pluginDataDir = this.ensureDataDir(principal, payloadRoot);
       hostApiIncarnation = this.buildHostApiIncarnation(
-        manifest.id,
+        principal,
         manifest,
         pluginDataDir,
         hostEffects,
-        installId,
+        local ? null : installId,
         candidateRegistryEntry,
       );
     } catch (error) {
@@ -4774,7 +4906,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         await step(() => this.drainPluginHostApiOperations(manifest.id, {
           drainHostApiOperations: drainOperations,
         }));
-        await step(() => this.removeRetainedGenerationPayload(manifest.id, generationId));
+        await step(removePayload);
         construction.cleanupFailures.push(...failures);
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) {
@@ -4810,6 +4942,10 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
           "tool disabled — missing handler in prepared artifact",
         ),
       );
+      if (local) {
+        await local.localCapture.refreshPolicy();
+        assertLocalExtensionStart(local.localCapture);
+      }
       if (instance.start) {
         await runStartWithTimeout(
           () => this.runPluginLifecycleHook(
@@ -4822,6 +4958,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       const projection: PluginRuntimeGenerationProjection = Object.freeze({
         activationId,
         installId,
+        ...(local ? { localCapture: local.localCapture } : {}),
         manifest,
         pluginRoot: payloadRoot,
         instance,
@@ -4856,13 +4993,21 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
             input.receiptRaw,
             input.durableCommit,
             this.capabilityDependencyCommitScope(() => {
+              if (!local && this.plugins.get(manifest.id)?.localCapture !== restoring) {
+                throw new Error("Extension source changed before installed publication");
+              }
+              if (local) {
+                assertLocalExtensionStart(local.localCapture);
+                local.assertPublicationAllowed();
+                if (this.getPluginInstallClaim(manifest.id) !== knownClaim) throw new Error("Extension install claim changed before local publication");
+              }
               this.assertActiveCapabilityDependencies(
                 manifest,
                 "prepared artifact activation",
               );
               this.assertActiveCapabilityDependentsRemainSatisfied(
                 manifest.id,
-                manifest,
+                local ? undefined : manifest,
                 "prepared artifact activation",
               );
               const incumbent = this.plugins.get(manifest.id);
@@ -4971,10 +5116,14 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         }
       }
       // Record child-factory refusal against the replacement attempt while the incumbent keeps serving; propagate the update error.
-      if (!committed) this.recordAttemptRefusal(manifest, error, "update");
+      if (!committed && !local) this.recordAttemptRefusal(manifest, error, "update");
       throw error;
     }
-    }));
+    };
+    if (local) return activate(knownClaim ?? null);
+    if (!input.installId) throw new Error("Prepared artifact is missing its install ID");
+    return this.withPreparedInstallIdentity(manifest.id, input.installId, activate);
+    });
   }
 
   async removePluginWithCommit<T>(
@@ -5042,22 +5191,26 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     source: PluginFactorySource,
     manifest: PluginManifest,
     verified: PluginIntegrityEvidence | undefined,
+    localCapture?: LocalExtensionStartBinding,
+    principal = pluginId,
   ): Promise<RoutedPluginFactory> {
     this.assertPluginLifecycleAvailable(pluginId);
     // Verify process-entry provenance before factory routing, using this caller’s own receipt evidence.
-    assertProcessEntryAdmitted(manifest, verified);
+    if (!localCapture) assertProcessEntryAdmitted(manifest, verified);
+    else assertLocalExtensionStart(localCapture);
     if (source.kind !== pluginEntryKind(manifest)) {
       throw new Error(`plugin '${pluginId}' factory source is '${source.kind}' but its manifest declares '${pluginEntryKind(manifest)}'`);
     }
     const outOfProcess = {
       manifest,
+      ...(localCapture ? { localCapture, principal } : {}),
       auditLog: this.auditLog,
       childEntryPath: this.childEntryPath,
       registerSandboxEnvelope: (grants: readonly ChosenSandboxGrant[], pluginRoot: string, pluginDataDir: string) =>
-        this.registerSandboxEnvelope(manifest.id, grants, pluginRoot, pluginDataDir),
+        this.registerSandboxEnvelope(principal, grants, pluginRoot, pluginDataDir),
       onChildSpawned: (confinement: SpawnConfinement) =>
         this.recordChildSpawnConfinement(createPlugin, confinement),
-      takeExtensionStart: () => takeExtensionStartGrant(pluginChildStartKey(manifest.id)),
+      takeExtensionStart: () => takeExtensionStartGrant(pluginChildStartKey(principal)),
       ...(verified ? { integrity: verified } : {}),
       ...(this.onMalformedCredentialSelector
         ? { onMalformedCredentialSelector: this.onMalformedCredentialSelector }
@@ -5065,10 +5218,14 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     };
     // Process launch resolves against the generation context; fresh entry children need no import-cache invalidation.
     const createPlugin: RuntimePluginFactory = source.kind === "process"
-      ? async (context) => createOutOfProcessPluginFactory({
+      ? createOutOfProcessPluginFactory({
         ...outOfProcess,
-        launch: { kind: "process", ...resolveProcessLaunch(manifest, context.pluginRoot, context.pluginDataDir) },
-      })(context)
+        launch: { kind: "process" },
+        ...(isMxcExtensionBackendSelected() ? {
+          prepareMxcChild: prepareMxcPluginChildLaunch,
+          processProvenance: verified,
+        } : {}),
+      })
       : createOutOfProcessPluginFactory({
         ...outOfProcess,
         launch: { kind: "entry", entryPath: source.resolvedEntryPath },
@@ -5974,9 +6131,16 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
 
   async restartPlugin(
     pluginId: string,
-    opts: { skipPreparation?: boolean; throwOnFailure?: boolean } = {},
+    opts: { skipPreparation?: boolean; throwOnFailure?: boolean; wildcardConfigOnly?: boolean } = {},
   ): Promise<RestartPluginResult> {
     const canonicalPluginId = this.resolveKnownPluginId(pluginId);
+    const requiresRestart = () => {
+      if (!this.plugins.get(canonicalPluginId)?.localCapture) return true;
+      // Linked builds receive only source-qualified overrides.
+      if (opts.wildcardConfigOnly) return false;
+      throw new Error("Reload local content to restart a local build");
+    };
+    if (!requiresRestart()) return undefined;
     this.assertPluginLifecycleAvailable(canonicalPluginId);
     if (!this.plugins.has(canonicalPluginId)
       && this.loadFailureInfo.get(canonicalPluginId)?.installFailureKind === "sandbox-grant-outside-ceiling") {
@@ -6000,6 +6164,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     const cancellation = this.createPendingRestartCancellation();
     this.pendingRestartCancellations.set(canonicalPluginId, cancellation);
     const restart = withPluginInstallLock(canonicalPluginId, async () => {
+      // The selected source can change while the restart waits for the lock.
+      if (!requiresRestart()) return undefined;
       this.clearCapabilityBlockedRetry(
         canonicalPluginId,
         `plugin '${canonicalPluginId}' capability dependency wait was cancelled by restart`,
@@ -6914,6 +7080,9 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
 
   /** Disable drains predecessor leases; enable verifies immutable receipt bytes before atomic registry and generation publication. */
   async setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
+    if (this.plugins.get(this.resolveKnownPluginId(pluginId))?.localCapture) {
+      throw new Error("Stop using the local build before changing the installed extension");
+    }
     return this.changePluginEnabled(pluginId, enabled);
   }
 

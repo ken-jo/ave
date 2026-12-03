@@ -17,13 +17,13 @@ function setup(cards: PluginCardSummary[], configs: Record<string, Record<string
   const { api } = makeMockAveApi({ pluginCards: cards });
   const { ns } = makeMockAveNamespace();
   const pluginConfig = {
-    get: vi.fn(async (id: string) => ({ ok: true as const, config: structuredClone(configs[id] ?? {}) })),
-    set: vi.fn(async (id: string, config: Record<string, unknown>) => {
+    get: vi.fn(async (id: string) => ({ ok: true as const, sourceToken: "installed" as const, schema: cards.find((card) => card.id === id)?.configSchema ?? null, config: structuredClone(configs[id] ?? {}) })),
+    set: vi.fn(async (id: string, _sourceToken: string, config: Record<string, unknown>) => {
       configs[id] = structuredClone(config);
       return { ok: true as const, config: structuredClone(config) };
     }),
-    listSecretKeys: vi.fn(async (id: string) => ({ ok: true as const, keys: [...(storedKeys[id] ?? [])] })),
-    setSecret: vi.fn(async (id: string, key: string, value: string) => {
+    listSecretKeys: vi.fn(async (id: string) => ({ ok: true as const, sourceToken: "installed" as const, keys: [...(storedKeys[id] ?? [])] })),
+    setSecret: vi.fn(async (id: string, _sourceToken: string, key: string, value: string) => {
       const keys = new Set(storedKeys[id]);
       if (value === "") keys.delete(key); else keys.add(key);
       storedKeys[id] = [...keys];
@@ -76,7 +76,7 @@ describe("plugin setting registration and owning reset adapters", () => {
     await waitFor(() => expect(f.action("pluginConfig.settings-extension.note")).not.toBeDisabled());
     configs["settings-extension"].external = "new external value";
     fireEvent.click(f.action("pluginConfig.settings-extension.note"));
-    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledWith("settings-extension", { endpoint: "https://custom.test", keep: "before", external: "new external value" }));
+    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledWith("settings-extension", "installed", { endpoint: "https://custom.test", keep: "before", external: "new external value" }));
     await waitFor(() => expect(f.container.querySelector('input[data-setting-id="pluginConfig.settings-extension.note"]')).toHaveValue(""));
     expect(f.api.updateSettings).not.toHaveBeenCalled();
   });
@@ -86,7 +86,7 @@ describe("plugin setting registration and owning reset adapters", () => {
     await waitFor(() => expect(f.action("pluginConfig.settings-extension.optionalToken")).not.toBeDisabled());
     expect(f.action("pluginConfig.settings-extension.requiredToken")).toBeDisabled();
     fireEvent.click(f.action("pluginConfig.settings-extension.optionalToken"));
-    await waitFor(() => expect(f.pluginConfig.setSecret).toHaveBeenCalledExactlyOnceWith("settings-extension", "optionalToken", ""));
+    await waitFor(() => expect(f.pluginConfig.setSecret).toHaveBeenCalledExactlyOnceWith("settings-extension", "installed", "optionalToken", ""));
     await waitFor(() => expect(f.action("pluginConfig.settings-extension.optionalToken")).toBeDisabled());
     await waitFor(() => expect(f.pluginConfig.listSecretKeys.mock.calls.length).toBeGreaterThan(1));
     expect(f.pluginConfig.set).not.toHaveBeenCalled();
@@ -98,11 +98,11 @@ describe("plugin setting registration and owning reset adapters", () => {
     const f = setup([CONFIG_PLUGIN, other], {}, { "settings-extension": ["requiredToken"], "other-extension": ["token"] });
     f.pluginConfig.listSecretKeys.mockImplementation(async (id) => {
       if (id === "other-extension") throw new Error("presence unavailable");
-      return { ok: true, keys: ["requiredToken"] };
+      return { ok: true, sourceToken: "installed" as const, keys: ["requiredToken"] };
     });
     await waitFor(() => expect(screen.getByTestId("registered-plugin-settings").textContent).toContain('"loadError"'));
     expect(f.action("pluginConfig.other-extension.token")).toBeDisabled();
-    f.pluginConfig.listSecretKeys.mockImplementation(async (id) => ({ ok: true, keys: id === "other-extension" ? ["token"] : ["requiredToken"] }));
+    f.pluginConfig.listSecretKeys.mockImplementation(async (id) => ({ ok: true, sourceToken: "installed" as const, keys: id === "other-extension" ? ["token"] : ["requiredToken"] }));
     f.reload();
     await waitFor(() => expect(f.action("pluginConfig.other-extension.token")).not.toBeDisabled());
   });

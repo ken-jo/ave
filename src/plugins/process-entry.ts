@@ -11,9 +11,8 @@ export const PROCESS_ENTRY_FIRST_APP_VERSION = "0.13.0";
 
 export const PROCESS_ENTRY_UNCONFINED_CODE = "process-entry-unconfined";
 const PROCESS_ENTRY_UNCONFINED_MESSAGE =
-  "This extension runs its own program, which Ave does not run: on Windows, macOS and Linux extensions start in "
-  + "containers that accept only Ave's own extension runtime. Changing the OS Tool Sandbox setting or reinstalling "
-  + "will not help; use a version of the extension that runs on Ave's runtime.";
+  "This extension runs its own program and needs a supported OS sandbox that confines processes. "
+  + "Use a supported confined platform or a build that uses Ave's extension runtime.";
 
 export const PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE = "process-entry-requires-pinned-artifact";
 export const PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_MESSAGE =

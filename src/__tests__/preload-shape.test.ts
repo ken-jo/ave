@@ -568,7 +568,6 @@ describe("preload contextBridge world shape lock", () => {
           "homeDocsStatus": "function",
           "homeDocsUpdateCustom": "function",
           "installAppUpdate": "function",
-          "installLocalPlugin": "function",
           "installedContent": [
             "installed",
             "onChanged",

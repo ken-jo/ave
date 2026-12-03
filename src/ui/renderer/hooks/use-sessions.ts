@@ -155,25 +155,71 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   freshProjectRef.current = deps.freshProject;
   const onChatNewRefusedRef = useRef(deps.onChatNewRefused);
   onChatNewRefusedRef.current = deps.onChatNewRefused;
-  const [currentSessionId, setCurrentSessionId] = useState<string>("");
+  const [currentSessionId, setCurrentSessionId] = useState("");
+  const appliedSessionIdRef = useRef("");
+  const applySessionId = useCallback((sessionId: string) => {
+    appliedSessionIdRef.current = sessionId;
+    setCurrentSessionId(sessionId);
+  }, []);
   const [currentSessionKind, setCurrentSessionKind] = useState<"main" | "routine">("main");
   const [currentSessionTitle, setCurrentSessionTitle] = useState<string | undefined>(undefined);
   const [currentSessionProject, setCurrentSessionProject] = useState<SessionProjectSummary>({});
   const sessionReadTokenRef = useRef(0);
+  const sessionChangeRef = useRef<Promise<boolean> | null>(null);
+  const sessionVerifiedRef = useRef(true);
+  const [sessionChangePending, setSessionChangePending] = useState(false);
+  const isSessionChangePending = useCallback((sessionId?: string) =>
+    sessionChangeRef.current !== null || !sessionVerifiedRef.current
+    || (sessionId !== undefined && sessionId !== appliedSessionIdRef.current),
+  []);
+  const invalidateSession = useCallback(() => {
+    sessionVerifiedRef.current = false;
+  }, []);
+
+  // Keep a request to switch tiles from superseding the read for an already accepted session change.
+  const runSessionChange = useCallback((change: (isLatest: () => boolean) => Promise<boolean>): Promise<boolean> => {
+    setSessionChangePending(true);
+    const run = (): Promise<boolean> => {
+      ++sessionReadTokenRef.current;
+      return change(() => sessionChangeRef.current === queued);
+    };
+    const queued = (sessionChangeRef.current ?? Promise.resolve()).then(run, run).finally(() => {
+      if (sessionChangeRef.current !== queued) return;
+      sessionChangeRef.current = null;
+      setSessionChangePending(!sessionVerifiedRef.current);
+    });
+    sessionChangeRef.current = queued;
+    return queued;
+  }, []);
 
   /** Resolves to the session id it applied, or null when it applied none. */
-  const refreshSessionId = useCallback(async (): Promise<string | null> => {
+  const refreshSessionId = useCallback(async (applyHistory?: (history: Awaited<ReturnType<AveApi["chatGetHistory"]>>) => void): Promise<string | null> => {
     const token = ++sessionReadTokenRef.current;
+    let h: Awaited<ReturnType<AveApi["chatGetHistory"]>>;
     try {
-      const h = await api.chatGetHistory();
-      if (token !== sessionReadTokenRef.current) return null;
-      setCurrentSessionId(h.sessionId);
-      setCurrentSessionKind(h.sessionKind ?? "main");
-      setCurrentSessionTitle(h.sessionTitle);
-      setCurrentSessionProject(sessionProjectFromHistory(h));
-      return h.sessionId;
-    } catch { return null; }
-  }, [api]);
+      h = await api.chatGetHistory();
+    } catch {
+      return null;
+    }
+    if (token !== sessionReadTokenRef.current || !h?.sessionId || !Array.isArray(h.messages)) return null;
+    applyHistory?.(h);
+    applySessionId(h.sessionId);
+    setCurrentSessionKind(h.sessionKind ?? "main");
+    setCurrentSessionTitle(h.sessionTitle);
+    setCurrentSessionProject(sessionProjectFromHistory(h));
+    return h.sessionId;
+  }, [api, applySessionId]);
+
+  const reconcileHeldSession = useCallback((
+    applyLoadedSession: (entries: ChatEntry[]) => void,
+    beforeApply?: (sessionId: string) => void,
+  ) => refreshSessionId((history) => {
+    beforeApply?.(history.sessionId);
+    onLoadedSession?.();
+    restoreSubAgents?.(history.restoredSubAgents ?? []);
+    applyLoadedSession(historyToEntries(history.messages));
+    sessionVerifiedRef.current = true;
+  }), [refreshSessionId, onLoadedSession, restoreSubAgents]);
 
   const hydrateInitialSession = useCallback(async () => {
     const token = ++sessionReadTokenRef.current;
@@ -187,7 +233,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         || projectRootEquals(sessionProjectFromHistory(current).projectRoot, project.projectRoot);
       // Only an empty loop reaches here: a held conversation was adopted above.
       if (alreadyUnderProject && (current.sessionKind ?? "main") === "main") {
-        setCurrentSessionId(current.sessionId);
+        applySessionId(current.sessionId);
         setCurrentSessionKind("main");
         setCurrentSessionTitle(undefined);
         setCurrentSessionProject(sessionProjectFromHistory(current));
@@ -205,7 +251,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       }
       const fresh = await api.chatGetHistory();
       if (token !== sessionReadTokenRef.current) return;
-      setCurrentSessionId(fresh.sessionId);
+      applySessionId(fresh.sessionId);
       setCurrentSessionKind("main");
       setCurrentSessionTitle(undefined);
       setCurrentSessionProject(sessionProjectFromHistory(fresh));
@@ -226,7 +272,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       // pointer may name another one (it never names a routine session).
       // Nothing here touches the persisted main-active state.
       if (h.messages.length > 0) {
-        setCurrentSessionId(h.sessionId);
+        applySessionId(h.sessionId);
         setCurrentSessionKind(h.sessionKind ?? "main");
         setCurrentSessionTitle(h.sessionTitle);
         setCurrentSessionProject(sessionProjectFromHistory(h));
@@ -256,14 +302,14 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         await applyFreshMain(h);
         return;
       }
-      setCurrentSessionId(activeState.mainActiveSessionId);
+      applySessionId(activeState.mainActiveSessionId);
       setCurrentSessionKind("main");
       setCurrentSessionTitle(persisted.sessionTitle);
       setCurrentSessionProject(sessionProjectFromHistory(persisted));
       restoreSubAgents?.(persisted.restoredSubAgents ?? []);
       applyInitialSession?.(sessionHistoryToEntries(persisted));
     } catch { /* ignore */ }
-  }, [api, applyInitialSession, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession]);
+  }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession]);
 
   useEffect(() => { void hydrateInitialSession(); }, [hydrateInitialSession]);
 
@@ -271,37 +317,34 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     async (
       sessionId: string,
       applyLoadedSession: (entries: ChatEntry[]) => void,
-    ): Promise<boolean> => {
-      // Whether this group may take a session is main's answer, not one this
-      // hook re-derives: the loop it would swap out from under lives there,
-      // and `chatSessionResume` refuses while that loop is mid-turn. A second
-      // copy of the rule here could only drift from the first.
-      const token = ++sessionReadTokenRef.current;
+    ): Promise<boolean> => runSessionChange(async () => {
       try {
         const res = await api.chatSessionResume(sessionId);
-        if (token !== sessionReadTokenRef.current) return false;
         if (!res?.ok) {
-          // Held by another group: showing that group IS showing the session.
+          if (!sessionVerifiedRef.current) await reconcileHeldSession(applyLoadedSession);
           return res?.holderChatGroupId !== undefined && (focusSessionHolder?.(res.holderChatGroupId) ?? false);
         }
+        invalidateSession();
         const h = await api.chatSessionHistory(sessionId);
-        if (token !== sessionReadTokenRef.current) return false;
-        if (!h.ok) return false;
-        // Reset first: the reset clears the sub-agent rows, so restoring before it would hand the incoming conversation an empty
-        // panel.
-        onLoadedSession?.();
-        restoreSubAgents?.(h.restoredSubAgents ?? []);
-        applyLoadedSession(sessionHistoryToEntries(h));
-        setCurrentSessionId(sessionId);
-        setCurrentSessionKind(h.sessionKind ?? "main");
-        setCurrentSessionTitle(h.sessionTitle);
-        setCurrentSessionProject(sessionProjectFromHistory(h));
-        return true;
+        if (h.ok) {
+          onLoadedSession?.();
+          restoreSubAgents?.(h.restoredSubAgents ?? []);
+          applyLoadedSession(sessionHistoryToEntries(h));
+          applySessionId(sessionId);
+          setCurrentSessionKind(h.sessionKind ?? "main");
+          setCurrentSessionTitle(h.sessionTitle);
+          setCurrentSessionProject(sessionProjectFromHistory(h));
+          sessionVerifiedRef.current = true;
+          return true;
+        }
       } catch {
-        return false;
+        // The host may have changed the session before its response failed.
+        invalidateSession();
       }
-    },
-    [api, onLoadedSession, focusSessionHolder],
+      const applied = await reconcileHeldSession(applyLoadedSession);
+      return applied === sessionId;
+    }),
+    [api, runSessionChange, invalidateSession, reconcileHeldSession, onLoadedSession, restoreSubAgents, focusSessionHolder, applySessionId],
   );
 
   const handleFork = useCallback(
@@ -332,8 +375,12 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     currentSessionKind,
     currentSessionTitle,
     currentSessionProject,
-    setCurrentSessionId,
     refreshSessionId,
+    sessionChangePending,
+    isSessionChangePending,
+    invalidateSession,
+    runSessionChange,
+    reconcileHeldSession,
     handleLoadSession,
     handleFork,
   };

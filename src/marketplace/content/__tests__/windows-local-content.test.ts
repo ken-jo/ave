@@ -10,7 +10,7 @@ import { createConversationActivityCoordinator } from "../../../engine/conversat
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
-import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
+import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE } from "../../../plugins/public-contract.js";
 import * as home from "../../../shared/ave-home.js";
 import { PluginStudioStore } from "../../../studio/store.js";
 import { policySource } from "../../__tests__/fixtures/policy.js";
@@ -189,6 +189,31 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
     accessed = undefined;
     await fs.rm(fixture, { recursive: true, force: true });
     expect(openWatches.size).toBe(0);
+  });
+
+  it("captures a discovered extension through a contained junction and removes it on reload", async () => {
+    const plugins = `${DISCOVERY}\\plugins`;
+    const extension = `${plugins}\\sample-build`;
+    const output = `${extension}\\output`;
+    await fs.mkdir(fixturePath(output), { recursive: true });
+    await fs.writeFile(fixturePath(`${extension}\\plugin.json`), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "sample-build", version: "1.0.0", description: "Sample build",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Sample Build", entry: "dist/main.js", tools: [] } },
+    }));
+    await fs.writeFile(fixturePath(`${output}\\main.js`), "export default function createPlugin() {}");
+    await fs.symlink(fixturePath(output), fixturePath(`${extension}\\dist`), "junction");
+    const runtime = createRuntime();
+    try {
+      const linked = await runtime.add(plugins, "plugins", { workspace: WORKSPACE, automatic: true });
+      expect(linked).toMatchObject({ candidates: ["sample-build"], scope: "project", reviews: [] });
+      expect(linked.warning).toContain("linked extension activation is unavailable");
+      expect(runtime.list()).toEqual([]);
+      await fs.rm(fixturePath(extension), { recursive: true });
+      const [source] = await runtime.reload(WORKSPACE);
+      expect(source?.candidates).toEqual([]);
+    } finally {
+      runtime.close();
+    }
   });
 
   it("captures contained links and omits escaping links in a registered Studio draft", async () => {

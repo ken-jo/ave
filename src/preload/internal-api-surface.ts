@@ -579,26 +579,11 @@ export function buildInternalApiSurface() {
   // Banner-driven retry. Re-emits the start/complete/error status sequence so the banner subscriber updates without needing a separate result channel.
   retryBootstrap: () => ipcRenderer.invoke(CHANNELS.bootstrap.retry),
 
-  // Fires when a local-folder install has finished installing + restartAll() in the main process. Renderer uses
-  // this to refresh its plugin UI list so newly-installed plugin views appear without requiring an app restart.
+  // Refresh the plugin UI list when a managed install finishes.
   onPluginInstallResult: (handler: (payload: PluginInstallResultPayload) => void) => {
     const listener = (_event: unknown, payload: Parameters<typeof handler>[0]) => handler(payload);
     ipcRenderer.on(CHANNELS.plugins.installResult, listener);
     return () => ipcRenderer.removeListener(CHANNELS.plugins.installResult, listener);
-  },
-
-  /** Dev-only: install a plugin from a local directory (AVE_DEV=1 required). Return shape: - `null`; the user cancelled the folder picker. NOT an error. - `{ pluginId, installed: true }`; install succeeded. - throws; auth/dev-mode/IO error.
-   * Callers should surface this as a toast/alert rather than collapsing it into `null`, otherwise users can't distinguish "didn't run" from "ran but failed". See `installLocal` in `src/plugins/marketplace.ts` for the error producer side. */
-  installLocalPlugin: async () => {
-    const r = await ipcRenderer.invoke(CHANNELS.plugins.installLocal) as
-      | { pluginId: string; installed: true }
-      | { ok: false; error: string }
-      | null;
-    if (!r) return null; // user cancelled the folder picker
-    if ("ok" in r) {
-      throw new Error(`installLocalPlugin: ${r.error}`);
-    }
-    return r;
   },
 
   // Sibling of onPluginInstallResult; fires after PluginConfigTab or any other surface drives

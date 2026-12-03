@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
 import ReactMarkdown from "react-markdown";
@@ -7,12 +7,13 @@ import { Input } from "../../../components/ui/input.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Separator } from "../../../components/ui/separator.js";
 import { Switch } from "../../../components/ui/switch.js";
-import { sanitizePluginConfig, sanitizePluginConfigKey } from "../../../shared/plugin-config.js";
+import { PLUGIN_CONFIG_SOURCE_CHANGED, sanitizePluginConfig, sanitizePluginConfigKey, type PluginConfigSourceToken } from "../../../shared/plugin-config.js";
 import { getApi } from "../api-client.js";
 import { getHostMarketplaceApi } from "../host-marketplace-api.js";
 import type {
   AveApi,
   PluginCardSummary,
+  PluginConfigSchemaSummary,
   PluginContributionTrustRow,
 } from "../types.js";
 import { PluginAuthSection } from "../components/PluginAuthSection.js";
@@ -66,9 +67,33 @@ type PluginSettingsRead = {
   requestId: string;
   loading: boolean;
   error?: string;
+  sourceToken?: PluginConfigSourceToken;
+  schema?: PluginConfigSchemaSummary | null;
   config?: Record<string, unknown>;
   secrets?: Record<string, boolean>;
 };
+
+async function readPluginSettings(pluginId: string) {
+  const config = await window.ave.pluginConfig.get(pluginId);
+  if (!config.ok) throw new Error("Extension settings unavailable");
+
+  const hasSecrets = Object.values(config.schema?.properties ?? {})
+    .some((property) => property.type === "string" && property.format === "secret");
+  let keys: string[] = [];
+  if (hasSecrets) {
+    const secrets = await window.ave.pluginConfig.listSecretKeys(pluginId);
+    if (!secrets.ok || secrets.sourceToken !== config.sourceToken) {
+      throw new Error("Extension credentials unavailable for the settings source");
+    }
+    keys = secrets.keys;
+  }
+  return {
+    sourceToken: config.sourceToken,
+    schema: config.schema,
+    config: config.config,
+    secrets: Object.fromEntries(keys.map((key) => [key, true])),
+  };
+}
 
 const PREPARATION_PHASE_I18N_KEY: Record<string, string> = {
   pending: "pluginConfigTab.prepPhasePending",
@@ -239,8 +264,6 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   const notifySaved = useNotifySaved();
   const [plugins, setPlugins] = useState<PluginCardSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
   const pluginSettingsRequestId = JSON.stringify([selectedId, reloadEpoch, registryRevision]);
   useEffect(() => { if (initialPluginId) setSelectedId(initialPluginId); }, [initialPluginId]);
   const unseen = new Map<string, number>();
@@ -442,12 +465,16 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       return;
     }
     const unsubs: Array<() => void> = [];
+    const refreshSettings = () => {
+      void refreshPlugins().then(() => setRegistryRevision((revision) => revision + 1));
+    };
     if (typeof api.onPluginInstallResult === "function") {
       unsubs.push(
         // A failed install can still change a card: a refused update of a running plugin is recorded on its loaded row
         // (`lastAttemptRefusal`, §9.8 A1), so both outcomes re-read the cards.
-        api.onPluginInstallResult(() => {
-          void refreshPlugins();
+        api.onPluginInstallResult(({ success }) => {
+          if (success) refreshSettings();
+          else void refreshPlugins();
         }),
       );
     }
@@ -455,7 +482,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       unsubs.push(
         api.onPluginUninstallResult(({ success }) => {
           if (success) {
-            void refreshPlugins();
+            refreshSettings();
           }
         }),
       );
@@ -463,11 +490,10 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
     // #1176 — refresh when a plugin's active/inactive state changes from any surface so the list badges + tools panel reflect
     // the toggle.
     if (typeof api.onPluginEnabledChanged === "function") {
-      unsubs.push(
-        api.onPluginEnabledChanged(() => {
-          void refreshPlugins();
-        }),
-      );
+      unsubs.push(api.onPluginEnabledChanged(refreshSettings));
+    }
+    if (typeof api.onPluginRuntimeUpdated === "function") {
+      unsubs.push(api.onPluginRuntimeUpdated(refreshSettings));
     }
     return () => {
       for (const u of unsubs) u();
@@ -482,41 +508,54 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
     return () => window.clearInterval(interval);
   }, [plugins, refreshPlugins]);
 
-  // Load config for selected plugin
+  const selectedPlugin = plugins.find((p) => p.id === selectedId);
   const [savedConfig, setSavedConfig] = useState<Record<string, unknown>>({});
-  const [configRead, setConfigRead] = useState<{ requestId: string; loading: boolean; error?: string }>({ requestId: "", loading: false });
+  const [secretsPresent, setSecretsPresent] = useState<Record<string, boolean>>({});
+  const [configRead, setConfigRead] = useState<PluginSettingsRead>({ requestId: "", loading: false });
+  const selectedSchema = configRead.schema === undefined ? selectedPlugin?.configSchema : configRead.schema;
+  const formKey = JSON.stringify([selectedId, configRead.sourceToken]);
+  const formKeyRef = useRef(formKey);
+  const selectedConfigLoading = configRead.requestId !== pluginSettingsRequestId || configRead.loading;
+  const sourceToken = selectedConfigLoading || configRead.error ? undefined : configRead.sourceToken;
+
+  useLayoutEffect(() => {
+    if (formKeyRef.current === formKey) return;
+    formKeyRef.current = formKey;
+    setNewKey("");
+    setNewValue("");
+  }, [formKey]);
+
   useEffect(() => {
     if (!selectedId) {
       setEntries([]);
       setSavedConfig({});
+      setSecretsPresent({});
       setConfigRead({ requestId: pluginSettingsRequestId, loading: false });
       return;
     }
     let cancelled = false;
-    setConfigRead({ requestId: pluginSettingsRequestId, loading: true });
-    (async () => {
-      try {
-        const result = await window.ave.pluginConfig.get(selectedId);
-        if (cancelled) return;
-        if (!result.ok) {
-          setEntries([]);
-          setSavedConfig({});
-          setConfigRead({ requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") });
-          showBanner("error", result.message ?? t("pluginConfigTab.errorLoadConfig"));
-          return;
-        }
-        setEntries(configToEntries(result.config));
-        setSavedConfig(result.config as Record<string, unknown>);
-        setConfigRead({ requestId: pluginSettingsRequestId, loading: false });
-      } catch {
-        if (!cancelled) {
-          setConfigRead({ requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") });
-          showBanner("error", t("pluginConfigTab.errorLoadConfig"));
-        }
-      }
-    })();
+    setConfigRead((previous) => ({ ...previous, requestId: pluginSettingsRequestId, loading: true, error: undefined }));
+    void readPluginSettings(selectedId).then((result) => {
+      if (cancelled) return;
+      setEntries(configToEntries(result.config));
+      setSavedConfig(result.config);
+      setSecretsPresent(result.secrets);
+      setConfigRead({ requestId: pluginSettingsRequestId, loading: false, sourceToken: result.sourceToken, schema: result.schema });
+    }).catch(() => {
+      if (cancelled) return;
+      setConfigRead({ requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") });
+      showBanner("error", t("pluginConfigTab.errorLoadConfig"));
+    });
     return () => { cancelled = true; };
   }, [selectedId, showBanner, pluginSettingsRequestId, t]);
+
+  const configWriteError = useCallback((error: string, secret = false) => {
+    if (error === PLUGIN_CONFIG_SOURCE_CHANGED) {
+      setRegistryRevision((revision) => revision + 1);
+      return t("pluginConfigTab.errorSourceChanged");
+    }
+    return t(secret ? "pluginConfigTab.errorSaveSecret" : "pluginConfigTab.errorSave");
+  }, [t]);
 
   const handleAddEntry = useCallback(() => {
     let k: string;
@@ -544,18 +583,22 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   }, []);
 
   const handleSave = useCallback(async () => {
-    if (!selectedId) return;
+    if (!selectedId || !sourceToken) return;
     setSaving(true);
     try {
       const config = entriesToConfig(entries);
-      const result = await window.ave.pluginConfig.set(selectedId, config);
+      const result = await window.ave.pluginConfig.set(selectedId, sourceToken, config);
       if (!result.ok) {
         showBanner("error", result.error === "plugin-config-secret-required"
-          ? t("pluginConfigSchemaForm.errorRequired") : result.message ?? t("pluginConfigTab.errorSave"));
+          ? t("pluginConfigSchemaForm.errorRequired")
+          : result.error === PLUGIN_CONFIG_SOURCE_CHANGED ? configWriteError(result.error)
+          : result.message ?? t("pluginConfigTab.errorSave"));
         return;
       }
-      setEntries(configToEntries(result.config));
-      setSavedConfig(result.config as Record<string, unknown>);
+      if (formKeyRef.current === formKey) {
+        setEntries(configToEntries(result.config));
+        setSavedConfig(result.config);
+      }
       showBanner("success", t("pluginConfigTab.successSaved"));
       notifySaved();
     } catch (e) {
@@ -566,9 +609,8 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       // the commit.
       void refreshPlugins();
     }
-  }, [selectedId, entries, showBanner, notifySaved, refreshPlugins, t]);
+  }, [selectedId, sourceToken, formKey, entries, showBanner, notifySaved, refreshPlugins, configWriteError, t]);
 
-  const selectedPlugin = plugins.find((p) => p.id === selectedId);
   useEffect(() => {
     let current = true;
     setProtocolUpdatePath(null);
@@ -595,52 +637,15 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   // §9.2 — merge schema-declared defaults with the saved config so the typed form always shows the value the plugin will
   // actually receive (defaults first, saved overrides win).
   const mergedConfigValues = useMemo(() => {
-    const schema = selectedPlugin?.configSchema;
-    if (!schema?.properties) return savedConfig;
+    if (!selectedSchema) return savedConfig;
     const merged: Record<string, unknown> = { ...savedConfig };
-    for (const [key, prop] of Object.entries(schema.properties)) {
+    for (const [key, prop] of Object.entries(selectedSchema.properties)) {
       if (merged[key] === undefined && prop.default !== undefined) {
         merged[key] = prop.default;
       }
     }
     return merged;
-  }, [selectedPlugin, savedConfig]);
-  // US-3c.1: build secretsPresent map for PluginConfigSchemaForm. Batches a single IPC call per plugin selection to find
-  // which secret fields already have a value in the keychain, so the masked input shows
-
-  const [secretsPresent, setSecretsPresent] = useState<Record<string, boolean>>({});
-  const [secretRead, setSecretRead] = useState<{ requestId: string; loading: boolean; error?: string }>({ requestId: "", loading: false });
-  const secretFieldKeys = Object.entries(selectedPlugin?.configSchema?.properties ?? {})
-    .filter(([, property]) => property.type === "string" && property.format === "secret").map(([key]) => key).join("\n");
-  useEffect(() => {
-    if (!selectedId || !secretFieldKeys) {
-      setSecretsPresent({});
-      setSecretRead({ requestId: pluginSettingsRequestId, loading: false });
-      return;
-    }
-    let cancelled = false;
-    setSecretsPresent({});
-    setSecretRead({ requestId: pluginSettingsRequestId, loading: true });
-    (async () => {
-      try {
-        const result = await window.ave.pluginConfig.listSecretKeys(selectedId);
-        if (cancelled) return;
-        if (result && result.ok && Array.isArray(result.keys)) {
-          const map: Record<string, boolean> = {};
-          for (const k of result.keys as string[]) {
-            map[k] = true;
-          }
-          setSecretsPresent(map);
-          setSecretRead({ requestId: pluginSettingsRequestId, loading: false });
-        } else {
-          setSecretRead({ requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") });
-        }
-      } catch {
-        if (!cancelled) setSecretRead({ requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") });
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [selectedId, secretFieldKeys, pluginSettingsRequestId, t]);
+  }, [selectedSchema, savedConfig]);
 
   const [otherSettings, setOtherSettings] = useState<Record<string, PluginSettingsRead>>({});
   const editorEnabled = settingsEditor !== null;
@@ -651,15 +656,8 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
     setOtherSettings(Object.fromEntries(others.map((plugin) => [plugin.id, { requestId: pluginSettingsRequestId, loading: true }])));
     void Promise.all(others.map(async (plugin): Promise<[string, PluginSettingsRead]> => {
       try {
-        const hasSecrets = Object.values(plugin.configSchema?.properties ?? {})
-          .some((property) => property.type === "string" && property.format === "secret");
-        const [config, secrets] = await Promise.all([
-          window.ave.pluginConfig.get(plugin.id),
-          hasSecrets ? window.ave.pluginConfig.listSecretKeys(plugin.id) : Promise.resolve({ ok: true as const, keys: [] as string[] }),
-        ]);
-        if (!config.ok || !secrets.ok) throw new Error("Extension settings unavailable");
-        return [plugin.id, { requestId: pluginSettingsRequestId, loading: false, config: config.config,
-          secrets: Object.fromEntries(secrets.keys.map((key) => [key, true])) }];
+        const result = await readPluginSettings(plugin.id);
+        return [plugin.id, { requestId: pluginSettingsRequestId, loading: false, ...result }];
       } catch {
         return [plugin.id, { requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") }];
       }
@@ -667,35 +665,37 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
     return () => { current = false; };
   }, [editorEnabled, plugins, selectedId, pluginSettingsRequestId, t]);
 
-  const resetPluginField = useCallback(async (pluginId: string, key: string) => {
+  const resetPluginField = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
     const current = await window.ave.pluginConfig.get(pluginId);
     if (!current.ok) throw new Error(t("pluginConfigTab.errorLoadConfig"));
+    if (current.sourceToken !== expectedSource) {
+      const message = configWriteError(PLUGIN_CONFIG_SOURCE_CHANGED);
+      showBanner("error", message);
+      throw new Error(message);
+    }
     const next = { ...current.config };
     delete next[key];
-    const result = await window.ave.pluginConfig.set(pluginId, next);
-    if (!result.ok) throw new Error(t("pluginConfigTab.errorSave"));
-    if (selectedIdRef.current === pluginId) {
-      setSavedConfig(result.config);
-      setEntries(configToEntries(result.config));
+    const result = await window.ave.pluginConfig.set(pluginId, expectedSource, next);
+    if (!result.ok) {
+      const message = configWriteError(result.error);
+      showBanner("error", message);
+      throw new Error(message);
     }
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [refreshPlugins, t]);
+  }, [configWriteError, refreshPlugins, showBanner, t]);
 
-  const resetPluginSecret = useCallback(async (pluginId: string, key: string) => {
-    const result = await window.ave.pluginConfig.setSecret(pluginId, key, "");
-    if (!result.ok) throw new Error(t("pluginConfigTab.errorSaveSecret"));
-    const presence = await window.ave.pluginConfig.listSecretKeys(pluginId);
-    if (!presence.ok) throw new Error(t("pluginConfigTab.errorLoadConfig"));
-    if (selectedIdRef.current === pluginId) {
-      setSecretsPresent(Object.fromEntries(presence.keys.map((present) => [present, true])));
+  const resetPluginSecret = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
+    const result = await window.ave.pluginConfig.setSecret(pluginId, expectedSource, key, "");
+    if (!result.ok) {
+      const message = configWriteError(result.error, true);
+      showBanner("error", message);
+      throw new Error(message);
     }
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [refreshPlugins, t]);
+  }, [configWriteError, refreshPlugins, showBanner]);
 
-  const selectedConfigLoading = configRead.requestId !== pluginSettingsRequestId || configRead.loading;
-  const selectedSecretsLoading = secretRead.requestId !== pluginSettingsRequestId || secretRead.loading;
   const registeredControls: SettingsControlDescriptor[] = [];
   for (const plugin of plugins) {
     if (isRuntimeCallablePlugin(plugin) || plugin.loadStatus === "disabled") registeredControls.push({
@@ -704,16 +704,18 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       ...(plugin.stopping || toggling?.pluginId === plugin.id ? { disabledReason: t("pluginConfigTab.statusStopping") } : {}),
       reset: async () => { const result = await handleToggleEnabled(plugin.id, true); if (!result.ok) throw new Error(t("pluginConfigTab.errorToggleEnabled")); },
     });
-    if (plugin.id === selectedId && plugin.configSchema) continue;
+    if (plugin.id === selectedId && selectedSchema) continue;
     const snapshot = plugin.id === selectedId
-      ? { requestId: pluginSettingsRequestId, loading: selectedConfigLoading, error: configRead.error, config: savedConfig, secrets: secretsPresent }
+      ? { requestId: pluginSettingsRequestId, loading: selectedConfigLoading, error: configRead.error, sourceToken, config: savedConfig, secrets: secretsPresent }
       : otherSettings[plugin.id];
-    const properties = plugin.configSchema?.properties;
+    const snapshotSource = snapshot?.requestId === pluginSettingsRequestId && !snapshot.loading ? snapshot.sourceToken : undefined;
+    const schema = snapshot?.schema === undefined ? plugin.configSchema : snapshot.schema;
+    const properties = schema?.properties;
     const keys = properties ? Object.keys(properties) : Object.keys(snapshot?.config ?? {});
     for (const key of keys) {
       const property = properties?.[key];
       const secret = property?.type === "string" && property.format === "secret";
-      const required = plugin.configSchema?.required?.includes(key);
+      const required = schema?.required?.includes(key);
       const storedValue = snapshot?.config?.[key];
       const value = storedValue === undefined ? property?.default : storedValue;
       registeredControls.push({
@@ -722,43 +724,14 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         modified: secret ? Boolean(snapshot?.secrets?.[key]) : !settingValuesEqual(value, property?.default),
         loading: !snapshot || snapshot.requestId !== pluginSettingsRequestId || snapshot.loading, loadError: snapshot?.error,
         ...(required && (secret || property?.default === undefined) ? { disabledReason: t("pluginConfigSchemaForm.errorRequired") } : {}),
-        reset: () => secret ? resetPluginSecret(plugin.id, key) : resetPluginField(plugin.id, key),
+        ...(snapshotSource ? {
+          reset: () => secret
+            ? resetPluginSecret(plugin.id, key, snapshotSource) : resetPluginField(plugin.id, key, snapshotSource),
+        } : {}),
       });
     }
   }
   useSettingsControls(registeredControls);
-
-  const isDevMode = window.ave?.env?.isDev === true;
-  const [localInstalling, setLocalInstalling] = useState(false);
-
-  const handleInstallLocal = useCallback(async () => {
-    let api: ReturnType<typeof getApi>;
-    try {
-      api = getApi();
-    } catch {
-      showBanner("error", t("pluginConfigTab.errorApiUnavailable"));
-      return;
-    }
-    setLocalInstalling(true);
-    try {
-      const result = await api.installLocalPlugin?.();
-      if (!result) {
-        // user canceled the dialog
-        return;
-      }
-      showBanner("success", t("pluginConfigTab.successLocalInstall", { pluginId: result.pluginId }));
-      void refreshPlugins();
-    } catch (e) {
-      const message = errorMessage(e);
-      showBanner("error", message.includes("process-entry-requires-pinned-artifact")
-        ? t("formatIpcError.processEntryRequiresPinnedArtifact")
-        : message.includes("process-entry-unconfined")
-          ? t("formatIpcError.processEntryUnconfined")
-          : message || t("pluginConfigTab.errorLocalInstall"));
-    } finally {
-      setLocalInstalling(false);
-    }
-  }, [showBanner, refreshPlugins, t]);
 
   const handleDoctorPlugin = useCallback(async (plugin: PluginCardSummary) => {
     setDoctoringId(plugin.id);
@@ -868,18 +841,6 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       )}
 
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {isDevMode && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 text-xs text-warning"
-            data-testid="plugin-config:install-unreviewed"
-            onClick={() => void handleInstallLocal()}
-            disabled={localInstalling}
-          >
-            {localInstalling ? t("pluginConfigTab.phaseInstalling") : t("pluginConfigTab.installUnreviewedDev")}
-          </Button>
-        )}
         <Button
           size="sm"
           variant="outline"
@@ -1385,7 +1346,7 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                 )}
                 <Separator />
 
-                {selectedPlugin.configSchema ? (
+                {selectedSchema ? (
                   // §9.2 — declarative form. Cleartext fields go
                   // through pluginConfig.set; format:'secret' fields go
                   // through pluginConfig.setSecret so values land in the
@@ -1395,31 +1356,35 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                   // env-config items are reachable by scrolling the card.
                   <div className="space-y-1.5">
                     <span className="text-tiny font-medium text-muted-foreground uppercase tracking-wide">{t("pluginConfigTab.configSectionLabel")}</span>
-                    <PluginConfigSchemaForm
+                    <fieldset disabled={!sourceToken} className="min-w-0">
+                      <PluginConfigSchemaForm
+                        key={formKey}
                         pluginId={selectedPlugin.id}
-                        schema={selectedPlugin.configSchema}
+                        schema={selectedSchema}
                         values={mergedConfigValues}
                         secretsPresent={secretsPresent}
-                        loading={selectedConfigLoading || selectedSecretsLoading}
-                        loadError={configRead.error ?? secretRead.error}
+                        loading={selectedConfigLoading}
+                        loadError={configRead.error}
                         onResetField={(key) => {
-                          const property = selectedPlugin.configSchema?.properties[key];
+                          if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
+                          const property = selectedSchema.properties[key];
                           return property?.type === "string" && property.format === "secret"
-                            ? resetPluginSecret(selectedPlugin.id, key) : resetPluginField(selectedPlugin.id, key);
+                            ? resetPluginSecret(selectedPlugin.id, key, sourceToken) : resetPluginField(selectedPlugin.id, key, sourceToken);
                         }}
                         onSave={async (values) => {
+                          if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
                           setSaving(true);
                           try {
                             const result = await window.ave.pluginConfig.set(
                               selectedPlugin.id,
+                              sourceToken,
                               values,
                             );
-                            if (!result.ok) {
-                              showBanner("error", t("pluginConfigTab.errorSave"));
-                              throw new Error(t("pluginConfigTab.errorSave"));
+                            if (!result.ok) throw new Error(configWriteError(result.error));
+                            if (formKeyRef.current === formKey) {
+                              setSavedConfig(result.config);
+                              setEntries(configToEntries(result.config));
                             }
-                            setSavedConfig(result.config as Record<string, unknown>);
-                            setEntries(configToEntries(result.config));
                             showBanner("success", t("pluginConfigTab.successSaved"));
                             notifySaved();
                           } catch (e) {
@@ -1431,26 +1396,31 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                           }
                         }}
                         onSetSecret={async (key, value) => {
+                          if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
                           const result = await window.ave.pluginConfig.setSecret(
                             selectedPlugin.id,
+                            sourceToken,
                             key,
                             value,
                           );
                           // A secret save may restart the plugin; its card carries the outcome either way.
                           void refreshPlugins();
                           if (!result.ok) {
-                            showBanner("error", t("pluginConfigTab.errorSaveSecret"));
-                            throw new Error(t("pluginConfigTab.errorSaveSecret"));
+                            const message = configWriteError(result.error, true);
+                            showBanner("error", message);
+                            throw new Error(message);
                           }
-                          // Optimistically mark the key as present so the masked "**** (저장됨)" placeholder appears immediately.
-                          setSecretsPresent((prev) => ({ ...prev, [key]: value !== "" }));
+                          if (formKeyRef.current === formKey) {
+                            setSecretsPresent((prev) => ({ ...prev, [key]: value !== "" }));
+                          }
                           showBanner("success", value === "" ? t("pluginConfigSchemaForm.secretDeleted") : t("pluginConfigTab.successSaveSecret", { key }));
                           notifySaved();
                         }}
                       />
+                    </fieldset>
                   </div>
                 ) : (
-                  <>
+                  <fieldset disabled={!sourceToken} className="flex min-w-0 flex-col gap-2">
                     {/* Environment variables section — schema-less plugins use the raw
                         key/value editor. Without an explicit heading the
                         user can't tell what this list represents (missing
@@ -1526,11 +1496,11 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
                     </div>
 
                     <div className="flex justify-end">
-                      <Button size="sm" onClick={() => void handleSave()} disabled={saving}>
+                      <Button size="sm" onClick={() => void handleSave()} disabled={saving || !sourceToken}>
                         {saving ? t("pluginConfigTab.savingLabel") : t("pluginConfigTab.saveButton")}
                       </Button>
                     </div>
-                  </>
+                  </fieldset>
                 )}
               </>
             ) : (

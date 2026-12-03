@@ -1,4 +1,5 @@
 import { isPlainRecord } from "./is-record.js";
+import { isLocalExtensionPrincipal } from "./local-extension-principal.js";
 
 export type PluginConfigPrimitive = string | number | boolean | null;
 export type PluginConfigValue =
@@ -7,6 +8,9 @@ export type PluginConfigValue =
   | { [key: string]: PluginConfigValue };
 
 export type PluginConfigRecord = { [key: string]: PluginConfigValue };
+
+export type PluginConfigSourceToken = "installed" | `local:${string}`;
+export const PLUGIN_CONFIG_SOURCE_CHANGED = "plugin-config-source-changed";
 
 export const PLUGIN_CONFIG_RESERVED_KEYS = new Set([
   "__proto__",
@@ -31,6 +35,11 @@ export function sanitizePluginConfigPluginId(pluginId: string): string {
     throw new Error(`Plugin ID "${normalized}" has an invalid format.`);
   }
   return normalized;
+}
+
+export function sanitizePluginConfigStorageId(id: string): string {
+  if (typeof id === "string" && isLocalExtensionPrincipal(id)) return id;
+  return sanitizePluginConfigPluginId(id);
 }
 
 export function sanitizePluginConfigKey(key: string, path = "config"): string {

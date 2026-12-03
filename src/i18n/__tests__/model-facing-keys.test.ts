@@ -22,6 +22,8 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["ipc/domains/git-marketplace.ts", ["mainDialog."]], // marketplace folder picker
   ["ipc/domains/plugin-studio.ts", [
     "pluginStudio.trustProjectConfirm",
+    "pluginStudio.reviewLocalExtension",
+    "pluginStudio.useLocalBuild",
     "pluginStudio.trustProjectAccept",
     "pluginStudio.networkFolderConfirm",
     "pluginStudio.linkFolder",

@@ -240,6 +240,8 @@ function makeServicesForListSecretKeys(secretsMap: Record<string, string | null>
       restartPlugin: vi.fn(),
       setConfigOverride: vi.fn(),
       listUiExtensions: vi.fn(() => []),
+      resolvePluginId: vi.fn((pluginId: string) => pluginId),
+      getRuntimeGenerationProjection: vi.fn(() => undefined),
       getPluginManifest: vi.fn((pluginId: string) => {
         if (pluginId === "test.plugin") {
           return {

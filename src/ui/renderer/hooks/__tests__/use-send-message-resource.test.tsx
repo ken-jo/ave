@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { act, renderHook } from "@testing-library/react";
 import { useSendMessage, type UseSendMessageDeps } from "../use-send-message.js";
 import { useChatState } from "../use-chat-state.js";
+import { takeComposerDraft } from "../../state/composer-draft-store.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../../../shared/mcp-resource-bounds.js";
@@ -60,6 +61,7 @@ const RAW_LOCAL_ATTACHMENTS: Attachment[] = [
 
 function setup(options?: {
   chatSend?: ReturnType<typeof vi.fn>;
+  currentSessionIdRef?: { current: string };
   sessionLoad?: ReturnType<typeof vi.fn>;
   api?: Partial<AveApi>;
   attachments?: Attachment[];
@@ -155,7 +157,9 @@ function setup(options?: {
     handleCompactCommand: options?.handleCompactCommand ?? vi.fn(),
     sessionLoad: options?.sessionLoad ?? vi.fn(),
     applyLoadedSession: vi.fn(),
-    refreshSessionId: vi.fn(),
+    currentSessionId: "fixture-session",
+    currentSessionIdRef: options?.currentSessionIdRef ?? { current: "fixture-session" },
+    canSend: () => true,
     refreshSessions: vi.fn(),
     attachments,
     setAttachments,
@@ -206,7 +210,7 @@ describe("handleAsk — a turn carrying an attached resource", () => {
         inputOrigin: "queue-auto", queueDelivery: { accepted: false, sendRequestId: "queued-request" },
       });
     });
-    expect(chatSend.mock.calls[0]?.[5]).toEqual({ sendRequestId: "queued-request" });
+    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", sendRequestId: "queued-request" });
   });
 
   it("uses the same location selector for the optimistic echo and refused-send removal", async () => {
@@ -502,6 +506,22 @@ describe("handleAsk — the host refuses the send with a resolved value", () => 
     expect(restore("")).toBe("a question");
   });
 
+  it("parks a late refused send under its original conversation after a switch", async () => {
+    const currentSessionIdRef = { current: "fixture-session" };
+    const chatSend = vi.fn(async () => {
+      currentSessionIdRef.current = "replacement-session";
+      return { ok: false, error: "session-mismatch" };
+    });
+    const { result, setQuestion, dropUserEntry } = setup({ chatSend, currentSessionIdRef });
+
+    await act(async () => { await result.current.handleAsk("original text"); });
+
+    expect(setQuestion.mock.calls).toEqual([[""]]);
+    expect(dropUserEntry).not.toHaveBeenCalled();
+    expect(takeComposerDraft("fixture-session").text).toBe("original text");
+    expect(takeComposerDraft("replacement-session").text).toBe("");
+  });
+
   it("reports a refused queue-auto send without restoring queue-owned text into the composer", async () => {
     const onAccepted = vi.fn();
     const onRefused = vi.fn();
@@ -556,7 +576,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     const intent = { inputOrigin: "user-keyboard" as const, token: "gesture" };
     const envelope = '<app-message source="app:fixture">new direction</app-message>';
     await act(async () => s.result.current.handleAsk(envelope, "app-message", intent, { injectHint: "interrupt" }));
-    expect(s.chatSend).toHaveBeenCalledWith(envelope, [], "app-emitted", intent, undefined, { interrupt: true });
+    expect(s.chatSend).toHaveBeenCalledWith(envelope, [], "app-emitted", intent, undefined, { expectedSessionId: "fixture-session", interrupt: true });
     expect(s.markLastAssistantInterrupted).toHaveBeenCalledOnce();
   });
 
@@ -564,7 +584,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     const s = setup({ streaming: true, attachments: [] });
     await act(async () => s.result.current.handleAsk("app text", "app-message", undefined, { injectHint: "interrupt" }));
     expect(s.chatSend.mock.calls[0]?.[2]).toBe("app-emitted");
-    expect(s.chatSend.mock.calls[0]?.[5]).toBeUndefined();
+    expect(s.chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session" });
     expect(s.markLastAssistantInterrupted).not.toHaveBeenCalled();
   });
 
@@ -581,7 +601,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     expect(chatAbort).not.toHaveBeenCalled();
     expect(markLastAssistantInterrupted).toHaveBeenCalledTimes(1);
     expect(chatSend).toHaveBeenCalledTimes(1);
-    expect(chatSend.mock.calls[0]?.[5]).toEqual({ interrupt: true });
+    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", interrupt: true });
     // The interrupted turn's closing frame finalizes its own entry from the accumulators; clearing them here would leave that
     // entry open.
     expect(resetStreamAccumulators).not.toHaveBeenCalled();
@@ -705,7 +725,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     });
 
     expect(markLastAssistantInterrupted).not.toHaveBeenCalled();
-    expect(chatSend.mock.calls[0]?.[5]).toBeUndefined();
+    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session" });
   });
 
   it("starts a fresh turn from empty accumulators and no interrupt flag when nothing is running", async () => {
@@ -716,7 +736,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     });
 
     expect(markLastAssistantInterrupted).not.toHaveBeenCalled();
-    expect(chatSend.mock.calls[0]?.[5]).toBeUndefined();
+    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session" });
     expect(resetStreamAccumulators).toHaveBeenCalledTimes(1);
   });
 });

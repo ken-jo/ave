@@ -5,6 +5,8 @@ import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { LocalExecution, localHookConfinement } from "../../marketplace/content/local-execution.js";
+import { LocalExtensionExecution } from "../../marketplace/content/local-extension-execution.js";
+import { manifestAuthority } from "../../marketplace/resolve/manifest-rules.js";
 import { openLocalFolder } from "../../marketplace/content/local-content-capture.js";
 import { forgetRemovedWorkspaceReceipts, LocalContent } from "../../marketplace/content/local-content.js";
 import { FilePolicySource, folderPolicyBlock } from "../../marketplace/sources/policy.js";
@@ -92,7 +94,9 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       if (deps.mcpManager && deps.scriptHookManager) {
         executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.publication, workspace);
       }
-      const runtime = new LocalContent({ execution: executable, activity: conversationSurfaceRuntime.publication,
+      const extensions = deps.pluginRuntime && deps.pluginMarketplace
+        ? await LocalExtensionExecution.open(deps.pluginMarketplace, deps.pluginRuntime, conversationSurfaceRuntime.publication, workspace) : undefined;
+      const runtime = new LocalContent({ execution: executable, extensions, activity: conversationSurfaceRuntime.publication,
         skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
         checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
         onPublished: () => broadcastPromptsUpdated(deps),
@@ -262,6 +266,29 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
   });
   handle(channels.approveLocalExecution, async (rawId, rawApprovals) => {
     if (!Array.isArray(rawApprovals) || rawApprovals.length > 128) throw new Error("Component approvals are invalid");
+    const choice: unknown = rawApprovals[0];
+    if (rawApprovals.length === 1 && choice && typeof choice === "object" && "kind" in choice && choice.kind === "extension") {
+      if (!("digest" in choice) || typeof choice.digest !== "string" || !/^[a-f0-9]{64}$/u.test(choice.digest)
+        || !("action" in choice) || (choice.action !== "use" && choice.action !== "restore" && choice.action !== "revoke")) {
+        throw new Error("Local extension decision is invalid");
+      }
+      const selectedWorkspace = workspace();
+      return (await getLocal()).decideExtension(string(rawId, "id"),
+        { kind: "extension", digest: choice.digest, action: choice.action }, selectedWorkspace,
+        async (candidate, digest) => {
+          const { build } = candidate;
+          const manifest = build.files.find(({ path }) => path === "plugin.json");
+          if (!manifest) throw new Error("Local extension manifest is missing");
+          const definition = build.manifest.process ?? build.manifest.entry;
+          const authority = manifestAuthority(JSON.parse(manifest.data.toString("utf8")));
+          const detail = [candidate.path, t(candidate.source.scope === "project" ? "pluginStudio.projectScope" : "pluginStudio.profileScope"),
+            JSON.stringify(definition), JSON.stringify(authority), digest].join("\n");
+          const response = await showNativeMessage({ type: "question",
+            message: t("pluginStudio.reviewLocalExtension", { name: build.name, version: build.version }),
+            detail, buttons: [t("common.cancel"), t("pluginStudio.useLocalBuild")], defaultId: 0, cancelId: 0 });
+          return response?.response === 1 && workspace() === selectedWorkspace;
+        });
+    }
     const approvals = rawApprovals.map((value: unknown) => {
       if (!value || typeof value !== "object" || !("digest" in value) || typeof value.digest !== "string") {
         throw new Error("Component approval is invalid");

@@ -86,6 +86,18 @@ describe("preload — plugin webview asset URLs", () => {
     delete process.env.AVE_DEV_CONSOLE;
   });
 
+  it("forwards the Settings source token on config and secret writes", async () => {
+    const ave = await loadAveNamespace();
+    const pluginConfig = ave.pluginConfig as Window["ave"]["pluginConfig"];
+    const token = "local:fixture-source";
+
+    await pluginConfig.set("extension", token, { note: "saved" });
+    await pluginConfig.setSecret("extension", token, "token", "");
+
+    expect(mockInvoke).toHaveBeenCalledWith(CHANNELS.plugins.configSet, "extension", token, { note: "saved" });
+    expect(mockInvoke).toHaveBeenCalledWith(CHANNELS.plugins.configSecretSet, "extension", token, "token", "");
+  });
+
   it("keeps a provisional blank document unprivileged until the app document loads", async () => {
     const location = globalThis.location;
     try {
@@ -656,12 +668,12 @@ describe("preload — plugin webview asset URLs", () => {
     expect(mockInvoke).toHaveBeenCalledWith(channel, ...args);
   });
 
-  it("forwards queue correlation without minting keyboard authority", async () => {
+  it("forwards queue correlation and session identity without minting keyboard authority", async () => {
     const api = await loadAveApi();
     const chatSend = api.chatSend as (...args: unknown[]) => Promise<unknown>;
-    await chatSend("queued", undefined, "queue-auto", undefined, undefined, { sendRequestId: "queued-request" });
+    await chatSend("queued", undefined, "queue-auto", undefined, undefined, { sendRequestId: "queued-request", expectedSessionId: "session-for-draft" });
     expect(mockInvoke).toHaveBeenCalledWith("ave:chat:send", expect.objectContaining({
-      input: "queued", inputOrigin: "queue-auto", sendRequestId: "queued-request",
+      input: "queued", inputOrigin: "queue-auto", sendRequestId: "queued-request", expectedSessionId: "session-for-draft",
     }), "main");
     expect(mockInvoke.mock.calls[0]?.[1]).not.toHaveProperty("userActivation");
   });

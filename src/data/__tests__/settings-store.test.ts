@@ -1679,6 +1679,18 @@ describe("SettingsService plugin uninstall cleanup", () => {
     expect(await service.getSecret("llm.apiKey.openai")).toBe("preserved");
   });
 
+  it("reopens a local extension config independently of the installed config", async () => {
+    const options = { encryption: mockedElectron.safeStorage, userDataPath };
+    const service = new SettingsService(options);
+    const slot = `+local-builds+/${"a".repeat(64)}`;
+    await service.setPluginConfig("meeting", { mode: "installed" });
+    await service.setPluginConfig(slot, { mode: "local" });
+
+    const reopened = new SettingsService(options);
+    expect(reopened.getPluginConfig(slot)).toEqual({ mode: "local" });
+    expect(reopened.getPluginConfig("meeting")).toEqual({ mode: "installed" });
+  });
+
   it("does not delete another dotted plugin id's secret by prefix", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
 

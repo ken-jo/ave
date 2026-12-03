@@ -2410,9 +2410,10 @@ Key boundaries:
 
 ### Process plugin lifecycle
 
-On Linux, the host starts a trusted launch wrapper as the leader of a
-detached process group. (macOS, like Windows, refuses a process plugin on its
-holder route; see [macOS extension holders](#macos-extension-holders).) The wrapper waits on a dedicated release pipe. The host
+On the macOS and Linux holder routes, admitted process-kind extensions use
+the holder's tracked streams and verified termination. See the
+[deployment model](plugin-deployment-model.md#linked-build-capture) for source
+admission. The Linux process-group wrapper waits on a dedicated release pipe. The host
 registers the PGID with the reaper and waits for both the queued write to flush
 and a matching framed acknowledgment from that reaper. Only then does the host
 send the release byte. The wrapper closes its release descriptor and executes
@@ -3702,8 +3703,8 @@ arm64 host.
 ### Linux extensions and hooks in containers
 
 **Status: on** (`holderRoute: true` in `src/shared/container-platform.ts`). No Linux extension or hook runs on the
-existing sandbox: unproven, a start asks once (tree :154, owner decision 2026-11-27); with extension isolation off it
-runs unconfined; process-kind plugins are refused, as on Windows and macOS. A user hook admitted under a container
+existing sandbox: unproven, a start asks once under the permission decision tree. A process-kind
+extension requires a proven holder and its own artifact admission. A user hook admitted under a container
 shell plan is a holder of its own.
 
 Extension processes (plugin children, MCP

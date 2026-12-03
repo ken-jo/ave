@@ -10,7 +10,9 @@ import { statSync } from "node:fs";
 import { sameFileIdentity, type FileIdentity } from "../../lib/file-identity.js";
 import type { Socket } from "node:net";
 import { Writable, type Readable } from "node:stream";
-import { ProcessEntryUnconfinedError, type ProcessLaunch } from "../process-entry.js";
+import { assertProcessEntryAdmitted, ProcessEntryUnconfinedError, resolveProcessLaunch, type ProcessEntryProvenance, type ProcessLaunch } from "../process-entry.js";
+import { assertRetainedLocalCapture } from "../plugin-artifact-store.js";
+import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
 import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -99,6 +101,8 @@ import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-comman
 import { attachMxcPluginChild, spawnMxcPluginChild, type MxcPluginChild, type MxcPluginChildLaunch } from "./mxc-plugin-child.js";
 import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
+import { assertConfiguredLauncherEnvironment } from "../../permissions/launcher-environment.js";
+import { resolvePosixHolderLaunch } from "../../sandbox/wrap-bundled-command.js";
 
 const log = createLogger("out-of-process-plugin");
 
@@ -475,7 +479,7 @@ function windowsLoopbackLaunchLine(
   };
 }
 
-/** Where the holder route runs plugins, a `process` launch has no confinement to run under: the holder admits only the reference child runtime. */
+/** On holder platforms, the legacy spawn cannot supply process-kind confinement. */
 function processLaunchRefusedOnThisPlatform(): boolean {
   return isContainerHolderRouteEnabled(process.platform);
 }
@@ -772,6 +776,7 @@ export interface OutOfProcessPluginSpec {
    * of the child runtime) for an `entry` plugin; for a `process` plugin the launch `resolveProcessLaunch` built, whose command path construct carries. */
   readonly launch:
     | { readonly kind: "entry"; readonly entryPath: string }
+    | { readonly kind: "process"; readonly command?: never }
     | ({ readonly kind: "process" } & ProcessLaunch);
   /** Defaults to the emitted `plugin-child-main.js` under the runtime asset dir. The plugin runtime always passes the path its composition root resolved (`PluginRuntimeOptions.childEntryPath`: {@link
    * resolvePluginChildEntryPath} in the app, a bundle of the same entry in the tests). It is the path the CONFINED spawn runs for an `entry` launch, so a test that serves a stand-in still runs it under the real wrap and bypasses nothing. */
@@ -789,6 +794,7 @@ export interface OutOfProcessPluginSpec {
     readonly pluginId: string;
     readonly command: string;
     readonly args: readonly string[];
+    readonly interpretedFiles?: readonly string[];
     readonly cwd: string;
     /** Where the plugin's data lives; its host-only storage sibling is named from it. */
     readonly pluginDataDir: string;
@@ -823,6 +829,9 @@ export interface OutOfProcessPluginSpec {
   readonly takeExtensionStart?: () => ExtensionStartAuthority | undefined;
   /** The install evidence this load was verified against. Part of what a start consent answers for; absent for a load with no receipt. */
   readonly integrity?: object;
+  readonly processProvenance?: ProcessEntryProvenance;
+  readonly localCapture?: LocalExtensionStartBinding;
+  readonly principal?: string;
 }
 
 /** The host protocol version this plugin's connection speaks (§3.2). Its declared, served `requires.hostProtocol`. Omission and unserved
@@ -855,7 +864,7 @@ export function createOutOfProcessPluginFactory(
   spec: OutOfProcessPluginSpec,
 ): RuntimePluginFactory {
   const childEntryPath = spec.childEntryPath ?? resolvePluginChildEntryPath();
-  const pluginId = spec.manifest.id;
+  const pluginId = spec.principal ?? spec.manifest.id;
   const jobKey = windowsExtensionJobKey("plugin-child", pluginId, "entry");
   // Quarantine, termination tracking and the replacement refusal all live on the registration; without it a
   // native child could outlive an unverified termination unnoticed.
@@ -867,6 +876,7 @@ export function createOutOfProcessPluginFactory(
     assertWindowsExtensionStartAvailable(jobKey);
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
+    const integrity = spec.localCapture?.capture.receipt ?? spec.integrity;
     const retry = getTrustedWindowsRetry(pluginChildStartKey(pluginId));
     const tryMxc = spec.prepareMxcChild !== undefined || (retry !== undefined && isMxcExtensionBackendSelected());
     const platformCandidate = !tryMxc && spec.launch.kind === "entry"
@@ -880,21 +890,48 @@ export function createOutOfProcessPluginFactory(
       throw new MxcProcessContractError("Managed plugin launch requires a sandbox envelope registration");
     }
     const extensionStart = nativePath ? undefined : {
-      identity: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: spec.launch.kind, integrity: spec.integrity }),
+      identity: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: spec.launch.kind, integrity }),
       authority: retry ? undefined : spec.takeExtensionStart?.(),
     };
     if (extensionStart) assertExtensionStartAllowed({ start: { key: pluginChildStartKey(pluginId), ...extensionStart } });
     // Refused before anything is spawned. `runtime/index.ts` refuses the same manifest at every load path; this is the spawn path's
     // own copy of the rule, so a factory reached any other way cannot start a child that would be told a version it does not speak.
     const hostProtocolVersion = connectionHostProtocol(spec.manifest);
-    if (spec.prepareMxcChild && spec.launch.kind !== "entry") {
-      throw new MxcProcessContractError("Native plugin launch requires the reference child runtime");
+    const local = spec.localCapture;
+    const assertLocalCurrent = () => {
+      if (!local) return;
+      assertLocalExtensionStart(local);
+      assertRetainedLocalCapture(local.capture);
+      if (context.pluginRoot !== local.capture.pluginRoot || spec.manifest.id !== local.capture.receipt.pluginId
+        || spec.manifest.version !== local.capture.receipt.version) {
+        throw new MxcProcessContractError("Local plugin child does not match its retained capture");
+      }
+    };
+    if (local) {
+      assertLocalCurrent();
+      await local.capture.verify();
+      assertLocalCurrent();
+    }
+    let processLaunch: ProcessLaunch | undefined;
+    if (spec.launch.kind === "process" && spec.prepareMxcChild) {
+      if (process.platform === "win32") throw new ProcessEntryUnconfinedError();
+      if (!local) assertProcessEntryAdmitted(spec.manifest, spec.processProvenance);
+      processLaunch = resolveProcessLaunch(spec.manifest, context.pluginRoot, context.pluginDataDir);
+      assertConfiguredLauncherEnvironment(processLaunch.env);
     }
     // A `process` launch requires live process confinement, and a holder admits only the reference child runtime.
     // Check this after the start gate so a start that needs per-start consent still reports that requirement first.
-    if (spec.launch.kind === "process" && (!isPluginWorkerConfinementActive() || processLaunchRefusedOnThisPlatform())) {
+    if (spec.launch.kind === "process" && !spec.prepareMxcChild
+      && (!isPluginWorkerConfinementActive() || processLaunchRefusedOnThisPlatform())) {
       throw new ProcessEntryUnconfinedError();
     }
+    if (spec.launch.kind === "process" && !processLaunch) {
+      processLaunch = spec.launch.command === undefined
+        ? resolveProcessLaunch(spec.manifest, context.pluginRoot, context.pluginDataDir)
+        : spec.launch;
+    }
+    const entryPath = spec.launch.kind === "entry" ? spec.launch.entryPath : processLaunch?.command;
+    if (!entryPath) throw new Error("Plugin child launch entry is missing");
     const hostApi = context.hostApi as unknown as DispatchableHostApi;
     // Derived ONCE, here, and then held: the spawn wraps the child with it and the dispatch table checks delegated workers against it, so the two cannot be looking at different answers
     // to the same question. Deriving it before the spawn is also what makes a refused widening fail construction rather than produce a child confined more narrowly than the host decided.
@@ -914,11 +951,15 @@ export function createOutOfProcessPluginFactory(
     let nativeRevoked = false;
     let withdrawConfinement: (() => void) | undefined;
     try {
-      if (nativePath && spec.launch.kind === "entry") {
-        const entryPath = spec.launch.entryPath;
+      if (nativePath) {
         // Derived before the planner creates anything, so nothing between its staging and the adapter can strand it.
-        const intent = { pluginId, command: process.execPath, args: [childEntryPath], cwd: context.pluginRoot,
-          baseEnv: buildSafeChildEnv({ ELECTRON_RUN_AS_NODE: "1" }) };
+        const baseEnv = buildSafeChildEnv(processLaunch ? undefined : { ELECTRON_RUN_AS_NODE: "1" });
+        const posix = processLaunch && process.platform !== "win32" ? resolvePosixHolderLaunch(processLaunch.command, baseEnv) : undefined;
+        const intent = { pluginId, command: posix?.command ?? processLaunch?.command ?? process.execPath,
+          args: processLaunch ? [...(posix?.prefix ?? []), ...processLaunch.args] : [childEntryPath],
+          cwd: context.pluginRoot, baseEnv,
+          ...(posix ? { interpretedFiles: posix.files.filter((file) => file !== posix.command) } : {}),
+          ...(processLaunch ? { processEnv: processLaunch.env } : {}) };
         const floorPierces = declaredHostDirectoryFloorPierces(spec.manifest.sandbox);
         const terminating = () => {
           nativeRevoked = true;
@@ -932,7 +973,9 @@ export function createOutOfProcessPluginFactory(
           // Admission can await an incumbent's exit, so recheck its registration before and after spawn.
           return await spawnMxcPluginChild({
             ...launch,
+            signal: local ? AbortSignal.any([launch.signal, local.signal]) : launch.signal,
             assertCurrent: () => {
+              assertLocalCurrent();
               registration?.assertCurrent();
               launch.assertCurrent();
             },
@@ -953,15 +996,17 @@ export function createOutOfProcessPluginFactory(
           }
         }
         if (native === undefined) {
+          if (spec.launch.kind !== "entry") throw new ProcessEntryUnconfinedError();
           const resources = getConfiguredHostResources();
           const start = await startTrustedWindowsExtension({
             kind: "plugin-child", componentId: pluginId, jobKey, waitingKey: pluginChildStartKey(pluginId),
             source: context.pluginRoot,
-            generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity: spec.integrity }),
+            generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity }),
             command: intent.command, args: intent.args, scripts: [childEntryPath, entryPath],
             ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
             cwd: intent.cwd, environment: intent.baseEnv,
-            assertCurrent: () => registration?.assertCurrent(),
+            assertCurrent: () => { assertLocalCurrent(); registration?.assertCurrent(); },
+            ...(local ? { signal: local.signal } : {}),
             ...(limitation ? { limitation } : {}),
           }, startMxc).catch((error: unknown) => {
             if (error instanceof MxcProcessCleanupError) {
@@ -992,14 +1037,13 @@ export function createOutOfProcessPluginFactory(
         pluginId,
         ...(extensionStart ? { extensionStart } : {}),
         envelope,
-        assertStillValid: () => registration?.assertCurrent(),
+        assertStillValid: () => { assertLocalCurrent(); registration?.assertCurrent(); },
         socketDir: resolvePluginSocketDir(context.pluginDataDir),
-        launch: spec.launch.kind === "entry"
-          ? { kind: "entry", childEntryPath }
-          : spec.launch,
+        launch: processLaunch ? { kind: "process", ...processLaunch } : { kind: "entry", childEntryPath },
       });
       if ("confinement" in child) spec.onChildSpawned?.(child.confinement);
       registration?.assertCurrent();
+      assertLocalCurrent();
     } catch (error) {
       let failure = error;
       if (child) {
@@ -1016,6 +1060,12 @@ export function createOutOfProcessPluginFactory(
       throw failure;
     }
     const spawned = child;
+    if (local && !spec.prepareMxcChild) {
+      const abort = () => spawned.link.terminate("Local plugin capture was revoked");
+      local.signal.addEventListener("abort", abort, { once: true });
+      spawned.link.onGone(() => local.signal.removeEventListener("abort", abort));
+      if (local.signal.aborted) abort();
+    }
 
     if (spec.observeChild) {
       const { link } = spawned;
@@ -1047,7 +1097,7 @@ export function createOutOfProcessPluginFactory(
         hostProtocolVersion,
         link: spawned.link,
         context,
-        entryPath: spec.launch.kind === "entry" ? spec.launch.entryPath : spec.launch.command,
+        entryPath,
         table,
         ...(spec.auditLog ? { auditLog: spec.auditLog } : {}),
         onClosed: async () => {

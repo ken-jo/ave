@@ -252,6 +252,18 @@ describe("load gate", () => {
 });
 
 describe("R4 write admission", () => {
+  it("holds a foreign edit to local extension consent for Home Trust review", () => {
+    const dir = home();
+    const rel = "agent-plugin-trust/extensions/local-approvals.json";
+    const path = join(dir, rel);
+    boot(dir);
+    mkdirSync(dirname(path), { recursive: true });
+    writeUtf8FileAtomicSync(path, '{"approvals":[]}');
+    expect(manifest(dir).entries[manifestKey(rel)]).toEqual({ current: sha256Hex(readFileSync(path)) });
+    writeFileSync(path, '{"approvals":[{}]}');
+    expect(readAveHomeInputSync(path)).toMatchObject({ status: "untrusted" });
+  });
+
   it("refuses to rewrite an item pending review from its absent view", () => {
     const dir = home();
     const servers = put(dir, "mcp/servers.json", SERVERS);

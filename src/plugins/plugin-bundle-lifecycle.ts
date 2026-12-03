@@ -13,6 +13,7 @@ import type { BundledCredentialSource, McpManager, PreparedBundledMcpGeneration 
 import type { PluginLoopbackManager, PreparedPluginLoopbackGeneration } from "../mcp/plugin-loopback-manager.js";
 import { PluginMcpTrustStore, preparePluginMcpGeneration, type PreparedPluginMcpProjection } from "../mcp/plugin-mcp-projection.js";
 import { pluginArtifactGenerationId } from "./plugin-artifact-identity.js";
+import { recoverLocalCaptureGenerations } from "./plugin-artifact-store.js";
 import { extensionComponentDigests, readPayloadFiles } from "./contribution-approval-digest.js";
 import {
   assertCarriedApprovalsHold,
@@ -314,6 +315,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
   }
 
   async recoverRetirements(): Promise<void> {
+    await recoverLocalCaptureGenerations(this.deps.receiptCacheRoot);
     for (const record of this.retirementJournal.list()) {
       const progressKey = `${record.pluginId}\0${record.generationId}`;
       if (this.retirementProgress.has(progressKey)) {
@@ -664,7 +666,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     const receiptRaw = receiptRawOverride
       ?? await readInstallReceiptText(this.deps.receiptCacheRoot, runtime.installId ?? pluginId);
     const artifactGenerationId = pluginArtifactGenerationId(manifestRaw, receiptRaw);
-    const generationId = createHash("sha256")
+    const localCapture = runtime.localCapture?.capture;
+    const generationId = localCapture?.generationId ?? createHash("sha256")
       .update(artifactGenerationId)
       .update("\0")
       .update(runtime.activationId)
@@ -672,7 +675,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     const predecessorBeforePreparation = this.coordinator.getActive(pluginId);
     const activeBeforePreparation =
       predecessorBeforePreparation?.generationId === generationId;
-    const payloadRoot = await materializePluginGenerationRoot(
+    const payloadRoot = localCapture?.pluginRoot ?? await materializePluginGenerationRoot(
       pluginRoot,
       this.deps.receiptCacheRoot,
       pluginId,
@@ -680,6 +683,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       receiptRaw,
       runtime.installId ?? pluginId,
     );
+    const removePayload = () => localCapture?.release()
+      ?? removeRetainedPluginGeneration(this.deps.receiptCacheRoot, pluginId, generationId);
     // Revoke preparation-written approvals if the candidate never publishes.
     const provisional: Array<() => void> = [];
     const revokeProvisional = (cleanupErrors: unknown[]) => {
@@ -699,9 +704,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         | undefined;
       let preparedLoopback: PreparedPluginLoopbackGeneration | undefined;
       try {
-        const contributions =
-          await materializePluginContributions(payloadRoot, manifest);
-        const digests = extensionComponentDigests(JSON.parse(manifestRaw) as unknown, await readPayloadFiles(payloadRoot));
+        const contributions = localCapture ? [] : await materializePluginContributions(payloadRoot, manifest);
+        const digests = localCapture ? [] : extensionComponentDigests(JSON.parse(manifestRaw) as unknown, await readPayloadFiles(payloadRoot));
         const digestsOf = (kind: "hook" | "mcpServer") =>
           new Map(digests.filter((item) => item.kind === kind).map((item) => [item.localId, item.approvalDigest]));
         const identity = {
@@ -802,11 +806,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         }
         if (!activeBeforePreparation) {
           try {
-            await removeRetainedPluginGeneration(
-              this.deps.receiptCacheRoot,
-              pluginId,
-              generationId,
-            );
+            await removePayload();
           } catch (cleanupError) {
             cleanupErrors.push(cleanupError);
           }
@@ -913,11 +913,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         && activeGenerationId !== candidate.generationId
       ) {
         try {
-          await removeRetainedPluginGeneration(
-            this.deps.receiptCacheRoot,
-            pluginId,
-            candidate.generationId,
-          );
+          await removePayload();
         } catch (cleanupError) {
           cleanupErrors.push(cleanupError);
         }
@@ -1202,7 +1198,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       throw aggregate;
     }
     await runPhase("payload", () =>
-      removeRetainedPluginGeneration(
+      generation.state.runtime.localCapture?.capture.release() ?? removeRetainedPluginGeneration(
         this.deps.receiptCacheRoot,
         generation.pluginId,
         generation.generationId,

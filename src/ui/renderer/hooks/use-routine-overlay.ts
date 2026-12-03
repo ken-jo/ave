@@ -296,13 +296,25 @@ export function useRoutineOverlay({
     async (overlayItemId: string, chatGroupId: string) => {
       const target = resolveInsertion(overlayItemId, chatGroupId);
       if (!target) return;
-      if (!(await target.tile.startNewChat())) {
-        addFireRef.current?.(target.item);
-        return;
-      }
-      runInsertion(overlayItemId, target);
+      const { item, source, pendingPrompt, tile } = target;
+      const restoreCard = () => {
+        if (overlayItemsRef.current.get(overlayItemId) === item) addFireRef.current?.(item);
+      };
+      const started = await tile.startNewChat(undefined, {
+        insertion: {
+          prompt: pendingPrompt,
+          mode: source.kind === "app" ? "app-message" : "trigger-import",
+          onAccepted: () => {
+            alertSnapshotChangesRef.current?.add(overlayItemId);
+            overlayItemsRef.current.delete(overlayItemId);
+            if (source.kind === "alert") reportAlertClosed(source.alertId, "accepted");
+          },
+          onRefused: restoreCard,
+        },
+      });
+      if (!started) restoreCard();
     },
-    [resolveInsertion, runInsertion],
+    [resolveInsertion, reportAlertClosed],
   );
 
   // The user closed an alert card without accepting it. Main keeps the identity closed for the card's lifetime, so a

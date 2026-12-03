@@ -148,6 +148,8 @@ export interface ComposerProps {
   onSend: (intent: UserKeyboardIntentSnapshot) => void;
 
   disabled?: boolean;
+  /** Pause editing while the host is changing the conversation that owns this field. */
+  textareaDisabled?: boolean;
   /** False when the active runtime cannot accept original local image input. */
   imagesEnabled?: boolean;
   /** False when the active runtime cannot take file attachments — no `@file` rows then. */
@@ -231,6 +233,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     openExternal,
     onSend,
     disabled = false,
+    textareaDisabled = false,
     imagesEnabled = true,
     filesEnabled = true,
     onDropFiles,
@@ -995,6 +998,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           // `default-tour-scenarios.ts` in the same commit.
           {...(surface === "main" ? { "data-tour-anchor": "composer-input" } : {})}
           value={text}
+          disabled={textareaDisabled}
           onChange={(e) => {
             onTextChange(e.target.value);
             syncCaret();

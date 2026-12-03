@@ -300,7 +300,14 @@ describe("overlay cards with two tiles", () => {
 
   it("continues a suggestion in a new conversation when the user picks that instead", async () => {
     const { container, api, emitOverlayShow } = await renderApp({ hasApiKey: true, currentSession: SUGGESTIONS_SESSION_ID });
-    const [primary] = await splitIntoTwoTiles(container);
+    const [primary, other] = await splitIntoTwoTiles(container);
+    if (!primary || !other) throw new Error("Expected two conversation tiles");
+    const freshSessionId = "fresh-suggestion-session";
+    const freshHistory = deferred<{ sessionId: string; messages: [] }>();
+    api.chatNew.mockImplementationOnce(async () => {
+      api.chatGetHistory.mockImplementation(() => freshHistory.promise);
+      return { ok: true };
+    });
 
     await act(async () => {
       emitOverlayShow({
@@ -327,11 +334,22 @@ describe("overlay cards with two tiles", () => {
       fireEvent.click(secondary);
     });
 
+    await waitFor(() => expect(api.chatNew).toHaveBeenCalledTimes(1));
+    expect(api.chatSend).not.toHaveBeenCalled();
+    await act(async () => {
+      freshHistory.resolve({ sessionId: freshSessionId, messages: [] });
+      // Main and the session-list refresh can finish before React publishes the new owner.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(api.chatSend).not.toHaveBeenCalled();
+    });
+
     // Start a fresh conversation and preserve plugin provenance on its first staged prompt.
-    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
     expect(api.chatNew.mock.invocationCallOrder[0]!).toBeLessThan(api.chatSend.mock.invocationCallOrder[0]!);
     expect(api.chatSend.mock.calls[0]![2]).toBe("plugin-emitted");
+    expect(api.chatSend.mock.calls[0]?.slice(5)).toEqual([{ expectedSessionId: freshSessionId }]);
     await waitFor(() => expect(primary!.element.textContent).toContain("fresh target"));
+    expect(other.element.textContent).not.toContain("fresh target");
     expect(container.querySelectorAll('[data-testid="overlay-card-region"]')).toHaveLength(0);
   });
 
@@ -2020,13 +2038,20 @@ describe("opening a conversation while another is mid-turn", () => {
     groupChatNew.mockResolvedValueOnce({ ok: false, error: "project-not-allowed" });
     api.chatGroup.mockImplementation((id: string) => {
       const made = groupImpl(id) as ReturnType<typeof groupImpl> & { chatNew?: unknown };
-      if (id === OTHER_GROUP) made.chatNew = groupChatNew;
+      if (id === OTHER_GROUP) {
+        made.chatNew = groupChatNew;
+        groupChatNew.mockImplementation(async () => {
+          made.chatGetHistory.mockResolvedValue({ sessionId: "fresh-unscoped-session", messages: [] });
+          return { ok: true };
+        });
+      }
       return made;
     });
     (api as unknown as { chatSessionDelete: unknown }).chatSessionDelete =
       vi.fn(async () => ({ ok: true, wasLoaded: true }));
 
-    await splitIntoTwoTiles(container);
+    const [, restarted] = await splitIntoTwoTiles(container);
+    if (!restarted) throw new Error("Expected the conversation tile to restart");
     const row = await waitFor(() => {
       const found = container.querySelector<HTMLElement>(`[data-testid="sidebar-session-session-${OTHER_GROUP}"]`);
       expect(found).not.toBeNull();
@@ -2039,7 +2064,10 @@ describe("opening a conversation while another is mid-turn", () => {
     await waitFor(() => expect(groupChatNew).toHaveBeenCalledTimes(2));
     expect(groupChatNew.mock.calls[0]?.[0]).toMatchObject({ projectRoot: "/proj-a" });
     expect(groupChatNew.mock.calls[1]?.[0]).toBeUndefined();
-    await waitFor(() => expect(container.textContent).toContain("허용되지 않은 프로젝트입니다."));
+    await waitFor(() => {
+      expect(container.textContent).toContain("허용되지 않은 프로젝트입니다.");
+      expect(restarted.element.textContent).not.toContain("hello");
+    });
   });
 
   it("clicking the streaming conversation's own row is navigation, not a load", async () => {
