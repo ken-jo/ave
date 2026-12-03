@@ -443,7 +443,12 @@ export class ContentStore {
         if (previous && !admission) this.removeWhenRetired(previous, activated.retired);
         return { action, entry };
       } catch (error) {
-        const retained = this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
+        const discarded = admission && await this.ledger.discardRefusedFirstRevision(entry).catch((error: unknown) => {
+          log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
+          return false;
+        });
+        const retained = discarded && !this.ledger.selectionDurable
+          || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
           await undo([["remove the new files", () => this.#files.remove(dir, { recursive: true, force: true })]]);
         }

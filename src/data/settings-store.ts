@@ -1204,7 +1204,7 @@ export class SettingsService {
       ...(this.settingsRecovery?.source && this.recoveryRecord !== undefined ? { repairSourceAvailable: true } : {}),
     };
     const selections = this.managedMarketplace ? this.#committedMarketplaceSelectors : this.saved.marketplace.contentSelections;
-    if (!selections && this.marketplaceSelection === "missing") return { status: "missing" };
+    if (!selections && this.marketplaceSelection === "missing") return { status: "missing", settingsPath: this.settingsPath };
     return {
       status: "verified",
       selections: structuredClone(selections ?? {}),

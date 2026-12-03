@@ -3,9 +3,13 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { createContentActivation } from "../../../ipc/domains/marketplace-content.js";
+import type { IpcDeps } from "../../../ipc/types.js";
+import * as settingsFiles from "../../../shared/ave-home-authority.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ContentStore } from "../store.js";
 
@@ -47,6 +51,48 @@ it("holds an unknown passive inventory when its ledger has disappeared", async (
     const swept = await (await ContentStore.open(options)).sweep();
     expect.soft(swept).toEqual([]);
     expect.soft(existsSync(previous)).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(root);
+  }
+});
+
+it("keeps proved absence after refusing the first settings selection and permits ordinary retry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "review-lifecycle-"));
+  vi.stubEnv("AVE_HOME", root);
+  const open = async () => {
+    const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace: true });
+    const store = await ContentStore.open({
+      root: join(root, "packages"),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+      sharedAuthority: settings,
+      activation: createContentActivation({ settingsService: settings } as IpcDeps),
+    });
+    return { settings, store };
+  };
+  try {
+    const { settings, store } = await open();
+    const settingsPath = settingsFilePath(root);
+    expect(existsSync(settingsPath)).toBe(false);
+    const replace = settingsFiles.replaceAveHomeAuthorityFileIf;
+    const writer = vi.spyOn(settingsFiles, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+      if (args[0] === settingsPath) throw new Error("injected selector refusal");
+      return replace(...args);
+    });
+    try {
+      await expect(store.install(stagedMessaging())).rejects.toThrow("injected selector refusal");
+    } finally {
+      writer.mockRestore();
+    }
+    expect(existsSync(settingsPath)).toBe(false);
+    const ledger = JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"));
+    expect(ledger.packages).toEqual([]);
+    expect(ledger.settingsRevisions).toBeUndefined();
+    expect(settings.getSaved("marketplace").installedMessagingConnections).toEqual([]);
+    const reopened = await open();
+    expect.soft(store.lifecycle().map(({ state }) => state)).not.toContain("withheld-ambiguous");
+    expect.soft(reopened.store.lifecycle().map(({ state }) => state)).not.toContain("withheld-ambiguous");
+    await expect.soft(reopened.store.install(stagedMessaging())).resolves.toHaveProperty("entry");
   } finally {
     vi.unstubAllEnvs();
     await cleanupTmpDir(root);

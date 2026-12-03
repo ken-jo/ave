@@ -92,7 +92,7 @@ interface SettingsSelectionStage {
 
 export type MarketplaceContentSelection =
   | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null>; settingsPath?: string; declaredKeys?: readonly string[] }
-  | { status: "missing" }
+  | { status: "missing"; settingsPath?: string }
   | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null>; repairSourceAvailable?: true };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
@@ -1039,6 +1039,23 @@ export class ContentLedger {
       await this.write(this.entries, { validate, publish() {} }, [...this.settingsRevisions, entry],
         this.pendingInstall ?? null, this.retainedEntries, repairs);
     });
+  }
+
+  /** A refused first selector leaves no authority for its staged revision. */
+  async discardRefusedFirstRevision(entry: LedgerEntry): Promise<boolean> {
+    const settings = this.selections?.();
+    const key = ledgerKey(entry.kind, entry.name);
+    if (settings?.status !== "missing" || !settings.settingsPath || this.settingsRepairs[key]
+      || this.entries.has(key) || this.legacySettings?.[key] !== undefined || entry.settingsBinding?.predecessor
+      || !this.settingsRevisions.includes(entry)) return false;
+    const validate = () => {
+      if (this.selections?.().status !== "missing"
+        || readAveHomeInputSync(settings.settingsPath!, { requireRegularFile: true }).status !== "absent"
+        || updateRecoveryIdentities(this.path)?.has(key) !== false) throw new Error("First settings selection no longer absent");
+      this.assertSettingsSelectionCurrent(entry.kind, entry.name, settings, entry);
+    };
+    await this.write(this.entries, { validate, publish() {} }, this.settingsRevisions.filter((revision) => revision !== entry));
+    return true;
   }
 
   /** Finalize only a rollback admitted by the current lifecycle. */
