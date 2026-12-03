@@ -5,7 +5,7 @@ import { basename, posix, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
 import { createNodeFolderFs, nodeFolderStat, readBoundedFolderFile, type FolderStat } from "../marketplace/sources/folder-fs.js";
-import { FolderTree } from "../marketplace/sources/folder-tree.js";
+import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-tree.js";
 import { type FolderRoot, isNetworkLinkText, MAX_LINKS_PER_RESOLUTION, normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
@@ -185,16 +185,20 @@ async function bindStudioPath(entered: string) {
     }
     if (changed) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping changed");
   };
+  await requireLocalStudioFolder(path, platform, fs, path);
+  if (platform === "win32") await requireLocalStudioFolder(resolvedPath(path), platform, fs, path);
+  return { fs, path, platform, windowsBindings, checkBindings };
+}
+
+async function requireLocalStudioFolder(...args: Parameters<typeof requireLocalFolder>): Promise<void> {
   try {
-    await requireLocalFolder(path, platform, fs, path);
-    if (platform === "win32") await requireLocalFolder(resolvedPath(path), platform, fs, path);
+    await requireLocalFolder(...args);
   } catch (error) {
     if (error instanceof ConfirmationRequiredError) {
       throw new StudioCaptureError("capture-remote-target", "Selected package is on a network location", { cause: error });
     }
     throw error;
   }
-  return { fs, path, platform, windowsBindings, checkBindings };
 }
 
 async function studioFolder(binding: Awaited<ReturnType<typeof bindStudioPath>>, path: string, selected: { dev: bigint; ino: bigint }) {
@@ -225,7 +229,7 @@ async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<ty
       continue;
     }
     const candidate = `/${[...resolved, name].join("/")}`;
-    await requireLocalFolder(candidate, platform, fs, path);
+    await requireLocalStudioFolder(candidate, platform, fs, path);
     const entry = await fs.lstat(candidate);
     if (entry.kind === "directory") {
       resolved.push(name);
@@ -237,6 +241,7 @@ async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<ty
     if (await isNetworkLinkText(target, platform, fs)) {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${candidate} links to a network location (${target})`, {
         detail: { reason: "link-to-network", path: candidate, target },
+        cause: new StudioCaptureError("capture-remote-target", "Selected package links to a network location"),
       });
     }
     if (posix.isAbsolute(target)) resolved.length = 0;
@@ -246,7 +251,7 @@ async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<ty
   // before dot-dot, even when canonicalization collapses those components.
   await lstat(`${absolute}/.`);
   const canonical = await realpath(absolute);
-  await requireLocalFolder(canonical, platform, fs, path);
+  await requireLocalStudioFolder(canonical, platform, fs, path);
   return posix.join(canonical, posix.basename(path));
 }
 
@@ -328,8 +333,17 @@ function isLegacyProjection(path: string): boolean {
   return /^\.(?:claude|codex)-plugin\//u.test(path) || path === ".mcp.json" || /^(?:commands|agents|hooks)\//u.test(path);
 }
 
+// Install preview keeps the strict folder reader's leaf rules; draft import does not.
+async function requirePosixPreviewLeaf(path: string): Promise<void> {
+  if (isSkippedFolderEntry(posix.basename(path))) throw new Error("Selected package file is filesystem metadata and cannot be read");
+  if ((await lstat(posix.dirname(path))).isSymbolicLink()) {
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Selected package folder is a symbolic link or reparse point");
+  }
+}
+
 async function readStudioArchive(selection: StudioSelection) {
   if (selection.stat.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
+  if (process.platform !== "win32") await requirePosixPreviewLeaf(selection.path);
   const bytes = await selection.readZip(MAX_BYTES);
   if (bytes.length > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
   const entries = readStudioArchiveEntries(bytes);

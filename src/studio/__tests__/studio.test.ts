@@ -395,6 +395,38 @@ describe("Studio drafts and package projections", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP install preview through a linked immediate parent", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    await mkdir(join(root, "outer", "archives"), { recursive: true });
+    await writeFile(join(root, "outer", "archives", "kit.zip"), studioZip(studioExportFiles(files, false, [])));
+    await symlink("outer/archives", join(root, "linked-archives"));
+    await symlink("outer", join(root, "linked-outer"));
+    const selected = join(root, "linked-archives", "kit.zip");
+
+    expect((await importStudioArchive(selected)).files).toEqual(files);
+    await expect(readLocalAgentPlugin(join(root, "linked-outer", "archives", "kit.zip"))).resolves.toBeDefined();
+    const read = vi.mocked(folderFileSystem.readBoundedFolderFile);
+    read.mockClear();
+    await expect(readLocalAgentPlugin(selected)).rejects.toThrow("Selected package folder is a symbolic link or reparse point");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP install preview of a metadata file name", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const selected = join(root, "._kit.zip");
+    await writeFile(selected, studioZip(studioExportFiles(files, false, [])));
+
+    expect((await importStudioArchive(selected)).files).toEqual(files);
+    const read = vi.mocked(folderFileSystem.readBoundedFolderFile);
+    read.mockClear();
+    await expect(readLocalAgentPlugin(selected)).rejects.toThrow("filesystem metadata");
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {
     const store = new PluginStudioStore();
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });

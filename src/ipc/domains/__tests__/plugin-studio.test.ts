@@ -4,7 +4,7 @@ vi.mock("node:fs", async original => (await import("../../../__tests__/support/s
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -299,6 +299,20 @@ describe("plugin Studio IPC", () => {
     const exported = await invoke(CHANNELS.pluginStudio.exportDraft, hostFrameEvent(), "team-kit", false);
     expect(exported).toMatchObject({ ok: false, code: "invalid-request" });
     expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { label: "an absolute automount link", target: "/net/ave-studio-test/archives" },
+    { label: "a relative link reaching an automount path", target: `${"../".repeat(64)}net/ave-studio-test/archives` },
+  ])("reports a POSIX ZIP parent through $label as a remote target", async ({ target }) => {
+    const channels = CHANNELS.pluginStudio;
+    const event = hostFrameEvent();
+    const alias = join(root, "linked-archives");
+    await symlink(target, alias);
+    for (const channel of [channels.previewInstallFromFile, channels.importPackage]) {
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [join(alias, "kit.zip")] });
+      await expect(invoke(channel, event)).resolves.toEqual({ ok: false, code: "capture-remote-target", message: "Package capture failed" });
+    }
   });
 
   it.each([32, 33])("applies the same entry depth limit to draft import and ZIP preview (%i segments)", async (depth) => {
