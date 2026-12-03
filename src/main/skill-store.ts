@@ -1,3 +1,4 @@
+import type { LocalContentOrigin } from "../marketplace/content/local-content-origin.js";
 // Flat and directory skills share the skillComponent contract in schemas/skill-package.schema.json. Both standalone and plugin-bundled delivery must
 // preserve its fields; seeded skills remain user-editable.
 import { readFile, readdir, realpath, stat, open } from "node:fs/promises";
@@ -205,6 +206,7 @@ export interface LoadedSkill extends SkillComponentFields {
   approvalKey?: string;
   pluginOwner?: PluginSkillOwner;
   agentPluginOwner?: { packageName: string; version: string; digest: string };
+  localOrigin?: LocalContentOrigin;
   // Bundled files shipped next to SKILL.md (stage-3). Metadata only — contents load on demand through `skill_read`. Always present; empty for flat skills.
   resources: readonly SkillResourceRef[];
 }
@@ -420,11 +422,23 @@ export interface SkillStoreOptions {
   bundledDir?: string;
 }
 
+export interface LocalStandaloneSkill {
+  localOrigin: LocalContentOrigin;
+  name: string;
+  fm: SkillFrontmatter & { description: string };
+  body: string;
+  files: readonly { path: string; data: Buffer }[];
+  resources: readonly SkillResourceRef[];
+  digest: string;
+}
+
 export class SkillStore {
   private readonly mcpSource: McpSkillSource | undefined;
   private readonly userDir: string;
   private readonly bundledDir: string | undefined;
   private pluginSkills = new Map<string, LoadedSkill>();
+  private localSkills = new Map<string, LoadedSkill>();
+  private localResources = new Map<string, ReadonlyMap<string, Buffer>>();
   private agentPluginSkills = new Map<string, LoadedSkill>();
   private agentPluginResources = new Map<string, ReadonlyMap<string, Buffer>>();
   // User skills shadow installed packages of the same name, including skills added after package installation.
@@ -447,13 +461,22 @@ export class SkillStore {
   }
 
   prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
+    return this.prepareAgentPluginSkills(packages);
+  }
+
+  prepareLocalContent(packages: readonly InstalledAgentPlugin[], standalone: readonly LocalStandaloneSkill[]): () => void {
+    return this.prepareAgentPluginSkills(packages, standalone);
+  }
+
+  private prepareAgentPluginSkills(packages: readonly InstalledAgentPlugin[], standalone?: readonly LocalStandaloneSkill[]): () => void {
     const next = new Map<string, LoadedSkill>();
     const nextResources = new Map<string, ReadonlyMap<string, Buffer>>();
-    for (const { name: packageName, version, content } of packages) {
+    for (const { name: authoredName, version, content, localOrigin } of packages) {
+      const packageName = localOrigin?.id ?? authoredName;
       const files = new Map(content.files.map((file) => [file.path, file.data]));
       if (files.size !== content.files.length) throw new Error("Duplicate installed agent plugin file");
       for (const [index, component] of content.components.skills.entries()) {
-        const selector = `agent-plugin:${packageName}:${component.name}`;
+        const selector = `${localOrigin ? "local" : "agent-plugin"}:${packageName}:${component.name}`;
         const root = `skills/${component.name}/`;
         const reference = content.references?.skills[index];
         if (content.references && !reference) throw new Error("Installed Agent Plugin skill reference is missing");
@@ -480,7 +503,8 @@ export class SkillStore {
           description: fm.description,
           ...skillComponentFields(fm),
           body: body.trim(),
-          filePath: `agent-plugin://${packageName}/${component.name}/SKILL.md`,
+          filePath: `${localOrigin ? "local" : "agent-plugin"}://${packageName}/${component.name}/SKILL.md`,
+          ...(localOrigin ? { localOrigin } : {}),
           approvalKey: `${selector}|${version}|${component.digest}`,
           agentPluginOwner: owner,
           resources: Object.freeze(refs),
@@ -488,23 +512,56 @@ export class SkillStore {
         nextResources.set(selector, resources);
       }
     }
+    for (const skill of standalone ?? []) {
+      const { localOrigin, name, fm, body, files, resources, digest } = skill;
+      const selector = `local:${localOrigin.id}:${name}`;
+      if (!parseAgentPluginSkillSelector(selector) || next.has(selector)) throw new Error("Invalid or duplicate local skill selector");
+      next.set(selector, Object.freeze({
+        name: selector, description: fm.description, ...skillComponentFields(fm), body, localOrigin,
+        filePath: `local://${localOrigin.id}/${name}/SKILL.md`,
+        approvalKey: `${selector}|${digest}`,
+        agentPluginOwner: { packageName: localOrigin.id, version: "", digest },
+        resources,
+      }));
+      const included = new Set(resources.map(({ path }) => path));
+      nextResources.set(selector, new Map(files.filter(({ path }) => included.has(path)).map(({ path, data }) => [path, data])));
+    }
     return () => {
+      if (standalone) {
+        this.localSkills = next;
+        this.localResources = nextResources;
+        return;
+      }
       this.agentPluginSkills = next;
       this.agentPluginResources = nextResources;
     };
   }
 
-  readAgentPluginResource(selector: string, owner: NonNullable<LoadedSkill["agentPluginOwner"]>, path: string): SkillResourceContent | null {
+  readAgentPluginResource(selector: string, owner: NonNullable<LoadedSkill["agentPluginOwner"]>, path: string, workspace?: string): SkillResourceContent | null {
     assertSafeResourcePath(path);
-    const current = this.agentPluginSkills.get(selector)?.agentPluginOwner;
+    const current = this.getProjectedSkill(selector, workspace)?.agentPluginOwner;
     if (!current || current.packageName !== owner.packageName || current.version !== owner.version || current.digest !== owner.digest) {
       throw new Error("skill package changed since load; call skill_load again");
     }
-    const data = this.agentPluginResources.get(selector)?.get(path);
+    const resources = selector.startsWith("local:") ? this.localResources : this.agentPluginResources;
+    const data = resources.get(selector)?.get(path);
     if (!data) return null;
     const content = data.toString("utf8");
     assertTextResource(content, path);
     return { path, content, bytes: data.length };
+  }
+
+  private getProjectedSkill(selector: string, workspace?: string): LoadedSkill | undefined {
+    const skill = (selector.startsWith("local:") ? this.localSkills : this.agentPluginSkills).get(selector);
+    return skill?.localOrigin && !skill.localOrigin.isCurrent(workspace) ? undefined : skill;
+  }
+
+  isLocalSkillCurrent(skill: LoadedSkill, workspace?: string): boolean {
+    return this.getProjectedSkill(skill.name, workspace) === skill;
+  }
+
+  private projectedSkills(workspace?: string): LoadedSkill[] {
+    return [...this.agentPluginSkills.values(), ...[...this.localSkills.values()].filter((skill) => skill.localOrigin?.isCurrent(workspace))];
   }
 
   isMcpSkillCurrent(owner: McpSkillOwner): boolean {
@@ -549,7 +606,7 @@ export class SkillStore {
   }
 
   // List user skills, then installed package skills a user skill does not shadow, then plugin skills.
-  async list(): Promise<LoadedSkill[]> {
+  async list(workspace?: string): Promise<LoadedSkill[]> {
     const out = await this.scanDir(this.userDir);
     const byName = new Map<string, LoadedSkill>();
     for (const s of out) byName.set(s.name, s);
@@ -563,11 +620,11 @@ export class SkillStore {
         if (basename(skill.filePath) === "SKILL.md" && !byName.has(skill.name)) byName.set(skill.name, skill);
       }
     }
-    return [...byName.values(), ...this.pluginSkills.values(), ...this.agentPluginSkills.values()];
+    return [...byName.values(), ...this.pluginSkills.values(), ...this.projectedSkills(workspace)];
   }
 
   // Synchronous lightweight catalog for prompt assembly. It returns only metadata; skill bodies stay behind `skill_load` and the approval gate.
-  listCatalogSync(): SkillCatalogEntry[] {
+  listCatalogSync(workspace?: string): SkillCatalogEntry[] {
     const out = this.scanCatalogDirSync(this.userDir);
     const byName = new Map<string, SkillCatalogEntry>();
     for (const s of out) {
@@ -609,7 +666,7 @@ export class SkillStore {
         triggers: skill.triggers,
         pluginOwner: skill.pluginOwner,
       })),
-      ...[...this.agentPluginSkills.values()].map((skill) => ({
+      ...this.projectedSkills(workspace).map((skill) => ({
         name: skill.name,
         description: skill.description,
         triggers: skill.triggers,
@@ -617,11 +674,12 @@ export class SkillStore {
     ];
   }
 
-  async load(name: string): Promise<LoadedSkill | null> {
+  async load(name: string, workspace?: string): Promise<LoadedSkill | null> {
     if (parseMcpSkillSelector(name)) return this.mcpSource?.load(name) ?? null;
     if (AGENT_PLUGIN_SKILL_SELECTOR_ALLOWLIST.test(name)) {
       const selector = parseAgentPluginSkillSelector(name);
-      return selector ? this.agentPluginSkills.get(name) ?? null : null;
+      await this.localSkills.get(name)?.localOrigin?.refreshPolicy();
+      return selector ? this.getProjectedSkill(name, workspace) ?? null : null;
     }
     if (PLUGIN_SKILL_SELECTOR_ALLOWLIST.test(name)) {
       return this.pluginSkills.get(name) ?? null;

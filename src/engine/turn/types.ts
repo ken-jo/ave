@@ -366,6 +366,7 @@ export interface PreflightGuardOptions {
 }
 
 export interface ToolScope {
+  workspace?: string;
   activePluginIds: Set<string>;
 
   activeToolNames: Set<string>;

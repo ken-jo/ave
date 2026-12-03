@@ -14,7 +14,7 @@ export function isPortableSkillName(name: string): boolean {
 }
 
 export const AGENT_PLUGIN_SKILL_SELECTOR_PATTERN =
-  `agent-plugin:((?=[a-z0-9.-]{1,${PACKAGE_NAME_SCHEMA.maxLength}}:)${PACKAGE_NAME_PATTERN}):(${PORTABLE_SKILL_NAME_PATTERN})(?![\\s\\S])`;
+  `(?:agent-plugin|local):((?=[a-z0-9.-]{1,${PACKAGE_NAME_SCHEMA.maxLength}}:)${PACKAGE_NAME_PATTERN}):(${PORTABLE_SKILL_NAME_PATTERN})(?![\\s\\S])`;
 
 const PLUGIN_SKILL_SELECTOR = new RegExp(`^${PLUGIN_SKILL_SELECTOR_PATTERN}$`);
 const AGENT_PLUGIN_SKILL_SELECTOR = new RegExp(`^${AGENT_PLUGIN_SKILL_SELECTOR_PATTERN}$`);

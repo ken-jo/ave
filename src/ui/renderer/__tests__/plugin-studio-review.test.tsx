@@ -1,12 +1,13 @@
 import "../../../../test/renderer/setup.js";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
-import type { PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../../../shared/plugin-studio.js";
+import type { LocalContentSourceView, LocalExecutionReview, PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../../../shared/plugin-studio.js";
+import { LocalContentView } from "../tabs/git-marketplace/LocalContentView.js";
 import { LocalPluginPackageSheet, PluginStudioView } from "../tabs/git-marketplace/PluginStudioView.js";
 
 describe("Studio review page", () => {
-  it("reports an interrupted draft as needing review and blocks install and sharing", async () => {
+  it("reports an interrupted draft as needing review and blocks local activation and sharing", async () => {
     const view: StudioDraftView = {
       draft: { version: 1, name: "team-kit", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
         parts: [], diagnostics: [], pendingHooks: [], reviewed: { treeDigest: "a".repeat(64), at: "2026-01-01T00:00:00Z" }, writeState: "pending" },
@@ -21,7 +22,7 @@ describe("Studio review page", () => {
     expect(screen.getByText(t("pluginStudio.hooksNotComposable"))).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "team-kit" }));
     expect(await screen.findByTestId("plugin-studio:review-status")).toHaveTextContent(t("pluginStudio.needsReview"));
-    expect(screen.getByTestId("plugin-studio:install")).toBeDisabled();
+    expect(screen.getByTestId("plugin-studio:run-local")).toBeDisabled();
     expect(screen.getByTestId("plugin-studio:share")).toBeDisabled();
   });
 
@@ -44,4 +45,56 @@ describe("Studio review page", () => {
     fireEvent.click(screen.getByTestId("plugin-studio:install-confirm"));
     await waitFor(() => expect(installFromFile).toHaveBeenCalledWith("one", [{ kind: "hook", index: 0, digest }]));
   });
+});
+
+it("shows the source and scope on the reused card and submits only pending local definitions", async () => {
+  const digest = "b".repeat(64);
+  const preview: LocalExecutionReview = {
+    previewId: "review-token", name: "review", path: "/example/project/.agents/plugins/review", scope: "project",
+    hookConfinement: "user-permissions", pendingHooks: [1], pendingMcp: [],
+    components: {
+      skills: [], prompts: [], agents: [], mcpServers: {}, routineTemplates: [],
+      hooks: [
+        { event: "pre", command: ["node", "./server/retained.cjs"], timeoutMs: 1200, digest },
+        { event: "pre", command: ["node", "./server/changed.cjs"], timeoutMs: 1200, digest },
+      ],
+    },
+  };
+  const approveLocalExecution = vi.fn(async () => ({ ok: true as const, value: [] }));
+  const installFromFile = vi.fn();
+  render(<LocalPluginPackageSheet api={{ approveLocalExecution, installFromFile } as unknown as PluginStudioApi}
+    preview={preview} onClose={vi.fn()} onInstalled={vi.fn()} />);
+  expect(screen.getByText(`${t("pluginStudio.localDevelopment")} · ${t("pluginStudio.projectScope")} · ${preview.path}`)).toBeInTheDocument();
+  expect(screen.queryByTestId("plugin-studio:hook-consent:0")).toBeNull();
+  const changed = screen.getByTestId("plugin-studio:hook-consent:1");
+  expect(changed).toHaveTextContent("changed.cjs");
+  fireEvent.click(within(changed).getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: t("pluginStudio.applyLocalExecution") }));
+  await waitFor(() => expect(approveLocalExecution).toHaveBeenCalledWith("review-token", [{ kind: "hook", index: 1, digest }]));
+  expect(installFromFile).not.toHaveBeenCalled();
+});
+
+it("revokes only the selected component and refreshes the local source row", async () => {
+  const pluginId = "local-agent-plugin/fixture";
+  const row: LocalContentSourceView = {
+    id: "fixture", path: "/example/project", automatic: false, scope: "project", candidates: ["fixture"], reviews: [],
+    approvedComponents: [
+      { pluginId, packageName: "fixture", kind: "hook", localId: "0" },
+      { pluginId, packageName: "fixture", kind: "mcpServer", localId: "notes" },
+    ],
+  };
+  const listLocalContent = vi.fn(async () => ({ ok: true as const, value: [row] }));
+  const setContributionTrust = vi.fn(async () => {
+    row.approvedComponents = row.approvedComponents.filter(({ kind }) => kind !== "hook");
+    return { ok: true as const, pluginId, kind: "hook" as const, localId: "0", approved: false };
+  });
+  render(<LocalContentView api={{ listLocalContent } as unknown as PluginStudioApi} setContributionTrust={setContributionTrust} />);
+  const hookLabel = `fixture · ${t("pluginStudio.localHookNumber", { number: 1 })}`;
+  const hook = await screen.findByText(hookLabel);
+  const rowElement = hook.parentElement;
+  if (!rowElement) throw new Error("Expected a component row");
+  fireEvent.click(within(rowElement).getByRole("button", { name: t("pluginConfigTab.contributionTrustRevoke") }));
+  await waitFor(() => expect(screen.queryByText(hookLabel)).not.toBeInTheDocument());
+  expect(setContributionTrust).toHaveBeenCalledExactlyOnceWith({ pluginId, kind: "hook", localId: "0", approved: false });
+  expect(screen.getByText("fixture · notes")).toBeInTheDocument();
 });

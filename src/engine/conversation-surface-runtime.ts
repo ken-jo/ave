@@ -16,12 +16,42 @@ import {
   type PlatformConversationTimeline,
 } from "./conversation-platform-protocol.js";
 
+/** Publication stays behind all conversation leases in this host. */
+function createConversationPublicationBarrier(primary: ConversationActivityCoordinator) {
+  const coordinators = new Map([[primary, primary.onIdle(notify)]]);
+  const listeners = new Set<() => void>();
+  const isBusy = () => [...coordinators.keys()].some((activity) => activity.isBusy());
+  function notify() {
+    if (isBusy()) return;
+    for (const listener of [...listeners]) {
+      if (isBusy()) return;
+      if (listeners.has(listener)) listener();
+    }
+  }
+  return {
+    isBusy,
+    onIdle(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    add(activity: ConversationActivityCoordinator) {
+      coordinators.set(activity, activity.onIdle(notify));
+      return () => {
+        coordinators.get(activity)?.();
+        coordinators.delete(activity);
+        notify();
+      };
+    },
+  };
+}
+
 export interface ConversationSurfaceRuntime {
   readonly timeline: PlatformConversationTimeline;
   /** Derived safe state used only by explicitly authorized shared surfaces. */
   readonly sharedProjection: SharedConversationProjectionStore;
   // Share execution leases and compatibility correlation IDs across surfaces.
   readonly activity: ConversationActivityCoordinator;
+  readonly publication: ReturnType<typeof createConversationPublicationBarrier>;
   /** Live public-turn ownership; only a matching host actor/share can cancel. */
   readonly turns: ConversationTurnRegistry;
 }
@@ -31,10 +61,12 @@ export function createConversationSurfaceRuntime(): ConversationSurfaceRuntime {
   const sharedProjection = createSharedConversationProjectionStore(timeline);
   // Runtime ownership prevents one optional transport from silencing another.
   sharedProjection.start();
+  const activity = createConversationActivityCoordinator();
   return {
     timeline,
     sharedProjection,
-    activity: createConversationActivityCoordinator(),
+    activity,
+    publication: createConversationPublicationBarrier(activity),
     turns: createConversationTurnRegistry(),
   };
 }

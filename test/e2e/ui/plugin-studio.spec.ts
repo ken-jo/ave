@@ -5,7 +5,7 @@ import { test, expect } from "./fixtures.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { admitFixturePlugins } from "./admit-fixture-plugins.js";
 
-test("form to review to local package install", async ({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome, t }, testInfo) => {
+test("form to local draft activation", async ({ app: seededApp, mainWindow: seededWindow, aveHome, userDataDir, tempHome, t }, testInfo) => {
   const mcpDir = join(aveHome, "mcp");
   await mkdir(mcpDir, { recursive: true });
   await writeFile(join(mcpDir, "servers.json"), JSON.stringify({ servers: [{ id: "sample-connector", transport: "stdio",
@@ -29,26 +29,15 @@ test("form to review to local package install", async ({ app: seededApp, mainWin
     await page.getByTestId("plugin-studio:confirm-env:sample-connector:STUDIO_SAMPLE").click();
     await page.getByTestId("plugin-studio:confirm-connector:sample-connector").click();
     await expect(page.getByTestId("plugin-studio:review")).toContainText("mcp.json");
-    await expect(page.getByTestId("plugin-studio:install")).toBeDisabled();
-    await page.getByText(t("pluginStudio.readConfirm")).click();
-    await page.getByTestId("plugin-studio:mark-reviewed").click();
-    await expect(page.getByTestId("plugin-studio:install")).toBeEnabled();
+    await expect(page.getByTestId("plugin-studio:share")).toBeDisabled();
+    await expect(page.getByTestId("plugin-studio:run-local")).toBeEnabled();
     await expect(page.getByTestId("plugin-studio:review")).toContainText("plugin.json");
     await page.screenshot({ path: testInfo.outputPath("plugin-studio-review.png") });
-    await page.getByTestId("plugin-studio:install").click();
-    await expect(page.getByTestId("plugin-studio:package-sheet")).toBeVisible();
-    await expect(page.getByTestId("plugin-studio:package-sheet")).toContainText("A team plugin");
-    await page.getByTestId("plugin-studio:install-confirm").click();
+    await page.getByTestId("plugin-studio:run-local").click();
+    await expect(page.getByTestId("plugin-studio:reload-local")).toBeVisible();
     await expect(page.getByTestId("plugin-studio:package-sheet")).toHaveCount(0);
-    const readTeamKit = async () => {
-      const ledger = JSON.parse(await readFile(join(aveHome, "packages", "ledger.json"), "utf8")) as { packages: Array<{ name: string; origin: { sourceId: string | null; payloadDir: string } }> };
-      return ledger.packages.find((entry) => entry.name === "team-kit");
-    };
-    await expect.poll(async () => (await readTeamKit())?.origin.sourceId).toBeNull();
-    // Each install lands in its own payload directory; the ledger names the active one.
-    const installed = await readTeamKit();
-    if (!installed) throw new Error("team-kit is missing from the package ledger");
-    const payloadDir = join(aveHome, "packages", installed.origin.payloadDir);
+    await expect(page.getByTestId("plugin-studio:share")).toBeDisabled();
+    const payloadDir = join(aveHome, "studio", "team-kit", "package");
     const mcp = await readFile(join(payloadDir, "mcp.json"), "utf8");
     expect(mcp).toContain("studio-sample==1.0.0");
     expect(mcp).toContain("visible-value");
@@ -80,6 +69,6 @@ test("imported hooks appear as review-only needs-input items", async ({ app, mai
   await expect(page.getByTestId("plugin-studio:pending-hook:0")).toContainText(t("pluginStudio.needsAdaptation"));
   await expect(page.getByTestId("plugin-studio:review")).toContainText(t("pluginStudio.needsInput"));
   await expect(page.getByTestId("plugin-studio:review")).toContainText("hooks.SessionStart[0].hooks[0]");
-  await expect(page.getByTestId("plugin-studio:install")).toBeDisabled();
+  await expect(page.getByTestId("plugin-studio:run-local")).toBeDisabled();
   await closeInlineSettings(app, page);
 });

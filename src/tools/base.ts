@@ -73,6 +73,7 @@ export interface ToolPolicyContext {
 }
 
 export interface Tool {
+  readonly availableInWorkspace?: (workspace?: string) => boolean;
   readonly name: string;
   readonly description: string;
   readonly source: ToolSource;

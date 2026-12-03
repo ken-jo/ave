@@ -1,3 +1,4 @@
+import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
@@ -8,6 +9,7 @@ import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from ".
 
 export interface AgentPluginMcpActivation {
   packageName: string;
+  localExecution?: LocalExecutionAuthority;
   version: string;
   generationRoot: string;
   dataDir: string;
@@ -65,7 +67,8 @@ export function resolveRuntimeMcp(
     if (!Object.hasOwn(activation.approvalDigests, localId)) throw new Error(`agent plugin ${activation.packageName} MCP ${localId} has no approval digest`);
     const approvalDigest = activation.approvalDigests[localId]!;
     const owner = {
-      pluginId: `agent-plugin/${activation.packageName}`,
+      pluginId: `${activation.localExecution ? "local-agent-plugin" : "agent-plugin"}/${activation.packageName}`,
+      ...(activation.localExecution ? { localExecution: activation.localExecution } : {}),
       pluginVersion: activation.version,
       activationId: activation.activationId,
       generationId: activation.generationId,
@@ -77,10 +80,12 @@ export function resolveRuntimeMcp(
       projections.push(prepareBundledMcpProjection(owner, config, approvalDigest));
       continue;
     }
+    const generationRoot = activation.localExecution?.componentDir("mcp", localId) ?? activation.generationRoot;
+    const roots = { ...activation, generationRoot };
     const label = `agent plugin ${activation.packageName} MCP ${localId}`;
     const argv = [server.command, ...(server.args ?? [])];
     const resolved = resolveBundledArgv({
-      generationRoot: activation.generationRoot,
+      generationRoot,
       dataDir: activation.dataDir,
       argv,
       baseFingerprint: server.digest,
@@ -89,18 +94,18 @@ export function resolveRuntimeMcp(
       launcherLiteralIndexes: portableLauncherLiteralIndexes(localId, server.command, server.args ?? []),
     });
     const env = Object.fromEntries(Object.entries(server.env ?? {}).map(([key, value]) =>
-      [key, resolveValue(value, activation, `${label}.env.${key}`, false)]));
+      [key, resolveValue(value, roots, `${label}.env.${key}`, false)]));
     const { digest: _digest, ...staticConfig } = server;
     const config = {
       ...staticConfig,
       command: resolved.argv[0],
       args: resolved.argv.slice(1),
-      cwd: resolveValue(server.cwd, activation, `${label}.cwd`, true),
-      env: { ...env, PLUGIN_ROOT: realpathSync(activation.generationRoot), PLUGIN_DATA: realpathSync(activation.dataDir) },
+      cwd: resolveValue(server.cwd, roots, `${label}.cwd`, true),
+      env: { ...env, PLUGIN_ROOT: realpathSync(generationRoot), PLUGIN_DATA: realpathSync(activation.dataDir) },
     };
     projections.push(prepareBundledMcpProjection({ ...owner, fingerprint: resolved.fingerprint }, config, approvalDigest, {
       pluginDataDir: realpathSync(activation.dataDir),
-      bundledPayloadRoot: realpathSync(activation.generationRoot),
+      bundledPayloadRoot: realpathSync(generationRoot),
     }));
   }
   return Object.freeze(projections);

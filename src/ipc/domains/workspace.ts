@@ -18,6 +18,7 @@ import {
   readPermissionSettings,
   PermissionSettingsUnreadableError,
   addAllowedDirectoryPersist,
+  type PendingWorkspaceRootRemoval,
 } from "../../permissions/permission-settings-store.js";
 import {
   buildRuntimeAllowedDirectories,
@@ -410,7 +411,10 @@ function computeRoots(): WorkspaceRoot[] {
   });
 }
 
-export function registerWorkspaceHandlers(deps: IpcDeps): void {
+export function registerWorkspaceHandlers(
+  deps: IpcDeps,
+  forgetLocalReceipts?: (intent: PendingWorkspaceRootRemoval) => Promise<void>,
+): void {
   // A `.pem` or `.key` file is opened to see whether it holds a private key only inside the person's projects: the
   // registered ones and the folders live conversations work in. If the project list cannot be read, only the latter
   // qualify and other such names are judged on the name alone.
@@ -825,6 +829,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
           context,
         );
         liveScopesRevoked = finalized.liveScopesRevoked;
+        await forgetLocalReceipts?.(intent);
       },
     });
     if (!execution) return null;
@@ -932,6 +937,7 @@ export function registerWorkspaceHandlers(deps: IpcDeps): void {
           CHANNELS.workspace.listRoots,
           context,
         );
+        await forgetLocalReceipts?.(intent);
       },
     });
     const settings = readPermissionSettings();

@@ -208,11 +208,12 @@ export function personaPromptIdFromUserMessage(
 export async function resolvePersonaRolePrompt(
   personaPromptStore: IpcDeps["personaPromptStore"],
   personaPromptId: string | undefined,
+  workspace?: string,
 ): Promise<{ ok: true; rolePrompt?: ActiveRolePrompt } | { ok: false; error: string }> {
   if (!personaPromptId) return { ok: true };
   if (!personaPromptStore) return { ok: false, error: "persona-prompt-not-found" };
   try {
-    const prompt = await personaPromptStore.get(personaPromptId);
+    const prompt = await personaPromptStore.get(personaPromptId, workspace);
     if (!prompt) return { ok: false, error: "persona-prompt-not-found" };
     return {
       ok: true,
@@ -296,7 +297,7 @@ export function parseChatSendPayload(
   };
 }
 
-const PLUGIN_PROMPT_ID = /^(?:extension|agent-plugin):[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/u;
+const PLUGIN_PROMPT_ID = /^(?:extension|agent-plugin|local):[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62}$/u;
 
 // Explicit host configuration: the plugin of an installed extension template the user picked, bound to the envelope that template
 // produces. Unknown templates, package templates without a runtime plugin, or a mismatched envelope scope nothing.
@@ -453,7 +454,13 @@ export async function handleChatSend(
     let turnEntered = false;
     try {
       abortSignal?.throwIfAborted();
-      const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId);
+      if (pluginPromptId?.startsWith("local:")) {
+        const template = await personaPromptStore?.getLocalTemplate(pluginPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
+        if (!template || parseStagedEnvelope(input)?.source !== agentPluginPromptEnvelopeSource(template)) {
+          return { ok: false, error: "local-prompt-unavailable" };
+        }
+      }
+      const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
       abortSignal?.throwIfAborted();
       // Recheck remote authority after asynchronous persona resolution; revocation may race it.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {

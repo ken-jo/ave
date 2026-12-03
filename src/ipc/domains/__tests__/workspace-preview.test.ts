@@ -1662,6 +1662,28 @@ describe("workspace handlers", () => {
       }
     });
 
+    it("retries local receipt cleanup before completing an explicit workspace removal", async () => {
+      const forgetLocalReceipts = vi.fn(async () => {
+        expect(additionalDirectories.value).toEqual([]);
+      }).mockRejectedValueOnce(new Error("Receipt cleanup interrupted"));
+      registerWorkspaceHandlers(previewDeps(), forgetLocalReceipts);
+      try {
+        const removed = await invoke(CHANNELS.workspace.removeRoot, OK_FRAME, root);
+        expect(removed).toMatchObject({ ok: true, cleanupPending: true });
+        expect(removed).not.toHaveProperty("undoToken");
+        expect(pendingWorkspaceRootRemovals.value).toHaveLength(1);
+
+        await invoke(CHANNELS.workspace.listRoots, OK_FRAME);
+        expect(pendingWorkspaceRootRemovals.value).toHaveLength(0);
+        expect(forgetLocalReceipts).toHaveBeenCalledTimes(2);
+        expect(forgetLocalReceipts).toHaveBeenLastCalledWith(expect.objectContaining({
+          source: CHANNELS.workspace.removeRoot,
+        }));
+      } finally {
+        registerWorkspaceHandlers(deps);
+      }
+    });
+
     it("offers no undo while the removal's cleanup is still pending", async () => {
       registerWorkspaceHandlers(previewDeps({ revokeRoutineScopes: vi.fn(async () => { throw new Error("routines locked"); }) }));
       try {

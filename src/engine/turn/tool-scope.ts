@@ -47,6 +47,7 @@ export function resolveToolScope(
     sessionActivatedPluginIds: Set<string>;
   },
   turnScopedPluginIds: ReadonlySet<string> = new Set(),
+  workspace?: string,
 ): ToolScope {
     const resetCarryForward = isBuiltinToolInventoryQuestion(input);
     const activePluginIds = new Set(
@@ -92,17 +93,17 @@ export function resolveToolScope(
     }
 
     // Count only eligible plugin/MCP tools; expose eagerly below the ceiling and defer at or above it.
-    const deferral = shouldDeferToolSchemas(deps, activePluginIds);
+    const deferral = shouldDeferToolSchemas(deps, activePluginIds, workspace);
 
   // Restrict carried and explicit loaded names to tools whose owner plugin remains in scope.
   const activeToolNames = new Set<string>();
     const forcedToolNames = new Set<string>();
-    const inScopeToolNames = scopedToolNameSet(deps, activePluginIds);
+    const inScopeToolNames = scopedToolNameSet(deps, activePluginIds, workspace);
   for (const name of resetCarryForward ? [] : (state.lastTurnToolNames ?? [])) {
       if (inScopeToolNames.has(name)) activeToolNames.add(name);
     }
     // Forced names cannot expose tools excluded from the model-visible registry.
-    const registeredToolNames = new Set(deps.toolRegistry.getModelVisibleTools().map((tool) => tool.name),
+    const registeredToolNames = new Set(deps.toolRegistry.getModelVisibleTools(workspace).map((tool) => tool.name),
   );
     for (const name of deps.forcedActiveToolNames ?? []) {
       if (registeredToolNames.has(name)) {
@@ -112,6 +113,7 @@ export function resolveToolScope(
     }
 
     return {
+      ...(workspace ? { workspace } : {}),
       activePluginIds,
       activeToolNames,
       forcedToolNames,
@@ -135,12 +137,12 @@ function includesMcp(deps: ConversationLoopDeps): boolean {
   return deps.headless !== true || deps.unattendedMcpEnabled === true;
 }
 
-function scopedToolNameSet(deps: ConversationLoopDeps, activePluginIds: Set<string>,
+function scopedToolNameSet(deps: ConversationLoopDeps, activePluginIds: Set<string>, workspace?: string,
 ): Set<string> {
     const includeMcp = includesMcp(deps);
     const names = new Set<string>();
   // Model-hidden app tools cannot count toward eager limits or become preloaded.
-    for (const tool of deps.toolRegistry.getModelVisibleTools()) {
+    for (const tool of deps.toolRegistry.getModelVisibleTools(workspace)) {
       if (tool.source === "plugin") {
         if (tool.pluginId && activePluginIds.has(tool.pluginId)) names.add(tool.name);
       } else if (tool.source === "mcp" && includeMcp) {
@@ -150,15 +152,15 @@ function scopedToolNameSet(deps: ConversationLoopDeps, activePluginIds: Set<stri
     return names;
   }
 
-export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginIds: Set<string>,
+export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginIds: Set<string>, workspace?: string,
 ): boolean {
-    const inScope = scopedToolNameSet(deps, activePluginIds);
+    const inScope = scopedToolNameSet(deps, activePluginIds, workspace);
     // Count limits prevent pathological eager catalogs even without token estimates.
     if (inScope.size >= EAGER_TOOL_EXPOSURE_CEILING) return true;
     if (inScope.size === 0) return false;
     // Below the count ceiling, defer if actual in-scope schema tokens exceed budget; exclude builtins.
     const schemas = deps.toolRegistry
-      .getToolSchemas()
+      .getToolSchemas(workspace)
       .filter((entry) => inScope.has(entry.name));
     const estimatedTokens = estimateTokens(JSON.stringify({ tools: schemas }));
     return estimatedTokens >= EAGER_TOOL_EXPOSURE_TOKEN_BUDGET;

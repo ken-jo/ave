@@ -1,3 +1,4 @@
+import type { LocalContentOrigin } from "./local-content-origin.js";
 /** Duplicate font families fail installation; corrupt ledgers apply the first claimant deterministically. */
 import { join } from "node:path";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -16,6 +17,7 @@ import type { BrokenContent, ContentStore, LoadedContent } from "./store.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
+import type { LocalReceiptScope } from "../../plugins/plugin-contribution-trust.js";
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
 
@@ -40,14 +42,31 @@ export interface InstalledInstruction {
 }
 
 export interface InstalledAgentPlugin {
+  localOrigin?: LocalContentOrigin;
   name: string;
   version: string;
   content: Extract<ParsedContent, { kind: "agent-plugin" }>;
 }
 
+export interface LocalExecutionAuthority {
+  sourceId: string;
+  receiptScope: LocalReceiptScope;
+  signal: AbortSignal;
+  launchReason: "reload" | "component-approval";
+  source: "linked" | "discovered" | "studio";
+  scope: "profile" | "project";
+  workspace?: string;
+  refreshPolicy(): Promise<void>;
+  isCurrent(workspace?: string): boolean;
+  assertStart(): void;
+  assertReconnect(): void;
+  componentDir(kind: "hook" | "mcp", id: string): string;
+}
+
 export interface InstalledAgentPluginRuntime extends InstalledAgentPlugin {
   dir: string;
   generationId: string;
+  localExecution?: LocalExecutionAuthority;
 }
 
 export class InstalledContentService {

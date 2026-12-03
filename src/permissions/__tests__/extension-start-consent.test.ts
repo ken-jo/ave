@@ -249,6 +249,19 @@ describe("extension start with no backend", () => {
     await settlePendingExtensionStarts(ATTENDED);
     expect(takeExtensionStartGrant("plugin-child:a")).toBeUndefined();
   });
+
+  it("refuses to spend a deferred answer after its attending turn is cancelled", async () => {
+    setExtensionStartAsker(fakeAsker(["yes"]));
+    const controller = new AbortController();
+    const pending = start("plugin-child:a");
+    deferExtensionStart(pending);
+    await settlePendingExtensionStarts({ ...ATTENDED, abortSignal: controller.signal });
+    const authority = takeExtensionStartGrant(pending.key);
+    expect(authority).toBeDefined();
+    expect(gate(pending.key, authority)).toBe("started");
+    controller.abort();
+    expect(gate(pending.key, authority, true)).toBe(EXTENSION_START_CONSENT_REQUIRED_CODE);
+  });
 });
 
 describe("extension start states a consent does not answer", () => {

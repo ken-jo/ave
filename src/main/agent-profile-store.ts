@@ -1,3 +1,4 @@
+import type { LocalContentOrigin } from "../marketplace/content/local-content-origin.js";
 // Profiles support <name>.md and <name>/AGENTS.md under the agents namespace; their bodies become agent_spawn prompts.
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { resolve, join, relative, isAbsolute } from "node:path";
@@ -14,7 +15,8 @@ import {
 
 const log = createLogger("ave");
 
-export const AGENT_NAME_ALLOWLIST = /^[a-zA-Z0-9_-]+$/;
+const AGENT_NAME_ALLOWLIST = /^[a-zA-Z0-9_-]+$/;
+export const AGENT_PROFILE_SELECTOR_ALLOWLIST = /^(?:[a-zA-Z0-9_-]+|(?:agent-plugin|local):[a-z][a-z0-9.-]{0,127}:[a-z][a-z0-9-]{0,62})$/u;
 const AGENT_PROFILE_MAX_BODY_BYTES = 16 * 1024;
 
 export interface AgentProfileFrontmatter {
@@ -27,6 +29,7 @@ export interface AgentProfileFrontmatter {
 }
 
 export interface LoadedAgentProfile {
+  localOrigin?: LocalContentOrigin;
   name: string;
   description: string;
   sourceTools: string[];
@@ -65,6 +68,7 @@ export class AgentProfileStore {
   private readonly userDir: string;
   // Agent profiles installed as marketplace packages: name → the package directory holding AGENTS.md. A user profile of the same name wins.
   private packageDirs = new Map<string, string>();
+  private localProfiles = new Map<string, LoadedAgentProfile>();
   private agentPluginProfiles = new Map<string, LoadedAgentProfile>();
 
   constructor(opts: AgentProfileStoreOptions = {}) {
@@ -81,12 +85,12 @@ export class AgentProfileStore {
     this.prepareInstalledAgentPlugins(packages)();
   }
 
-  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
+  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[], local = false): () => void {
     const next = new Map<string, LoadedAgentProfile>();
-    for (const { name: packageName, content } of packages) {
+    for (const { name: packageName, content, localOrigin } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
       for (const [index, component] of content.components.agents.entries()) {
-        const selector = `agent-plugin:${packageName}:${component.name}`;
+        const selector = localOrigin ? `local:${localOrigin.id}:${component.name}` : `agent-plugin:${packageName}:${component.name}`;
         const path = content.references ? content.references.agents[index]?.entry : `ai.agent-connector.ave/agents/${component.name}/AGENTS.md`;
         const bytes = path && files.get(path);
         if (!bytes) throw new Error(`installed agent plugin profile ${selector} is missing AGENTS.md`);
@@ -98,18 +102,20 @@ export class AgentProfileStore {
         if (next.has(selector)) throw new Error(`duplicate installed agent plugin profile ${selector}`);
         next.set(selector, {
           name: selector,
+          ...(localOrigin ? { localOrigin } : {}),
           description: fm.description ?? "",
           sourceTools: fm.tools?.filter((tool) => AGENT_NAME_ALLOWLIST.test(tool)) ?? [],
           triggers: fm.triggers ?? [],
           model: fm.model,
           mode: fm.mode,
           body: body.trim(),
-          filePath: `agent-plugin://${packageName}/${component.name}/AGENTS.md`,
+          filePath: localOrigin ? `local://${localOrigin.id}/${component.name}/AGENTS.md` : `agent-plugin://${packageName}/${component.name}/AGENTS.md`,
         });
       }
     }
     return () => {
-      this.agentPluginProfiles = next;
+      if (local) this.localProfiles = next;
+      else this.agentPluginProfiles = next;
     };
   }
 
@@ -154,7 +160,7 @@ export class AgentProfileStore {
   }
 
   // User agents, then installed package agents a user agent does not shadow.
-  async list(): Promise<LoadedAgentProfile[]> {
+  async list(workspace?: string): Promise<LoadedAgentProfile[]> {
     const byName = new Map<string, LoadedAgentProfile>();
     for (const profile of await this.listUser()) byName.set(profile.name, profile);
     for (const [name, dir] of this.packageDirs) {
@@ -162,7 +168,7 @@ export class AgentProfileStore {
       const profile = await this.readPackageProfile(name, dir);
       if (profile) byName.set(name, profile);
     }
-    return [...byName.values(), ...this.agentPluginProfiles.values()];
+    return [...byName.values(), ...this.agentPluginProfiles.values(), ...[...this.localProfiles.values()].filter((profile) => profile.localOrigin?.isCurrent(workspace))];
   }
 
   // The file of the user's own agent with this name, or null: an installed package of that name would never apply.
@@ -242,7 +248,11 @@ export class AgentProfileStore {
     return profiles;
   }
 
-  async load(name: string): Promise<LoadedAgentProfile | null> {
+  async load(name: string, workspace?: string): Promise<LoadedAgentProfile | null> {
+    if (name.startsWith("local:")) {
+      const profile = this.localProfiles.get(name);
+      return profile?.localOrigin?.isCurrent(workspace) ? profile : null;
+    }
     if (name.startsWith("agent-plugin:")) return this.agentPluginProfiles.get(name) ?? null;
     if (!AGENT_NAME_ALLOWLIST.test(name)) return null;
     const all = await this.list();

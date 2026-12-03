@@ -4,6 +4,7 @@ import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../pe
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
 import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
@@ -196,7 +197,15 @@ export async function runOneHookScript(
   }
   const start = Date.now();
   const inherited = turnExtensionPolicyContext.getStore();
-  const abortSignal = options.abortSignal ?? inherited?.abortSignal;
+  const turnSignal = options.abortSignal ?? inherited?.abortSignal;
+  const local = runnable.pluginOwner?.localExecution;
+  const abortSignal = local ? turnSignal ? AbortSignal.any([turnSignal, local.signal]) : local.signal : turnSignal;
+  const auditLocalStart = (transport: "http" | "stdio") => {
+    if (local) logPermissionEvent("local_component_started", {
+      component: "hook", source: local.source, scope: local.scope,
+      sourceId: permissionLogId(local.sourceId), reason: local.launchReason, transport,
+    });
+  };
 
   // Every result carries origin and the trusted script or argv hash for forensic attribution.
   const forensics = {
@@ -220,6 +229,7 @@ export async function runOneHookScript(
     ...extra,
   });
   if (abortSignal?.aborted) return deny("Hook execution cancelled");
+  if (local && !local.isCurrent(options.cwd)) return deny("Local hook source is unavailable in this workspace");
   if (directoryError) return deny(directoryError);
 
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_DELAY_MS) {
@@ -243,8 +253,12 @@ export async function runOneHookScript(
     try {
       const response = await runHttpHook(runnable.http, JSON.parse(stdinJson) as ScriptHookStdin, {
         hookId: runnable.id, runtime: options.httpHooks, timeoutMs, signal: abortSignal,
-        validateTrust: admitHook ? () => { admitHook(); return validateTrust?.() ?? true; } : validateTrust,
+        validateTrust: admitHook ? () => {
+          admitHook();
+          return (!local || local.isCurrent(options.cwd)) && (validateTrust?.() ?? true);
+        } : validateTrust,
       });
+      auditLocalStart("http");
       return hookOutcome(forensics, deny, { code: 0, stdout: response.stdout, stderr: "", stdoutCapped: false,
         timedOut: false, cancelled: abortSignal?.aborted === true, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start });
@@ -393,6 +407,7 @@ export async function runOneHookScript(
   const admitHook = runnable.validateTrust || confinement ? bindAveHomeAuthority() : undefined;
   const assertHookStillAdmitted = (): void => {
     abortSignal?.throwIfAborted();
+    if (local && !local.isCurrent(options.cwd)) throw new Error("Local hook source is unavailable in this workspace");
     if (runnable.validateTrust && !runnable.validateTrust()) throw new Error("Hook definition changed before execution");
     if (admittedPlan && !isHookShellPlanCurrent(admittedPlan)) {
       throw new Error("Hook shell execution policy changed before spawn");
@@ -535,6 +550,7 @@ export async function runOneHookScript(
   }
 
   if (contained) {
+    auditLocalStart("stdio");
     return await runContainedHook({ holder: contained, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
       outcome: (observed) => hookOutcome(forensics, deny, { ...observed, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start }) });
@@ -549,6 +565,7 @@ export async function runOneHookScript(
       { label: "hook:script" }, onSpawn,
     );
     targetLaunch?.sendEnvironment(child);
+    auditLocalStart("stdio");
     return child;
   };
   if (hookResources) {

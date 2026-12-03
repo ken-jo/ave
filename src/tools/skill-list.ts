@@ -10,8 +10,8 @@ export function createSkillListTool(store: SkillStore): Tool {
     category: "read",
     isReadOnly: () => true,
     jsonSchema: { type: "object", properties: {} },
-    execute: async () => {
-      const skills = store.listCatalogSync();
+    execute: async (_input, ctx) => {
+      const skills = store.listCatalogSync(ctx.cwd);
       return { output: JSON.stringify({ skills }), isError: false };
     },
   });

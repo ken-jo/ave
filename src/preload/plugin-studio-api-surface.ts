@@ -25,7 +25,14 @@ export function buildPluginStudioApiSurface(): PluginStudioApi {
     exportInstalled: (name, projection) => call(channels.exportInstalled, name, projection),
     exportToCheckout: (name) => call(channels.exportToCheckout, name),
     previewInstallFromFile: () => call(channels.previewInstallFromFile),
-    previewInstallDraft: (name) => call(channels.previewInstallDraft, name),
+    runLocalDraft: (name) => call(channels.runLocalDraft, name),
+    listLocalContent: () => call(channels.listLocalContent),
+    trustLocalProject: () => call(channels.trustLocalProject),
+    linkLocalFolder: (mode) => call(channels.linkLocalFolder, mode),
+    openLocalAuthoringDirectory: () => call(channels.openLocalAuthoringDirectory),
+    approveLocalExecution: (id, approvals) => call(channels.approveLocalExecution, id, approvals),
+    reloadLocalContent: () => call(channels.reloadLocalContent),
+    unlinkLocalFolder: (id) => call(channels.unlinkLocalFolder, id),
     installFromFile: (previewId, componentConsents) => call(channels.installFromFile, previewId, componentConsents),
   } satisfies PluginStudioApi);
 }

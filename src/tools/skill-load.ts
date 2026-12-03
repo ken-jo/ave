@@ -139,7 +139,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       try {
         skill = generationLease
           ? deps.store.loadPluginGeneration(generationLease.generation, skillName)
-          : await deps.store.load(skillName);
+          : await deps.store.load(skillName, ctx.cwd);
       } catch (error) {
         generationLease?.release();
         return { output: JSON.stringify({ error: errorMessage(error) }), isError: true };
@@ -154,7 +154,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
 
       try {
       // Editable skill bodies and bundled names/sizes must match approved material; any change requires approval again.
-      const alreadyApproved = await deps.approvals.isApproved(
+      const alreadyApproved = skill.localOrigin !== undefined || await deps.approvals.isApproved(
         approvalRecordKey(skill),
         skillApprovalMaterial(skill),
       );
@@ -203,7 +203,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
         };
       }
       const skillOwner = skill.mcpOwner;
-      const skillCurrent = () => !skillOwner || deps.store.isMcpSkillCurrent(skillOwner);
+      const skillCurrent = () => skill.localOrigin ? deps.store.isLocalSkillCurrent(skill, ctx.cwd) : !skillOwner || deps.store.isMcpSkillCurrent(skillOwner);
       const skillChanged = () => ({ output: JSON.stringify({ error: "Skill changed during approval; reload and approve it again" }), isError: true });
       if (!alreadyApproved) {
         if (!skillCurrent()) return skillChanged();
@@ -218,6 +218,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
         }
       }
       if (!invocationCurrent() || !await refreshController() || !invocationCurrent()) return interrupted();
+      await skill.localOrigin?.refreshPolicy();
       if (!skillCurrent()) return skillChanged();
       const lateSkillDenial = deps.overlay.mcpAdmissionDenial?.(deps.store, sessionId, "skill_load", { skillName });
       if (lateSkillDenial) return { output: JSON.stringify({ error: lateSkillDenial }), isError: true };

@@ -58,6 +58,7 @@ import {
   MCP_PROMPT_NAME_MAX_CHARS,
 } from "../shared/mcp-prompt-bounds.js";
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
+import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
 import { resolveBundledUvBinaryPath, type BundledUvRuntimeOptions } from "../main/uv-runtime.js";
 import {
@@ -385,7 +386,7 @@ export interface McpTransport {
   readonly kind: "stdio" | "http" | "loopback";
   open(): Promise<void>;
   send(message: JsonRpcMessage, opts?: McpSendOptions): Promise<void>;
-  close(): Promise<void>;
+  close(waitForExit?: boolean): Promise<void>;
   isAlive(): boolean;
   onMessage(handler: (msg: JsonRpcResponse) => void): void;
   onClose(handler: (reason: string) => void): void;
@@ -457,7 +458,8 @@ export class McpClient {
     };
   }
 
-  async connect(): Promise<void> {
+  async connect(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
 
     const validation = this.governance.validateServer(this.config);
     if (!validation.valid) {
@@ -473,24 +475,39 @@ export class McpClient {
     }
 
     this.state.status = "connecting";
-
+    const startup = signal ? new AbortController() : undefined;
+    let closing: Promise<void> | undefined;
+    let openPending = false;
+    let abortedDuringOpen = false;
+    const abort = () => {
+      abortedDuringOpen = openPending;
+      startup?.abort(signal?.reason);
+      closing = this.disconnect(true);
+      void closing.catch(() => undefined);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    let opening: McpTransport | undefined;
     try {
       const admit = this.admitStart;
       const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
-          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, () => {
+          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
             })
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
-            () => this.state.status === "connecting" ? admit : undefined));
+            () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
 
       this.transport.onMessage((msg) => this.handleResponse(msg));
       this.transport.onClose((reason) => this.handleTransportClose(reason));
       // Streaming transports call this on every incoming chunk; reset per-request timers so long streaming responses don't hit timeout.
       this.transport.onActivity?.(() => this.resetPendingTimers());
 
-      await this.transport.open();
+      opening = this.transport;
+      openPending = true;
+      await opening.open();
+      openPending = false;
+      signal?.throwIfAborted();
 
       // RC handshake (#1230, design §3.6): stateless; no `initialize`. Probe `server/discover` (which carries the per-request
       // RC `_meta`) to read the server's capabilities. The probe runs in the default "final" mode so the `_meta` is stamped.
@@ -580,6 +597,7 @@ export class McpClient {
       await this.discoverResourceTemplates();
       await this.discoverSkills();
 
+      signal?.throwIfAborted();
       this.state.status = "connected";
       this.state.connectedAt = new Date().toISOString();
 
@@ -594,8 +612,14 @@ export class McpClient {
     } catch (err) {
       this.state.status = "error";
       this.state.lastError = errorMessage(err);
-      await this.closeTransport();
+      await closing;
+      // A cancelled asynchronous open can acquire its transport after
+      // disconnect took ownership. Close again after acquisition has settled.
+      if (abortedDuringOpen && opening) this.transport ??= opening;
+      await this.closeTransport(signal !== undefined);
       throw err;
+    } finally {
+      signal?.removeEventListener("abort", abort);
     }
   }
 
@@ -1009,14 +1033,14 @@ export class McpClient {
   }
 
   /** 서버 연결 해제 + 도구 제거 */
-  async disconnect(): Promise<void> {
+  async disconnect(waitForExit = false): Promise<void> {
     this.stopHealthCheck();
     this.rejectAllPending(t("be_mcpClient.serverDisconnected"));
 
     // ToolRegistry에서 도구 제거 + 디스커버리 산출물 정리
     this.clearDiscoveredSurfaces();
 
-    await this.closeTransport();
+    await this.closeTransport(waitForExit);
 
     this.state.status = "disconnected";
     this.state.lastError = undefined;
@@ -1635,13 +1659,17 @@ export class McpClient {
     this.stopHealthCheck();
   }
 
-  private async closeTransport(): Promise<void> {
+  private async closeTransport(waitForExit = false): Promise<void> {
     const transport = this.transport;
     if (!transport) return;
     this.transport = null;
     try {
-      await transport.close();
-    } catch {
+      await transport.close(waitForExit);
+    } catch (error) {
+      if (waitForExit) {
+        this.transport ??= transport;
+        throw error;
+      }
       // 이미 종료됨
     }
   }
@@ -1778,8 +1806,12 @@ class StdioTransport implements McpTransport {
   private processStdin: Writable | null = null;
   private processStdout: Readable | null = null;
 
-  constructor(private readonly config: McpStdioServerConfig, private readonly admitStart?: AveHomeAuthorityEffect,
-    private readonly assertWindowsLaunchAllowed?: () => void) {}
+  constructor(
+    private readonly config: McpStdioServerConfig,
+    private readonly admitStart?: AveHomeAuthorityEffect,
+    private readonly startSignal?: AbortSignal,
+    private readonly assertWindowsLaunchAllowed?: () => void,
+  ) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1881,9 +1913,11 @@ class StdioTransport implements McpTransport {
         generation: mcpStdioStartIdentity(this.config),
         command, args: spawnCommand.args, scripts: scripts ?? [], allowRememberedTrust: scripts !== undefined,
         cwd, environment: safeEnvironment,
+        ...(this.startSignal ? { signal: this.startSignal } : {}),
         ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
         assertCurrent: () => {
           if (this.closedExternally) throw new Error("MCP transport is closing");
+          this.startSignal?.throwIfAborted();
           this.admitStart?.();
         },
         ...(limitation ? { limitation } : {}),
@@ -1981,6 +2015,7 @@ class StdioTransport implements McpTransport {
       this.wrappedOwner = markMcpServerWrapped(this.config.id);
 
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}:asrt`);
+      this.admitStart?.();
       this.process = spawn(cmd, args, {
         // stdin pipe MUST stay writable for newline-delimited JSON-RPC.
         stdio: targetLaunch.withStdio(["pipe", "pipe", "pipe"]),
@@ -2079,6 +2114,7 @@ class StdioTransport implements McpTransport {
       allowRead: payload,
       allowWrite,
       ownedReadRoots: payload,
+      ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
     });
@@ -2181,7 +2217,7 @@ class StdioTransport implements McpTransport {
     }
   }
 
-  async close(): Promise<void> {
+  async close(waitForExit = false): Promise<void> {
     this.closedExternally = true;
     const contained = this.native;
     if (contained !== null) {
@@ -2199,7 +2235,14 @@ class StdioTransport implements McpTransport {
         this.nativeEnded = true;
         this.releaseContained(contained);
       }
-      if (process.platform === "win32") await terminatingContainedMcpServers.get(this.config.id);
+      if (waitForExit || process.platform === "win32") {
+        await terminatingContainedMcpServers.get(this.config.id);
+        if (waitForExit && (quarantinedContainedMcpServers.has(this.config.id) ||
+          ("quarantined" in contained && contained.quarantined))) {
+          this.native = contained;
+          throw new Error("MCP holder teardown could not be verified");
+        }
+      }
       return;
     }
     // Capture the process reference BEFORE nulling `this.process` so the SIGKILL fallback timer can still reach it. Without this,
@@ -2216,20 +2259,22 @@ class StdioTransport implements McpTransport {
     } catch {
       // A broken stdin must not suppress process termination below.
     }
+    const ownsWindowsStart = process.platform === "win32" && ownedWindowsStdioStarts.get(this.config.id) === this;
+    const exited = (waitForExit || ownsWindowsStart) && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
+      ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined;
     const forceKillTimer = terminateChildProcess(proc, 3_000, { processGroup: wrappedGroup });
     const clearForceKill = (): void => clearTimeout(forceKillTimer);
     proc.once("exit", clearForceKill);
     proc.once("close", clearForceKill);
-    if (process.platform === "win32" && ownedWindowsStdioStarts.get(this.config.id) === this) {
-      const exited = new Promise<void>(resolve => {
-        proc.once("exit", resolve);
-        proc.once("close", resolve);
-      });
+    if (ownsWindowsStart && exited) {
       try {
         await raceWithTimeout(exited, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, () => new Error("MCP stdio exit was not confirmed"));
-      } catch {
+      } catch (error) {
         quarantinedContainedMcpServers.add(this.config.id);
+        if (waitForExit) throw error;
       }
+    } else {
+      await exited;
     }
   }
 
@@ -2338,6 +2383,7 @@ class HttpTransport implements McpTransport {
      * `electron` cannot be imported by a module a test loads, and rather than read off `config` because the config describes the SERVER while this describes how this host reaches it. */
     private readonly networkFetch: typeof fetch,
     private readonly startAdmission: () => AveHomeAuthorityEffect | undefined,
+    private readonly startSignal?: AbortSignal,
   ) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
@@ -2361,7 +2407,7 @@ class HttpTransport implements McpTransport {
 
     if (!this.config.allowPrivateNetworks) {
       try {
-        await runMcpAdmittedTurn(() => ensurePublicHttpUrl(this.config.url), this.startAdmission());
+        await raceWithAbort(runMcpAdmittedTurn(() => ensurePublicHttpUrl(this.config.url), this.startAdmission()), this.startSignal);
       } catch (err) {
         if (err instanceof NetworkGuardError) {
           throw new NetworkGuardError(`network guard: ${err.message}`);
@@ -2369,6 +2415,7 @@ class HttpTransport implements McpTransport {
         throw err;
       }
     }
+    this.startSignal?.throwIfAborted();
     this.alive = true;
   }
 

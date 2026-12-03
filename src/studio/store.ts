@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
@@ -15,7 +15,7 @@ import type { StudioConnectorConfirmation, StudioConnectorCopyPreview, StudioCon
 import { exportPortableMcp, parsePortableMcp, projectPortableMcp, type BundledMcpAuth } from "../mcp/portable-mcp.js";
 import { lintStudioFiles } from "./lint.js";
 import { importStudioArchive, type ImportedStudioPackage } from "./import.js";
-import { studioFileText } from "./package.js";
+import { openStudioFolder, openWindowsStudioFolder, studioFileText } from "./package.js";
 import { checkStudioEntryPathLimits } from "./archive.js";
 import { portableStudioConnector, verifyStudioConnectorPreview } from "./connector.js";
 import { clearedImportedHooks } from "../hooks/hook-import-export.js";
@@ -597,8 +597,31 @@ export class PluginStudioStore {
     return readPackageFiles(name);
   }
 
-  async installableFiles(name: string): Promise<Array<{ path: string; data: Buffer }>> {
-    return this.reviewedFiles(name);
+  localPackagePath(name: string): string {
+    return join(namespace.dir, draftName(name), "package");
+  }
+
+  async bindCompletedWrite(name: string): Promise<() => Promise<void>> {
+    const root = dirname(this.localPackagePath(name));
+    const windows = process.platform === "win32";
+    const openWindows = () => openWindowsStudioFolder(root, { rejectLinks: true });
+    const firstFolder = windows ? await openWindows() : await openStudioFolder(root, await lstat(root, { bigint: true }));
+    const read = async (folder: typeof firstFolder) => {
+      if (folder.root.path !== firstFolder.root.path || folder.root.dev !== firstFolder.root.dev || folder.root.ino !== firstFolder.root.ino) {
+        throw new Error("Studio draft folder changed during local capture");
+      }
+      const bytes = await folder.readFile("draft.json", MAX_BYTES, false);
+      if (!bytes) throw new Error("Studio draft record is missing");
+      const draft = parseDraft(parseStrictJson(bytes.toString("utf8")), name);
+      if (draft.writeState === "pending") throw new Error("Studio draft has an incomplete write; save it again");
+      if (windows) await folder.finishStudioCapture();
+      return bytes;
+    };
+    const before = await read(firstFolder);
+    return async () => {
+      const folder = windows ? await openWindows() : await openStudioFolder(root, firstFolder.root);
+      if (!(await read(folder)).equals(before)) throw new Error("Studio draft changed during local capture; reload again");
+    };
   }
 
   async markShared(name: string): Promise<void> {

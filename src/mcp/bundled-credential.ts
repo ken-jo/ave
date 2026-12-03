@@ -1,5 +1,5 @@
 export interface BundledPackageRef {
-  kind: "plugin" | "agent-plugin";
+  kind: "plugin" | "agent-plugin" | "local-agent-plugin";
   name: string;
 }
 
@@ -10,12 +10,12 @@ export interface BundledCredentialDeclaration {
   apiKeyHeader?: string;
 }
 
-export function bundledCredentialDeclaration(value: BundledCredentialDeclaration): string {
+export function bundledCredentialDeclaration(value: BundledCredentialDeclaration, definition?: string): string {
   if (value.auth !== "api-key") throw new Error("bundled MCP credential declaration is missing");
   if (value.transport !== "stdio" && value.transport !== "http") throw new Error("bundled MCP credential transport is invalid");
   const target = value.transport === "stdio" ? value.apiKeyEnv : value.apiKeyHeader;
   if (!target) throw new Error("bundled MCP credential target is missing");
-  return JSON.stringify([value.transport, value.auth, target]);
+  return JSON.stringify(definition === undefined ? [value.transport, value.auth, target] : [value.transport, value.auth, target, definition]);
 }
 
 export function boundBundledCredential(declaration: string, secret: string): string {
@@ -50,7 +50,7 @@ export function parseBundledConfigId(id: string): { packageRef: BundledPackageRe
   let value: unknown;
   try { value = JSON.parse(id.slice("bundled:".length)) as unknown; }
   catch { throw new Error("bundled MCP config id is invalid"); }
-  if (!Array.isArray(value) || value.length !== 3 || (value[0] !== "plugin" && value[0] !== "agent-plugin")
+  if (!Array.isArray(value) || value.length !== 3 || (value[0] !== "plugin" && value[0] !== "agent-plugin" && value[0] !== "local-agent-plugin")
     || typeof value[1] !== "string" || !value[1] || typeof value[2] !== "string" || !value[2]) {
     throw new Error("bundled MCP config id is invalid");
   }
