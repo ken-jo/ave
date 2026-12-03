@@ -2020,13 +2020,20 @@ describe("opening a conversation while another is mid-turn", () => {
     groupChatNew.mockResolvedValueOnce({ ok: false, error: "project-not-allowed" });
     api.chatGroup.mockImplementation((id: string) => {
       const made = groupImpl(id) as ReturnType<typeof groupImpl> & { chatNew?: unknown };
-      if (id === OTHER_GROUP) made.chatNew = groupChatNew;
+      if (id === OTHER_GROUP) {
+        made.chatNew = groupChatNew;
+        groupChatNew.mockImplementation(async () => {
+          made.chatGetHistory.mockResolvedValue({ sessionId: "fresh-unscoped-session", messages: [] });
+          return { ok: true };
+        });
+      }
       return made;
     });
     (api as unknown as { chatSessionDelete: unknown }).chatSessionDelete =
       vi.fn(async () => ({ ok: true, wasLoaded: true }));
 
-    await splitIntoTwoTiles(container);
+    const [, restarted] = await splitIntoTwoTiles(container);
+    if (!restarted) throw new Error("Expected the conversation tile to restart");
     const row = await waitFor(() => {
       const found = container.querySelector<HTMLElement>(`[data-testid="sidebar-session-session-${OTHER_GROUP}"]`);
       expect(found).not.toBeNull();
@@ -2039,7 +2046,10 @@ describe("opening a conversation while another is mid-turn", () => {
     await waitFor(() => expect(groupChatNew).toHaveBeenCalledTimes(2));
     expect(groupChatNew.mock.calls[0]?.[0]).toMatchObject({ projectRoot: "/proj-a" });
     expect(groupChatNew.mock.calls[1]?.[0]).toBeUndefined();
-    await waitFor(() => expect(container.textContent).toContain("허용되지 않은 프로젝트입니다."));
+    await waitFor(() => {
+      expect(container.textContent).toContain("허용되지 않은 프로젝트입니다.");
+      expect(restarted.element.textContent).not.toContain("hello");
+    });
   });
 
   it("clicking the streaming conversation's own row is navigation, not a load", async () => {
