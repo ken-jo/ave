@@ -1,3 +1,4 @@
+import "../../../__tests__/support/mutation-admission-mocks.js";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +30,8 @@ import { InstalledContentService } from "../service.js";
 import { ContentStore, type StagedContent } from "../store.js";
 
 const STAGE_FAILURE = "Injected package authority refusal";
+// Each matrix cell reopens several profiles and verifies their native directory authority.
+const REPAIR_CASE_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 15_000;
 const encryption: SecretEncryption = {
   isAsyncEncryptionAvailable: async () => true,
   getSelectedStorageBackend: () => "gnome_libsecret",
@@ -235,9 +238,7 @@ describe("package repair publication", () => {
       componentApprovals: async () => ({ hooks: [], mcpServers: [] }), callsInFlight: () => false,
     }));
     const bridge = buildInstalledContentApiSurface();
-    await ensureInstalledContent({ installedContent: bridge });
     const rendererRecovery = () => {
-      // biome-ignore lint/correctness/useHookAtTopLevel: The renderer subscription hook is replaced with its snapshot reader in this test.
       const { marketplaceRecoveryPackages, marketplaceRepairPackages } = useInstalledContent();
       return { recovery: marketplaceRecoveryPackages, repair: marketplaceRepairPackages };
     };
@@ -248,7 +249,7 @@ describe("package repair publication", () => {
       expect(result.content.broken).toEqual([]);
       expect(result.content.marketplaceRecoveryPackages).toEqual(recovery);
       expect(result.content.marketplaceRepairPackages).toEqual(recovery);
-      expect(rendererRecovery()).toEqual({ recovery, repair: recovery });
+      await vi.waitFor(() => expect(rendererRecovery()).toEqual({ recovery, repair: recovery }), { timeout: 5_000 });
     };
     const observe = async (view: Awaited<ReturnType<typeof open>>, state: "withheld-ambiguous" | "repairing" | "settled" | "removed") => {
       const held = state === "withheld-ambiguous" || state === "repairing";
@@ -287,6 +288,7 @@ describe("package repair publication", () => {
       }
     };
     await observe(installed, "withheld-ambiguous");
+    await ensureInstalledContent({ installedContent: bridge });
     await assertControls(true);
     const apply = () => operation === "reinstall"
       ? installed.store.install(staged, { repair: true })
@@ -380,7 +382,6 @@ describe("package repair publication", () => {
     if (!commitsSelection) await apply();
     const committed = operation === "remove" ? "removed" : "settled";
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(CHANNELS.marketplaceContent.changed, undefined));
-    await vi.waitFor(() => expect(rendererRecovery()).toEqual({ recovery: undefined, repair: undefined }));
     await assertControls(false);
     await observe(installed, committed);
     await observe(await open(), committed);
@@ -420,5 +421,5 @@ describe("package repair publication", () => {
     expect(saved).not.toHaveProperty("settingsRepairs");
     expect(saved).not.toHaveProperty("pendingInstall");
     expect((await open()).store.list()).toEqual(expect.arrayContaining([expect.objectContaining({ name: prior.name, version: "2.0.0" })]));
-  }, 15_000);
+  }, REPAIR_CASE_TIMEOUT_MS);
 });
