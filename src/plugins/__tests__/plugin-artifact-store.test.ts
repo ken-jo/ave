@@ -57,8 +57,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 import {
   ArtifactRollbackError,
+  assertRetainedLocalCapture,
   assertSafeArtifactSlug,
+  type RetainedLocalCapture,
 } from "../plugin-artifact-store.js";
+import { assertLocalExtensionStart, PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { verifyInstallReceiptRaw } from "../plugin-install-receipt.js";
 import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "../plugin-contributions.js";
@@ -81,6 +84,47 @@ describe("Local capture stages", () => {
   const manifest = Buffer.from(JSON.stringify(agentPluginsDocument({
     id: "acme", version: "1.0.0", name: "Acme", entry: "dist/main.js", tools: [],
   })));
+
+  it.each(["host", "win32"] as const)("requires a retained artifact and the current exact local consent on %s", async (platform) => {
+    const tmp = makeTmpDir();
+    const previousPlatform = process.platform;
+    let capture: RetainedLocalCapture | undefined;
+    try {
+      if (platform === "win32") setProcessPlatform("win32");
+      const store = makeStore(tmp);
+      const sourceBinding = "a".repeat(64);
+      const retained = await store.retainLocalCapture("acme", {
+        sourceBinding, files: [{ path: "plugin.json", data: manifest }, { path: "dist/main.js", data: Buffer.from("first") }],
+      });
+      capture = retained;
+      const trust = new PluginContributionTrustStore("extensionEntry");
+      const owner = {
+        pluginId: sourceBinding, pluginVersion: "1.0.0", localId: "entry",
+        generationId: retained.generationId, fingerprint: retained.receipt.artifactSha256,
+        localExecution: { sourceId: "sample-source", receiptScope: { child: "", physicalPath: tmp } },
+      };
+      const revoked = new AbortController();
+      const assertSource = vi.fn();
+      expect(() => assertRetainedLocalCapture({ ...retained })).toThrow("was not retained");
+      expect(() => trust.bindLocalExtensionStart(owner, retained, revoked.signal, assertSource)).toThrow("consent is no longer valid");
+      trust.approveLocal(owner, retained.receipt.artifactSha256);
+      const binding = trust.bindLocalExtensionStart(owner, retained, revoked.signal, assertSource);
+      expect(() => assertLocalExtensionStart({ ...binding })).toThrow("no bound consent");
+      expect(() => assertLocalExtensionStart(binding)).not.toThrow();
+      expect(assertSource).toHaveBeenCalled();
+      trust.reconcileLocalReceipts(() => false);
+      expect(() => assertLocalExtensionStart(binding)).toThrow("consent is no longer valid");
+      trust.approveLocal(owner, retained.receipt.artifactSha256);
+      revoked.abort(new Error("source was revoked"));
+      expect(() => assertLocalExtensionStart(binding)).toThrow("source was revoked");
+      await retained.release();
+      expect(existsSync(retained.pluginRoot)).toBe(false);
+    } finally {
+      if (capture && existsSync(capture.pluginRoot)) await capture.release();
+      setProcessPlatform(previousPlatform);
+      await cleanupTmpDir(tmp);
+    }
+  });
 
   it("checks staged bytes and rejects the capture as registry provenance", async () => {
     const tmp = makeTmpDir();

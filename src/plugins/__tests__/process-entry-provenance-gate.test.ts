@@ -25,6 +25,7 @@ vi.mock("../isolation/out-of-process-plugin.js", async (importOriginal) => {
 });
 
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -55,6 +56,9 @@ import type { PluginRuntime } from "../runtime.js";
 import type { PluginManifest } from "../types.js";
 import { _resetForTest as resetDevFlags, setIsPackaged } from "../../boot/dev-flags.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { PluginArtifactStore } from "../plugin-artifact-store.js";
+import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
+import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../__tests__/support/mac-holder-route.js";
 
 withSourceHostResources();
 
@@ -174,6 +178,125 @@ async function unidentifiedRuntime(): Promise<PluginRuntime> {
   await writeTestPluginRegistry(fixture, []);
   return makeTestPluginRuntime(fixture, { installReceiptCacheRoot: cacheRoot, manifestPaths: [manifestPath] });
 }
+
+it("switches an installed extension to a consented local entry and restores the installed payload", async () => {
+  setIsPackaged(true);
+  const tool = { name: "read_build", inputSchema: { type: "object" as const, properties: {} } };
+  const raw = JSON.stringify(agentPluginsDocument(makeTestManifest({ id: PLUGIN_ID, entry: "entry.mjs", tools: [tool] })));
+  const entry = (text: string) => `export default () => ({handlers:{read_build:()=>${JSON.stringify(text)}}});`;
+  await writeFile(manifestPath, raw);
+  await writeFile(join(pluginDir, "entry.mjs"), entry("installed"));
+  await writeReceipt(cacheRoot, pluginDir, "v3");
+  const savedReceipt = await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8");
+  const runtime = await registryRuntime();
+  await runtime.load();
+  await runtime.startAll();
+  expect(await runtime.call("read_build")).toBe("installed");
+
+  const store = new PluginArtifactStore({ installRoot: fixture.pluginsRoot, cacheRoot });
+  const sourceBinding = "a".repeat(64);
+  const retain = () => store.retainLocalCapture(PLUGIN_ID, { sourceBinding, files: [
+    { path: "plugin.json", data: Buffer.from(raw) },
+    { path: "entry.mjs", data: Buffer.from(entry("local")) },
+  ] });
+  const trust = new PluginContributionTrustStore("extensionEntry");
+  const controller = new AbortController();
+  const bind = (capture: Awaited<ReturnType<typeof retain>>) => {
+    const owner = {
+      pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
+      localId: "entry", fingerprint: capture.receipt.artifactSha256,
+      localExecution: { sourceId: "fixture-source", receiptScope: { child: "", physicalPath: fixture.rootDir } },
+    };
+    trust.approveLocal(owner, capture.receipt.artifactSha256);
+    return trust.bindLocalExtensionStart(owner, capture, controller.signal, () => {});
+  };
+  const failedCapture = await retain();
+  const refused = bind(failedCapture);
+  await expect(runtime.activateLocalArtifact({ localCapture: refused, confirmSwitch: false, assertPublicationAllowed: () => {} }))
+    .rejects.toThrow("explicit switch");
+  await expect(runtime.activateLocalArtifact({ localCapture: refused, confirmSwitch: true,
+    assertPublicationAllowed: () => { throw new Error("Publication lost authority"); } }))
+    .rejects.toThrow("Publication lost authority");
+  expect(await runtime.call("read_build")).toBe("installed");
+  const localCapture = bind(await retain());
+  const activated = await runtime.activateLocalArtifact({ localCapture, confirmSwitch: true, assertPublicationAllowed: () => {} });
+  await activated.completion;
+  expect(await runtime.call("read_build")).toBe("local");
+  expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBe(localCapture);
+  expect(await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8")).toBe(savedReceipt);
+  expect(await readFile(join(pluginDir, "entry.mjs"), "utf8")).toBe(entry("installed"));
+  controller.abort(new Error("Local source was withdrawn"));
+  await expect(runtime.call("read_build")).rejects.toThrow("Local source was withdrawn");
+  await runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding);
+  expect(await runtime.call("read_build")).toBe("installed");
+  expect(await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8")).toBe(savedReceipt);
+});
+
+it.skipIf(!MAC_HOLDER_ROUTE)("starts a consented native capture through the contained holder", async () => {
+  const holder = provenMacHolderRoute();
+  setIsPackaged(true);
+  const store = new PluginArtifactStore({ installRoot: fixture.pluginsRoot, cacheRoot });
+  const processSource = join(fixture.rootDir, "process-probe.c");
+  const processProgram = join(fixture.rootDir, "process-probe");
+  const sourceBinding = "b".repeat(64);
+  let capture: Awaited<ReturnType<typeof store.retainLocalCapture>> | undefined;
+  try {
+    await writeFile(processSource, String.raw`
+      #include <stdio.h>
+      #include <stdlib.h>
+      #include <string.h>
+      int main(void) {
+        char *line = NULL;
+        size_t capacity = 0;
+        while (getline(&line, &capacity, stdin) > 0) {
+          char *id = strstr(line, "\"id\":\"");
+          if (!id) continue;
+          id += 6;
+          char *end = strchr(id, '"');
+          if (!end) return 1;
+          printf("{\"jsonrpc\":\"2.0\",\"id\":\"%.*s\",\"result\":", (int)(end - id), id);
+          if (strstr(line, "/instance/construct")) {
+            printf("{\"implementedToolNames\":[\"read_build\"],\"lifecycleHooks\":[],");
+            printf("\"pluginProtocol\":{\"requires\":[]},\"servesUiResources\":false}");
+          } else {
+            printf("{\"_meta\":{\"ai.agent-connector.ave/rawResult\":{\"launched\":true,\"data\":\"%s\"}}}", getenv("PLUGIN_DATA"));
+          }
+          puts("}");
+          fflush(stdout);
+        }
+        free(line);
+        return 0;
+      }`);
+    execFileSync("cc", [processSource, "-o", processProgram], { stdio: "pipe" });
+    const manifest: PluginManifest = {
+      ...PROCESS_MANIFEST, process: { command: "./process-probe" },
+      tools: [{ name: "read_build", inputSchema: { type: "object", properties: {} } }],
+    };
+    capture = await store.retainLocalCapture(PLUGIN_ID, { sourceBinding, files: [
+      { path: "plugin.json", data: Buffer.from(JSON.stringify(agentPluginsDocument(manifest))) },
+      { path: "process-probe", data: await readFile(processProgram) },
+    ] });
+    const runtime = await makeTestPluginRuntime(fixture, { installReceiptCacheRoot: cacheRoot });
+    const trust = new PluginContributionTrustStore("extensionEntry");
+    const owner = {
+      pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
+      localId: "entry", fingerprint: capture.receipt.artifactSha256,
+      localExecution: { sourceId: "native-fixture", receiptScope: { child: "", physicalPath: fixture.rootDir } },
+    };
+    const revoked = new AbortController();
+    trust.approveLocal(owner, capture.receipt.artifactSha256);
+    const localCapture = trust.bindLocalExtensionStart(owner, capture, revoked.signal, () => {});
+    const activated = await runtime.activateLocalArtifact({ localCapture, confirmSwitch: true, assertPublicationAllowed: () => {} });
+    await activated.completion;
+    expect(await runtime.call("read_build")).toMatchObject({ launched: true, data: expect.stringContaining(sourceBinding) });
+    expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.confinement).toBe("macos-seatbelt");
+    revoked.abort();
+    await runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding);
+  } finally {
+    await holder.release();
+    await capture?.release();
+  }
+});
 
 const REFUSED: ReadonlyArray<[string, Provenance, boolean]> = [
   ["a tree-rung git receipt", "tree", false],

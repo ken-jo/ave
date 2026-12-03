@@ -31,6 +31,9 @@ export type OutOfProcessPluginSpecKeysAreExact = Expect<
     | "onChildSpawned"
     | "takeExtensionStart"
     | "integrity"
+    | "processProvenance"
+    | "localCapture"
+    | "principal"
   >
 >;
 

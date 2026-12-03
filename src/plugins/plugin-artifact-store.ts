@@ -3,8 +3,8 @@ import { bindAveHomeFiles, retryAveHomeRename } from "../shared/ave-home-authori
 /** Artifact storage owns atomic extraction, version snapshots and history for separate plugin-kind roots. */
 
 import AdmZip from "adm-zip";
-import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { readFile, readdir } from "node:fs/promises";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { isResolvedPathWithin } from "./plugin-storage-containment.js";
 import { assertPayloadOnlyPluginTree, carryPluginStateDirs, carryPluginSocketDirs } from "./plugin-storage-layout.js";
@@ -42,6 +42,8 @@ import {
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { PackageEntryIndex } from "../marketplace/content/package-entry-index.js";
 import { validatePluginManifestShape } from "./agent-plugin-manifest.js";
+import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "./plugin-contributions.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
 export { assertSafeArtifactSlug } from "./plugin-id.js";
 
 const log = createLogger("plugin-artifact-store");
@@ -80,6 +82,56 @@ export interface RequiredMarketplaceRootTextFile {
   filename: string;
   maxBytes: number;
   packageLabel: string;
+}
+
+export interface RetainedLocalCapture {
+  readonly pluginRoot: string;
+  readonly generationId: string;
+  readonly receipt: Readonly<Pick<LocalCaptureReceipt, "pluginId" | "version" | "sourceBinding" | "artifactSha256">>;
+  readonly receiptRaw: string;
+  verify(): Promise<void>;
+  assertSealed(): void;
+  release(): Promise<void>;
+}
+
+const retainedLocalCaptures = new WeakSet<RetainedLocalCapture>();
+const LOCAL_CAPTURE_CACHE = "+local-captures+";
+
+/** Boot recovery runs before any linked generation can be active. */
+export async function recoverLocalCaptureGenerations(cacheRoot: string): Promise<void> {
+  const localCache = resolve(cacheRoot, LOCAL_CAPTURE_CACHE);
+  const list = (path: string) => readdir(path, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  });
+  for (const source of await list(localCache)) {
+    if (!source.isDirectory() || !/^[a-f0-9]{64}$/u.test(source.name)) continue;
+    for (const generation of await list(resolve(localCache, source.name, "generations"))) {
+      if (!generation.isDirectory() || !/^[a-f0-9]{64}$/u.test(generation.name)) continue;
+      await removeRetainedPluginGeneration(localCache, source.name, generation.name);
+    }
+  }
+}
+
+export function assertRetainedLocalCapture(capture: RetainedLocalCapture): void {
+  if (!retainedLocalCaptures.has(capture)) throw new Error("Local build generation was not retained by the artifact store");
+  capture.assertSealed();
+}
+
+function sealedPayloadIdentity(root: string): string {
+  const entries = [realpathSync(root)];
+  const visit = (path: string) => {
+    const stat = lstatSync(path, { bigint: true });
+    const directory = stat.isDirectory();
+    if ((!directory && (!stat.isFile() || stat.nlink !== 1n)) || (stat.mode & 0o222n) !== 0n
+      || stat.dev === 0n || stat.ino === 0n) {
+      throw new Error("Local build generation contains an unsealed or unverifiable member");
+    }
+    entries.push([path, stat.dev, stat.ino, stat.mode, stat.size, stat.ctimeNs, stat.mtimeNs].join("\0"));
+    if (directory) for (const name of readdirSync(path).sort()) visit(resolve(path, name));
+  };
+  visit(root);
+  return sha256Hex(entries.join("\0"));
 }
 export class ArtifactRollbackError extends AggregateError {
   readonly backupDir?: string;
@@ -645,6 +697,50 @@ export class PluginArtifactStore {
     } finally {
       await this.removeAbandonedStage(stage);
     }
+  }
+
+  /** Stage a source-qualified build without writing an install receipt or registry row. */
+  async retainLocalCapture(
+    slug: string,
+    input: Parameters<PluginArtifactStore["withLocalCapture"]>[1],
+  ): Promise<RetainedLocalCapture> {
+    return this.withLocalCapture(slug, input, async ({ pluginRoot, receipt, receiptRaw }) => {
+      const cache = resolve(this.cacheRoot, LOCAL_CAPTURE_CACHE);
+      const generationId = sha256Hex(randomUUID());
+      const payload = await materializePluginGenerationRoot(
+        pluginRoot, cache, receipt.sourceBinding, generationId, receiptRaw, receipt.pluginId, receipt,
+      );
+      const binding = Object.freeze({ sourceBinding: receipt.sourceBinding, artifactSha256: receipt.artifactSha256 });
+      const release = () => removeRetainedPluginGeneration(cache, binding.sourceBinding, generationId);
+      try {
+        const identity = sealedPayloadIdentity(payload);
+        const assertSealed = () => {
+          if (sealedPayloadIdentity(payload) !== identity) throw new Error("Local build generation identity changed");
+        };
+        const verify = async () => {
+          assertSealed();
+          const result = await verifyInstallReceiptRaw(receiptRaw, slug, payload, binding);
+          if (!result.ok) throw new Error(`Local build generation could not be verified: ${result.reason}`);
+          assertSealed();
+        };
+        await verify();
+        const capture = Object.freeze({
+          pluginRoot: payload,
+          generationId,
+          receipt: Object.freeze({ ...binding, pluginId: receipt.pluginId, version: receipt.version }),
+          receiptRaw,
+          verify,
+          assertSealed,
+          release,
+        });
+        retainedLocalCaptures.add(capture);
+        return capture;
+      } catch (error) {
+        try { await release(); }
+        catch (cleanupError) { throw new AggregateError([error, cleanupError], "Local build verification and cleanup failed"); }
+        throw error;
+      }
+    });
   }
 
   persistPreparedInstallReceipt(slug: string, raw: string): Promise<void> {
