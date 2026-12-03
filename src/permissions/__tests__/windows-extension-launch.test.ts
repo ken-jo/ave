@@ -1453,6 +1453,29 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(failure).toMatchObject(new MxcWritableDenyAncestorError(limitation.denied, limitation.grant));
   });
 
+  it.each<{ kind: string; policy: TurnExtensionPolicy }>([
+    { kind: "no desktop owner", policy: { allowExternalHooks: true } },
+    { kind: "headless", policy: { allowExternalHooks: true, headless: true } },
+    { kind: "remote", policy: { allowExternalHooks: true,
+      remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
+  ])("preserves the ranked plugin hook refusal for $kind", async ({ policy }) => {
+    const limitation = setupProtectedNameLimitation();
+    runtime.spawnHolder.mockRejectedValueOnce(limitation);
+    const { manager } = pluginHookFixture();
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    await expect(turnExtensionPolicyContext.run(policy, () => manager.runPreToolUse({
+      toolName: "fs_write", source: "builtin", category: "write", input: {}, sessionId: "hook session", trustOrigin: "user-keyboard",
+    }, { cwd }))).resolves.toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining(new MxcWritableDenyAncestorError(limitation.denied, limitation.grant).message),
+    });
+    expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it("keeps the incumbent when only the configured-deny policy epoch changes during the card", async () => {
     const limitation = setupProtectedNameLimitation();
     const offered = deferred<string>();

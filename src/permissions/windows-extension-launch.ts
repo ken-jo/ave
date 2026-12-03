@@ -253,15 +253,15 @@ export async function startTrustedWindowsExtension<T>(
   startMxc: () => Promise<T>,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
   const { attempt } = input;
+  const limitation = input.limitation;
+  const ineligible = () => limitation === undefined ? refusal() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
   const session = trustedWindowsDesktopOwner.getStore();
   const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
-  if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) throw refusal();
+  if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) throw ineligible();
   const services = desktop;
   const policy = turnExtensionPolicyContext.getStore();
   const startKey = `${input.kind}:${input.componentId}`;
-  const limitation = input.limitation;
   const hasLimitation = limitation !== undefined;
-  const ineligible = () => limitation === undefined ? refusal() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
   const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
   if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
     || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
