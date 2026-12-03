@@ -4,10 +4,8 @@ import type { StudioLocalPreview } from "../../shared/plugin-studio.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import type { ScriptHookManager } from "../../hooks/script-hook-manager.js";
-import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { createLogger } from "../../lib/logger.js";
-import type { McpManager } from "../../mcp/mcp-manager.js";
-import { PluginMcpTrustStore } from "../../mcp/plugin-mcp-projection.js";
+import { BundledMcpCleanupError, type McpManager } from "../../mcp/mcp-manager.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import type { LocalExecutionReview } from "../../shared/plugin-studio.js";
@@ -19,8 +17,13 @@ import type { InstalledAgentPluginRuntime, LocalExecutionAuthority } from "./ser
 
 const log = createLogger("local-execution");
 
+function candidateCleanupUnverified(error: unknown): boolean {
+  return error instanceof BundledMcpCleanupError ||
+    (error instanceof AggregateError && error.errors.some(candidateCleanupUnverified));
+}
+
 export interface LocalExecutionCandidate extends Omit<InstalledAgentPluginRuntime, "dir" | "generationId"> {
-  source: Omit<LocalExecutionAuthority, "assertStart" | "signal" | "launchReason">;
+  source: Omit<LocalExecutionAuthority, "assertStart" | "assertReconnect" | "componentDir" | "signal" | "launchReason">;
   path: string;
 }
 
@@ -44,24 +47,29 @@ export class LocalExecution {
   private readonly mcp: AgentPluginMcpRuntime;
   private readonly hooks: AgentPluginHookRuntime;
   private readonly active = new Map<string, LocalActivation>();
+  private readonly staging = new Set<LocalActivation>();
   private readonly retiring = new Set<LocalActivation>();
   private readonly removals = new Map<string, Promise<void>>();
 
   constructor(manager: McpManager, hooks: ScriptHookManager, private readonly activity: Activity, private readonly workspace: () => string | undefined) {
-    this.mcp = new AgentPluginMcpRuntime(manager, { local: true, trust: new PluginMcpTrustStore() });
-    this.hooks = new AgentPluginHookRuntime(hooks, { local: true, trust: new PluginHookTrustStore() });
+    this.mcp = new AgentPluginMcpRuntime(manager, { local: true });
+    this.hooks = new AgentPluginHookRuntime(hooks, { local: true });
     manager.registerBundledCredentialSource("local-agent-plugin", {
       installedPackages: async () => undefined,
       list: () => [...this.active.values()].flatMap(({ candidate }) => {
         if (!candidate.source.isCurrent(this.workspace())) return [];
         const { components, files } = candidate.content;
-        const digests = agentPluginComponentDigests(components, files).mcpServers;
+        const digests = agentPluginComponentDigests(components, files, true).mcpServers;
         return Object.entries(components.mcpServers).flatMap(([serverName, server]) => {
           const credentialDefinition = digests[serverName];
           return credentialDefinition ? [{ ...server, credentialDefinition, packageName: candidate.name, serverName }] : [];
         });
       }),
-      reconnect: async () => { throw new Error("Reload local content to reconnect this component"); },
+      reconnect: async (name, server) => {
+        const active = this.active.get(name);
+        if (!active?.item.localExecution?.isCurrent(this.workspace())) throw new Error("Local MCP source is unavailable");
+        await this.mcp.reconnectLocal(name, server);
+      },
     });
   }
 
@@ -70,11 +78,15 @@ export class LocalExecution {
   }
 
   warning(sourceId: string): string | undefined {
+    const warnings: string[] = [];
     for (const { candidate } of this.active.values()) {
       if (candidate.source.sourceId !== sourceId) continue;
-      const [degraded] = this.mcp.degraded(candidate.name);
-      if (degraded) return `${degraded.localId}: ${degraded.message}`;
+      for (const { localId, message } of this.mcp.degraded(candidate.name)) warnings.push(`${localId}: ${message}`);
+      const digests = agentPluginComponentDigests(candidate.content.components, candidate.content.files, true);
+      const components = [...digests.wholePackageMcp, ...digests.wholePackageHooks.map((index) => `hook ${index + 1}`)];
+      if (components.length) warnings.push(`Static dependencies could not be verified for ${components.join(", ")}. Approval covers the entire package.`);
     }
+    return warnings.join(" ") || undefined;
   }
 
   invalidateReviews(): void {
@@ -88,14 +100,26 @@ export class LocalExecution {
       return;
     }
     signal.throwIfAborted();
-    const generation = await stageLocalGeneration(candidate.content.files);
+    const { components, files } = candidate.content;
+    const { reachableHooks, reachableMcp } = agentPluginComponentDigests(components, files, true);
+    const componentFiles = new Map([
+      ...components.hooks.map((_, index) => [`hook:${index}`, reachableHooks.get(index) ?? null] as const),
+      ...Object.keys(components.mcpServers).map((name) => [`mcp:${name}`, reachableMcp.get(name) ?? null] as const),
+    ]);
+    const generation = await stageLocalGeneration(files, componentFiles);
     const revoked = new AbortController();
     let published = false;
+    let cleanupUnverified = false;
     const localExecution: LocalExecutionAuthority = {
       ...candidate.source,
       signal: revoked.signal,
       launchReason: "reload",
+      componentDir: (kind, id) => generation.componentDir(`${kind}:${id}`),
       isCurrent: (workspace) => !revoked.signal.aborted && candidate.source.isCurrent(workspace),
+      assertReconnect: () => {
+        if (!candidate.source.isCurrent(this.workspace())) throw new Error("Local MCP source is unavailable in this workspace");
+        localExecution.assertStart();
+      },
       assertStart: () => {
         if (!published) signal.throwIfAborted();
         revoked.signal.throwIfAborted();
@@ -106,6 +130,7 @@ export class LocalExecution {
     const item = { ...candidate, dir: generation.dir, generationId: generation.generationId, localExecution };
     const next: LocalActivation = { candidate, generation, item, revoked, retirements: [] };
     const previous = this.active.get(candidate.name);
+    this.staging.add(next);
     try {
       const retired = await this.publish(next, signal, [], [], () => {
         published = true;
@@ -113,8 +138,12 @@ export class LocalExecution {
       });
       if (previous) this.cleanAfter(previous, retired);
       await this.updateReview(next);
+    } catch (error) {
+      cleanupUnverified = candidateCleanupUnverified(error);
+      throw error;
     } finally {
-      if (!published) await generation.remove();
+      this.staging.delete(next);
+      if (!published && !cleanupUnverified) await generation.remove();
     }
   }
 
@@ -147,7 +176,7 @@ export class LocalExecution {
   private async updateReview(active: LocalActivation): Promise<void> {
     const { candidate, item } = active;
     const components = item.content.components;
-    const digests = agentPluginComponentDigests(components, item.content.files);
+    const digests = agentPluginComponentDigests(components, item.content.files, true);
     const mcp = await this.mcp.approvals(item.name);
     const hooks = await this.hooks.approvals(item.name);
     const pendingMcp = mcp.filter(({ name, approved }) => !approved && digests.mcpServers[name] !== null).map(({ name }) => name);
@@ -165,12 +194,13 @@ export class LocalExecution {
     const base = active.item.localExecution;
     if (!base) throw new Error("Local activation has no execution authority");
     let preparing = true;
+    const preparationSignal = AbortSignal.any([signal, base.signal]);
     const localExecution: LocalExecutionAuthority = {
       ...base,
       launchReason: mcp.length || hooks.length ? "component-approval" : "reload",
       assertStart: () => {
         if (preparing) {
-          signal.throwIfAborted();
+          preparationSignal.throwIfAborted();
           if (base.workspace && !base.isCurrent(this.workspace())) throw new Error("Workspace changed during local reload");
         }
         base.assertStart();
@@ -183,9 +213,9 @@ export class LocalExecution {
     };
     await commitContentProjections([
       async (commit) => { retired.push((await this.hooks.activate(item, hooks, prepare(commit))).retired); },
-      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit))).retired); },
+      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit), preparationSignal)).retired); },
     ], async (publication) => {
-      await this.atIdle(signal, () => {
+      await this.atIdle(preparationSignal, () => {
         localExecution.assertStart();
         publication?.validate();
         publication?.publish();
@@ -226,31 +256,47 @@ export class LocalExecution {
   }
 
   private async removeAtIdle(name: string, signal: AbortSignal): Promise<void> {
+    const active = this.active.get(name);
+    if (!active) return;
     let removed: Promise<void> | undefined;
     await this.atIdle(signal, () => { removed = this.remove(name); });
-    await removed;
+    await Promise.all([removed, this.mcp.revokeLocalSource(active.candidate.source.sourceId, name),
+      this.hooks.revokeLocalSource(active.candidate.source.sourceId, name)]);
+
   }
 
   revokeUnavailable(): void {
-    for (const { candidate } of this.active.values()) {
-      if (!candidate.source.isCurrent(candidate.source.workspace)) this.revokeSource(candidate.source.sourceId, candidate.name);
+    for (const { candidate } of [...this.active.values(), ...this.staging]) {
+      if (!candidate.source.isCurrent(candidate.source.workspace)) {
+        void this.revokeSource(candidate.source.sourceId, candidate.name).catch((err: unknown) => log.warn({ err }, "Local consent revocation failed"));
+      }
     }
   }
 
-  revokeSource(sourceId: string, name?: string): void {
-    for (const active of this.retiring) {
-      if (active.candidate.source.sourceId === sourceId && (name === undefined || active.item.name === name)) active.revoked.abort();
+  async revokeSource(sourceId: string, name?: string): Promise<void> {
+    const removed = this.withdraw(sourceId, name);
+    await Promise.all([removed, this.mcp.revokeLocalSource(sourceId, name), this.hooks.revokeLocalSource(sourceId, name)]);
+  }
+
+  private async withdraw(sourceId: string, name?: string): Promise<void> {
+    const matches = ({ candidate }: LocalActivation) => candidate.source.sourceId === sourceId && (name === undefined || candidate.name === name);
+    for (const active of [...this.staging, ...this.retiring]) {
+      if (matches(active)) active.revoked.abort(new Error("Local execution source is unavailable"));
     }
+    const removals: Promise<void>[] = [];
     for (const active of this.active.values()) {
-      if (active.candidate.source.sourceId !== sourceId || (name !== undefined && active.item.name !== name)) continue;
-      active.revoked.abort();
-      this.cleanAfter(active, [this.remove(active.item.name, true)]);
+      if (!matches(active)) continue;
+      active.revoked.abort(new Error("Local execution source is unavailable"));
+      const removed = this.remove(active.item.name, true);
+      removals.push(removed);
+      this.cleanAfter(active, [removed]);
     }
+    await Promise.all(removals);
   }
 
   close(): void {
-    for (const activation of this.retiring) activation.revoked.abort();
-    for (const { candidate } of this.active.values()) this.revokeSource(candidate.source.sourceId);
+    const sourceIds = new Set([...this.active.values(), ...this.staging, ...this.retiring].map(({ candidate }) => candidate.source.sourceId));
+    for (const id of sourceIds) void this.withdraw(id).catch((err: unknown) => log.warn({ err }, "Local generation withdrawal failed"));
   }
 
   private remove(name: string, revoke = false): Promise<void> {

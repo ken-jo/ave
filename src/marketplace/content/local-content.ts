@@ -220,11 +220,13 @@ export class LocalContent {
     const source = this.sources.get(id);
     if (source) {
       this.revoking.add(id);
-      this.options.execution?.revokeSource(id);
     }
     this.executableReload?.abort(new Error("Local source was unlinked"));
     this.pending = undefined;
+    const revoked = source && this.options.execution?.revokeSource(id);
+    void revoked?.catch(() => undefined);
     return this.serialize(async () => {
+      await revoked;
       this.sources.delete(id);
       if (source?.registration) {
         try { await this.persist(); }
@@ -246,7 +248,7 @@ export class LocalContent {
     const signal = this.beginExecutableReload();
     return this.serialize(async () => {
       signal.throwIfAborted();
-      const candidates = await this.refresh();
+      const candidates = await this.refresh(true);
       const execution = this.options.execution;
       if (execution) {
         for (const { source, key, item } of candidates) {
@@ -336,12 +338,12 @@ export class LocalContent {
     this.timer.unref();
   }
 
-  private async refresh(): Promise<Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }>> {
+  private async refresh(explicitReload = false): Promise<Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }>> {
     this.pending = undefined;
     await this.checkPolicy();
     const watched = new Set<string>();
     for (const source of [...this.sources.values()]) {
-      await this.refreshSource(source, watched);
+      await this.refreshSource(source, watched, explicitReload);
     }
     for (const [path, watcher] of this.watchers) {
       if (watched.has(path)) continue;
@@ -361,7 +363,7 @@ export class LocalContent {
     return root;
   }
 
-  private async refreshSource(source: LocalSource, watched: Set<string>): Promise<void> {
+  private async refreshSource(source: LocalSource, watched: Set<string>, explicitReload: boolean): Promise<void> {
     source.warning = undefined;
     source.captureFailed = false;
     source.failedCandidates = new Set();
@@ -380,7 +382,18 @@ export class LocalContent {
       const registration = source.registration;
       if ((previous && !sameRoot(previous, root)) || (registration?.physicalPath && (registration.physicalPath !== root.root.path || registration.identity !== rootIdentity(root)))) {
         source.candidates.clear();
-        throw new Error("Local folder identity changed; unlink and link the folder again");
+        if (!source.automatic || !explicitReload) {
+          throw new Error("Local folder identity changed; reload automatic content or relink the folder");
+        }
+        source.admitted = false;
+        await this.options.execution?.revokeSource(source.id);
+        await this.checkPolicy();
+        if (binding && (!this.options.workspaceAllowed?.(binding.path) || !source.workspaceRoot || !localFolderIsCurrent(source.workspaceRoot))) {
+          throw new Error("Workspace admission changed during local reload");
+        }
+        const readmitted = await this.open(source, source.path);
+        if (!sameRoot(root, readmitted)) throw new Error("Local folder changed during reload");
+        root = readmitted;
       }
       source.root = root;
       source.admitted = true;

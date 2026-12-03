@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureLocalCandidate, openLocalFolder } from "../local-content-capture.js";
 import { LocalContent } from "../local-content.js";
+import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import { SkillOverlay } from "../../../main/skill-overlay.js";
@@ -233,6 +234,73 @@ it("retains the last valid collection capture when a read fails and removes a de
     expect(await skills.load(selector)).toBeNull();
   } finally {
     runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+it.each(["secondary idle boundary", "capture count", "project root recreation", "profile root recreation"])("local source lifecycle covers %s", async (variant) => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const scope = variant === "profile root recreation" ? undefined : workspace;
+  const root = join(scope ?? join(fixture, "profile-authoring"), ".agents", "plugins", "review");
+  const skillDir = join(root, "skills", "review");
+  const save = async (body: string) => {
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(join(root, "plugin.json"), JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "review", version: "1.0.0" }));
+    await writeFile(join(skillDir, "SKILL.md"), `---\nname: review\ndescription: Review code\n---\n${body}`);
+  };
+  await save("Old body");
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const main = createConversationSurfaceRuntime();
+  const secondary = createConversationActivityCoordinator();
+  const releaseSecondary = main.publication.add(secondary);
+  let captures = 0;
+  const { FolderTree } = await import("../../sources/folder-tree.js");
+  const original = FolderTree.prototype.readAgentPluginPackage;
+  const spy = vi.spyOn(FolderTree.prototype, "readAgentPluginPackage").mockImplementation(function (this: import("../../sources/folder-tree.js").FolderTree, subdir: string) {
+    captures += 1;
+    return original.call(this, subdir);
+  });
+  const runtime = new LocalContent({
+    activity: main.publication, skills, agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), onPublished: () => {}, checkFiles: async () => {},
+    workspaceAllowed: (path) => path === workspace,
+  });
+  let finish = () => {};
+  let held: Promise<void> | undefined;
+  try {
+    const recreated = variant.endsWith("root recreation");
+    const localRoot = recreated ? join(root, "..") : root;
+    await runtime.add(localRoot, "plugins", { workspace: scope, automatic: recreated });
+    const selector = skills.listCatalogSync(workspace)[0]?.name;
+    if (!selector) throw new Error("Expected local skill");
+    if (variant === "capture count") {
+      captures = 0;
+      await runtime.reload(workspace);
+      expect(captures).toBe(1);
+    } else if (variant === "secondary idle boundary") {
+      held = secondary.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      expect(secondary.isBusy()).toBe(true);
+      await save("New body");
+      await runtime.reload(workspace);
+      expect((await skills.load(selector, workspace))?.body).toBe("Old body");
+      finish();
+      await held;
+      expect((await skills.load(selector, workspace))?.body).toBe("New body");
+    } else {
+      const {rename} = await import("node:fs/promises");
+      await rename(localRoot, `${localRoot}-old`);
+      await save("New body");
+      await runtime.reload(workspace);
+      expect((await skills.load(selector, workspace))?.body).toBe("New body");
+    }
+  } finally {
+    finish();
+    await held;
+    runtime.close();
+    releaseSecondary();
+    spy.mockRestore();
     vi.unstubAllEnvs();
   }
 });

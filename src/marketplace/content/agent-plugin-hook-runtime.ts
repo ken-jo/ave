@@ -61,8 +61,15 @@ export class AgentPluginHookRuntime {
   private async trustStore(): Promise<PluginHookTrustStore> {
     if (this.trust) return this.trust;
     const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("hooks");
-    this.trust = new PluginHookTrustStore(join(dir, "approvals.json"));
+    this.trust = new PluginHookTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
     return this.trust;
+  }
+
+  async revokeLocalSource(sourceId: string, name?: string): Promise<void> {
+    await this.serialize(async () => {
+      const trust = await this.trustStore();
+      trust.revokeLocalSource(sourceId, name === undefined ? undefined : this.ownerPrefix + name);
+    });
   }
 
   private async dataDir(name: string): Promise<string> {
@@ -80,11 +87,9 @@ export class AgentPluginHookRuntime {
 
   private async waitForDrain(record: ActiveHooks): Promise<void> {
     if (record.leases !== 0) await new Promise<void>((resolve) => record.drained.push(resolve));
-    if (this.options.local) {
+    if (this.options.local && this.active.get(record.item.name)?.item.generationId !== record.item.generationId) {
       const trust = await this.trustStore();
-      if (this.active.get(record.item.name)?.item.generationId !== record.item.generationId) {
-        for (const projection of record.projections) trust.revoke(projection);
-      }
+      for (const projection of record.projections) trust.forgetLocalGeneration(projection);
     }
   }
 
@@ -121,11 +126,12 @@ export class AgentPluginHookRuntime {
   private async projections(item: InstalledAgentPluginRuntime, activationId: string): Promise<PreparedPluginHookProjection[]> {
     const dataDir = await this.dataDir(item.name);
     const pluginId = `${this.ownerPrefix}${item.name}`;
-    const configDir = realpathSync(item.dir);
-    const digests = agentPluginComponentDigests(item.content.components, item.content.files).hooks;
+    const digests = agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).hooks;
     return item.content.components.hooks.map((hook, index) => {
+      const generationRoot = item.localExecution?.componentDir("hook", String(index)) ?? item.dir;
+      const configDir = realpathSync(generationRoot);
       const envEntries = Object.entries(hook.env ?? {});
-      const resolved = hook.handlerType === "http" ? { argv: [] } : resolveBundledArgv({ generationRoot: item.dir, dataDir,
+      const resolved = hook.handlerType === "http" ? { argv: [] } : resolveBundledArgv({ generationRoot, dataDir,
         argv: [...hook.command, ...envEntries.map(([, value]) => value)],
         baseFingerprint: hook.digest, label: `hook ${item.name}#${index}`, policy: "hook" });
       const command = [...resolved.argv.slice(0, hook.command.length)];
@@ -151,7 +157,7 @@ export class AgentPluginHookRuntime {
           ...(hook.handlerType ? { handlerType: hook.handlerType, http: hook.http } : {}),
           ...(hook.env ? { env: Object.fromEntries(envEntries.map(([key], offset) => [key, resolved.argv[hook.command.length + offset]!])) } : {}),
           timeoutMs: hook.timeoutMs, source: "config" }],
-        confinement: { kind: "bundled" as const, pluginId, dataDir, generationRoot: item.dir },
+        confinement: { kind: "bundled" as const, pluginId, dataDir, generationRoot },
         approvalDigest: !item.localExecution && checked && approvalDigest !== null ? createHash("sha256").update(approvalDigest).update(fingerprint).digest("hex") : approvalDigest,
       };
     });
@@ -166,6 +172,10 @@ export class AgentPluginHookRuntime {
         throw new Error(`hook consent does not match installed component ${consent.index}`);
       }
       selected.add(consent.index);
+    }
+    if (item.localExecution) {
+      const kept = new Set(item.content.components.hooks.map((_, index) => String(index)));
+      (await this.trustStore()).revokeLocalSource(item.localExecution.sourceId, this.ownerPrefix + item.name, kept);
     }
     if (item.content.components.hooks.length === 0) {
       if (commit) return this.prepareRemoval(item.name, commit);
@@ -189,7 +199,7 @@ export class AgentPluginHookRuntime {
     try {
       for (const projection of newlyApproved) trust.approve(projection);
       // Carry approval only when the active generation has identical hook bytes.
-      const carried = carryApprovals(trust, old?.projections ?? [], projections);
+      const carried = this.options.local ? [] : carryApprovals(trust, old?.projections ?? [], projections);
       for (const { to } of carried) newlyApproved.push(to);
       const publication = this.manager.preparePluginGeneration(projections, trust,
         { pluginId: `${this.ownerPrefix}${item.name}`, generationId: activationId });

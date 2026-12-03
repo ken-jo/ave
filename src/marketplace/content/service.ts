@@ -57,6 +57,8 @@ export interface LocalExecutionAuthority {
   refreshPolicy(): Promise<void>;
   isCurrent(workspace?: string): boolean;
   assertStart(): void;
+  assertReconnect(): void;
+  componentDir(kind: "hook" | "mcp", id: string): string;
 }
 
 export interface InstalledAgentPluginRuntime extends InstalledAgentPlugin {

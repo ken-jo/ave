@@ -1,4 +1,5 @@
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { dirname } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
@@ -13,7 +14,18 @@ export interface PluginContributionTrustIdentity {
   fingerprint: string;
 }
 
-/** Approvals bind exact generation identity and coverage digest; carriedFrom identifies the source approval. */
+type LocalContributionOwner = PluginContributionTrustIdentity & { localExecution?: { sourceId: string } };
+
+function localContributionReceiptIdentity(
+  owner: LocalContributionOwner,
+): PluginContributionTrustIdentity {
+  if (!owner.localExecution) return owner;
+  const pluginId = `${owner.localExecution.sourceId}/${owner.pluginId}`;
+  const scope = sha256Hex(pluginId);
+  return { pluginId, pluginVersion: "local", generationId: scope, localId: owner.localId, fingerprint: scope };
+}
+
+/** Approvals bind exact generation identity and coverage digest. */
 export interface PluginContributionTrustRecord extends PluginContributionTrustIdentity {
   approvalDigest: string | null;
   carriedFrom?: string;
@@ -65,6 +77,8 @@ function validIdentity(identity: PluginContributionTrustIdentity | undefined): b
 /** Load trust versions strictly; only explicit approval or validated carry-forward authorizes a new generation. */
 export class PluginContributionTrustStore {
   private approvals = new Map<string, Readonly<PluginContributionTrustRecord>>();
+
+  private readonly localGenerations = new Map<string, Readonly<PluginContributionTrustRecord>>();
 
   constructor(
     private readonly kind: PluginContributionTrustKind,
@@ -129,6 +143,49 @@ export class PluginContributionTrustStore {
     if (!this.approvals.has(key(identity))) return;
     const next = new Map(this.approvals);
     next.delete(key(identity));
+    this.persist(next);
+    this.approvals = next;
+  }
+
+  approveLocal(owner: LocalContributionOwner, digest: string | null): void {
+    if (digest === null) throw new Error("Local component definition cannot be verified");
+    this.approve(localContributionReceiptIdentity(owner), digest);
+    this.bindLocalGeneration(owner, digest);
+  }
+
+  bindLocalGeneration(owner: LocalContributionOwner, digest: string | null): void {
+    const identity = localContributionReceiptIdentity(owner);
+    const receipt = this.record(identity);
+    if (!receipt) return;
+    if (digest === null || receipt.approvalDigest !== digest) {
+      this.revoke(identity);
+      return;
+    }
+    this.localGenerations.set(key(owner), Object.freeze({ ...identityOf(owner), approvalDigest: digest }));
+  }
+
+  localRecord(owner: LocalContributionOwner): Readonly<PluginContributionTrustRecord> | undefined {
+    return this.localGenerations.get(key(owner));
+  }
+
+  forgetLocalGeneration(owner: LocalContributionOwner): void {
+    this.localGenerations.delete(key(owner));
+  }
+
+  revokeLocal(owner: LocalContributionOwner): void {
+    const current = this.localRecord(owner);
+    this.forgetLocalGeneration(owner);
+    const identity = localContributionReceiptIdentity(owner);
+    if (current && this.record(identity)?.approvalDigest === current.approvalDigest) this.revoke(identity);
+  }
+
+  revokeLocalSource(sourceId: string, pluginId?: string, keep?: ReadonlySet<string>): void {
+    const next = new Map(this.approvals);
+    for (const [id, record] of next) {
+      if (record.pluginId.startsWith(`${sourceId}/`) && (pluginId === undefined || record.pluginId === `${sourceId}/${pluginId}`)
+        && !keep?.has(record.localId)) next.delete(id);
+    }
+    if (next.size === this.approvals.size) return;
     this.persist(next);
     this.approvals = next;
   }

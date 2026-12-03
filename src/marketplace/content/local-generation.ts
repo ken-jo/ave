@@ -11,6 +11,7 @@ const CACHE = openFeatureNamespace("runtime", undefined, { role: "authority" });
 export interface LocalGeneration {
   dir: string;
   generationId: string;
+  componentDir(key: string): string;
   verify(): void;
   remove(): Promise<void>;
 }
@@ -26,7 +27,9 @@ async function unseal(dir: string): Promise<void> {
   await bindAveHomeFiles(dir).chmod(dir, 0o700);
 }
 
-export async function stageLocalGeneration(files: readonly ContentFile[]): Promise<LocalGeneration> {
+export async function stageLocalGeneration(
+  files: readonly ContentFile[], componentFiles: ReadonlyMap<string, readonly ContentFile[] | null>,
+): Promise<LocalGeneration> {
   const generationId = randomBytes(32).toString("hex");
   const slot = `${GENERATIONS}/${generationId}`;
   const parent = await CACHE.childDir(GENERATIONS);
@@ -34,6 +37,8 @@ export async function stageLocalGeneration(files: readonly ContentFile[]): Promi
   const dir = await generations.childDir(generationId, { exclusive: true });
   const root = lstatSync(dir, { bigint: true });
   const directories = new Set([dir]);
+  const payload = join(dir, "package");
+  const componentRoots = new Map<string, string>();
   const members = new Map<string, { length: number; digest: string }>();
   const remove = async () => {
     const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
@@ -43,22 +48,40 @@ export async function stageLocalGeneration(files: readonly ContentFile[]): Promi
     await bindAveHomeFiles(dir).remove(dir, { recursive: true, force: true });
   };
   try {
-    for (const file of files) {
-      const path = join(dir, file.path);
-      const parent = dirname(path);
-      if (!directories.has(parent)) {
-        await CACHE.childDir(`${slot}/${dirname(file.path)}`);
-        for (let part = parent; !directories.has(part); part = dirname(part)) directories.add(part);
+    const stageFiles = async (root: string, inputs: readonly ContentFile[]): Promise<void> => {
+      for (const file of inputs) {
+        const path = join(dir, root, file.path);
+        const parent = dirname(path);
+        if (!directories.has(parent)) {
+          await CACHE.childDir(`${slot}/${root}/${dirname(file.path)}`);
+          for (let part = parent; !directories.has(part); part = dirname(part)) directories.add(part);
+        }
+        const handle = await CACHE.createFile(`${slot}/${root}/${file.path}`);
+        try {
+          await handle.writeFile(file.data);
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await bindAveHomeFiles(path).chmod(path, 0o500);
+        members.set(path, { length: file.data.length, digest: createHash("sha256").update(file.data).digest("hex") });
       }
-      const handle = await CACHE.createFile(`${slot}/${file.path}`);
-      try {
-        await handle.writeFile(file.data);
-        await handle.sync();
-      } finally {
-        await handle.close();
+    };
+    await stageFiles("package", files);
+    const stagedClosures = new Map<string, string>();
+    for (const [key, inputs] of componentFiles) {
+      if (inputs === null) {
+        componentRoots.set(key, payload);
+        continue;
       }
-      await bindAveHomeFiles(path).chmod(path, 0o500);
-      members.set(path, { length: file.data.length, digest: createHash("sha256").update(file.data).digest("hex") });
+      const identity = JSON.stringify(inputs.map(({ path }) => path).sort());
+      let root = stagedClosures.get(identity);
+      if (!root) {
+        root = `component-${stagedClosures.size}`;
+        await stageFiles(root, inputs);
+        stagedClosures.set(identity, root);
+      }
+      componentRoots.set(key, join(dir, root));
     }
     for (const path of directories) await bindAveHomeFiles(path).chmod(path, 0o500);
 
@@ -101,7 +124,12 @@ export async function stageLocalGeneration(files: readonly ContentFile[]): Promi
       if (seen !== members.size) throw new Error("Local generation is incomplete");
     };
     verify();
-    return { dir, generationId, verify, remove };
+    const componentDir = (key: string): string => {
+      const path = componentRoots.get(key);
+      if (!path) throw new Error("Local component is absent from the sealed generation");
+      return path;
+    };
+    return { dir: payload, generationId, componentDir, verify, remove };
   } catch (error) {
     try { await remove(); } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "Local generation staging and cleanup failed");

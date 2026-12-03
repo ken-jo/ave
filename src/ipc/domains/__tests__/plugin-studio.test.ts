@@ -78,6 +78,13 @@ async function invoke(channel: string, event: unknown, ...args: unknown[]): Prom
 }
 
 describe("plugin Studio IPC", () => {
+  it("requires link scope before opening the folder picker", async () => {
+    await expect(invoke(CHANNELS.pluginStudio.linkLocalFolder, hostFrameEvent())).resolves.toMatchObject({
+      ok: false, code: "invalid-request", message: "Local folder scope is invalid",
+    });
+    expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+  });
+
   async function selectPackage(manifest: Record<string, unknown>, archive = false, withDescriptor = false) {
     const bytes = Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", description: "Notes", ...manifest }));
     const path = join(root, archive ? "package.zip" : "selected");

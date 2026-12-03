@@ -13,7 +13,9 @@ import { boundBundledCredential, bundledCredentialDeclaration, bundledCredential
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import type { McpServerConfig } from "../../../mcp/types.js";
-import { assertExtensionStartAllowed } from "../../../permissions/asrt-sandbox.js";
+import { type PendingExtensionStart, __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartIdentity, mcpStdioStartKey, presentExtensionStartConsent,
+  setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant } from "../../../permissions/extension-start-consent.js";
+import * as sandbox from "../../../permissions/asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { createDynamicTool } from "../../../tools/base.js";
 import { ToolRegistry } from "../../../tools/registry.js";
@@ -28,7 +30,7 @@ import { policySource } from "../../__tests__/fixtures/policy.js";
 
 const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
-  connect: vi.fn<(config: McpServerConfig) => Promise<void>>(async () => {}),
+  connect: vi.fn<(config: McpServerConfig, signal?: AbortSignal) => Promise<void>>(async () => {}),
   disconnect: vi.fn(),
   audit: vi.fn(),
 }));
@@ -39,10 +41,11 @@ vi.mock("../../../lib/permission-log.js", async (original) => ({
 vi.mock("../../../mcp/mcp-client.js", () => ({
   McpClient: class {
     constructor(private readonly config: McpServerConfig, _policy: unknown, private readonly registry: ToolRegistry) {}
-    async connect() {
-      await calls.connect(this.config);
+    async connect(signal?: AbortSignal) {
+      await calls.connect(this.config, signal);
+      signal?.throwIfAborted();
       this.registry.register(createDynamicTool({
-        name: "mcp_local_review", description: "Fixture tool", source: "mcp", category: "read",
+        name: this.config.transport === "http" && this.config.url.includes("other.test") ? "mcp_local_other" : "mcp_local_review", description: "Fixture tool", source: "mcp", category: "read",
         mcpServerId: this.config.id, jsonSchema: { type: "object" }, execute: calls.call,
       }));
     }
@@ -65,6 +68,7 @@ let scopeAllowed: boolean;
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  calls.connect.mockReset().mockResolvedValue(undefined);
   root = await realpath(await mkdtemp(join(tmpdir(), "ave-local-execution-")));
   home = join(root, "profile");
   workspace = join(root, "project");
@@ -76,6 +80,10 @@ beforeEach(async () => {
   activity = createConversationActivityCoordinator();
   secrets = new Map();
   scopeAllowed = true;
+  startRuntime();
+});
+
+function startRuntime() {
   manager = new McpManager(new McpGovernance(join(root, "mcp-policy.json")), tools, unusedNetworkFetch, join(home, "mcp", "servers.json"),
     undefined, undefined, {
       getSecret: async (key) => secrets.get(key) ?? null,
@@ -83,7 +91,7 @@ beforeEach(async () => {
       deleteSecret: async (key) => { secrets.delete(key); },
     });
   runtime = new LocalExecution(manager, hooks, activity, () => workspace);
-});
+}
 
 const generationRoot = () => join(home, "runtime", "local-generations");
 const reloadSignal = new AbortController().signal;
@@ -129,11 +137,13 @@ afterEach(async () => {
     if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
   });
   await manager.disconnectAll();
+  __resetExtensionStartsForTest();
+  vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
   vi.unstubAllEnvs();
 });
 
-it.runIf(process.platform !== "win32")("runs sealed hooks, carries exact consent and leaves only a changed component pending", async () => {
+it("runs sealed hooks, carries exact consent and leaves only a changed component pending", async () => {
   const original = 'process.stdout.write(JSON.stringify({action:"allow", reason:"first"}));';
   await runtime.replace(candidate(original), reloadSignal);
   const first = currentReview();
@@ -183,8 +193,9 @@ it("drains old MCP calls and rejects stale calls and revoked workspace dispatch"
   await vi.waitFor(async () => expect(await readdir(generationRoot())).toHaveLength(1));
   const [successor] = tools.getModelVisibleTools(workspace);
   if (!successor) throw new Error("Expected successor MCP tool");
-  runtime.revokeSource("source");
+  const revoked = runtime.revokeSource("source");
   await expect(successor.execute({}, context)).rejects.toThrow(/unavailable/u);
+  await revoked;
 });
 
 it("cancels an idle-boundary publication and removes its staged bytes", async () => {
@@ -220,20 +231,18 @@ it("cannot inject an installed package credential into a local connector", async
   expect(manager.listServers()).toEqual([]);
   expect((await manager.getConfigs())[0]?.bundled?.kind).toBe("local-agent-plugin");
   const ref = { kind: "local-agent-plugin", name: item.name } as const;
-  expect(await manager.setBundledApiKey(ref, "review", "local-fixture-value")).toMatchObject({ connected: false });
-  expect(calls.connect).not.toHaveBeenCalled();
-  await runtime.replace(item, reloadSignal);
-  expect(calls.connect).toHaveBeenCalledWith(expect.objectContaining({ apiKey: "local-fixture-value" }));
+  expect(await manager.setBundledApiKey(ref, "review", "local-fixture-value")).toMatchObject({ connected: true });
+  expect(calls.connect.mock.calls[0]?.[0]).toMatchObject({ apiKey: "local-fixture-value" });
 });
 
-it.runIf(process.platform !== "win32")("cancels a running local hook when its source is revoked", async () => {
+it("cancels a running local hook when its source is revoked", async () => {
   await runtime.replace(candidate('setTimeout(() => process.stdout.write("{}"), 1000);'), reloadSignal);
   await runtime.approve(currentReview().previewId, [{ kind: "hook", index: 0, digest: HOOK_DIGEST }], workspace, reloadSignal);
   const running = runHook(workspace);
   try {
     await vi.waitFor(() => expect(calls.audit).toHaveBeenCalledWith("local_component_started", expect.objectContaining({ component: "hook" })));
   } finally {
-    runtime.revokeSource("source");
+    void runtime.revokeSource("source");
   }
   const result = await running;
   expect(result.results[0]?.reason).toMatch(/cancelled/iu);
@@ -253,7 +262,7 @@ it("keeps the Windows launch gate separate from local MCP component consent", as
     const platform = process.platform;
     setProcessPlatform("win32");
     setPluginWorkerConfinementRequestedAtBoot(true);
-    try { assertExtensionStartAllowed(); }
+    try { sandbox.assertExtensionStartAllowed(); }
     finally { setProcessPlatform(platform); __resetSandboxRequestedAtBootForTest(); }
   });
   await runtime.replace(item, reloadSignal);
@@ -263,7 +272,7 @@ it("keeps the Windows launch gate separate from local MCP component consent", as
   expect(calls.audit).not.toHaveBeenCalledWith("local_component_started", expect.objectContaining({ component: "mcp" }));
 });
 
-it.runIf(process.platform !== "win32")("publishes text edits automatically and swaps reviewed executables only on explicit reload", async () => {
+it("publishes text edits automatically and swaps reviewed executables only on explicit reload", async () => {
   const plugin = join(workspace, ".agents", "plugins", "review");
   const skillsDir = join(plugin, "skills", "review");
   await mkdir(skillsDir, { recursive: true });
@@ -313,4 +322,161 @@ it.runIf(process.platform !== "win32")("publishes text edits automatically and s
     await content.approveExecution(second.previewId, [{ kind: "hook", index: 0, digest: secondHook.digest }], workspace);
     expect((await runHook(workspace)).results[0]?.reason).toBe("second");
   } finally { content.close(); }
+});
+it("keeps consent for a separate stdio component when a hook script changes", async () => {
+  function independentCommands(body: string) {
+    const item = candidate(body);
+    item.content.files = [...item.content.files, { path: "scripts/independent.cjs", data: Buffer.from('console.log("independent");') }];
+    item.content.components.mcpServers.review = {
+      transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/independent.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+    };
+    return item;
+  }
+  await runtime.replace(independentCommands("first"), reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ kind: "hook", index: 0, digest: HOOK_DIGEST }, { name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  await runtime.replace(independentCommands("changed"), reloadSignal);
+  expect(currentReview().pendingHooks).toEqual([0]);
+  expect(currentReview().pendingMcp).toEqual([]);
+});
+
+it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", async (action) => {
+  await runtime.replace(candidate("fixture"), reloadSignal);
+  const controller = new AbortController();
+  const entered = deferred<void>();
+  const finish = deferred<void>();
+  calls.connect.mockImplementationOnce(async (_config, signal) => {
+    entered.resolve();
+    await Promise.race([finish.promise, new Promise<never>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    })]);
+  });
+  const approving = runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, controller.signal);
+  const refused = approving.then(() => "published", () => "cancelled");
+  try {
+    await entered.promise;
+    const revoked = action === "unlink" ? runtime.revokeSource("source") : undefined;
+    if (action === "cancel") controller.abort(new Error("cancelled"));
+    const outcome = await Promise.race([refused, new Promise<string>((resolve) => setTimeout(() => resolve("still connecting"), 120))]);
+    expect(outcome).toBe("cancelled");
+    await revoked;
+    expect(calls.disconnect).toHaveBeenCalledOnce();
+  } finally {
+    finish.resolve();
+    await refused;
+  }
+});
+
+it("carries reviewed definitions across restart and drops receipts on revocation or definition change", async () => {
+  const original = 'process.stdout.write(JSON.stringify({action:"allow", reason:"first"}));';
+  const restart = async () => {
+    runtime.close();
+    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+    await manager.disconnectAll();
+    hooks = new ScriptHookManager();
+    startRuntime();
+  };
+  await runtime.replace(candidate(original), reloadSignal);
+  await runtime.approve(currentReview().previewId, [
+    { name: "review", digest: MCP_DIGEST }, { kind: "hook", index: 0, digest: HOOK_DIGEST },
+  ], workspace, reloadSignal);
+  await restart();
+  await runtime.replace(candidate(original), reloadSignal);
+  expect(runtime.reviews("source")).toEqual([]);
+  expect((await runHook(workspace)).results[0]?.reason).toBe("first");
+  await runtime.replace(candidate(original.replace("first", "second")), reloadSignal);
+  expect(currentReview()).toMatchObject({ pendingHooks: [0], pendingMcp: [] });
+  await restart();
+  await runtime.replace(candidate(original), reloadSignal);
+  expect(currentReview()).toMatchObject({ pendingHooks: [0], pendingMcp: [] });
+  await runtime.revokeSource("source");
+  await restart();
+  await runtime.replace(candidate(original), reloadSignal);
+  expect(currentReview()).toMatchObject({ pendingHooks: [0], pendingMcp: ["review"] });
+});
+
+it("uses an attended one-start answer for local stdio and withdraws the question with its source", async () => {
+  const item = candidate("fixture");
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  vi.spyOn(sandbox, "probeExtensionStart").mockReturnValue("no-backend");
+  const gate = async (config: McpServerConfig) => {
+    if (config.transport !== "stdio") throw new Error("Expected stdio");
+    const key = mcpStdioStartKey(config.id);
+    const identity = mcpStdioStartIdentity(config);
+    if (!presentExtensionStartConsent({ key, identity, authority: takeExtensionStartGrant(key), spend: true })) {
+      throw new ExtensionStartConsentRequiredError("no-backend", { key, identity });
+    }
+  };
+  calls.connect.mockImplementationOnce(gate).mockImplementationOnce(gate).mockImplementationOnce(gate);
+  const ask = vi.fn(async (starts: readonly PendingExtensionStart[]) =>
+    new Map(starts.map(({ key }) => [key, "yes"] as const)));
+  setExtensionStartAsker({ ask, notify: () => {} });
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  expect(listPendingExtensionStarts()).toHaveLength(1);
+  expect(manager.listServers()).toEqual([]);
+
+  await settlePendingExtensionStarts({ sessionId: "fixture", attended: false });
+  expect(ask).not.toHaveBeenCalled();
+  await settlePendingExtensionStarts({ sessionId: "fixture", attended: true });
+
+  expect(ask).toHaveBeenCalledOnce();
+  expect(manager.listServers()).toHaveLength(1);
+  await runtime.replace(item, reloadSignal);
+  expect(listPendingExtensionStarts()).toHaveLength(1);
+  await runtime.revokeSource("source");
+  expect(listPendingExtensionStarts()).toEqual([]);
+});
+
+it("rotates one credential from its activated seal without starting another connector", async () => {
+  const item = candidate("console.log('captured');", "api-key");
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT,
+    auth: "api-key", apiKeyEnv: "FIXTURE_API_KEY", digest: MCP_DIGEST,
+  };
+  item.content.files = [...item.content.files, { path: "SKILL.md", data: Buffer.from("Do not mount in the static closure") }];
+  item.content.components.mcpServers.other = {
+    transport: "http", url: "https://other.test/mcp", digest: "c".repeat(64),
+  };
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }, { name: "other", digest: "c".repeat(64) }], workspace, reloadSignal);
+  const [other] = tools.getModelVisibleTools(workspace);
+  expect(other).toBeDefined();
+  calls.connect.mockClear();
+  await writeFile(join(workspace, "check.cjs"), "Author edit");
+  const ref = { kind: "local-agent-plugin", name: item.name } as const;
+  expect(await manager.setBundledApiKey(ref, "review", "local-value")).toMatchObject({ connected: true });
+  expect(await manager.setBundledApiKey(ref, "review", "rotated-value")).toMatchObject({ connected: true });
+  expect(calls.connect.mock.calls.map(([config]) => config.apiKey)).toEqual(["local-value", "rotated-value"]);
+  for (const [config] of calls.connect.mock.calls) {
+    if (config.transport !== "stdio") throw new Error("Expected sealed stdio");
+    const entry = config.args?.[0];
+    if (!entry || !config.bundledPayloadRoot) throw new Error("Expected sealed script and component root");
+    expect(await readdir(config.bundledPayloadRoot)).toEqual(["scripts"]);
+    expect(await readFile(entry, "utf8")).toBe(item.content.files[0]?.data.toString());
+  }
+  expect(tools.getModelVisibleTools(workspace)).toContain(other);
+});
+
+it("hashes transitive literal references and reports whole-package coverage for dynamic dependencies", () => {
+  const item = candidate('console.log(require("./dependency.cjs"));');
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/dynamic.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  const compare = (dependency: string, text: string) => agentPluginComponentDigests(item.content.components, [
+    ...item.content.files,
+    { path: "scripts/dependency.cjs", data: Buffer.from('module.exports = require("./resource.json");') },
+    { path: "scripts/resource.json", data: Buffer.from(dependency) },
+    { path: "scripts/dynamic.cjs", data: Buffer.from('require(process.env.FIXTURE_PATH);') },
+    { path: "SKILL.md", data: Buffer.from(text) },
+  ], true);
+  const first = compare("123", "first");
+  const textEdit = compare("123", "second");
+  const dependencyEdit = compare("456", "first");
+  expect(first.wholePackageHooks).toEqual([]);
+  expect(first.wholePackageMcp).toEqual(["review"]);
+  expect(first.hooks).toEqual(textEdit.hooks);
+  expect(first.hooks).not.toEqual(dependencyEdit.hooks);
+  expect(first.mcpServers.review).not.toBe(textEdit.mcpServers.review);
 });

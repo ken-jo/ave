@@ -42,7 +42,7 @@ import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, 
 import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from "../shared/mcp-error-code.js";
 import { userServerApproval, userServerFingerprint, userServerTrustSecretId } from "./user-server-trust.js";
 import {
-  deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, mcpStdioStartIdentity, mcpStdioStartKey,
+  deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, mcpStdioStartIdentity, mcpStdioStartKey, type PendingExtensionStart,
 } from "../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../permissions/asrt-sandbox.js";
 const log = createLogger("mcp-manager");
@@ -142,9 +142,12 @@ interface PreparedBundledMcpRecord {
   stagedOAuth?: { stableId: string; entry: OAuthSessionEntry; previous: OAuthSessionEntry };
 }
 
+export class BundledMcpCleanupError extends Error {}
+
 interface PendingBundledCandidateCleanup {
   readonly serverId: string;
   readonly context: string;
+  readonly waitForExit: boolean;
 }
 
 export interface BundledMcpDegradedState {
@@ -165,6 +168,8 @@ export interface PreparedBundledMcpGeneration {
   readonly records: readonly PreparedBundledMcpRecord[];
   readonly degraded: readonly BundledMcpDegradedState[];
   readonly registryReplacement: PreparedMcpRegistryReplacement;
+  readonly localStarts: readonly { projection: PreparedPluginMcpProjection; start: PendingExtensionStart }[];
+  readonly localServerId?: string;
   readonly governancePublication: { assertAdmitted(): void; publish(): void };
   published: boolean;
 }
@@ -172,6 +177,7 @@ export interface PreparedBundledMcpGeneration {
 export class McpManager {
   private clients = new Map<string, McpClient>();
   /** The config whose start waits for a person, per server id. */
+  private readonly localStarts = new Map<string, { owner: PluginMcpOwner; drop: () => void }>();
   private readonly unconfinedStarts = new Map<string, McpServerConfig>();
   private readonly oauthSessions = new Map<string, OAuthSessionEntry>();
   private readonly bundledOAuthSessions = new Map<string, { fingerprint: string; session: McpOAuthSession }>();
@@ -1025,7 +1031,8 @@ export class McpManager {
     const source = ref ? this.bundledCredentialSources.get(ref.packageRef.kind) : undefined;
     if (!entry || !ref || !source) return { connected: false, errorCode: "mcp-auth-failed" };
     const isThisServer = (serverId: string): boolean => this.bundledOAuthRuntimeIds.get(serverId) === stableId;
-    const candidate = process.platform === "win32" && [...this.activeBundledServerIds].some(isThisServer)
+    const stageReplacement = process.platform === "win32" || ref.packageRef.kind === "local-agent-plugin";
+    const candidate = stageReplacement && [...this.activeBundledServerIds].some(isThisServer)
       ? entry.session.stageReplacement() : undefined;
     try {
       const session = candidate ?? entry.session;
@@ -1036,7 +1043,7 @@ export class McpManager {
         if (error instanceof WindowsAveHomeDaclRefusedError) throw error;
         return { connected: false, errorCode: oauthErrorCode(error, session.getStatus()) };
       }
-      if (process.platform !== "win32") {
+      if (!stageReplacement) {
         for (const serverId of [...this.activeBundledServerIds]) {
           if (isThisServer(serverId)) await this.disconnectBundledServer(serverId);
         }
@@ -1054,7 +1061,7 @@ export class McpManager {
   }
 
   private async reconnectBundled(source: BundledCredentialSource, packageRef: BundledPackageRef, name: string, oauthCandidate?: McpOAuthSession): Promise<void> {
-    if (process.platform !== "win32") {
+    if (process.platform !== "win32" && packageRef.kind !== "local-agent-plugin") {
       await source.reconnect(packageRef.name, name);
       return;
     }
@@ -1071,15 +1078,62 @@ export class McpManager {
     if (failure) throw failure;
   }
 
+  async reconnectLocalBundledServer(
+    projection: PreparedPluginMcpProjection, trust: PluginMcpTrustStore,
+    retryLocalStart: (projection: PreparedPluginMcpProjection) => Promise<boolean>,
+  ): Promise<void> {
+    const { owner, serverId, approval } = projection;
+    const local = owner.localExecution;
+    const bundled = approval.bundled;
+    if (!local || !bundled) throw new Error("Local MCP execution authority is unavailable");
+    await local.refreshPolicy();
+    local.assertReconnect();
+    const stableId = bundledConfigId(this.packageRefFromApproval(bundled.package), bundled.server);
+    const finalizations: Promise<Error | undefined>[] = [];
+    const inherited = this.bundledReconnect.getStore();
+    const oauthCandidate = inherited?.stableId === stableId ? inherited.oauthCandidate : undefined;
+    await this.bundledReconnect.run({ stableId, finalizations, oauthCandidate }, async () => {
+      const prepared = await this.prepareBundledGeneration({ pluginId: owner.pluginId, generationId: owner.activationId },
+        [projection], trust, { retryLocalStart, localServerId: serverId });
+      try {
+        local.assertReconnect();
+        this.publishBundledGeneration(prepared);
+      } catch (error) {
+        await this.discardBundledGeneration(prepared);
+        throw error;
+      }
+    });
+    await Promise.all(finalizations);
+  }
+
+  private deferLocalStart(projection: PreparedPluginMcpProjection, start: PendingExtensionStart): void {
+    const { owner, serverId } = projection;
+    const signal = owner.localExecution?.signal;
+    if (!signal || signal.aborted) return;
+    if (!this.localStarts.has(serverId)) {
+      const drop = () => {
+        this.localStarts.delete(serverId);
+        signal.removeEventListener("abort", drop);
+        dropExtensionStart(start.key);
+      };
+      signal.addEventListener("abort", drop, { once: true });
+      this.localStarts.set(serverId, { owner, drop });
+    }
+    deferExtensionStart(start);
+  }
+
   async prepareBundledGeneration(
     owner: { pluginId: string; generationId: string },
     projections: readonly PreparedPluginMcpProjection[],
     trust: PluginMcpTrustStore,
+    options?: { signal?: AbortSignal; retryLocalStart?: (projection: PreparedPluginMcpProjection) => Promise<boolean>; localServerId?: string },
   ): Promise<PreparedBundledMcpGeneration> {
     await this.retryPendingBundledCandidateCleanup("before bundled preparation");
+    options?.signal?.throwIfAborted();
     const predecessorServerIds = [...this.bundledOwners]
       .filter(([serverId, current]) =>
-        this.activeBundledServerIds.has(serverId) && current.pluginId === owner.pluginId)
+        this.activeBundledServerIds.has(serverId) && current.pluginId === owner.pluginId
+        && (options?.localServerId === undefined || serverId === options.localServerId))
       .map(([serverId]) => serverId);
     const predecessorSet = new Set(predecessorServerIds);
     const predecessorToolNames = this.toolRegistry.listAll()
@@ -1088,6 +1142,7 @@ export class McpManager {
     const records: PreparedBundledMcpRecord[] = [];
     const stagedSessions = new Set<McpOAuthSession>();
     const degraded: BundledMcpDegradedState[] = [];
+    const localStarts: PreparedBundledMcpGeneration["localStarts"][number][] = [];
     const reconnect = this.bundledReconnect.getStore();
     const replacesActiveConnection = reconnect !== undefined &&
       [...this.activeBundledServerIds].some((id) => this.bundledStableIds.get(id) === reconnect.stableId);
@@ -1098,8 +1153,9 @@ export class McpManager {
           ? { ...inputProjection, approval: policyApproval }
           : inputProjection;
         const bundledEntry = projection.approval.bundled;
-        const replacingConnection = replacesActiveConnection && bundledEntry !== undefined &&
-          bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server) === reconnect.stableId;
+        const replacingConnection = options?.localServerId === projection.serverId ||
+          (replacesActiveConnection && bundledEntry !== undefined &&
+            bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server) === reconnect.stableId);
         if (!projection.owner.activationId) {
           throw new Error(`bundled MCP activation identity is missing for '${projection.serverId}'`);
         }
@@ -1127,9 +1183,9 @@ export class McpManager {
         if (projection.config.auth === "oauth" && projection.config.transport === "http" && bundledEntry) {
           const stableId = bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server);
           const previous = this.bundledOAuthSessions.get(stableId);
-          if (process.platform === "win32" && reuse && previous) {
+          if ((process.platform === "win32" || projection.owner.localExecution) && reuse && previous) {
             oauthSession = previous.session;
-          } else if (process.platform === "win32" && previous &&
+          } else if ((process.platform === "win32" || projection.owner.localExecution) && previous &&
             [...this.bundledOAuthClients.values()].includes(previous.session)) {
             const config = { ...projection.config, id: stableId };
             const candidate = reconnect?.stableId === stableId ? reconnect.oauthCandidate : undefined;
@@ -1189,10 +1245,14 @@ export class McpManager {
           ? { ...projection.config, ...(credential ? { apiKey: credential } : {}), sandboxRoot: await this.ensureStdioSandboxRoot(projection.serverId) }
           : { ...projection.config, ...(credential ? { apiKey: credential } : {}) };
         const local = projection.owner.localExecution;
+        const signal = options?.signal ?? local?.signal;
         if (local) await local.refreshPolicy();
+        signal?.throwIfAborted();
         const admitStart = local ? () => {
           this.admitConfigEffect();
-          local.assertStart();
+          signal?.throwIfAborted();
+          if (options?.localServerId) local.assertReconnect();
+          else local.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
         const client = new McpClient(
@@ -1206,7 +1266,8 @@ export class McpManager {
           admitStart,
         );
         try {
-          await client.connect();
+          await client.connect(signal);
+          signal?.throwIfAborted();
           if (local) logPermissionEvent("local_component_started", {
             component: "mcp", source: local.source, scope: local.scope,
             sourceId: permissionLogId(local.sourceId), reason: local.launchReason, transport: projection.config.transport,
@@ -1214,7 +1275,7 @@ export class McpManager {
         } catch (error) {
           if (oauthSession && stagedSessions.delete(oauthSession)) oauthSession.dispose();
           try {
-            await this.disconnectBundledCandidate(client, projection.serverId, "failed preparation");
+            await this.disconnectBundledCandidate(client, projection.serverId, "failed preparation", local !== undefined);
           } catch (cleanupError) {
             throw new AggregateError(
               [
@@ -1223,6 +1284,24 @@ export class McpManager {
               ],
               `bundled MCP candidate connection and cleanup failed (${projection.serverId})`,
             );
+          }
+          signal?.throwIfAborted();
+          if (local && connectConfig.transport === "stdio" && options?.retryLocalStart && isExtensionStartConsentRequired(error)) {
+            const retry = options.retryLocalStart;
+            const start: PendingExtensionStart = {
+              key: mcpStdioStartKey(connectConfig.id), identity: mcpStdioStartIdentity(connectConfig), kind: "mcp-stdio",
+              label: projection.owner.localId, cause: error.unconfinedCause,
+              recheck: () => {
+                try { local.assertReconnect(); }
+                catch { return "refused"; }
+                return probeExtensionStart();
+              },
+              retry: async () => {
+                if (!await retry(projection)) this.deferLocalStart(projection, start);
+              },
+            };
+            localStarts.push({ projection, start });
+            continue;
           }
           if (stagedOAuth || replacingConnection || error instanceof WindowsAveHomeDaclRefusedError) throw error;
           const message = scrubSecrets(errorMessage(error));
@@ -1241,7 +1320,7 @@ export class McpManager {
         const baseTools = Object.freeze(stagingRegistry.listAll());
         const tools = baseTools.map((tool) => this.bindBundledTool(tool, projection.owner, client));
         records.push({ projection, client, baseTools, tools: Object.freeze(tools), reused: false,
-          oauthSession: process.platform === "win32" ? oauthSession : undefined, stagedOAuth });
+          oauthSession: process.platform === "win32" || local ? oauthSession : undefined, stagedOAuth });
       }
       const replacementTools = records.flatMap((record) => [...record.tools]);
       const governancePublication = this.governance.prepareRuntimeApprovals(
@@ -1260,6 +1339,8 @@ export class McpManager {
         predecessorToolNames: Object.freeze(predecessorToolNames),
         records: Object.freeze(records),
         degraded: Object.freeze(degraded),
+        localStarts,
+        localServerId: options?.localServerId,
         registryReplacement,
         governancePublication,
         published: false,
@@ -1272,6 +1353,7 @@ export class McpManager {
           record.client,
           record.projection.serverId,
           "aborted preparation",
+          record.projection.owner.localExecution !== undefined,
         )));
       const cleanupErrors = cleanupResults
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
@@ -1305,7 +1387,7 @@ export class McpManager {
   publishBundledGeneration(prepared: PreparedBundledMcpGeneration): void {
     if (prepared.published) return;
     const reconnect = this.bundledReconnect.getStore();
-    const predecessors: Array<{ id: string; client: McpClient }> = [];
+    const predecessors: Array<{ id: string; client: McpClient; signal?: AbortSignal }> = [];
     runMcpAdmittedTurn(() => {
       this.assertBundledGenerationAdmitted(prepared);
       prepared.registryReplacement.publish();
@@ -1315,7 +1397,7 @@ export class McpManager {
         const serverId = record.projection.serverId;
         if (reconnect && this.bundledStableIds.get(serverId) === reconnect.stableId) {
           const previous = this.clients.get(serverId);
-          if (previous && previous !== record.client) predecessors.push({ id: serverId, client: previous });
+          if (previous && previous !== record.client) predecessors.push({ id: serverId, client: previous, signal: record.projection.owner.localExecution?.signal });
         }
         this.clients.set(serverId, record.client);
         if (record.oauthSession) this.bundledOAuthClients.set(record.client, record.oauthSession);
@@ -1329,8 +1411,14 @@ export class McpManager {
         this.bundledToolSnapshots.set(serverId, record.baseTools);
         this.activeBundledServerIds.add(serverId);
       }
+      for (const { projection } of prepared.records) this.localStarts.get(projection.serverId)?.drop();
+      for (const { projection, start } of prepared.localStarts) this.deferLocalStart(projection, start);
       const degradedKey = `${prepared.pluginId}\0${prepared.generationId}`;
-      if (prepared.degraded.length > 0) this.bundledDegraded.set(degradedKey, prepared.degraded);
+      const localId = prepared.records[0]?.projection.owner.localId ?? prepared.localStarts[0]?.projection.owner.localId;
+      const degraded = prepared.localServerId === undefined ? prepared.degraded : [
+        ...(this.bundledDegraded.get(degradedKey) ?? []).filter((state) => state.localId !== localId), ...prepared.degraded,
+      ];
+      if (degraded.length > 0) this.bundledDegraded.set(degradedKey, degraded);
       else this.bundledDegraded.delete(degradedKey);
       prepared.published = true;
       for (const { stagedOAuth } of prepared.records) {
@@ -1349,12 +1437,20 @@ export class McpManager {
         this.oauthStoreWork = Promise.all([this.oauthStoreWork, saved]).then(() => undefined);
         reconnect?.finalizations.push(saved);
       }
-      for (const { id, client } of predecessors) {
+      for (const { id, client, signal } of predecessors) {
         this.retiredBundledClients.add(client);
-        const disconnect = () => this.disconnectBundledCandidate(client, id, "replaced connection").then(() => undefined, () => undefined);
+        let closing: Promise<undefined> | undefined;
+        const disconnect = () => {
+          signal?.removeEventListener("abort", abort);
+          closing ??= this.disconnectBundledCandidate(client, id, "replaced connection", signal !== undefined).then(() => undefined, () => undefined);
+          return closing;
+        };
+        const abort = () => { void disconnect(); };
         const lease = this.bundledClientLeases.get(client);
-        if (lease) lease.onDrain = disconnect;
-        else reconnect?.finalizations.push(disconnect());
+        if (lease && !signal?.aborted) {
+          lease.onDrain = disconnect;
+          signal?.addEventListener("abort", abort, { once: true });
+        } else reconnect?.finalizations.push(disconnect());
       }
     }, this.admitConfigEffect);
   }
@@ -1370,6 +1466,7 @@ export class McpManager {
           record.client,
           record.projection.serverId,
           "discarded preparation",
+          record.projection.owner.localExecution !== undefined,
         )),
     );
   }
@@ -1378,18 +1475,19 @@ export class McpManager {
     client: McpClient,
     serverId: string,
     context: string,
+    waitForExit = false,
   ): Promise<void> {
-    const pending = this.pendingBundledCandidateCleanup.get(client) ?? { serverId, context };
+    const pending = this.pendingBundledCandidateCleanup.get(client) ?? { serverId, context, waitForExit };
     this.pendingBundledCandidateCleanup.set(client, pending);
     try {
-      await client.disconnect();
+      await client.disconnect(pending.waitForExit);
       this.pendingBundledCandidateCleanup.delete(client);
     } catch (error) {
       log.warn(
         `bundled MCP candidate disconnect failed (${pending.serverId}, ${pending.context}): %s`,
         scrubSecrets(errorMessage(error)),
       );
-      throw new Error(
+      throw new BundledMcpCleanupError(
         `bundled MCP candidate cleanup remains pending (${pending.serverId}, ${context})`,
         { cause: error },
       );
@@ -1429,6 +1527,9 @@ export class McpManager {
   }
 
   async disconnectBundledGeneration(pluginId: string, generationId: string): Promise<void> {
+    for (const { owner, drop } of this.localStarts.values()) {
+      if (owner.pluginId === pluginId && owner.activationId === generationId) drop();
+    }
     const ids = [...this.bundledOwners]
       .filter(([, owner]) => owner.pluginId === pluginId &&
         owner.activationId === generationId)
@@ -1461,7 +1562,7 @@ export class McpManager {
     let disconnectError: Error | undefined;
     if (client) {
       try {
-        await client.disconnect();
+        await client.disconnect(this.bundledOwners.get(serverId)?.localExecution !== undefined);
       } catch (error) {
         disconnectError = error instanceof Error ? error : new Error(String(error));
         log.warn(`bundled MCP disconnect failed (${serverId}): %s`, disconnectError.message);
@@ -1496,6 +1597,7 @@ export class McpManager {
 
   async disconnectAll(): Promise<void> {
     this.oauthShutdownGeneration++;
+    for (const { drop } of this.localStarts.values()) drop();
     for (const { session } of this.oauthSessions.values()) session.dispose();
     const bundledSessions = new Set(this.bundledOAuthClients.values());
     for (const { session } of this.bundledOAuthSessions.values()) bundledSessions.add(session);
@@ -2031,7 +2133,7 @@ export class McpManager {
       this.admitConfigEffect();
       await this.bundledSecrets.setSecret(bundledCredentialKey(packageRef, serverName),
         packageRef.kind !== "plugin" ? boundBundledCredential(bundledCredentialDeclaration(declaration, declaration.credentialDefinition), secret) : secret);
-      if (process.platform !== "win32") {
+      if (process.platform !== "win32" && packageRef.kind !== "local-agent-plugin") {
         for (const serverId of this.bundledOwners.keys()) {
           if (this.activeBundledServerIds.has(serverId) && this.isBundledCredentialServer(serverId, packageRef, serverName)) {
             await this.disconnectBundledServer(serverId);
@@ -2365,7 +2467,7 @@ export class McpManager {
     // An in-place reconnect keeps the activation but replaces the client. Pin the exact
     // client before awaiting the activation lease so retirement covers that interval.
     let clientLease: { count: number; onDrain?: () => Promise<void> } | undefined;
-    if (process.platform === "win32") {
+    if (owner.localExecution || process.platform === "win32") {
       if (this.retiredBundledClients.has(client)) throw new Error("MCP connection retired");
       clientLease = this.bundledClientLeases.get(client) ?? { count: 0 };
       clientLease.count += 1;

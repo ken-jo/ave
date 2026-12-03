@@ -684,6 +684,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     loop: ConversationLoop;
     deps: IpcDeps;
     surfaceRuntime: ConversationSurfaceRuntime;
+    releasePublication?: () => void;
     commandPort: ConversationCommandPort;
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
@@ -793,6 +794,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       loop,
       deps: groupDeps,
       surfaceRuntime,
+      releasePublication: isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity),
       commandPort,
       buildSink: buildGroupSink,
       turns,
@@ -887,6 +889,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         context.unsubscribeStream();
         updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
         groupContexts.delete(id);
+        context.releasePublication?.();
         deps.releaseChatGroupLoop?.(id);
         return true;
       });

@@ -148,7 +148,7 @@ export interface PluginStudioApi {
   approveLocalExecution(previewId: string, componentConsents: ComponentConsent[]): Promise<StudioResult<LocalContentSourceView[]>>;
   listLocalContent(): Promise<StudioResult<LocalContentSourceView[]>>;
   trustLocalProject(): Promise<StudioResult<LocalContentSourceView[]>>;
-  linkLocalFolder(mode?: "plugins-and-skills" | "project-skills" | "profile-skills"): Promise<StudioResult<LocalContentSourceView | null>>;
+  linkLocalFolder(mode: "plugins-and-skills" | "project-skills" | "profile-skills"): Promise<StudioResult<LocalContentSourceView | null>>;
   reloadLocalContent(): Promise<StudioResult<LocalContentSourceView[]>>;
   unlinkLocalFolder(id: string): Promise<StudioResult<LocalContentSourceView[]>>;
   installFromFile(previewId: string, componentConsents: ComponentConsent[]): Promise<StudioResult<{ name: string; version: string; sourceId: null }>>;

@@ -83,9 +83,9 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     }
     local ??= FilePolicySource.open().then(async (policy) => {
       if (deps.mcpManager && deps.scriptHookManager) {
-        executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.activity, workspace);
+        executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.publication, workspace);
       }
-      const runtime = new LocalContent({ execution: executable, activity: conversationSurfaceRuntime.activity,
+      const runtime = new LocalContent({ execution: executable, activity: conversationSurfaceRuntime.publication,
         skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
         checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
         onPublished: () => broadcastPromptsUpdated(deps),
@@ -295,7 +295,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     }
     return runtime.list(workspace());
   });
-  handle(channels.linkLocalFolder, async (mode = "plugins-and-skills") => {
+  handle(channels.linkLocalFolder, async (mode) => {
     if (mode !== "plugins-and-skills" && mode !== "project-skills" && mode !== "profile-skills") {
       throw new Error("Local folder scope is invalid");
     }

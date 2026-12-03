@@ -38,23 +38,38 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
   }
 
   approve(projection: PreparedPluginMcpProjection, carriedFrom?: string): void {
-    this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest);
+    else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
   }
 
   isApproved(projection: PreparedPluginMcpProjection): boolean {
-    return this.store.isApproved(projection.owner);
+    return this.record(projection) !== undefined;
   }
 
   record(projection: PreparedPluginMcpProjection): Readonly<PluginContributionTrustRecord> | undefined {
-    return this.store.record(projection.owner);
+    return this.matchingRecord(projection);
   }
 
   recordDigest(projection: PreparedPluginMcpProjection): void {
-    this.store.recordDigest(projection.owner, projection.approvalDigest);
+    if (projection.owner.localExecution) this.store.bindLocalGeneration(projection.owner, projection.approvalDigest);
+    else this.store.recordDigest(projection.owner, projection.approvalDigest);
+  }
+
+  private matchingRecord(projection: Parameters<typeof this.record>[0]): Readonly<PluginContributionTrustRecord> | undefined {
+    return projection.owner.localExecution ? this.store.localRecord(projection.owner) : this.store.record(projection.owner);
+  }
+
+  forgetLocalGeneration(projection: Parameters<typeof this.record>[0]): void {
+    this.store.forgetLocalGeneration(projection.owner);
+  }
+
+  revokeLocalSource(sourceId: string, pluginId?: string, keep?: ReadonlySet<string>): void {
+    this.store.revokeLocalSource(sourceId, pluginId, keep);
   }
 
   revoke(projection: PreparedPluginMcpProjection): void {
-    this.store.revoke(projection.owner);
+    if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
+    else this.store.revoke(projection.owner);
   }
 }
 
