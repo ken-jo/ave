@@ -555,8 +555,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
-  it("creates no target when the bundled API key is cleared during the first-start card", async () => {
-    const ref = { kind: "plugin", name: "trusted-mcp-credential" } as const;
+  it.each(["the first-start card", "MXC fallback preparation"])("creates no target when the bundled API key is cleared during %s", async phase => {
+    const fallback = phase === "MXC fallback preparation";
+    const ref = { kind: "plugin", name: fallback ? "fallback-mcp-credential" : "trusted-mcp-credential" } as const;
     const serverName = "notes";
     const declaration = { transport: "stdio", command, cwd, auth: "api-key", apiKeyEnv: "FIXTURE_TOKEN" } as const;
     const projection = prepareBundledMcpProjection({
@@ -581,9 +582,20 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       create();
       throw new Error("Fixture reached create");
     });
+    runtime.spawnHolder.mockImplementation(async (admission: {
+      holderEnv: Record<string, string>; assertStillValid(phase: "prepare" | "create"): void;
+    }) => {
+      expect(admission.holderEnv.FIXTURE_TOKEN).toBe("fixture-key");
+      admission.assertStillValid("prepare");
+      await manager.clearBundledApiKey(ref, serverName);
+      admission.assertStillValid("create");
+      create();
+      throw new Error("Fixture reached MXC create");
+    });
     const key = mcpStdioStartKey(projection.serverId);
     const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) => {
-      await manager.clearBundledApiKey(ref, serverName);
+      if (fallback) runtime.ready = true;
+      else await manager.clearBundledApiKey(ref, serverName);
       return new Map([[request!.key, "yes"]]);
     });
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -596,10 +608,84 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       await runWithWindowsExtensionDesktopOwner("local", signal.signal,
         () => settlePendingExtensionStarts({ sessionId: "local", attended: true }));
       expect(ask).toHaveBeenCalledOnce();
+      expect(runtime.spawnHolder).toHaveBeenCalledTimes(fallback ? 1 : 0);
       expect(credential).toBeNull();
       expect(create).not.toHaveBeenCalled();
     } finally {
       await manager.disconnectBundledGeneration(ref.name, "first");
+    }
+  });
+
+  it("refuses a bundled MCP start until both overlapping credential writers finish", async () => {
+    const ref = { kind: "plugin", name: "overlapping-mcp-writers" } as const;
+    const serverName = "notes";
+    const declaration = { transport: "stdio", command, cwd, auth: "api-key", apiKeyEnv: "FIXTURE_TOKEN" } as const;
+    const firstEntered = deferred<void>();
+    const secondEntered = deferred<void>();
+    const finishFirst = deferred<void>();
+    const finishSecond = deferred<void>();
+    let credential = "original-key";
+    const secrets = {
+      getSecret: async () => credential,
+      setSecret: async (_key: string, value: string) => {
+        if (value === "first-key") {
+          firstEntered.resolve();
+          await finishFirst.promise;
+        } else {
+          secondEntered.resolve();
+          await finishSecond.promise;
+        }
+        credential = value;
+      },
+      deleteSecret: async () => {},
+    };
+    const makeManager = (name: string) => {
+      const manager = new McpManager(new McpGovernance(join(cwd, "policy.json")), new ToolRegistry(),
+        unusedNetworkFetch, join(cwd, name + ".json"), undefined, undefined, secrets);
+      manager.registerBundledCredentialSource(ref.kind, {
+        list: () => [{ ...declaration, packageName: ref.name, serverName }],
+        installedPackages: async () => new Set([ref.name]), reconnect: async () => {},
+      });
+      return manager;
+    };
+    const reader = makeManager("reader");
+    const first = makeManager("first").setBundledApiKey(ref, serverName, "first-key");
+    const second = makeManager("second").setBundledApiKey(ref, serverName, "second-key");
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+      await admission.beforeCreate?.();
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+    answer("yes");
+    const prepare = (activationId: string) => {
+      const projection = prepareBundledMcpProjection({
+        pluginId: ref.name, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId,
+        localId: serverName, fingerprint: "b".repeat(64),
+      }, declaration, "d".repeat(64));
+      const trust = new PluginMcpTrustStore(join(cwd, "trust.json"));
+      trust.approve(projection);
+      return runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
+        reader.prepareBundledGeneration({ pluginId: ref.name, generationId: activationId }, [projection], trust));
+    };
+    try {
+      await Promise.all([firstEntered.promise, secondEntered.promise]);
+      finishFirst.resolve();
+      await first;
+      expect(credential).toBe("first-key");
+      await prepare("while-writing");
+      expect(create).not.toHaveBeenCalled();
+
+      finishSecond.resolve();
+      await second;
+      expect(credential).toBe("second-key");
+      await prepare("after-writing");
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      finishFirst.resolve();
+      finishSecond.resolve();
+      await Promise.allSettled([first, second]);
     }
   });
 

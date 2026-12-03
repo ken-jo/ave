@@ -125,6 +125,8 @@ export function openWindowsExtensionAttempt(
     if (!lifecycle.incarnations.has(seq) || isWindowsExtensionQuarantined(key)
       || (lifecycle.hostPending !== undefined && lifecycle.hostPending !== seq)) throw refusal();
   };
+  const isCredentialCurrent = () => !credential
+    || (credential.revision >= 0 && windowsExtensionCredentialRevision(credential.key) === credential.revision);
   const isHostCurrent = () => tokenCurrent?.() === true;
   return {
     enterHost(bindings) {
@@ -139,7 +141,7 @@ export function openWindowsExtensionAttempt(
       authorityCurrent = () => bindings.policyEpoch() === epoch
         && bindings.backendLossEpoch() === backendLossEpoch
         && (bindings.limitationBackendLossEpoch === undefined || bindings.limitationBackendLossEpoch === backendLossEpoch)
-        && (!credential || (credential.revision >= 0 && windowsExtensionCredentialRevision(credential.key) === credential.revision));
+        && isCredentialCurrent();
       tokenCurrent = () => authorityCurrent?.() === true && bindings.backendPlan() === plan
         && (releasedPredecessor ? bindings.capabilityGeneration() === capabilityGeneration : bindings.sandboxGeneration() === generation)
         && bindings.probeCurrent(releasedPredecessor);
@@ -200,6 +202,8 @@ export function openWindowsExtensionAttempt(
       if (entry.state === "closing" || entry.state === "quarantined") throw refusal();
       if (entry.route !== undefined && entry.route !== route) throw refusal();
       if (route === "host" && !isHostCurrent()) throw refusal();
+      // An MXC fallback from a host offer still uses the credential captured for that offer.
+      if (route === "mxc" && tokenCurrent && !isCredentialCurrent()) throw refusal();
       const others = predecessors();
       if (others.length && strict(route, others)) throw refusal();
       entry.route = route;
