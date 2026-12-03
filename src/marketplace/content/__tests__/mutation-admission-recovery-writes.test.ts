@@ -1,3 +1,4 @@
+import { contentInstallRecords } from "../../app/ports.js";
 import "../../../__tests__/support/mutation-admission-mocks.js";
 import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stagedProvider, registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { readdir } from "node:fs/promises";
@@ -201,7 +202,7 @@ describe("installed content mutation admission", () => {
     expect(boot.settings.getSaved("marketplace")?.contentSelections?.[key]).toBeUndefined();
     expect(boot.settings.getSaved("marketplace")?.contentProviderKeyRevisions?.["retained-router"]).toBeUndefined();
     expect(boot.content.list()).toEqual([]);
-    expect(boot.content.list("management")).toContainEqual(expect.objectContaining({
+    expect(contentInstallRecords(boot.content)).toContainEqual(expect.objectContaining({
       kind: "provider", name: "retained-router", origin: expect.objectContaining({ sourceId: null }),
     }));
     if (record === "unreadable") expect(readFileSync(recordPath, "utf8")).toBe("{invalid");
@@ -437,7 +438,7 @@ describe("installed content mutation admission", () => {
       assertRecord();
       expect(next.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
       expect(next.content.list()).toEqual([]);
-      expect(next.content.list("management")).toContainEqual(
+      expect(contentInstallRecords(next.content)).toContainEqual(
         expect.objectContaining({ kind: "provider", name, origin: expect.objectContaining({ sourceId: null }) }),
       );
       if (ordinary) {

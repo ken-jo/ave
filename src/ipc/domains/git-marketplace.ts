@@ -239,7 +239,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
       await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection, options?.validateRemoval);
       await loaded.reload();
-      if (options?.removeData && kind === "agent-plugin" && content) {
+      if (options?.removeData && kind === "agent-plugin" && content && loaded.store.hasVerifiedInventory()) {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);
       }
     },
@@ -345,7 +345,7 @@ async function createGitMarketplaceService(
     root,
     retainedCommits: retainedCommitsFrom([
       pluginRegistryOrigins(pluginPaths.registryPath),
-      contentLedgerOrigins(join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained", true),
+      contentLedgerOrigins(join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained", deps.settingsService),
       mcpInstallOrigins(mcpRecordsPath),
     ]),
     onCatalogChanged: events.onCatalogChanged,

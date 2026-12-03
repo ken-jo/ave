@@ -516,6 +516,7 @@ export async function bootstrap(
     appVersion: getAveAppVersion(),
     home: aveHome(),
     pluginRegistryPath: resolvePluginPaths().registryPath,
+    contentAuthority: settingsService,
     contentSelections: () => settingsService.getSavedMarketplaceContentSelection(),
   });
 

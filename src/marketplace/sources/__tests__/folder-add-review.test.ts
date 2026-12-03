@@ -24,7 +24,7 @@ import { agentPluginComponentDigests } from "../../../plugins/contribution-appro
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
-import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+import * as authority from "../../../main/storage/feature-namespace.js";
 
 vi.mock("../../../shared/windows-path-facts.js", async (original) =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -772,9 +772,7 @@ async function useInstalledStore(fs: FakeVolume) {
   const store = await open();
   installers.content.install = (staged, options) => store.install(staged, options);
   installers.content.selected = async () => store.list();
-  installers.content.list = async () => store.list().map(({ kind, name, version, origin }) => ({
-    kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
-  }));
+  installers.content.list = async () => contentInstallRecords(store);
   installers.content.baseline = async (_kind, name) => store.installedConsent("agent-plugin", name, async () => {
     throw new Error("Record-backed baseline reopened the source descriptor");
   });
@@ -948,7 +946,8 @@ it("recovers the previous folder projection from an interrupted install journal"
   const ledgerPath = join(packages, "ledger.json");
   const installId = "aabbccdd-0011-4222-8333-445566778899";
   const origin = { ...previous.origin, installId, payloadDir: previous.origin.payloadDir.replace(previous.origin.installId, installId) };
-  await writeFile(ledgerPath, JSON.stringify({ version: 2, packages: [{ ...previous, origin }], pendingInstall: { installId, previous } }));
+  const candidate = { ...previous, origin };
+  await writeFile(ledgerPath, JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } }));
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   let ledger: ContentLedger;
   try {
@@ -958,12 +957,13 @@ it("recovers the previous folder projection from an interrupted install journal"
     platform.mockRestore();
   }
   await ledger.recoverPendingInstall();
-  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 2, packages: [previous] });
+  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual(process.platform === "win32"
+    ? { version: 3, packages: [previous], retainedEntries: [candidate] } : { version: 2, packages: [previous] });
   const reopened = await open();
   expect((await reopened.load()).loaded).toHaveLength(1);
 });
 
-it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder replacement", async (action) => {
+it.each(["reinstall", "uninstall"] as const)("keeps an unprovable folder replacement withheld when %s is refused", async (action) => {
   const { fs } = recordFixture("portable");
   const { service, open, store, packages, activation, installers } = await useInstalledStore(fs);
   const reviewed = await preview();
@@ -986,9 +986,9 @@ it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder
   try {
     const reopened = await open();
     expect(reopened.list()).toEqual([]);
-    expect(reopened.list("management")).toEqual([previous]);
-    expect(reopened.heldInstall).toEqual(previous);
-    expect(reopened.list("admission")).toEqual([]);
+    expect(contentInstallRecords(reopened)).toMatchObject([{ kind: previous.kind, name: previous.name, sourceId: null, held: true }]);
+    expect(reopened.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
+    expect(reopened.list()).toEqual([]);
     expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
     const runtime = new InstalledContentService(reopened, "fixture", () => null);
     (await runtime.prepareReload()).publish();
@@ -998,30 +998,34 @@ it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder
     expect(await reopened.sweep()).toEqual([]);
     expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).not.toBe("Changed after install");
 
-    installers.content.list = async (purpose) => contentInstallRecords(reopened, purpose);
+    installers.content.list = async () => contentInstallRecords(reopened);
     installers.content.install = (staged, options) => reopened.install(staged, options);
     const catalogRow = { key, state: { state: "unavailable" } };
     expect((await service.catalog({})).entries).toContainEqual(expect.objectContaining(catalogRow));
-    expect((await service.catalog({ installedOnly: true })).entries).toContainEqual(expect.objectContaining(catalogRow));
-    await expect(service.detail(key)).resolves.toMatchObject({ entry: catalogRow, versions: [] });
-    const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+    expect((await service.catalog({ installedOnly: true })).entries).toContainEqual(expect.objectContaining({
+      ...catalogRow, key: { ...key, sourceId: null },
+    }));
+    await expect(service.detail(key)).resolves.toMatchObject({ entry: catalogRow, versions: [expect.objectContaining({ candidate: true })] });
+    const refused = new Error("Repair ledger selection refused");
     if (action === "reinstall") {
       const unattended = await service.planInstall(key);
-      await expect(service.executeInstall(unattended.planId)).rejects.toMatchObject(refused);
+      await expect(service.executeInstall(unattended.planId)).rejects.toThrow("Content repair requires review");
       const reviewed = await service.planInstall(key);
-      await expect(service.executeInstall(reviewed.planId, [], true)).rejects.toMatchObject(refused);
+      vi.spyOn(authority, "writeAuthorityFileAtomicAtPath").mockRejectedValueOnce(refused);
+      await expect(service.executeInstall(reviewed.planId, [], true)).rejects.toBe(refused);
     } else {
       await expect(service.uninstall(key)).rejects.toMatchObject({
         code: "PACKAGE_ID_CONFLICT", message: `agent-plugin bundle is not installed from ${key.sourceId}`,
       });
-      await expect(reopened.uninstall(key.kind, key.name, EMPTY_MARKETPLACE_POLICY)).rejects.toMatchObject(refused);
+      vi.spyOn(authority, "writeAuthorityFileAtomicAtPath").mockRejectedValueOnce(refused);
+      await expect(reopened.uninstall(key.kind, key.name, EMPTY_MARKETPLACE_POLICY)).rejects.toBe(refused);
     }
-    expect(activation.activate).toHaveBeenCalledTimes(1);
-    expect(activation.deactivate).not.toHaveBeenCalled();
+    expect(activation.activate).toHaveBeenCalledTimes(action === "reinstall" ? 2 : 1);
+    expect(activation.deactivate).toHaveBeenCalledTimes(action === "uninstall" ? 1 : 0);
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
     const restarted = await open();
-    expect(restarted.heldInstall).toEqual(previous);
-    expect(restarted.list("admission")).toEqual([]);
+    expect(restarted.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
+    expect(restarted.list()).toEqual([]);
     expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
   } finally {
     platform.mockRestore();
@@ -1094,39 +1098,38 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
       const reopened = await open();
       if (action === "recover") {
         expect(reopened.list()).toEqual([previous]);
-        expect(reopened.heldInstall).toBeUndefined();
+        expect(reopened.lifecycle()).toMatchObject([{ state: "settled", generation: previous }]);
         expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual([previous]);
         expect(activation.activate).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version, packages: [previous] });
+        expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 3, packages: [previous], retainedEntries: [candidate] });
         return;
       }
       expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
       expect(reopened.list()).toEqual([]);
-      expect(reopened.list("management")).toMatchObject([{ kind: "agent-plugin", name: "bundle", origin: { sourceId } }]);
-      expect(reopened.heldInstall).toMatchObject({
-        kind: predecessor.kind, name: predecessor.name, origin: { sourceId, installId: predecessor.origin.installId },
-      });
-      expect(reopened.list("admission")).toEqual([]);
-      installers.content.list = async (purpose) => contentInstallRecords(reopened, purpose);
+      expect(contentInstallRecords(reopened)).toMatchObject([{ kind: "agent-plugin", name: "bundle", sourceId: null, held: true }]);
+      expect(reopened.lifecycle()).toMatchObject([{ state: "withheld-ambiguous", retained: [expect.objectContaining({ kind: candidate.kind }), expect.objectContaining({ kind: predecessor.kind })] }]);
+      expect(reopened.list()).toEqual([]);
+      installers.content.list = async () => contentInstallRecords(reopened);
       expect((await service.catalog({ installedOnly: true })).entries).toMatchObject([
-        { key: { kind: "agent-plugin", name: "bundle", sourceId }, state: { state: "unavailable" } },
+        { key: { kind: "agent-plugin", name: "bundle", sourceId: null }, state: { state: "unavailable" } },
       ]);
       expect(await reopened.sweep()).toEqual([]);
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).toBe(MANIFEST);
       expect(activation.activate).toHaveBeenCalledTimes(1);
-      const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+      const refused = new Error("Repair ledger selection refused");
+      vi.spyOn(authority, "writeAuthorityFileAtomicAtPath").mockRejectedValueOnce(refused);
       if (action === "reinstall") {
-        await expect(reopened.install(staged)).rejects.toMatchObject(refused);
+        await expect(reopened.install(staged, { repair: true })).rejects.toBe(refused);
       } else {
-        await expect(reopened.uninstall("agent-plugin", "bundle", EMPTY_MARKETPLACE_POLICY)).rejects.toMatchObject(refused);
+        await expect(reopened.uninstall("agent-plugin", "bundle", EMPTY_MARKETPLACE_POLICY)).rejects.toBe(refused);
       }
-      expect(activation.activate).toHaveBeenCalledTimes(1);
-      expect(activation.deactivate).not.toHaveBeenCalled();
+      expect(activation.activate).toHaveBeenCalledTimes(action === "reinstall" ? 2 : 1);
+      expect(activation.deactivate).toHaveBeenCalledTimes(action === "uninstall" ? 1 : 0);
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       const restarted = await open();
-      expect(restarted.heldInstall).toEqual(reopened.heldInstall);
-      expect(restarted.list("admission")).toEqual([]);
+      expect(restarted.lifecycle()).toEqual(reopened.lifecycle());
+      expect(restarted.list()).toEqual([]);
       expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
     });
   });
@@ -1186,7 +1189,7 @@ it.each(([1, 2] as const).flatMap((version) =>
         expect(marketplace.contentSelections?.[key]).toBeUndefined();
       }
       expect(store.list()).toEqual([]);
-      expect(store.list("management")).toMatchObject([{ kind, name }]);
+      expect(contentInstallRecords(store)).toMatchObject([{ kind, name }]);
       const selection = settings.getSavedMarketplaceContentSelection();
       expect(selection.status).toBe("verified");
       if (selection.status !== "verified") throw new Error("Expected a verified settings selection view");
@@ -1196,11 +1199,11 @@ it.each(([1, 2] as const).flatMap((version) =>
     const settings = makeSettings();
     const pending = await open(settings);
     expectWithheld(settings, pending);
-    expect(pending.heldInstall).toEqual(previous);
-    expect(pending.list("admission")).toEqual([]);
+    expect(pending.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
+    expect(pending.list()).toEqual([]);
     // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
     const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
-    installers.content.list = async (purpose) => contentInstallRecords(pending, purpose);
+    installers.content.list = async () => contentInstallRecords(pending);
     const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
     let reads = 0;
     installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
@@ -1214,19 +1217,19 @@ it.each(([1, 2] as const).flatMap((version) =>
     await service.enforceRevocations();
     expect.soft(feed).toHaveBeenCalledTimes(selectedReads);
     if (action === "revocation removal") {
-      expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous });
+      expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous, validateRemoval: expect.any(Function) });
       expect.soft(service.takeRevocationNotice()?.revoked).toMatchObject([{ outcome: "failed", message: "Content selection changed before removal" }]);
     } else {
       expect.soft(uninstall).not.toHaveBeenCalled();
       expect.soft(service.takeRevocationNotice()).toBeNull();
     }
-    expect.soft(pending.heldInstall).toEqual(previous);
+    expect.soft(pending.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
     const restartedSettings = makeSettings();
     const restarted = await open(restartedSettings);
     expectWithheld(restartedSettings, restarted);
-    expect(restarted.heldInstall).toEqual(previous);
-    expect(restarted.list("admission")).toEqual([]);
+    expect(restarted.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
+    expect(restarted.list()).toEqual([]);
   } finally {
     platform.mockRestore();
     vi.unstubAllEnvs();

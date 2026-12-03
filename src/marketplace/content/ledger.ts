@@ -12,7 +12,7 @@ import { withInstalledStateMutation } from "../../main/installed-state-mutation.
 import { AVE_HOME_INPUT_MAX_BYTES, readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeFiles, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFile, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { CONTENT_INSTALL_ID as INSTALL_ID, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
@@ -91,7 +91,7 @@ interface SettingsSelectionStage {
 }
 
 export type MarketplaceContentSelection =
-  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null>; settingsPath?: string }
+  | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null>; settingsPath?: string; declaredKeys?: readonly string[] }
   | { status: "missing" }
   | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null>; repairSourceAvailable?: true };
 type SettingsSelections = () => MarketplaceContentSelection;
@@ -759,30 +759,53 @@ async function removeRetiredPayloads(root: string, payloads: readonly RetiredPay
   return existing;
 }
 
-const sharedLedgers = new Map<string, Promise<ContentLedger>>();
-const publishedLedgers = new Map<string, ContentLedger>();
+interface SharedLedger {
+  opening: Promise<ContentLedger>;
+  published?: ContentLedger;
+}
+const sharedLedgers = new WeakMap<object, Map<string, SharedLedger>>();
 
 export class ContentLedger {
-  static current(path: string): ContentLedger | undefined {
-    return publishedLedgers.get(path);
+  static current(path: string, owner: object): ContentLedger | undefined {
+    return sharedLedgers.get(owner)?.get(path)?.published;
   }
 
-  static shared(path: string, selections: SettingsSelections): Promise<ContentLedger> {
-    const existing = sharedLedgers.get(path);
-    if (existing) return existing;
-    const opening = ContentLedger.open(path, selections).then((ledger) => {
-      publishedLedgers.set(path, ledger);
+  /** Settings startup verifies declarations before the asynchronous runtime is opened. */
+  static settingsStates(path: string, settings: MarketplaceContentSelection, owner: object): PackageLifecycle[] {
+    const published = ContentLedger.current(path, owner);
+    if (published) return published.states(settings);
+    try {
+      const input = readAveHomeInputSync(path, { requireRegularFile: true });
+      const { entries, pendingInstall, settingsRevisions, legacySettings, version, retainedEntries, settingsRepairs } = input.status === "trusted"
+        ? parse(input.bytes.toString("utf8"), path) : { entries: [] };
+      return new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
+        input.status === "untrusted", pendingInstall, undefined, settingsRevisions, input.status === "absent",
+        legacySettings, version, retainedEntries, settingsRepairs).states(settings);
+    } catch (error) {
+      log.warn({ err: error }, "Content authority unavailable at settings startup");
+      return new ContentLedger(path, new Map(), true).states(settings);
+    }
+  }
+
+  static shared(path: string, selections: SettingsSelections, owner: object): Promise<ContentLedger> {
+    const ledgers = sharedLedgers.get(owner) ?? new Map<string, SharedLedger>();
+    if (!sharedLedgers.has(owner)) sharedLedgers.set(owner, ledgers);
+    const existing = ledgers.get(path);
+    if (existing) return existing.opening;
+    const entry: SharedLedger = { opening: ContentLedger.open(path, selections).then((ledger) => {
+      entry.published = ledger;
       return ledger;
     }, (error: unknown) => {
-      sharedLedgers.delete(path);
+      ledgers.delete(path);
       throw error;
-    });
-    sharedLedgers.set(path, opening);
-    return opening;
+    }) };
+    ledgers.set(path, entry);
+    return entry.opening;
   }
 
   #verifiedPendingPredecessor?: LedgerEntry;
   #selectionDurable = process.platform !== "win32";
+  #unsyncedEntries: LedgerEntry[] = [];
 
   get selectionDurable(): boolean {
     return this.#selectionDurable;
@@ -856,16 +879,17 @@ export class ContentLedger {
     const withheld = owned && settings?.status === "verified" && settings.withheld === key;
     const selected = selector === undefined ? row : typeof selector === "string" ? findSettingsRevision(this.settingsRevisions, key, selector) : undefined;
     const intent = this.settingsRepairs[key];
-    const retained = [...(row ? [row] : []), ...this.settingsRevisions, ...this.retainedEntries, ...(journal?.previous ? [journal.previous] : [])]
+    const retained = [...(row ? [row] : []), ...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries, ...(journal?.previous ? [journal.previous] : [])]
       .filter((entry) => ledgerKey(entry.kind, entry.name) === key);
     const target: RepairTarget = {
       kind, name, version: journal?.previous?.version ?? row?.version,
       canRepair: !this.pendingReview && (!owned || settings?.status !== "unavailable" || settings.repairSourceAvailable === true),
     };
-    const unavailable = this.pendingReview || (owned && (settings?.status === "unavailable" && !held || settings?.status === "missing" && row !== undefined))
+    const unavailable = this.pendingReview || (owned && (settings?.status === "unavailable" && !held || settings?.status === "missing" && retained.length > 0))
       || (selector !== undefined && !selected && !held);
     return resolvePackageLifecycle({
       target, retained, unavailable, held: held || withheld, selected,
+      standalone: owned && settings?.status === "verified" && selector === undefined && settings.declaredKeys?.includes(key) === true,
       repair: intent && {
         selected: !held && !withheld && settings?.status === "verified"
           ? repairSelection(this.settingsRevisions, key, selector, intent.installId) : undefined,
@@ -880,10 +904,11 @@ export class ContentLedger {
   }
 
   states(settings = this.selections?.()): PackageLifecycle[] {
-    const keys = new Set([...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
+    const keys = new Set([...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
     if (settings?.status === "verified") {
       for (const key of Object.keys(settings.selections)) keys.add(key);
       if (settings.withheld) keys.add(settings.withheld);
+      for (const key of settings.declaredKeys ?? []) keys.add(key);
     }
     if (settings && settings.status !== "missing") for (const key of settings.repair?.keys() ?? []) keys.add(key);
     return [...keys].map((key) => {
@@ -894,7 +919,7 @@ export class ContentLedger {
 
   list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" = "active"): LedgerEntry[] {
     const entries = this.states(settings).flatMap((state) =>
-      purpose === "retained" ? state.retained : state.state === "settled" ? [state.generation] : []);
+      purpose === "retained" ? state.retained : state.state === "settled" && state.generation ? [state.generation] : []);
     return kind ? entries.filter((entry) => entry.kind === kind) : entries;
   }
 
@@ -910,7 +935,7 @@ export class ContentLedger {
       next.set(ledgerKey(entry.kind, entry.name), entry);
       const previous = this.entries.get(ledgerKey(entry.kind, entry.name));
       await this.write(next, selection, this.settingsRevisions, journal ? null : this.pendingInstall ?? null,
-        journal ? [...this.retainedEntries, ...journal] : this.retainForRollback(previous));
+        journal ? [...this.retainedEntries, ...journal] : this.retainForRollback(isDeepStrictEqual(previous, entry) ? undefined : previous));
     });
   }
 
@@ -919,9 +944,6 @@ export class ContentLedger {
     const key = ledgerKey(kind, name);
     const unavailable = () => new Error("Marketplace content recovery required");
     if (settings.status === "unavailable" || (!repairBasis && settings.status === "verified" && settings.withheld === key)) throw unavailable();
-    if (!repairBasis && this.lifecycle(kind, name, settings).state !== "settled") {
-      this.assertNoPendingInstall(kind, name);
-    }
     const input = readAveHomeInputSync(this.path);
     if (this.pendingReview || input.status === "untrusted") {
       throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
@@ -1092,7 +1114,16 @@ export class ContentLedger {
 
     const body = `${JSON.stringify(file, null, 2)}\n`;
     if (Buffer.byteLength(body) > AVE_HOME_INPUT_MAX_BYTES) throw new Error("Content ledger exceeds the authority size limit");
+    const pendingPredecessor = this.pendingInstall?.previous;
     const apply = () => {
+      if (process.platform !== "win32") {
+        for (const [key, previous] of this.entries) {
+          if (!isDeepStrictEqual(previous, next.get(key))) this.#unsyncedEntries.push(previous);
+        }
+        if (pending === null && pendingPredecessor && !isDeepStrictEqual(next.get(ledgerKey(pendingPredecessor.kind, pendingPredecessor.name)), pendingPredecessor)) {
+          this.#unsyncedEntries.push(pendingPredecessor);
+        }
+      }
       if (next !== this.entries) {
         this.entries.clear();
         for (const [key, entry] of next) this.entries.set(key, entry);
@@ -1115,6 +1146,7 @@ export class ContentLedger {
         publish: () => { apply(); selection?.publish(); },
       });
       this.#selectionDurable = process.platform !== "win32";
+      this.#unsyncedEntries = [];
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       const committed = readAveHomeInputSync(this.path, { requireRegularFile: true });
@@ -1127,15 +1159,20 @@ export class ContentLedger {
   }
 }
 
-export function contentLedgerOrigins(ledgerPath: string, selections?: SettingsSelections, purpose: "active" | "retained" = "active", shared = false): OriginReader {
+export function contentLedgerOrigins(ledgerPath: string, selections?: SettingsSelections, purpose: "active" | "retained" = "active", owner?: object): OriginReader {
   return async () => {
-    const ledger = shared && selections
-      ? await ContentLedger.shared(ledgerPath, selections) : await ContentLedger.open(ledgerPath, selections);
+    const ledger = owner && selections
+      ? await ContentLedger.shared(ledgerPath, selections, owner) : await ContentLedger.open(ledgerPath, selections);
     if (ledger.pendingReview || readAveHomeInputSync(ledgerPath).status === "untrusted") {
       throw new Error("Installed content provenance unavailable");
     }
     if (purpose === "retained" && ledger.missing && hasContentPayloadSync(dirname(ledgerPath), CONTENT_KINDS)) {
       throw new Error("Settings provenance unavailable");
+    }
+    if (purpose === "retained" && process.platform !== "win32" && !ledger.missing) {
+      const directory = await openReadOnlyFile(dirname(ledgerPath));
+      try { await directory.sync(); }
+      finally { await directory.close(); }
     }
     return ledger.list(undefined, undefined, purpose)
       .filter((entry) => entry.origin.sourceId !== null && entry.origin.commit !== null)

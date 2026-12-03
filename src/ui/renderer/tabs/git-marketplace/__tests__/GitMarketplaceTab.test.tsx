@@ -31,16 +31,16 @@ async function renderPackageSheet(fake: ReturnType<typeof fakeMarketplace>, card
 }
 
 describe("GitMarketplaceTab browse", () => {
-  it.each(["provider", "messaging-connection"] as const)("offers a reviewed reinstall and removal for a keys-only %s repair", async (kind) => {
-    const item = entry("team", kind, "fixture-package", { state: { state: "installed", version: "1.0.0" } });
+  it.each(["provider", "messaging-connection"] as const)("offers a reviewed reinstall from an eligible source for a keys-only %s repair", async (kind) => {
+    const item = entry("team", kind, "fixture-package", { state: { state: "unavailable" } });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
     fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item) });
-    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: [`${kind}:fixture-package`] });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: [`${kind}:fixture-package`], marketplaceRepairPackages: [`${kind}:fixture-package`] });
     try {
       const sheet = await renderPackageSheet(fake, `git-marketplace:card:team:${kind}:fixture-package`);
-      expect(await within(sheet).findByTestId("git-marketplace:uninstall")).toBeEnabled();
-      const reinstall = within(sheet).getByTestId("git-marketplace:plan");
+      const reinstall = await within(sheet).findByTestId("git-marketplace:plan");
+      expect(within(sheet).queryByTestId("git-marketplace:uninstall")).toBeNull();
       expect(reinstall).toHaveTextContent("다시 설치");
       fireEvent.click(reinstall);
       await waitFor(() => expect(fake.market.planInstall).toHaveBeenCalledWith(item.key));

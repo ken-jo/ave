@@ -197,7 +197,7 @@ export interface ContentStoreOptions {
   root: string;
   activation: ContentActivation;
   now?: () => Date;
-  sharedAuthority?: boolean;
+  sharedAuthority?: object;
   settingsSelections?: () => MarketplaceContentSelection;
   hasRetainedInventory?: () => Promise<boolean>;
   prepareProjection?: (content: { loaded: LoadedContent[]; broken: BrokenContent[] }) => PreparedContentProjection;
@@ -250,7 +250,7 @@ export class ContentStore {
   static async open(options: ContentStoreOptions): Promise<ContentStore> {
     const path = join(options.root, "ledger.json");
     const ledger = options.sharedAuthority && options.settingsSelections
-      ? await ContentLedger.shared(path, options.settingsSelections) : await ContentLedger.open(path, options.settingsSelections);
+      ? await ContentLedger.shared(path, options.settingsSelections, options.sharedAuthority) : await ContentLedger.open(path, options.settingsSelections);
     try { await ledger.recoverPendingInstall(); }
     catch (error) {
       if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
@@ -564,7 +564,7 @@ export class ContentStore {
       }
       validateRemoval?.();
       const state = this.ledger.lifecycle(kind, name);
-      if (state.state === "removed") return null;
+      if (state.state === "removed" || state.state === "settled" && !state.generation) return null;
       if (state.state === "replacing" || state.state === "settled" && state.pendingRollback
         || state.state !== "settled" && (!state.target.canRepair || expectedSelection)) {
         throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents removal");

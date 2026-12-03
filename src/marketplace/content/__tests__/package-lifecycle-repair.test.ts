@@ -34,6 +34,7 @@ describe("package repair publication", () => {
     const old = stagedMessaging("1.1.0", "b").content;
     if (old.kind !== "messaging-connection") throw new Error("Expected a messaging fixture");
     await authority.writeAuthorityFileAtomicAtPath(settingsPath, JSON.stringify({ marketplace: { installedMessagingConnections: [old.connection] } }));
+    const preRepairSettings = readFileSync(settingsPath);
     const open = async () => {
       const settings = new SettingsService({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
       const selections = () => settings.getSavedMarketplaceContentSelection();
@@ -44,8 +45,8 @@ describe("package repair publication", () => {
       return { settings, store, selections };
     };
     const installed = await open();
-    const observeHold = async (view: Awaited<ReturnType<typeof open>>, state: "withheld-ambiguous" | "repairing") => {
-      expect(view.store.lifecycle()).toMatchObject([{ state, target: { kind: prior.kind, name: prior.name, canRepair: true } }]);
+    const observeHold = async (view: Awaited<ReturnType<typeof open>>, state: "withheld-ambiguous" | "repairing", canRepair = true) => {
+      expect(view.store.lifecycle()).toMatchObject([{ state, target: { kind: prior.kind, name: prior.name, canRepair } }]);
       expect(view.store.list()).toEqual([]);
       expect((await view.store.load()).loaded).toEqual([]);
       expect(view.settings.getSaved("marketplace").installedMessagingConnections).toEqual([]);
@@ -100,5 +101,19 @@ describe("package repair publication", () => {
     expect(reopened.store.lifecycle()).toMatchObject([operation === "remove" ? { state: "removed" } : { state: "settled", generation: { version: "1.2.0" } }]);
     expect(reopened.settings.get("marketplace").installedMessagingConnections).toHaveLength(operation === "remove" ? 0 : 1);
     for (const entry of [prior, candidate]) expect(existsSync(reopened.store.packageDir(entry))).toBe(true);
+
+    const committedSettings = readFileSync(settingsPath, "utf8");
+    await authority.writeAuthorityFileAtomicAtPath(settingsPath, preRepairSettings);
+    await observeHold(await open(), "repairing");
+
+    const unrelated = JSON.parse(committedSettings);
+    unrelated.marketplace.contentSelections[key] = "00000000-0000-4000-8000-000000000001";
+    await authority.writeAuthorityFileAtomicAtPath(settingsPath, JSON.stringify(unrelated));
+    await observeHold(await open(), "withheld-ambiguous", false);
+
+    await authority.writeAuthorityFileAtomicAtPath(settingsPath, committedSettings);
+    const current = await open();
+    await current.store.install(stagedMessaging("2.0.0", "d"));
+    expect((await open()).store.list()).toMatchObject([{ version: "2.0.0" }]);
   });
 });

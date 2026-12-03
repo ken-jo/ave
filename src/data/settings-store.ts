@@ -965,6 +965,7 @@ export class SettingsService {
   private pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly managedMarketplace: boolean;
   private marketplaceSelection: MarketplaceContentSelection["status"];
+  #committedMarketplaceSelectors: MarketplaceSettings["contentSelections"];
   private contentRepair = new Map<string, string | null>();
   private recoveryRecord?: ReadonlySet<string>;
   private settingsSource?: Pick<SettingsRecovery, "bytes" | "directory">;
@@ -1086,13 +1087,14 @@ export class SettingsService {
       const { installedProviderIds, installedProviderPresets, installedMessagingConnections, contentSelections, contentProviderKeyRevisions } = this.saved.marketplace;
       marketplace = { ...marketplace, installedProviderIds, installedProviderPresets, installedMessagingConnections, contentSelections, contentProviderKeyRevisions };
     }
-    const snapshot = this.managedMarketplace ? ContentLedger.current(marketplaceLedgerPath()) : undefined;
     const hidden = new Map(this.contentRepair);
-    if (snapshot && this.saved) {
-      for (const outcome of snapshot.states(this.getSavedMarketplaceContentSelection())) {
+    if (this.managedMarketplace && this.saved) {
+      const outcomes = ContentLedger.settingsStates(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection(), this);
+      for (const outcome of outcomes) {
         if (outcome.state === "settled" || outcome.state === "removed") continue;
         const { kind, name } = outcome.target;
-        if (isSettingsContentKey(`${kind}:${name}`)) hidden.set(`${kind}:${name}`, null);
+        const key = `${kind}:${name}`;
+        if (isSettingsContentKey(key)) hidden.set(key, null);
       }
     } else if (pending) hidden.set(`${pending.kind}:${pending.name}`, null);
     if (hidden.size > 0) {
@@ -1201,12 +1203,16 @@ export class SettingsService {
         ? { repair: this.contentRepair } : {}),
       ...(this.settingsRecovery?.source && this.recoveryRecord !== undefined ? { repairSourceAvailable: true } : {}),
     };
-    const selections = this.saved.marketplace.contentSelections;
+    const selections = this.managedMarketplace ? this.#committedMarketplaceSelectors : this.saved.marketplace.contentSelections;
     if (!selections && this.marketplaceSelection === "missing") return { status: "missing" };
     return {
       status: "verified",
       selections: structuredClone(selections ?? {}),
       settingsPath: this.settingsPath,
+      declaredKeys: [
+        ...this.saved.marketplace.installedProviderPresets.map(({ providerId }) => `provider:${providerId}`),
+        ...this.saved.marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`),
+      ],
       withheld: pending ? `${pending.kind}:${pending.name}` : undefined,
       ...(this.contentRepair.size > 0 || isWindows() && this.recoveryRecord === undefined
         ? { repair: this.contentRepair } : {}),
@@ -2060,7 +2066,15 @@ export class SettingsService {
       const locale = normalizeLocale(systemLocale);
       defaults.appearance.language = isDefaultVisibleLocale(locale) ? locale : DEFAULT_LOCALE;
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
-      if (managed) this.settingsSource = { bytes: undefined, directory: recoveryDirectory };
+      if (managed) {
+        this.settingsSource = { bytes: undefined, directory: recoveryDirectory };
+        const states = ContentLedger.settingsStates(marketplaceLedgerPath(), { status: "missing" }, this);
+        for (const state of states) {
+          if (state.state !== "withheld-ambiguous") continue;
+          const key = `${state.target.kind}:${state.target.name}`;
+          if (isSettingsContentKey(key)) this.contentRepair.set(key, null);
+        }
+      }
       const recovery = managed && (absentRecoveryNeeded() || this.contentRepair.size > 0 || this.recoveryRecord === undefined);
       if (managed && sealLegacyMarketplace && !recovery && !pending) {
         settingsSelectionsResolve(marketplaceLedgerPath(), this.settingsPath, defaults.marketplace, {}, true);
@@ -2166,6 +2180,7 @@ export class SettingsService {
       let needsAppearanceWriteBack = !!onDisk && typeof onDisk === "object" && onDisk.schemaVersion !== 3;
 
       const marketplace = normalizeMarketplace(marketplaceParsed);
+      this.#committedMarketplaceSelectors = structuredClone(marketplace.contentSelections);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
       const marker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
@@ -2617,6 +2632,7 @@ export class SettingsService {
       }
       this.settingsRecovery = marker ? recovery : undefined;
       this.contentRepair = repair;
+      this.#committedMarketplaceSelectors = structuredClone(settings.marketplace.contentSelections);
       this.savedSkillMemoryGeneration = skillMemoryGeneration;
       if (this.managedMarketplace) this.settingsSource = { bytes, directory: recovery?.directory ?? this.settingsSource?.directory };
       if (resolvesPending) this.pendingMarketplaceContent = undefined;

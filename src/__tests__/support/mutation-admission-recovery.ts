@@ -1,3 +1,4 @@
+import { contentInstallRecords } from "../../marketplace/app/ports.js";
 import { readdir, rm } from "node:fs/promises";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -128,8 +129,8 @@ async function checkRecoverySource(
   try {
     first = await reopenRecovery(options, packages);
     expect(first.content.list()).toEqual([]);
-    expect(first.content.list("management").map(({ kind, name }) => `${kind}:${name}`).sort()).toEqual(keys);
-    expect(first.content.list("management").every(({ origin }) => origin.sourceId === null)).toBe(true);
+    expect(contentInstallRecords(first.content).map(({ kind, name }) => `${kind}:${name}`).sort()).toEqual(keys);
+    expect(contentInstallRecords(first.content).every(({ sourceId }) => sourceId === null)).toBe(true);
     if (keys.length) expect(first.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
     else if (payload !== "absent" || record === "unreadable" || source === "RT") expect(first.view.marketplaceRecoveryPackages).toEqual([]);
     assertRecord(keys);
@@ -211,7 +212,7 @@ async function checkRecoverySource(
   const next = await reopenRecovery(options, packages);
   expect(next.content.list()).toEqual([]);
   if (record !== "unreadable") {
-    expect(next.content.list("management").map((entry) => `${entry.kind}:${entry.name}`).sort()).toEqual(keys);
+    expect(contentInstallRecords(next.content).map((entry) => `${entry.kind}:${entry.name}`).sort()).toEqual(keys);
     if (repair && keys.includes(targetKey)) {
       await action(next);
       const active = next.settings.getSavedMarketplaceContentSelection();
@@ -332,11 +333,9 @@ async function checkRecoveryMatrix(
       expect(view.status !== "missing" && [...view.repair?.keys() ?? []].sort()).toEqual(keys);
       if (view.status === "unavailable") expect(view.retainedPayload).toBe(retained ? true : undefined);
     }
-    expect(boot.content.list("management").map((entry) => `${entry.kind}:${entry.name}`).sort()).toEqual(keys);
-    expect(boot.content.list("management").every((entry) => entry.origin.sourceId === null)).toBe(true);
-    for (const entry of boot.content.list("management")) {
-      expect(boot.content.installed(entry.kind, entry.name)).toMatchObject({ sourceId: null, version: null });
-    }
+    expect(contentInstallRecords(boot.content).map((entry) => `${entry.kind}:${entry.name}`).sort()).toEqual(keys);
+    expect(contentInstallRecords(boot.content).every((entry) => entry.sourceId === null)).toBe(true);
+    expect(contentInstallRecords(boot.content).every((entry) => entry.held === true)).toBe(true);
     expect((await boot.content.load()).loaded).toEqual([]);
     expect(await boot.content.sweep()).toEqual([]);
     expect(boot.settings.getSaved("marketplace")).toMatchObject({
@@ -374,7 +373,7 @@ async function checkRecoveryMatrix(
     const restarted = await reopenRecovery(options, packageRoot);
     if (!keys.length && marker === "absent") {
       expect(restarted.view.marketplaceRecoveryPackages).toBeUndefined();
-      expect(restarted.content.list("management")).toEqual([]);
+      expect(contentInstallRecords(restarted.content)).toEqual([]);
     } else {
       await observe(restarted, false);
     }

@@ -4620,7 +4620,14 @@ with its own owner rule:
   root takes the inspection-only path. Trusted writes recheck the boot object's
   strict root grant shape and refuse if the evidence changed or is unavailable.
   An external DACL restamp can still occur within one admitted syscall or synchronous commit turn, and the next turn checks the root again.
-  Windows marketplace content prepares immutable payloads before selection. The ledger selects passive and agent content with its prepared projections. The saved settings file selects provider and messaging revisions together with their declarations and provider key references. Recovery preserves payloads with unavailable or unmatched selection evidence.
+  Marketplace content prepares and verifies immutable payloads before selection.
+  The ledger selects passive and agent content together with its prepared projections.
+  The saved settings file selects provider and messaging revisions together with their
+  declarations and provider key references. An explicit settings repair binds its
+  staged revision to the admitted settings evidence and any unresolved journal.
+  The repair stays withheld until the committed selector names that revision or a
+  verified successor. Retention includes unresolved and rollback-dependent
+  generations while their retirement cannot be proved durable.
   The protected `packages/recovery-identities.json` file holds a versioned list
   of provider and messaging package keys for repair. Windows records known keys
   before attempting a settings write. A key provides a management target.

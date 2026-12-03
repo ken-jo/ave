@@ -19,7 +19,7 @@ import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
-import { AveHomeConfigurationRefusedWriteError, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -361,7 +361,7 @@ describe("plugin Studio IPC", () => {
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });
     // Windows selects agent plugins through the ledger; only settings-owned content gets a settings validator.
     expect(activate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
-      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function), undefined] : []));
+      expect.any(String), [consent], expect.any(Function), undefined);
     const zipPath = join(root, "installed-export.zip");
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: zipPath } as never);
     expect(await invoke(CHANNELS.pluginStudio.exportInstalled, hostFrameEvent(), "team-kit", true))
@@ -424,7 +424,7 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
     .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
 });
 
-it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {
+it("repairs a withheld folder journal from the reviewed Studio capture", async () => {
   const path = join(root, "source");
   const name = "team-kit";
   await mkdir(path);
@@ -452,16 +452,17 @@ it("refuses a reviewed Studio reinstall while a folder journal is withheld", asy
   content = await ContentStore.open({ root: packages, activation: {
     activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
   } });
-  expect(content.heldInstall).toEqual(previous);
+  expect(content.lifecycle()).toMatchObject([{ state: "withheld-ambiguous" }]);
   expect((await content.load()).loaded).toEqual([]);
-  const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
   expect(await invoke(channels.installFromFile, hostFrameEvent(), previewId, []))
-    .toEqual({ ok: false, code: "unavailable", message: refusal.message });
-  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-  expect(content.heldInstall).toEqual(previous);
-  expect(await content.load()).toEqual({ loaded: [], broken: [] });
-  expect(activate).toHaveBeenCalledTimes(1);
-  expect(reload).toHaveBeenCalledTimes(1);
+    .toMatchObject({ ok: true, value: { name, sourceId: null } });
+  const committed = JSON.parse(await readFile(ledgerPath, "utf8"));
+  expect(committed).toMatchObject({ version: 3, retainedEntries: [candidate, previous] });
+  expect(committed.pendingInstall).toBeUndefined();
+  expect(content.lifecycle()).toMatchObject([{ state: "settled", generation: { name } }]);
+  expect((await content.load()).loaded).toHaveLength(1);
+  expect(activate).toHaveBeenCalledTimes(2);
+  expect(reload).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {

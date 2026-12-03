@@ -354,7 +354,7 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
   let service: InstalledContentService;
   const store = await ContentStore.open({
     root,
-    sharedAuthority: root === contentPackagesRoot(),
+    sharedAuthority: deps.settingsService,
     activation: createContentActivation(deps, mcpRuntime, hookRuntime),
     prepareProjection: (content) => preparePassiveContent(deps, service.prepare(content)),
     settingsSelections: () => deps.settingsService.getSavedMarketplaceContentSelection(),

@@ -1,13 +1,14 @@
 import "../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, configure, render, renderHook, waitFor } from "@testing-library/react";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { DEFAULT_APPEARANCE } from "../../../shared/appearance-settings.js";
 import { ThemeProvider } from "../theme/ThemeProvider.js";
 import { AppearanceTab } from "../tabs/AppearanceTab.js";
 import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests, useMarketplaceContentRecoveryRequired } from "../installed-content.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { isLocale, setLocale } from "../../../i18n/index.js";
-import type { InstalledContentApi, InstalledContentView } from "../../../shared/installed-content.js";
+import type { InstalledContentApi, InstalledContentResult, InstalledContentView } from "../../../shared/installed-content.js";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -41,6 +42,24 @@ describe("marketplace changes", () => {
     expect(result.current).toBe(false);
     await act(async () => {
       await ensureInstalledContent({ installedContent: bridge(view({ marketplaceRecoveryPackages: [] })) });
+    });
+    expect(result.current).toBe(true);
+  });
+
+  it("keeps the newer repair view when an older IPC response arrives last", async () => {
+    const { result } = renderHook(useMarketplaceContentRecoveryRequired);
+    const api = bridge(view());
+    const old = deferred<InstalledContentResult>();
+    let changed = () => {};
+    api.onChanged = (listener) => { changed = listener; return () => {}; };
+    vi.mocked(api.installed).mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce({ ok: true, content: view({ marketplaceRecoveryPackages: ["provider:fixture-router"] }) });
+    const opening = ensureInstalledContent({ installedContent: api });
+    await act(async () => { changed(); });
+    expect(result.current).toBe(true);
+    await act(async () => {
+      old.resolve({ ok: true, content: view() });
+      await opening;
     });
     expect(result.current).toBe(true);
   });

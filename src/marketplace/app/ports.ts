@@ -32,7 +32,7 @@ export function contentInstallRecord(entry: LedgerEntry): InstalledRecord {
 
 export function contentInstallRecords(store: ContentStore): InstalledRecord[] {
   return store.lifecycle().flatMap((state): InstalledRecord[] => {
-    if (state.state === "settled") return [contentInstallRecord(state.generation)];
+    if (state.state === "settled") return state.generation ? [contentInstallRecord(state.generation)] : [];
     if (state.state === "removed") return [];
     const { kind, name, canRepair } = state.target;
     return [{ kind, name, version: null, sourceId: null, originCommit: null, held: true, ...(canRepair ? { repairAllowed: true } : {}) }];

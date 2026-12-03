@@ -1,3 +1,4 @@
+import { contentInstallRecords } from "../../app/ports.js";
 import { ipc, rendererEvents } from "../../../__tests__/support/mutation-admission-mocks.js";
 import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stagedProvider, registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { registerSupplementalRecoveryTests } from "../../../__tests__/support/mutation-admission-recovery.js";
@@ -267,7 +268,7 @@ describe("installed content mutation admission", () => {
       const keys = layout === "UUID install" ? ["provider:fixture-router"] : [];
       const first = await reopenRecovery(options, packages);
       expect(first.view.marketplaceRecoveryPackages).toEqual(keys);
-      expect(first.content.list("management")).toHaveLength(keys.length);
+      expect(contentInstallRecords(first.content)).toHaveLength(keys.length);
       expect(ledgerModule.hasContentPayloadSync(packages)).toBe(true);
       await first.settings.patch({});
       expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired)
@@ -324,7 +325,7 @@ describe("installed content mutation admission", () => {
       expect(readFileSync(path)).toEqual(original);
       expect(homeTrust.readAveHomeInputSync(join(packages, "recovery-identities.json"), { requireRegularFile: true }))
         .toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys: [key] })) });
-      expect(restarted.content.list("management")).toEqual([
+      expect(contentInstallRecords(restarted.content)).toEqual([
         expect.objectContaining({
           kind: "provider", name: PROVIDER_PRESET.providerId, origin: expect.objectContaining({ sourceId: null }),
         }),

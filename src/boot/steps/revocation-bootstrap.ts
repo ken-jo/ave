@@ -16,6 +16,7 @@ export interface RevocationBootstrapInput {
   home: string;
   appVersion: string;
   pluginRegistryPath: string;
+  contentAuthority?: object;
   contentSelections?: () => MarketplaceContentSelection;
 }
 
@@ -24,7 +25,7 @@ export async function feedRevocationsFromSnapshots(input: RevocationBootstrapInp
   const packagesRoot = join(input.home, "packages");
   const readers: Array<[string, OriginReader]> = [
     ["plugins", pluginRegistryOrigins(input.pluginRegistryPath)],
-    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"), input.contentSelections, "active", input.contentSelections !== undefined)],
+    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"), input.contentSelections, "active", input.contentAuthority)],
     ["mcp", mcpInstallOrigins(join(packagesRoot, "mcp-installs.json"))],
   ];
   const installed: InstalledOrigin[] = [];

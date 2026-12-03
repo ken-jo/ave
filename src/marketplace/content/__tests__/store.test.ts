@@ -12,7 +12,7 @@ vi.mock("../../../shared/ave-home-trust.js", async (original) => {
   return { ...actual, readAveHomeInput };
 });
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -373,7 +373,7 @@ describe("content package store", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("publishes the ledger and prepared activation at rename while completion waits", async () => {
+  it.skipIf(process.platform === "win32").each(["resume", "refuse"])("publishes the ledger and prepared activation before directory sync can %s", async (syncResult) => {
     const { commit, syncer, store } = await openHarborMarket();
     const [initial] = await rows(syncer);
     assert(initial, "Expected a package candidate");
@@ -385,12 +385,19 @@ describe("content package store", () => {
     const renamed = deferred<LedgerEntry>();
     const resume = deferred<void>();
     let active = prior.entry;
-    const writer = await import("../../../main/storage/feature-namespace.js");
-    const write = writer.writeAuthorityFileAtomicAtPath;
-    const delayed = vi.spyOn(writer, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
-      await write(...args);
-      renamed.resolve(active);
-      await resume.promise;
+    const open = fs.open;
+    const delayed = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (active !== prior.entry && args[0] === join(root, "packages") && args[1] === "r") {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, "sync").mockImplementationOnce(async () => {
+          renamed.resolve(active);
+          await resume.promise;
+          if (syncResult === "refuse") throw new Error("Directory sync refused");
+          await sync();
+        });
+      }
+      return handle;
     });
     const activate = vi.spyOn(activation, "activate").mockImplementationOnce(async (_content, entry, _previous, _adopt, _dir, _consents, select) => {
       if (!select) throw new Error("Expected a selection turn");
@@ -402,6 +409,7 @@ describe("content package store", () => {
       const selected = await Promise.race([renamed.promise, mutation.then(() => { throw new Error("Rename was not paused"); })]);
       expect(selected.version).toBe("1.1.0");
       expect(store.list()).toEqual([selected]);
+      expect(store.lifecycle()).toMatchObject([{ state: "settled", retained: [selected, prior.entry] }]);
       expect((await (await openStore()).load()).loaded.map(({ entry }) => entry)).toEqual([selected]);
       expect(existsSync(store.packageDir(prior.entry))).toBe(true);
     } finally {
@@ -409,6 +417,10 @@ describe("content package store", () => {
       delayed.mockRestore();
       activate.mockRestore();
       await mutation;
+    }
+    if (syncResult === "refuse") {
+      expect(await store.sweep()).toEqual([]);
+      expect(existsSync(store.packageDir(prior.entry))).toBe(true);
     }
   });
 

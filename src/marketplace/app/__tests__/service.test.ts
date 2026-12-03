@@ -1278,8 +1278,10 @@ describe("MarketplaceService", () => {
     feedHold = { at: feedCalls + 1, wait: async () => { entered(); await held; } };
     const refresh = service.refresh("acme-tools");
     await inside;
+    const observed = service as unknown as { feedTail: Promise<unknown> };
+    const earlierFeed = observed.feedTail;
     const installing = service.executeInstall(plan.planId);
-    await vi.waitFor(() => expect((service as unknown as { pendingBindings: Map<string, unknown> }).pendingBindings.size).toBe(1));
+    await vi.waitFor(() => expect(observed.feedTail).not.toBe(earlierFeed));
     let widening: Promise<void> = Promise.resolve();
     if (widened) {
       createRevocations(acme, [{ kind: "skill", name: "review", versions: "*", reason: "every release unsafe", at: "2026-09-25T00:00:00Z", action: "uninstall" }]);
@@ -1295,7 +1297,8 @@ describe("MarketplaceService", () => {
       return original(...args);
     });
     release();
-    return { removedVersions, done: Promise.all([installing, refresh, widening]).then(() => undefined) };
+    const selection = widened ? expect(installing).rejects.toMatchObject({ code: "PACKAGE_REVOKED" }) : installing;
+    return { removedVersions, done: Promise.all([selection, refresh, widening]).then(() => undefined) };
   }
 
   it("judges a revocation again under the package lock: an update that landed while it waited stays when its version is not revoked (§10.4, §18.6)", async () => {
@@ -1304,7 +1307,7 @@ describe("MarketplaceService", () => {
     expect(removedVersions).toEqual([]);
     expect(store.list().map((item) => `${item.name}@${item.version}`)).toEqual(["review@2.0.0"]);
     expect(service.takeRevocationNotice()).toBeNull();
-    expect(warnings).toEqual(["revocation of acme-tools/skill/review@1.0.0 skipped: it was replaced by 2.0.0 from acme-tools, which its own source's revocations do not cover"]);
+    expect(warnings).toEqual(["revocation of acme-tools/skill/review@1.0.0 skipped: its selected generation changed"]);
   });
 
   it("judges a revocation again under the package lock: one its source withdrew while it waited removes nothing (§10.4, §18.6)", async () => {
@@ -1390,13 +1393,14 @@ describe("MarketplaceService", () => {
     expect(warnings).toEqual(["revocation of acme-tools/skill/review@1.0.0 skipped: it was removed before its turn"]);
   });
 
-  it("removes the install that landed while a revocation waited when its own version is revoked too, and reports that version (§10.4, §18.6)", async () => {
+  it("refuses a candidate revoked while it waits and reports removal of the incumbent", async () => {
     const { removedVersions, done } = await reviseWhileRevoking(true);
     await done;
-    expect(removedVersions).toEqual(["2.0.0"]);
+    await service.enforceRevocations();
+    expect(removedVersions).toEqual(["1.0.0"]);
     expect(store.list()).toEqual([]);
     expect(service.takeRevocationNotice()?.revoked).toEqual([
-      { key: { sourceId: "acme-tools", kind: "skill", name: "review" }, version: "2.0.0", reason: "every release unsafe", outcome: "uninstalled" },
+      { key: { sourceId: "acme-tools", kind: "skill", name: "review" }, version: "1.0.0", reason: "every release unsafe", outcome: "uninstalled" },
     ]);
     expect(warnings).toEqual([]);
   });
@@ -1427,7 +1431,7 @@ describe("MarketplaceService", () => {
     expect(store.list().map((item) => `${item.name}@${item.version}:${item.origin.sourceId}`)).toEqual(["review@2.0.0:acme-tools"]);
   });
 
-  it("judges a package mid-switch by the source it moves to, in every feed while it moves", async () => {
+  it("keeps incumbent source revocations in the feed until a switch commits", async () => {
     const acme = market();
     const other = market("1.1.0", "other-tools");
     await addMarket(acme.url);
@@ -1445,7 +1449,7 @@ describe("MarketplaceService", () => {
     };
     await service.executeInstall(plan.planId);
 
-    expect(fedMidSwitch).toEqual({ rules: [], unreadable: [] });
+    expect(fedMidSwitch?.rules.map(({ sourceId }) => sourceId)).toEqual(["acme-tools"]);
     expect(store.list().map((entry) => `${entry.name}@${entry.version}:${entry.origin.sourceId}`)).toEqual(["review@1.1.0:other-tools"]);
     expect(feeds.at(-1)).toEqual({ rules: [], unreadable: [] });
     expect(service.takeRevocationNotice()).toBeNull();
