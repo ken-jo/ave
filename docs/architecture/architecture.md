@@ -4266,9 +4266,10 @@ belongs to no invocation.
 For a native shell, the invocation runner obtains the public execution-plan
 projection before permission routing. The projection records the selected
 command route for approval and audit. The terminal outcome records whether the
-invocation was refused or cancelled. The runner can publish that outcome as a
-command block using the active turn's identity. A refused block has no effect
-observation scope and no terminal permit.
+invocation was refused or cancelled. The runner can publish a command block
+using the active turn's identity. The refusal carries the selected route and
+the pre-start outcome, which the transcript tool card and command block display
+together. A refused block has no effect observation scope and no terminal permit.
 
 Every deny row has a terminal kind, `denied` or `cancelled`. The writer that
 builds the row sets the kind, and the row type will not accept a deny without

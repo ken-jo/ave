@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { ToolGroupCard, toolSandboxModes, type ToolSandboxMode, type ToolSandboxModesByToolUseId } from "../ToolGroupCard.js";
+import { TerminalObservationCommands } from "../TerminalObservationContent.js";
+import { ko } from "../../../../i18n/messages/ko.js";
+import type { TerminalObservedCommand } from "../../../../shared/agent-observation.js";
 import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 
 type ToolEntry = Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
@@ -37,6 +40,24 @@ describe("ToolGroupCard sandbox chip", () => {
     const chips = screen.getAllByTestId("tool-sandbox");
     expect(chips).toHaveLength(1);
     expect(chips[0]!.getAttribute("data-sandbox-mode")).toBe("unconfined");
+  });
+
+  it.each(["denied", "cancelled-before-start"] as const)("shows the selected route and %s outcome on the card and block", reason => {
+    const command: TerminalObservedCommand = {
+      id: "command", toolUseId: "t1", turnId: "turn", kind: "shell", command: "printf hello", cwd: "/workspace",
+      startedAt: 0, finishedAt: 1, durationMs: 1, status: reason === "denied" ? "failed" : "cancelled", exitCode: null,
+      sandbox: { mode: "unconfined", detail: reason },
+      route: { kind: "not-run", reason, selectedRoute: { kind: "host", reason: "explicit-host" } },
+      outputTail: "", outputTruncated: false, outputAvailability: "streaming", decisions: [],
+    };
+    renderGroup([{ ...tool("t1"), status: "error" }], toolSandboxModes([command]));
+    render(<TerminalObservationCommands observation={{ sessionId: "session", error: undefined, commands: [command] }} />);
+    const label = screen.getByTestId("tool-sandbox").textContent;
+    expect(label).toContain(ko["commandRoute.host"]);
+    expect(label).toContain(ko["commandRoute.reason.explicit-host"]);
+    expect(label).toContain(ko["commandRoute.not-run"]);
+    expect(label).toContain(ko[`commandRoute.reason.${reason}`]);
+    expect(screen.getByTestId("terminal-approved-host-identity").textContent).toBe(label);
   });
 
   it("shows no chip without an observed command", () => {

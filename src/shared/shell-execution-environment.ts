@@ -36,7 +36,10 @@ export function commandRouteOf(
 export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
   const label = translate(`commandRoute.${route.kind}`);
   const detail = route.kind === "contained" ? route.backend : translate(`commandRoute.reason.${route.reason}`);
-  return `${label} · ${detail}`;
+  const outcome = `${label} · ${detail}`;
+  return route.kind === "not-run" && route.selectedRoute !== undefined
+    ? `${commandRouteLabel(route.selectedRoute, translate)} / ${outcome}`
+    : outcome;
 }
 
 const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", ripgrep: "ripgrep (rg)" } as const;

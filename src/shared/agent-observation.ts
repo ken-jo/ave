@@ -68,10 +68,12 @@ export interface TerminalObservationDecision {
 
 export type TerminalOutputAvailability = "streaming" | "on-completion" | "withheld-user-input";
 
-export type CommandRoute =
+type SelectedCommandRoute =
   | { readonly kind: "contained"; readonly backend: ContainerBackend }
-  | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "no-confinement" | "platform-unsupported" }
-  | { readonly kind: "not-run"; readonly reason: "denied" | "container-refused" | "cancelled-before-start" };
+  | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "no-confinement" | "platform-unsupported" };
+
+export type CommandRoute = SelectedCommandRoute
+  | { readonly kind: "not-run"; readonly reason: "denied" | "container-refused" | "cancelled-before-start"; readonly selectedRoute?: SelectedCommandRoute };
 
 export interface TerminalObservedCommand {
   id: string;

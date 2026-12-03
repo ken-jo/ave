@@ -541,9 +541,11 @@ async function runToolInvocationAttempt(
       const shell = parseHostShellExecutionInput(input);
       if (shell === undefined) return;
       try {
+        const selectedRoute = hostShellExecutionPlanAudit.route;
         observeRefusedShellCommand(sessionId, toolUse.id, {
           command: shell.command, cwd: resolveHostShellWorkingDirectory(executionCwd, shell.cwd),
-          route: { kind: "not-run", reason: kind === "cancelled" ? "cancelled-before-start" : "denied" },
+          route: { kind: "not-run", reason: kind === "cancelled" ? "cancelled-before-start" : "denied",
+            ...(selectedRoute.kind === "not-run" ? {} : { selectedRoute }) },
         });
       } catch (error) {
         log.warn("refused shell observation failed: %s", errorMessage(error));

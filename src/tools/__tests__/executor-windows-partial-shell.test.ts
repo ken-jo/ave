@@ -70,6 +70,11 @@ import {
 } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { userPermissionContext as permissionContext } from "./tool-context-fixture.js";
+import { runWithAgentObservationTurn } from "../agent-observation-context.js";
+import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
+import { ObservationDaemon } from "../../observation/daemon.js";
+import { TerminalObservationAdapter } from "../../observation/terminal-adapter.js";
+import type { TerminalObservedCommand } from "../../shared/agent-observation.js";
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -352,6 +357,48 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     expect(pwdMatched).toBe(true);
     expect(privateMarkerRemoved).toBe(true);
     expect(result[0].is_error).toBeUndefined();
+  });
+
+  it.each(["denied", "cancelled"] as const)("preserves the selected route when a real approval card is %s", async (outcome) => {
+    fullDarwinAsrt();
+    const identity = { sessionId: "denied-shell-session", turnId: "denied-shell-turn" };
+    const executed = vi.fn();
+    const approval = cardGate("deny-once", () => {
+      if (outcome === "cancelled") {
+        const card = defined(approval.cards()[0], "pending approval");
+        expect(approval.gate.cancelPendingRequest(card.id, identity.sessionId)).toBe(true);
+      }
+    });
+    const executor = new ToolExecutor(shellProbeRegistry(executed), undefined,
+      pmReturning({ decision: "ask", provenance: RULE_PROVENANCE, reason: "plain shell requires consent" }), undefined, approval.gate);
+    const daemon = new ObservationDaemon();
+    const adapter = new TerminalObservationAdapter(daemon);
+    setAgentTerminalObservationSink(adapter);
+    onTestFinished(() => {
+      setAgentTerminalObservationSink(undefined);
+      adapter.dispose();
+      daemon.dispose();
+    });
+    const result = await runWithAgentObservationTurn(identity, () => executor.executeAll(
+      [{ id: "denied-shell", name: "bash", input: { command: "echo host", executionMode: "host", justification: "Use the host execution environment" } }],
+      { sessionId: identity.sessionId, permissionContext: permissionContext() },
+    ));
+    const [card] = approval.cards();
+    const selectedRoute = { kind: "host", reason: "explicit-host" };
+    expect(card?.executionPlan?.route).toEqual(selectedRoute);
+    expect(result[0]).toMatchObject({ is_error: true, executionPlan: { route: selectedRoute } });
+    expect(executed).not.toHaveBeenCalled();
+
+    let commands: TerminalObservedCommand[] = [];
+    adapter.registerView("denied-shell-view", identity.sessionId, () => true, events => {
+      const snapshot = events.findLast(event => event.kind === "snapshot");
+      if (snapshot) commands = snapshot.after.commands;
+    });
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0]).toMatchObject({
+      toolUseId: "denied-shell", status: outcome === "cancelled" ? "cancelled" : "failed", exitCode: null,
+      route: { kind: "not-run", reason: outcome === "cancelled" ? "cancelled-before-start" : "denied", selectedRoute },
+    });
   });
 
   it("does not turn a hard denial into explicit host approval", async () => {
