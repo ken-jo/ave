@@ -196,13 +196,21 @@ const WINDOWS_MCP_CODE_RUNNERS = new Set([
   "py", "pyw", "uv", "java", "javaw", "dotnet", "cscript", "wscript", "mshta", "rundll32", "regsvr32",
 ].map(name => name.toLowerCase()));
 
+// Skip only startup flags that take no operand and preserve direct script execution.
+const NODE_MCP_STARTUP_FLAGS = new Set(["--no-warnings", "--no-deprecation", "--trace-warnings", "--trace-deprecation", "--enable-source-maps"]);
+const PYTHON_MCP_STARTUP_FLAGS = new Set(["-B", "-E", "-I", "-O", "-OO", "-P", "-q", "-s", "-S", "-u", "-v"]);
+const RUBY_MCP_STARTUP_FLAGS = new Set(["-w", "-W0", "-W1", "-W2", "--disable-gems"]);
+
 /** A direct image has no script operands to seal. A code runner requires a resolved script. */
 function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string, assertPathsAllowed: (paths: readonly string[]) => void): ExactLaunchDefinition["scripts"] | undefined {
   const executable = win32.basename(command).toLowerCase();
   const image = executable.replace(/\.exe$/u, "");
   let script: string | undefined;
   if (/^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/u.test(image)) {
-    script = args[0] === "--" ? args[1] : args[0];
+    const flags = image.startsWith("python") ? PYTHON_MCP_STARTUP_FLAGS
+      : image === "ruby" ? RUBY_MCP_STARTUP_FLAGS : NODE_MCP_STARTUP_FLAGS;
+    const index = args.findIndex(arg => !flags.has(arg));
+    if (index >= 0) script = args[index] === "--" ? args[index + 1] : args[index];
   } else if (image === "powershell" || image === "pwsh") {
     const index = args.findIndex(arg => !/^-(?:noprofile|nologo|noninteractive)$/iu.test(arg));
     const option = index < 0 ? undefined : /^-file(?::(.+))?$/iu.exec(args[index] ?? "");

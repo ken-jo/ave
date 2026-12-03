@@ -52,7 +52,7 @@ const runtime = vi.hoisted(() => {
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
     imageAlias: undefined as { path: string; target: string } | undefined,
-    revisions: new Map<string, string>(),
+    revisions: new Map<string, string>(), deniedPaths: [] as string[],
   };
 });
 vi.mock("node:fs", async original => {
@@ -74,6 +74,10 @@ vi.mock("../sandbox-capability.js", async (original) => ({
   getExtensionBackendPlan: () => runtime.ready ? { selectedBackend: "mxc", readiness: "ready" }
     : { selectedBackend: "none", readiness: runtime.readiness },
   getWindowsSandboxSubstrate: () => ({ mxc: { state: "unavailable", containerBackendAbsent: true } }),
+}));
+vi.mock("../asrt-sandbox.js", async (original) => ({
+  ...await original<typeof import("../asrt-sandbox.js")>(),
+  getUserReadDenies: () => runtime.deniedPaths,
 }));
 vi.mock("../windows-extension-release-gate.js", async (original) => ({
   ...await original<typeof import("../windows-extension-release-gate.js")>(),
@@ -128,6 +132,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   const begin = (start: Parameters<typeof startTrustedWindowsExtension>[0] = input()) => runWithWindowsExtensionDesktopOwner("local", signal.signal,
     () => startTrustedWindowsExtension(start, startMxc));
   beforeEach(() => {
+    runtime.deniedPaths = [];
     cwd = mkdtempSync(join(tmpdir(), "ordinary-windows-start-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
@@ -205,7 +210,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     writeFileSync(target, "interpreter image");
     writeFileSync(script, "first script");
     runtime.imageAlias = { path: command, target };
-    const start = { ...input(), args: ["server.js"] };
+    const start = { ...input(), args: ["--no-warnings", "--", "server.js"] };
     const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
       .mockImplementationOnce(async ([request]) => new Map([[request!.key, "trust-definition"]]))
       .mockImplementationOnce(async ([request]) => new Map([[request!.key, "no"]]));
@@ -224,6 +229,34 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["already denied", "denied during Run once", "denied during Trust"] as const)(
+    "sends zero create instructions for a flagged interpreter script that is %s",
+    async state => {
+      const image = join(cwd, "node.exe");
+      const script = join(cwd, "server.js");
+      writeFileSync(image, "fixture image");
+      writeFileSync(script, "fixture script");
+      if (state === "already denied") runtime.deniedPaths = [script];
+      const create = vi.fn();
+      runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+        admission.assertCreate();
+        create();
+        throw new Error("Fixture reached create");
+      });
+      const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+        .mockImplementation(async ([request]) => {
+          runtime.deniedPaths = [script];
+          return new Map([[request!.key, state === "denied during Trust" ? "trust-definition" : "yes"]]);
+        });
+      setExtensionStartAsker({ ask, notify: () => {} });
+
+      await expect(begin({ ...input(), command: image, args: ["--no-warnings", "server.js"] })).rejects.toThrow();
+      expect(create).not.toHaveBeenCalled();
+      expect(ask).toHaveBeenCalledTimes(state === "already denied" ? 0 : 1);
+      expect(runtime.revisions.size).toBe(0);
+    },
+  );
 
   it.each([
     { args: ["--eval", "42"] },
@@ -244,6 +277,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     ["server.exe", [], undefined],
     ["server.exe", ["--mode", "read"], undefined],
     ["node.exe", ["server.js"], undefined],
+    ["python3.exe", ["-B", "-u", "server.js"], undefined],
+    ["ruby.exe", ["-w", "server.js"], undefined],
     ["pwsh.exe", ["-NoProfile", "-File:server.js"], undefined],
     ["node.exe", ["--require", "loader", "server.js"], true],
     ["cmd.exe", ["/c", "server.cmd"], true],
