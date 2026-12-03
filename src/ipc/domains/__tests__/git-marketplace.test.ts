@@ -7,6 +7,7 @@ import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { CHANNELS, isPublicChannel } from "../../../contract/app-contract.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
+import { hasInstalledStateMutationInFlight } from "../../../main/installed-state-mutation.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
@@ -362,7 +363,14 @@ describe("agent-plugin credential removal on Windows", () => {
           expect(selectedCredentials()).toEqual({ index, grant: failGrantDeletion ? "removed grant" : undefined });
         }
 
-        if (rollback) expect((await ContentLedger.open(ledgerPath)).selectionDurable).toBe(true);
+        if (rollback) {
+          expect((await ContentLedger.open(ledgerPath)).selectionDurable).toBe(true);
+          // A reboot follows the prior runtime's asynchronous package retirement.
+          await vi.waitFor(() => {
+            expect(existsSync(seed.packageDir(removed))).toBe(false);
+            expect(hasInstalledStateMutationInFlight()).toBe(false);
+          });
+        }
         const second = await boot(false);
         expect(second.content.store.hasVerifiedInventory()).toBe(true);
         await vi.waitFor(() => expect(selectedCredentials()).toEqual(expectedAfterRemoval));
@@ -371,7 +379,7 @@ describe("agent-plugin credential removal on Windows", () => {
         expect(secrets.get(grantKey(retained))).toBe("retained grant");
         if (rollback) {
           expect(existsSync(discarded)).toBe(false);
-          await vi.waitFor(() => expect(existsSync(seed.packageDir(removed))).toBe(false));
+          expect(existsSync(seed.packageDir(removed))).toBe(false);
           expect(JSON.parse(readFileSync(ledgerPath, "utf8")).retainedEntries).toEqual([entry]);
         }
       } finally {
