@@ -5,6 +5,7 @@
     "CHANGELOG.md",
     "CLAUDE.md",
     "README.md",
+    "docs/architecture/architecture.md",
     "docs/architecture/document-observation-engine.md",
     "docs/architecture/openai-provider-integration.md",
     "docs/blueprints/a2a-subagent-messaging.md",
@@ -33,7 +34,6 @@
   "referencedOnly": [
     "docs/DESIGN.md",
     "docs/README.md",
-    "docs/architecture/architecture.md",
     "docs/architecture/hook-runtime-expansion-design.md",
     "docs/architecture/mcp-alignment-design.md",
     "docs/architecture/mcp-skills-resources.md",
@@ -55,6 +55,9 @@
     "docs/research/sandbox-isolation.md"
   ],
   "readers": {
+    "docs/architecture/architecture.md": [
+      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts"
+    ],
     "docs/architecture/document-observation-engine.md": [
       "src/main/__tests__/document-engine-publication-source.test.ts"
     ],
