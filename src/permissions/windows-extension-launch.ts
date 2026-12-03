@@ -160,6 +160,7 @@ interface WindowsExtensionStart {
   readonly bootstrapArchive?: string;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
+  readonly hookInvocation?: { readonly sessionId: string; readonly environmentConfiguration: Readonly<Record<string, string>> };
   readonly isolation?: "optional" | "required";
   readonly confinedAncestor?: boolean;
   readonly signal?: AbortSignal;
@@ -248,6 +249,8 @@ export async function startTrustedWindowsExtension<T>(
   startMxc: () => Promise<T>,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
   const session = trustedWindowsDesktopOwner.getStore();
+  const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
+  if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) throw refusal();
   const services = desktop;
   const policy = turnExtensionPolicyContext.getStore();
   const startKey = `${input.kind}:${input.componentId}`;
@@ -317,6 +320,7 @@ export async function startTrustedWindowsExtension<T>(
     const owner = currentWindowsOwner(input.cwd);
     const key = windowsExtensionFingerprintKey(await services.secrets());
     const launchEnvironment = Object.freeze({ ...input.environment });
+    const environmentFingerprint = fingerprintWindowsExtensionEnvironment(hookInvocation?.environmentConfiguration ?? launchEnvironment, key);
     const argv = Object.freeze([...input.args]);
     const expectedEpoch = services.policyEpoch();
     const definition = (): { exact: ExactLaunchDefinition; runOnceOnly: boolean } => {
@@ -333,7 +337,7 @@ export async function startTrustedWindowsExtension<T>(
           image, scripts: reviewedScripts ?? [], argv,
           ...(bootstrap === undefined || bootstrapEntry === undefined ? {} : { packagedBootstrap: packagedBootstrapDefinition(bootstrap, bootstrapEntry) }),
           cwd, route: "ordinary-windows", cause,
-          environmentFingerprint: fingerprintWindowsExtensionEnvironment(launchEnvironment, key),
+          environmentFingerprint,
         },
         runOnceOnly: reviewedScripts === undefined,
       };
@@ -344,6 +348,7 @@ export async function startTrustedWindowsExtension<T>(
       configuredDenies();
       if (services.policyEpoch() !== expectedEpoch || desktop !== services || services.surface(session.sessionId) !== surface
         || currentWindowsOwner(exact.cwd.path) !== owner || sessionAuthorityWithheld(session.sessionId)
+        || (hookInvocation !== undefined && trustedWindowsDesktopOwner.getStore() !== session)
         || getMxcExtensionReleaseGateState()?.state === "unavailable") return false;
       input.assertCurrent();
       assertManagedChildProcessAdmissionOpen(startKey);

@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -228,6 +230,70 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin(start)).rejects.toThrow();
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  function pluginHookFixture() {
+    const manager = new ScriptHookManager();
+    const trust = new PluginHookTrustStore();
+    vi.spyOn(trust, "isApproved").mockReturnValue(true);
+    manager.registerGenerationLeaseSource("fixture", async () => ({ release: () => {} }));
+    const publish = (activationId: string, generationId = "installed", level = "strict") => {
+      manager.publishPluginGeneration([{
+        owner: { pluginId: "fixture", pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
+        entries: [{ id: "pre", event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config" }],
+        confinement: { kind: "bundled", pluginId: "fixture", dataDir: cwd, generationRoot: cwd },
+        approvalDigest: "fixture",
+      }], trust);
+    };
+    const run = (sessionId: string, desktopSessionId = sessionId) => runWithWindowsExtensionDesktopOwner(desktopSessionId, signal.signal,
+      () => manager.runPreToolUse({ toolName: "fs_write", source: "builtin", category: "write", input: {}, sessionId, trustOrigin: "user-keyboard" }, { cwd }));
+    publish("first activation");
+    return { manager, publish, run };
+  }
+
+  it("reuses hook trust for a new session and activation of the same installed generation", async () => {
+    const { publish, run } = pluginHookFixture();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "trust-definition"]]))
+      .mockImplementation(async ([request]) => new Map([[request!.key, "no"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      throw new Error("Fixture completed authorization");
+    });
+
+    await expect(run("first session")).resolves.toMatchObject({ reason: expect.stringContaining("Fixture completed authorization") });
+    await expect(run("new session")).resolves.toMatchObject({ reason: expect.stringContaining("Fixture completed authorization") });
+    publish("new activation");
+    await expect(run("new session")).resolves.toMatchObject({ reason: expect.stringContaining("Fixture completed authorization") });
+    expect(ask).toHaveBeenCalledOnce();
+    expect(runtime.spawn.mock.calls.map(([launch]) => launch.environment.AVE_HOOK_SESSION_ID))
+      .toEqual(["first session", "new session", "new session"]);
+
+    publish("new activation", "installed", "changed");
+    await run("new session");
+    publish("new activation", "replacement");
+    await run("new session");
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(runtime.spawn).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["retired activation", "different desktop session"] as const)("refuses a hook start with a %s", async stale => {
+    const { manager, run } = pluginHookFixture();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "yes"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      if (stale === "retired activation") manager.removePluginGeneration("fixture", "first activation");
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    await run("first session", stale === "different desktop session" ? "other session" : undefined);
+    expect(create).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(stale === "retired activation" ? 1 : 0);
   });
 
   it.each(["already denied", "denied during Run once", "denied during Trust"] as const)(

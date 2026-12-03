@@ -111,6 +111,7 @@ export interface RunnableHook {
   // Audit identity hashes trusted script bytes or verbatim argv; absent identities fall back to argv hashing.
   commandIdentity?: string;
   pluginOwner?: PluginHookOwner;
+  isPluginActivationCurrent?: () => boolean;
   confinement?: { kind: "bundled"; pluginId: string; dataDir: string; generationRoot: string };
 }
 
@@ -300,9 +301,8 @@ export async function runOneHookScript(
   }
 
   // The host-owned variables every route gives the hook on top of the forwarded runtime keys; a container receives the same.
-  const hookHostEnv: Record<string, string> = { ...runnable.env, ...hookEnv,
-    ...(confinement ? { PLUGIN_ROOT: confinement.generationRoot, PLUGIN_DATA: confinement.dataDir } : {}),
-  };
+  const pluginEnv: Record<string, string> = confinement ? { PLUGIN_ROOT: confinement.generationRoot, PLUGIN_DATA: confinement.dataDir } : {};
+  const hookHostEnv: Record<string, string> = { ...runnable.env, ...hookEnv, ...pluginEnv };
   const childEnvBase = buildSafeChildEnv(hookHostEnv);
 
   let spawnCmd: string;
@@ -449,17 +449,23 @@ export async function runOneHookScript(
       }
       if (!contained && extensionPluginId !== undefined) {
         assertConfiguredLauncherEnvironment(runnable.env ?? {});
+        const owner = runnable.pluginOwner;
+        if (!owner) throw new Error("Plugin hook owner is unavailable");
         const start = await startTrustedWindowsExtension({
           kind: "plugin-hook", componentId: pluginHookStartKey(extensionPluginId, runnable.id),
           source: confinement?.generationRoot ?? cwd,
-          generation: extensionStartIdentity({ pluginId: extensionPluginId, id: runnable.id, cwd, owner: runnable.pluginOwner ?? null }),
+          generation: extensionStartIdentity({ generationId: owner.generationId, version: owner.pluginVersion, fingerprint: owner.fingerprint }),
           project: { id: projectDir, root: projectDir },
           command: resolveHostProgram(spawnCmd, spawnEnv), args: spawnArgs,
           scripts: runnable.fileDependencies?.map(file => resolve(cwd, file)) ?? [],
           cwd, environment: Object.fromEntries(Object.entries(spawnEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+          hookInvocation: { sessionId: payload.sessionId, environmentConfiguration: buildSafeChildEnv({ ...runnable.env, ...pluginEnv }) },
           ...(abortSignal ? { signal: abortSignal } : {}),
           ...(assertCommandAllowed ? { assertDenyRules: assertCommandAllowed } : {}),
-          assertCurrent: assertHookStillAdmitted,
+          assertCurrent: () => {
+            if (runnable.isPluginActivationCurrent?.() !== true) throw new Error("Hook activation changed before execution");
+            assertHookStillAdmitted();
+          },
           ...(limitation ? { limitation } : {}),
         }, startMxc);
         contained = start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process);
