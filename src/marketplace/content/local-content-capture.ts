@@ -120,19 +120,21 @@ export async function captureLocalExtensionBuild(folder: FolderTree) {
   const manifest = flattenAgentPluginsManifest(projected);
   const contributions = await materializeCapturedPluginText(manifest, files);
   if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
-  return { kind: "extension" as const, name: projected.name, version: projected.version, files, contributions, digest: treeDigest(files) };
+  return { kind: "extension" as const, name: projected.name, version: projected.version, manifest, files, contributions, digest: treeDigest(files) };
 }
 
+export type LocalExtensionBuild = NonNullable<Awaited<ReturnType<typeof captureLocalExtensionBuild>>>;
+
 export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolderKind) {
+  if (kind !== "skills" && folderObservations.get(folder)?.studio === false) {
+    const extension = await captureLocalExtensionBuild(folder);
+    if (extension) return extension;
+  }
   const studioWindows = folder.studioFolderEvidence !== undefined;
   const entries = studioWindows ? [] : await folder.localEntries();
   const has = (slot: string) => studioWindows ? folder.statStudioPath(slot)
     : entries.some(({ name }) => name.toLowerCase() === slot.toLowerCase());
   const hasManifest = kind !== "skills" && await has("plugin.json");
-  if (hasManifest && folderObservations.get(folder)?.studio === false) {
-    const extension = await captureLocalExtensionBuild(folder);
-    if (extension) return extension;
-  }
   if (kind !== "skills" && (hasManifest || await has(MARKETPLACE_DESCRIPTOR_FILE))) {
     const capture = await folder.readAgentPluginPackage("");
     let authored: PackageDescriptor | null = null;

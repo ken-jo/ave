@@ -11,13 +11,12 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { aveHome } from "../../shared/ave-home.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { registerBootPluginShutdown, registerShutdownHook } from "../../main/app-shutdown.js";
+import { registerBootPluginShutdown } from "../../main/app-shutdown.js";
 import { emitEvent, onEvent as onHostEvent } from "../types.js";
 import { PluginRuntime } from "../../plugins/runtime.js";
 import { resolvePluginChildEntryPath } from "../../permissions/confined-child.js";
 import { LeaseDenialAudit } from "../../plugins/secret-access/lease-denial-audit.js";
 import type { PythonRuntimeBootstrapper } from "../../main/python-runtime.js";
-import { startPluginDevWatcher } from "../../plugins/dev-watcher.js";
 import { PluginDeploymentGuard } from "../../plugins/deployment-guard.js";
 import { loadMarketplacePolicy } from "../../marketplace/sources/policy.js";
 import {
@@ -388,20 +387,6 @@ export async function initPluginRuntime(
     if (typeof pluginId !== "string") return;
     // Drop removed cache entries so reinstall cannot inherit old trust decisions.
     void refreshRegistryEntryCache();
-  });
-
-  // Reload already resyncs tools through onEnable; the watcher only reports the result.
-  const pluginDevWatcher = startPluginDevWatcher({
-    pluginRuntime,
-    onReloaded: (pluginId) => {
-      const manifest = pluginRuntime.getPluginManifest(pluginId);
-      if (!manifest) return;
-      log.info(`plugin:${pluginId} hot-reloaded (${manifest.tools.length} tools)`,
-      );
-    },
-  });
-  registerShutdownHook("plugin-dev-watcher", () => {
-    pluginDevWatcher.stop();
   });
 
   return {

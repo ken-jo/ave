@@ -1,0 +1,257 @@
+import { randomUUID } from "node:crypto";
+import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
+import { createLogger } from "../../lib/logger.js";
+import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, pluginChildStartKey } from "../../permissions/extension-start-consent.js";
+import { probeExtensionStart } from "../../permissions/asrt-sandbox.js";
+import type { RetainedLocalCapture } from "../../plugins/plugin-artifact-store.js";
+import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
+import type { PluginMarketplaceService } from "../../plugins/marketplace.js";
+import type { PluginRuntime } from "../../plugins/runtime.js";
+import type { LocalExtensionConsent, LocalExtensionReview } from "../../shared/plugin-studio.js";
+import type { LocalExecutionCandidate } from "./local-execution.js";
+import type { LocalExtensionBuild } from "./local-content-capture.js";
+
+const log = createLogger("local-extension-execution");
+
+export interface LocalExtensionCandidate {
+  binding: string;
+  path: string;
+  build: LocalExtensionBuild;
+  source: LocalExecutionCandidate["source"];
+}
+
+interface LocalExtensionActivation {
+  id: string;
+  candidate: LocalExtensionCandidate;
+  capture: RetainedLocalCapture;
+  controller: AbortController;
+  active: boolean;
+  failed?: boolean;
+  waiting?: boolean;
+  starting?: Promise<void>;
+}
+
+export class LocalExtensionExecution {
+  private readonly builds = new Map<string, LocalExtensionActivation>();
+  private readonly retiring = new Map<string, Promise<void>>();
+
+  constructor(
+    private readonly marketplace: Pick<PluginMarketplaceService, "retainLocalCapture">,
+    private readonly runtime: Pick<PluginRuntime, "activateLocalArtifact" | "retireLocalArtifact" | "getRuntimeGenerationProjection">,
+    private readonly activity: Pick<ConversationActivityCoordinator, "isBusy" | "onIdle">,
+    private readonly trust: PluginContributionTrustStore,
+    private readonly workspace: () => string | undefined,
+  ) {}
+
+  static async open(
+    marketplace: ConstructorParameters<typeof LocalExtensionExecution>[0],
+    runtime: ConstructorParameters<typeof LocalExtensionExecution>[1],
+    activity: ConstructorParameters<typeof LocalExtensionExecution>[2],
+    workspace: () => string | undefined,
+  ): Promise<LocalExtensionExecution> {
+    return new LocalExtensionExecution(marketplace, runtime, activity,
+      new PluginContributionTrustStore("extensionEntry", await contributionTrustPath("extensionEntry", true)), workspace);
+  }
+
+  reviews(sourceId: string): LocalExtensionReview[] {
+    return [...this.builds.values()].flatMap(({ id, candidate, capture }) => candidate.source.sourceId === sourceId
+      ? [{ id, name: candidate.build.name, version: candidate.build.version, digest: capture.receipt.artifactSha256,
+        active: this.runtime.getRuntimeGenerationProjection(candidate.build.name)?.localCapture?.capture === capture }]
+      : []);
+  }
+
+  async replace(candidates: readonly LocalExtensionCandidate[], workspace: string | undefined, signal: AbortSignal): Promise<void> {
+    const present = new Set(candidates.map(({ binding }) => binding));
+    for (const active of this.builds.values()) {
+      if (!present.has(active.candidate.binding) && active.candidate.source.isCurrent(workspace)) {
+        await this.waitForIdle(signal);
+        signal.throwIfAborted();
+        this.trust.revokeLocal(this.owner(active));
+        await this.remove(active);
+      }
+    }
+    for (const candidate of candidates) {
+      const previous = this.builds.get(candidate.binding);
+      const current = this.runtime.getRuntimeGenerationProjection(candidate.build.name)?.localCapture?.capture;
+      if (!candidate.source.isCurrent(workspace)
+        || previous?.candidate.build.digest === candidate.build.digest && !previous.failed && !previous.waiting
+          && (!previous.active || previous.capture === current)) continue;
+      signal.throwIfAborted();
+      await this.retiring.get(candidate.binding);
+      const { build } = candidate;
+      const capture = await this.marketplace.retainLocalCapture(build.name, { sourceBinding: candidate.binding, files: build.files });
+      try {
+        await this.waitForIdle(signal);
+        signal.throwIfAborted();
+        if (!candidate.source.isCurrent(workspace)) throw new Error("Local build source changed before staging completed");
+        if (this.builds.get(candidate.binding) !== previous) throw new Error("Local build changed during staging");
+        this.trust.reconcileLocalReceipts(({ pluginId, digest }) =>
+          pluginId !== candidate.binding || digest === capture.receipt.artifactSha256);
+        if (previous) await this.remove(previous);
+        signal.throwIfAborted();
+        if (this.builds.has(candidate.binding) || !candidate.source.isCurrent(workspace)) {
+          throw new Error("Local build changed before staging was published");
+        }
+        const active = { id: randomUUID(), candidate, capture, controller: new AbortController(), active: false };
+        this.builds.set(candidate.binding, active);
+      } catch (error) {
+        await capture.release();
+        throw error;
+      }
+    }
+  }
+
+  async decide(id: string, decision: LocalExtensionConsent, workspace: string | undefined, signal: AbortSignal,
+    confirm: (candidate: LocalExtensionCandidate, digest: string) => Promise<boolean>): Promise<void> {
+    const active = [...this.builds.values()].find((item) => item.id === id);
+    if (!active?.candidate.source.isCurrent(workspace) || active.capture.receipt.artifactSha256 !== decision.digest
+      || (active.failed && decision.action === "use")) {
+      throw new Error("Local extension review changed; reload local content");
+    }
+    const owner = this.owner(active);
+    if (decision.action !== "use") {
+      if (decision.action === "revoke") this.trust.revokeLocal(owner);
+      else await this.waitForIdle(signal);
+      await this.remove(active);
+      return;
+    }
+    if (active.active) return;
+    this.trust.bindLocalGeneration(owner, decision.digest);
+    if (!this.trust.localRecord(owner) && !await confirm(active.candidate, decision.digest)) return;
+    signal.throwIfAborted();
+    await active.candidate.source.refreshPolicy();
+    signal.throwIfAborted();
+    if (!active.candidate.source.isCurrent(workspace)) throw new Error("Local extension source changed before approval");
+    await active.capture.verify();
+    signal.throwIfAborted();
+    this.trust.approveLocal(owner, decision.digest);
+    await this.runStart(active, workspace, signal, true);
+  }
+
+  retireUnavailable(): void {
+    for (const active of this.builds.values()) {
+      if (!active.candidate.source.isCurrent(this.workspace())) {
+        void this.remove(active).catch((error: unknown) => log.warn({ error }, "Local extension retirement failed"));
+      }
+    }
+  }
+
+  async withdraw(sourceId?: string, forget = false): Promise<void> {
+    const retiring = [...this.builds.values()].filter(({ candidate }) => sourceId === undefined || candidate.source.sourceId === sourceId)
+      .map((active) => this.remove(active));
+    if (forget) this.trust.reconcileLocalReceipts((receipt) => receipt.sourceId !== sourceId);
+    await Promise.all(retiring);
+  }
+
+  private owner({ capture, candidate }: LocalExtensionActivation) {
+    return {
+      pluginId: candidate.binding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
+      localId: "entry", fingerprint: capture.receipt.artifactSha256,
+      localExecution: { sourceId: candidate.source.sourceId, receiptScope: candidate.source.receiptScope },
+    };
+  }
+
+  private async waitForIdle(signal: AbortSignal): Promise<void> {
+    while (this.activity.isBusy()) {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => { unsubscribe(); reject(signal.reason); };
+        const unsubscribe = this.activity.onIdle(() => {
+          unsubscribe();
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        });
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+  }
+
+  private async runStart(active: LocalExtensionActivation, workspace: string | undefined, signal: AbortSignal, confirmSwitch: boolean): Promise<void> {
+    if (active.starting) throw new Error("Local build is already starting");
+    const starting = this.start(active, workspace, signal, confirmSwitch);
+    active.starting = starting;
+    try {
+      await starting;
+    } catch (error) {
+      active.failed = true;
+      throw error;
+    } finally {
+      if (active.starting === starting) active.starting = undefined;
+    }
+  }
+
+  private async start(active: LocalExtensionActivation, workspace: string | undefined, requestSignal: AbortSignal, confirmSwitch: boolean): Promise<void> {
+    const { candidate, controller, capture } = active;
+    const signal = AbortSignal.any([requestSignal, controller.signal]);
+    const assertCurrent = (workspaceForUse: string | undefined) => {
+      controller.signal.throwIfAborted();
+      if (!active.active) signal.throwIfAborted();
+      if (this.builds.get(candidate.binding) !== active || !candidate.source.isCurrent(workspaceForUse)) {
+        throw new Error("Local extension source is no longer admitted");
+      }
+    };
+    await this.waitForIdle(signal);
+    await candidate.source.refreshPolicy();
+    await this.waitForIdle(signal);
+    assertCurrent(workspace);
+    const binding = this.trust.bindLocalExtensionStart(this.owner(active), capture, controller.signal,
+      () => assertCurrent(this.workspace()), (currentWorkspace) => assertCurrent(currentWorkspace), candidate.source.refreshPolicy);
+    try {
+      const result = await this.runtime.activateLocalArtifact({
+        localCapture: binding, confirmSwitch,
+        assertPublicationAllowed: () => {
+          assertCurrent(workspace);
+          if (this.activity.isBusy()) throw new Error("Local extension publication requires an idle conversation");
+        },
+      });
+      active.active = true;
+      logPermissionEvent("local_extension_started", {
+        sourceId: permissionLogId(candidate.source.sourceId), scope: candidate.source.scope,
+        source: candidate.source.source, launch: candidate.build.manifest.process ? "process" : "entry",
+      });
+      await result.completion;
+    } catch (error) {
+      const retry = isExtensionStartConsentRequired(error) && error.start;
+      if (!retry) throw error;
+      active.waiting = true;
+      deferExtensionStart({
+        ...retry, kind: "plugin-child", label: candidate.build.name, cause: error.unconfinedCause,
+        recheck: probeExtensionStart,
+        retry: async (startSignal) => {
+          assertCurrent(workspace);
+          // The refused attempt releases the staged generation; retry uses the same captured bytes.
+          const next = await this.marketplace.retainLocalCapture(candidate.build.name,
+            { sourceBinding: candidate.binding, files: candidate.build.files });
+          try {
+            assertCurrent(workspace);
+            const replacement = { ...active, capture: next, starting: undefined, waiting: false };
+            this.builds.set(candidate.binding, replacement);
+            await this.runStart(replacement, workspace, startSignal ?? requestSignal, confirmSwitch);
+          } catch (error) {
+            if (this.runtime.getRuntimeGenerationProjection(candidate.build.name)?.localCapture?.capture !== next) await next.release();
+            throw error;
+          }
+        },
+      });
+    }
+  }
+
+  private remove(active: LocalExtensionActivation): Promise<void> {
+    const { candidate, capture } = active;
+    if (this.builds.get(candidate.binding) !== active) return Promise.resolve();
+    active.controller.abort(new Error("Local extension generation was withdrawn"));
+    this.builds.delete(candidate.binding);
+    this.trust.forgetLocalGeneration(this.owner(active));
+    dropExtensionStart(pluginChildStartKey(`+local-builds+/${candidate.binding}`));
+    const retired = (async () => {
+      // The start owns the retained payload until its cancellation and cleanup settle.
+      await active.starting?.catch(() => undefined);
+      const current = this.runtime.getRuntimeGenerationProjection(candidate.build.name)?.localCapture;
+      if (current?.capture === capture) await this.runtime.retireLocalArtifact(candidate.build.name, candidate.binding);
+      else if (!active.active) await capture.release();
+    })().finally(() => this.retiring.delete(candidate.binding));
+    this.retiring.set(candidate.binding, retired);
+    return retired;
+  }
+}

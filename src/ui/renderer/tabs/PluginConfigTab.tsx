@@ -728,38 +728,6 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
   }
   useSettingsControls(registeredControls);
 
-  const isDevMode = window.ave?.env?.isDev === true;
-  const [localInstalling, setLocalInstalling] = useState(false);
-
-  const handleInstallLocal = useCallback(async () => {
-    let api: ReturnType<typeof getApi>;
-    try {
-      api = getApi();
-    } catch {
-      showBanner("error", t("pluginConfigTab.errorApiUnavailable"));
-      return;
-    }
-    setLocalInstalling(true);
-    try {
-      const result = await api.installLocalPlugin?.();
-      if (!result) {
-        // user canceled the dialog
-        return;
-      }
-      showBanner("success", t("pluginConfigTab.successLocalInstall", { pluginId: result.pluginId }));
-      void refreshPlugins();
-    } catch (e) {
-      const message = errorMessage(e);
-      showBanner("error", message.includes("process-entry-requires-pinned-artifact")
-        ? t("formatIpcError.processEntryRequiresPinnedArtifact")
-        : message.includes("process-entry-unconfined")
-          ? t("formatIpcError.processEntryUnconfined")
-          : message || t("pluginConfigTab.errorLocalInstall"));
-    } finally {
-      setLocalInstalling(false);
-    }
-  }, [showBanner, refreshPlugins, t]);
-
   const handleDoctorPlugin = useCallback(async (plugin: PluginCardSummary) => {
     setDoctoringId(plugin.id);
     try {
@@ -868,18 +836,6 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
       )}
 
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {isDevMode && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 text-xs text-warning"
-            data-testid="plugin-config:install-unreviewed"
-            onClick={() => void handleInstallLocal()}
-            disabled={localInstalling}
-          >
-            {localInstalling ? t("pluginConfigTab.phaseInstalling") : t("pluginConfigTab.installUnreviewedDev")}
-          </Button>
-        )}
         <Button
           size="sm"
           variant="outline"

@@ -1263,7 +1263,6 @@ export type AvePreloadApi = {
    *   - throws — auth/dev-mode/IO error. Callers must catch + surface as a
    *     toast/alert; collapsing the error into `null` would hide failures.
    */
-  installLocalPlugin: () => Promise<{ pluginId: string; installed: true } | null>;
   getRuntimeCounts: () => Promise<{ tools: number; plugins: number; mcps: number }>;
 
   getModelCatalog: () => Promise<ModelCatalogIpcResult>;

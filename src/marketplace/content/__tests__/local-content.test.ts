@@ -14,6 +14,9 @@ import { SkillOverlay } from "../../../main/skill-overlay.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
+import { LocalExtensionExecution } from "../local-extension-execution.js";
+import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
+import { assertLocalExtensionStart, PluginContributionTrustStore, type LocalExtensionStartBinding } from "../../../plugins/plugin-contribution-trust.js";
 
 const watched = new Map<string, FSWatcher>();
 vi.mock("node:fs", async (original) => {
@@ -58,9 +61,11 @@ describe("local content capture", () => {
     }));
     await writeFile(binary, "");
     await truncate(binary, 63_446_114);
+    for (let index = 0; index < 258; index++) await writeFile(join(root, `build-resource-${index}`), "");
     const capture = await captureLocalCandidate(await openLocalFolder(root), "plugins");
     expect(capture?.kind).toBe("extension");
     if (capture?.kind !== "extension") throw new Error("Expected an extension capture");
+    expect(capture.files).toHaveLength(260);
     expect(capture.files.find(({ path }) => path === "plugin.bin")?.data.length).toBe(63_446_114);
 
     const skill = join(fixture, "review");
@@ -131,6 +136,70 @@ describe("local content capture", () => {
 });
 
 describe("local content publication", () => {
+  it("reconciles an extension review after edits and withdraws the generation at detach", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    const activity = createConversationActivityCoordinator();
+    vi.stubEnv("AVE_HOME", home);
+    await mkdir(root);
+    await writeFile(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "local-build", description: "Local build", version: "1.0.0",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Local Build", entry: "entry.mjs", tools: [] } },
+    }));
+    const program = join(root, "entry.mjs");
+    await writeFile(program, "first");
+    const store = new PluginArtifactStore({ installRoot: join(home, "plugins"), cacheRoot: join(home, "cache") });
+    let admitted: LocalExtensionStartBinding | undefined;
+    const activateLocalArtifact = vi.fn(async (input: { localCapture: LocalExtensionStartBinding; assertPublicationAllowed(): void }) => {
+      assertLocalExtensionStart(input.localCapture);
+      input.assertPublicationAllowed();
+      admitted = input.localCapture;
+      return { result: undefined, completion: Promise.resolve(), retirement: Promise.resolve(), retirementDeferred: false };
+    });
+    const retireLocalArtifact = vi.fn(async () => {
+      await admitted?.capture.release();
+      admitted = undefined;
+    });
+    const extensions = new LocalExtensionExecution(store, {
+      activateLocalArtifact, retireLocalArtifact,
+      getRuntimeGenerationProjection: () => admitted ? { localCapture: admitted } as never : undefined,
+    }, activity, new PluginContributionTrustStore("extensionEntry"), () => undefined);
+    const content = new LocalContent({
+      activity, extensions, skills: new SkillStore({ userDir: join(home, "skills") }),
+      prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+      agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+      policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    });
+    const confirm = vi.fn(async () => true);
+    const getReview = async () => {
+      const review = (await content.reload())[0]?.extensionBuilds?.[0];
+      if (!review) throw new Error("Local extension review is missing");
+      return review;
+    };
+    try {
+      const source = await content.add(root, "plugins");
+      const first = await getReview();
+      await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, confirm);
+      expect(activateLocalArtifact).toHaveBeenCalledOnce();
+      const prior = admitted;
+      if (!prior) throw new Error("Local build was not admitted");
+      await writeFile(program, "second");
+      const next = await getReview();
+      expect(next.digest).not.toBe(first.digest);
+      expect(prior.signal.aborted).toBe(true);
+      await expect(content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, confirm))
+        .rejects.toThrow("review changed");
+      await content.decideExtension(next.id, { kind: "extension", digest: next.digest, action: "use" }, undefined, confirm);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      await content.detach(source.id);
+      expect(retireLocalArtifact).toHaveBeenCalledTimes(2);
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("publishes scoped extension skills and prompts at idle from captured bytes", async () => {
     const home = join(fixture, "profile");
     const workspace = join(fixture, "project");
@@ -171,20 +240,21 @@ describe("local content publication", () => {
       expect(await skills.load(selector, fixture)).toBeNull();
       expect(prompts.listTemplates(fixture)).toEqual([]);
       const template = prompts.listTemplates(workspace)[0];
-      expect(template?.body).toBe("First");
+      if (!template) throw new Error("Extension prompt was not published");
+      expect(template.body).toBe("First");
       let finish!: () => void;
       const turn = activity.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
       await save("Second");
       await runtime.reload(workspace);
       expect((await skills.load(selector, workspace))?.body).toBe("First");
-      expect((await prompts.getLocalTemplate(template!.id, workspace))?.body).toBe("First");
+      expect((await prompts.getLocalTemplate(template.id, workspace))?.body).toBe("First");
       finish();
       await turn;
       expect((await skills.load(selector, workspace))?.body).toBe("Second");
-      expect((await prompts.getLocalTemplate(template!.id, workspace))?.body).toBe("Second");
+      expect((await prompts.getLocalTemplate(template.id, workspace))?.body).toBe("Second");
       const detach = runtime.detach(source.id);
       expect(await skills.load(selector, workspace)).toBeNull();
-      expect(await prompts.getLocalTemplate(template!.id, workspace)).toBeNull();
+      expect(await prompts.getLocalTemplate(template.id, workspace)).toBeNull();
       await detach;
     } finally {
       runtime.close();

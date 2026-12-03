@@ -1,5 +1,5 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
+import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { isBackgroundE2eRuntime, showWindowForRuntime } from "../../main/e2e-window-presentation.js";
@@ -19,7 +19,7 @@ import { applyConfigDefaults, compileConfigSchemaValidator, listSecretKeys, stri
 import { shouldBlockPluginSecretRead, validateApiKeyLikeSecretValue } from "../../plugins/secret-shape.js";
 import { emitPluginConfigChange, SECRET_REDACTED_SENTINEL } from "../../plugins/config-change-bus.js";
 import { latestBootstrapStatus } from "../../boot/bootstrap-status.js";
-import { isDevModeUnlocked, isE2eTestRuntime } from "../../boot/dev-flags.js";
+import { isE2eTestRuntime } from "../../boot/dev-flags.js";
 import {
   IPC_NOTIFICATION_CLICKED,
   NOTIFICATION_KINDS,
@@ -106,13 +106,6 @@ import {
   ensurePluginStateReadyForInstall,
   uninstallPluginWithLifecycle,
 } from "../../plugins/uninstall-lifecycle.js";
-import { buildInstallFailureResult } from "../../shared/plugin-install-result.js";
-import {
-  ProcessEntryRequiresPinnedArtifactError,
-  ProcessEntryUnconfinedError,
-  PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE,
-  PROCESS_ENTRY_UNCONFINED_CODE,
-} from "../../plugins/process-entry.js";
 import {
   handlePluginBundleE2eSnapshot,
   handlePluginCards,
@@ -279,7 +272,6 @@ export function pluginLifecycleServices(deps: IpcDeps) {
 export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: LocalContent["revokeComponent"]): void {
   const {
     pluginRuntime,
-    pluginMarketplace,
     settingsService,
     getMainWindow,
   } = deps;
@@ -290,7 +282,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     emitHostEvent("plugin.enabled-changed", { pluginId, enabled });
     broadcastPluginLifecycleEvent(CHANNELS.plugins.enabledChanged, { pluginId, enabled });
   });
-  const { ensureInstallStateReady, uninstall: uninstallPlugin } = pluginLifecycleServices(deps);
+  const { uninstall: uninstallPlugin } = pluginLifecycleServices(deps);
   // Retain bootstrap status for windows that miss events while the splash document is loaded.
   ipcMain.handle(CHANNELS.bootstrap.statusGet, (e) => {
     if (!validateHostRendererSender(e)) {
@@ -351,51 +343,6 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: true, pluginId, enabled } as const;
     },
   );
-
-  ipcMain.handle(CHANNELS.plugins.installLocal, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.plugins.installLocal); return UNAUTHORIZED_FRAME; }
-    if (!isDevModeUnlocked()) {
-      throw new Error("[security] dev mode not unlocked — enable a supported AVE_DEV* flag in a non-packaged build");
-    }
-    const { filePaths, canceled } = await pickNativeFiles({
-      title: t("mainDialog.installLocalPluginTitle"),
-      properties: ["openDirectory"],
-      message: t("mainDialog.installLocalPluginMessage"),
-    });
-    if (canceled || !filePaths[0]) return null;
-    // Stage immutable candidate bytes before changing live payload, receipt, registry, or generation.
-    const pluginId = await pluginMarketplace.resolveLocalInstallPluginId(filePaths[0]);
-    pluginRuntime.cancelPendingRestart(pluginId);
-    return await withPluginInstallLock(pluginId, async () => {
-      try {
-        await ensureInstallStateReady(pluginId);
-        const result = await pluginMarketplace.installLocal(filePaths[0], {
-          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>(prepared),
-        });
-        if (!pluginRuntime.listPluginIds().includes(result.pluginId)) {
-          throw new Error(`atomic local install committed without active runtime: ${result.pluginId}`);
-        }
-        emitHostEvent("plugin.installed", { pluginId: result.pluginId, source: "local-dev" });
-        broadcastPluginLifecycleEvent(CHANNELS.plugins.installResult, {
-          slug: result.pluginId,
-          success: true,
-        });
-        return result;
-      } catch (err) {
-        broadcastPluginLifecycleEvent(
-          CHANNELS.plugins.installResult,
-          buildInstallFailureResult(pluginId, err, "addPlugin failed"),
-        );
-        if (err instanceof ProcessEntryUnconfinedError) {
-          return { ok: false, error: PROCESS_ENTRY_UNCONFINED_CODE } as const;
-        }
-        if (err instanceof ProcessEntryRequiresPinnedArtifactError) {
-          return { ok: false, error: PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE } as const;
-        }
-        throw err;
-      }
-    });
-  });
 
   ipcMain.handle(CHANNELS.plugins.uiList, () => pluginRuntime.listUiExtensions());
 

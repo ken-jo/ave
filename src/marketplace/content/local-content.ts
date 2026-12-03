@@ -2,6 +2,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { contributionTrustPath, PluginContributionTrustStore } from "../../plugins/plugin-contribution-trust.js";
 import type { PendingWorkspaceRootRemoval } from "../../permissions/permission-settings-store.js";
 import type { LocalExecution, LocalExecutionCandidate } from "./local-execution.js";
+import type { LocalExtensionCandidate, LocalExtensionExecution } from "./local-extension-execution.js";
 import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
@@ -27,7 +28,7 @@ import { captureLocalCandidate, localFolderIsCurrent, localFolderRegistrationIde
 import type { LocalContentOrigin, LocalExtensionText } from "./local-content-origin.js";
 import type { InstalledAgentPlugin } from "./service.js";
 import { stageAgentPluginRecord } from "./store.js";
-import type { LocalApprovedComponent, LocalContentSourceView } from "../../shared/plugin-studio.js";
+import type { LocalApprovedComponent, LocalContentSourceView, LocalExtensionConsent } from "../../shared/plugin-studio.js";
 
 const WATCH_DELAY_MS = 200;
 const SOURCE_LIMIT = 32;
@@ -89,6 +90,7 @@ interface LocalSource {
 
 interface LocalContentOptions {
   execution?: LocalExecution;
+  extensions?: LocalExtensionExecution;
   activity: Pick<ConversationActivityCoordinator, "isBusy" | "onIdle">;
   skills: SkillStore;
   agents: AgentProfileStore;
@@ -160,6 +162,7 @@ export class LocalContent {
   private closed = false;
   private pending: (() => void) | undefined;
   private executableReload?: AbortController;
+  private builds: LocalExtensionCandidate[] = [];
   private policyCheck?: Promise<void>;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly unsubscribe: () => void;
@@ -189,6 +192,7 @@ export class LocalContent {
     this.policyCheck ??= this.options.policy.check().then((update) => {
       if (update) this.options.policy.apply(update);
       this.options.execution?.retireUnavailable();
+      this.options.extensions?.retireUnavailable();
     }).finally(() => { this.policyCheck = undefined; });
     return this.policyCheck;
   };
@@ -292,8 +296,8 @@ export class LocalContent {
     }
     this.executableReload?.abort(new Error("Local source was unlinked"));
     this.pending = undefined;
-    const retired = this.options.execution?.withdraw(id);
-    void retired?.catch(() => undefined);
+    const retired = Promise.all([this.options.execution?.withdraw(id), this.options.extensions?.withdraw(id, true)]);
+    void retired.catch(() => undefined);
     return this.serialize(async () => {
       await retired;
       if (this.options.execution) {
@@ -325,10 +329,12 @@ export class LocalContent {
       }
       await this.options.execution.reconcileReceipts(({ sourceId }) => sources.has(sourceId) ? undefined : "unobserved");
       await Promise.all([...sources].map((id) => this.options.execution?.withdraw(id)));
+      await Promise.all([...sources].map((id) => this.options.extensions?.withdraw(id, true)));
     });
   }
 
   list(workspace?: string): LocalContentSourceView[] {
+    this.options.extensions?.retireUnavailable();
     return [...this.sources.values()].filter((source) => !source.registration?.workspace
       || projectRootEquals(workspace, source.registration.workspace.path)).map((source) => this.view(source));
   }
@@ -338,6 +344,7 @@ export class LocalContent {
     return this.serialize(async () => {
       signal.throwIfAborted();
       const candidates = await this.refresh(true);
+      await this.options.extensions?.replace(this.builds, workspace, signal);
       const execution = this.options.execution;
       if (execution) {
         for (const { source, key, item } of candidates) {
@@ -353,6 +360,20 @@ export class LocalContent {
         await execution.removeMissing(present, workspace, signal);
         this.options.onPublished();
       }
+      return this.list(workspace);
+    });
+  }
+
+  decideExtension(
+    id: string, decision: LocalExtensionConsent, workspace: string | undefined,
+    confirm: Parameters<LocalExtensionExecution["decide"]>[4],
+  ): Promise<LocalContentSourceView[]> {
+    const signal = this.executableReload?.signal;
+    return this.serialize(async () => {
+      if (!signal || !this.options.extensions) throw new Error("Local extension review is unavailable");
+      await this.checkPolicy();
+      await this.options.extensions.decide(id, decision, workspace, signal, confirm);
+      this.options.onPublished();
       return this.list(workspace);
     });
   }
@@ -391,6 +412,7 @@ export class LocalContent {
     this.closed = true;
     this.executableReload?.abort(new Error("Local content runtime has closed"));
     this.options.execution?.close();
+    void this.options.extensions?.withdraw().catch(() => undefined);
     this.unsubscribe();
     clearTimeout(this.timer);
     this.sources.clear();
@@ -401,7 +423,8 @@ export class LocalContent {
   }
 
   private view(source: LocalSource): LocalContentSourceView {
-    const extensionWarning = [...source.candidates.values()].some(({ capture }) => capture.kind === "extension")
+    const extensionBuilds = this.options.extensions?.reviews(source.id);
+    const extensionWarning = !this.options.extensions && [...source.candidates.values()].some(({ capture }) => capture.kind === "extension")
       ? "Extension builds were captured, but linked extension activation is unavailable."
       : undefined;
     const warning = [source.warning, extensionWarning, this.options.execution?.warning(source.id)].filter(Boolean).join(" ");
@@ -411,6 +434,7 @@ export class LocalContent {
       ...(warning ? { warning: message(new Error(warning)) } : {}),
       approvedComponents: this.options.execution?.approvedComponents(source.id) ?? [],
       reviews: this.options.execution?.reviews(source.id) ?? [],
+      ...(extensionBuilds?.length ? { extensionBuilds } : {}),
     };
   }
 
@@ -511,6 +535,7 @@ export class LocalContent {
       }
     }
     this.options.execution?.retireUnavailable();
+    this.options.extensions?.retireUnavailable();
     if (!shouldPublish) return [];
     const candidates = this.preparePublication();
     this.publishWhenIdle();
@@ -697,6 +722,7 @@ export class LocalContent {
     const candidates: Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }> = [];
     const plugins: InstalledAgentPlugin[] = [];
     const extensions: LocalExtensionText[] = [];
+    const builds: LocalExtensionCandidate[] = [];
     const skills: LocalStandaloneSkill[] = [];
     for (const source of this.sources.values()) for (const [key, { folder, capture }] of source.candidates) {
       const root = source.root;
@@ -713,29 +739,35 @@ export class LocalContent {
           && this.sourceIsAdmitted(source)
           && this.candidateIsAdmitted(source, key, folder),
       };
+      const workspace = source.registration?.workspace;
+      const executionSource = {
+        sourceId: source.id, scope: workspace ? "project" as const : "profile" as const, workspace: workspace?.path,
+        receiptScope: { child: key, physicalPath: folder.root.path },
+        source: source.studioGuard ? "studio" as const : source.automatic ? "discovered" as const : "linked" as const,
+        refreshPolicy: this.checkPolicy,
+        isCurrent: origin.isCurrent,
+      };
       if (capture.kind === "skill") {
         skills.push({ ...capture, localOrigin: origin });
       } else if (capture.kind === "extension") {
         extensions.push({ origin, version: capture.version, contributions: capture.contributions });
+        builds.push({
+          binding: createHash("sha256").update(this.executionName(source, key, root, folder)).digest("hex"),
+          build: capture, path: folder.root.path, source: executionSource,
+        });
       } else {
         const { plan, content } = stageAgentPluginRecord(capture.record);
         const plugin = { name: plan.name, version: plan.version, content, localOrigin: origin };
         plugins.push(plugin);
-        const workspace = source.registration?.workspace;
         candidates.push({ source, key, item: {
           ...plugin,
           name: this.executionName(source, key, root, folder),
           path: folder.root.path,
-          source: {
-            sourceId: source.id, scope: workspace ? "project" : "profile", workspace: workspace?.path,
-            receiptScope: { child: key, physicalPath: folder.root.path },
-            source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked",
-            refreshPolicy: this.checkPolicy,
-            isCurrent: origin.isCurrent,
-          },
+          source: executionSource,
         } });
       }
     }
+    this.builds = builds;
     const publishSkills = this.options.skills.prepareLocalContent(plugins, skills, extensions);
     const publishAgents = this.options.agents.prepareInstalledAgentPlugins(plugins, true);
     const publishPrompts = this.options.prompts.prepareLocalContent(plugins, extensions);

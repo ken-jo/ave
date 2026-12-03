@@ -65,9 +65,6 @@ vi.mock("../../../plugins/runtime.js", () => ({
   }),
 }));
 
-vi.mock("../../../plugins/dev-watcher.js", () => ({
-  startPluginDevWatcher: vi.fn(() => ({ stop: vi.fn() })),
-}));
 
 vi.mock("../../../permissions/worker-spawn.js", () => ({
   spawnWorker: vi.fn(),
