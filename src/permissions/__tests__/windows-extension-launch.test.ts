@@ -265,8 +265,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
   });
 
-  it("asks again when the script behind an aliased interpreter changes", async () => {
-    const target = join(cwd, "node.exe");
+  it.each(["node.exe", "node22.exe"])("asks again when the script behind an aliased %s changes", async name => {
+    const target = join(cwd, name);
     const script = join(cwd, "server.js");
     writeFileSync(target, "interpreter image");
     writeFileSync(script, "first script");
@@ -388,8 +388,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     { args: ["missing.js"], denied: false },
     { args: ["--eval", "42"], denied: false },
     { args: ["--require", "loader", "server.js"], denied: false },
-  ])("refuses an unresolved aliased interpreter entry ($args)", async ({ args, denied }) => {
-    const target = join(cwd, "node.exe");
+    { args: ["missing.js"], denied: false, image: "node22.exe" },
+  ])("refuses an unresolved aliased interpreter entry ($args, $image)", async ({ args, denied, image = "node.exe" }) => {
+    const target = join(cwd, image);
     writeFileSync(target, "interpreter image");
     runtime.imageAlias = { path: command, target };
     if (denied) {

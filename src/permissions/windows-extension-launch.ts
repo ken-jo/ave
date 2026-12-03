@@ -22,7 +22,7 @@ import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
-import { INTERPRETERS, PACKAGE_RUNNERS, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
+import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
 import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition, type WindowsLaunchPathIdentity } from "./windows-extension-trust.js";
 
@@ -219,7 +219,7 @@ class McpEntryScriptUnidentifiedError extends MxcProcessContractError {
 /** A direct image has no script operands to seal. A code runner requires a resolved script. */
 function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string, assertPathsAllowed: (paths: readonly string[]) => void): ExactLaunchDefinition["scripts"] {
   const executable = win32.basename(command).toLowerCase();
-  const image = executable.replace(/\.exe$/u, "");
+  const image = programName(executable);
   let script: string | undefined;
   if (/^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/u.test(image)) {
     const flags = image.startsWith("python") ? PYTHON_MCP_STARTUP_FLAGS
