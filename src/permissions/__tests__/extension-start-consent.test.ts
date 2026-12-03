@@ -484,6 +484,32 @@ function heldAsker() {
 }
 
 describe("one card for every waiting start", () => {
+  it("runs a recovered ordinary start while a Windows takeover awaits its desktop answer", async () => {
+    const offered = deferred<void>();
+    const answer = deferred<void>();
+    const retryOrdinary = vi.fn(async () => {});
+    deferExtensionStart({
+      ...start("mcp-stdio:takeover", async () => {
+        offered.resolve();
+        await answer.promise;
+      }),
+      trustedWindowsTakeover: {
+        cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: "current",
+      },
+      recheck: () => "no-backend",
+    });
+    deferExtensionStart({ ...start("mcp-stdio:recovered", retryOrdinary), recheck: () => "confined" });
+    const settling = trustedWindowsDesktopOwner.run({ sessionId: ATTENDED.sessionId },
+      () => settlePendingExtensionStarts(ATTENDED));
+    try {
+      await offered.promise;
+      expect(retryOrdinary).toHaveBeenCalledOnce();
+    } finally {
+      answer.resolve();
+      await settling;
+    }
+  });
+
   it("keeps a replacement request queued when an earlier Windows takeover finishes", async () => {
     const offered = deferred<void>();
     const answer = deferred<void>();

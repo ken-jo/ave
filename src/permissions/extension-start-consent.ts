@@ -494,6 +494,20 @@ async function runConfined(entry: Entry, signal?: AbortSignal): Promise<void> {
   await retryStart(entry, signal);
 }
 
+async function retryTrustedWindowsStarts(entriesToRetry: readonly Entry[], session?: ExtensionStartSession): Promise<void> {
+  const desktopOwner = session?.attended === true && trustedWindowsDesktopOwner.getStore()?.sessionId === session.sessionId;
+  const signal = session?.abortSignal;
+  for (const entry of entriesToRetry) {
+    if (signal?.aborted) return;
+    const admission = entry.trustedWindowsTakeover;
+    if (!admission || entries.get(entry.key) !== entry || asking.has(entry.key)) continue;
+    const now = entry.recheck?.();
+    if (now === undefined || now === "refused" || (now !== "confined" && !desktopOwner)) continue;
+    forget(entry.key);
+    await trustedWindowsRetry.run({ key: entry.key, admission }, () => retryStart(entry, signal));
+  }
+}
+
 /**
  * A turn began in this session. A waiting start a backend now confines runs with no card. The others share one card, on which each
  * gets its own yes or no, and the approved ones run, each with its own consent. Unattended: none of those starts.
@@ -504,15 +518,12 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
   if (signal?.aborted) return;
   const asked: { entry: Entry; answered: Promise<AskOutcome> }[] = [];
   const confined: Entry[] = [];
-  // A trusted Windows takeover can yield before the next snapshot entry is reached.
+  const takeovers: Entry[] = [];
+  // Sort every ordinary start before awaiting any retry or card.
   for (const waiting of [...entries.values()]) {
     if (entries.get(waiting.key) !== waiting || asking.has(waiting.key)) continue;
     if (waiting.trustedWindowsTakeover !== undefined) {
-      const now = waiting.recheck?.();
-      const desktopOwner = session?.attended === true && trustedWindowsDesktopOwner.getStore()?.sessionId === session.sessionId;
-      if (now === undefined || now === "refused" || (now !== "confined" && !desktopOwner)) continue;
-      forget(waiting.key);
-      await trustedWindowsRetry.run({ key: waiting.key, admission: waiting.trustedWindowsTakeover }, () => retryStart(waiting, signal));
+      takeovers.push(waiting);
       continue;
     }
     let entry = waiting;
@@ -532,6 +543,10 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
     // An earlier start's run may have removed or replaced this one.
     if (entries.get(entry.key) === entry) await runConfined(entry, signal);
   }
+  await Promise.all([retryAnsweredStarts(asked, signal), retryTrustedWindowsStarts(takeovers, session)]);
+}
+
+async function retryAnsweredStarts(asked: readonly { entry: Entry; answered: Promise<AskOutcome> }[], signal?: AbortSignal): Promise<void> {
   for (const { entry, answered } of asked) {
     const outcome = await answered;
     if (outcome === "confined") {
