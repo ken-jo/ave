@@ -1,5 +1,6 @@
 /** Installs prepare unique directories before selecting the generation.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
+import { discardMarketplaceScratch } from "./removal.js";
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { bindAveHomeFiles, openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
@@ -174,7 +175,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
     });
     return { plan: dataPlan, files, contentSha256, content, minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null };
   } finally {
-    await scratch.remove(dest, { recursive: true, force: true });
+    await discardMarketplaceScratch(dest);
   }
 }
 
@@ -317,6 +318,10 @@ export class ContentStore {
       && this.lifecycle().every((state) => state.state === "settled" && !state.pendingRollback || state.state === "removed");
   }
 
+  hasCurrentInventory(): boolean {
+    return this.hasVerifiedInventory() && this.ledger.hasCurrentInventory();
+  }
+
   installed(kind: ContentKind, name: string): InstalledPackage | null {
     const entry = this.ledger.get(kind, name);
     return entry ? {
@@ -450,7 +455,7 @@ export class ContentStore {
         const retained = discarded && !this.ledger.selectionDurable
           || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
-          await undo([["remove the new files", () => this.#files.remove(dir, { recursive: true, force: true })]]);
+          await undo([["remove the new files", () => this.ledger.discardInstallCandidate(entry)]]);
         }
         throw error;
       }
@@ -497,9 +502,7 @@ export class ContentStore {
     const dir = this.packageDir(previous);
     void retired
       .then(() => withInstalledStateMutation(async () => {
-        if (!this.ledger.selectionDurable || this.hasRecoveryHold() || !this.ledger.canCollectRetiredPayload(previous)) return;
-        if (this.ledger.list(previous.kind, undefined, "retained").some((entry) => this.packageDir(entry) === dir)) return;
-        await this.#files.remove(dir, { recursive: true, force: true });
+        await this.ledger.collectRetiredPayload(previous);
       }))
       .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files could not be retired"));
   }
@@ -576,8 +579,7 @@ export class ContentStore {
       if (!entry || admission || !this.ledger.selectionDurable) return target;
       if (activation) this.removeWhenRetired(entry, activation.retired);
       else {
-        const directory = this.packageDir(entry);
-        try { await this.#files.remove(directory, { recursive: true, force: true }); }
+        try { await this.ledger.collectRetiredPayload(entry); }
         catch (error) { log.warn({ err: errorMessage(error) }, "Removed payload could not be retired"); }
       }
       return entry;

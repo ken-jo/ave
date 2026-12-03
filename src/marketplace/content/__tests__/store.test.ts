@@ -1,3 +1,4 @@
+import { digestOf } from "../installed-files.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -496,7 +497,7 @@ describe("content package store", () => {
     const { syncer, store } = await openHarborMarket();
     await store.install(await stage(syncer, (await rows(syncer))[0]!));
     const active = store.list()[0]!;
-    const legacy: LedgerEntry = { ...active, kind: "language", name: "french", origin: { ...active.origin, installId: undefined, payloadDir: undefined, consent: undefined } };
+    const legacy: LedgerEntry = { ...active, kind: "language", name: "french", origin: { ...active.origin, contentSha256: digestOf([{ path: "messages.json", data: Buffer.from("unparsed legacy bytes") }]), installId: undefined, payloadDir: undefined, consent: undefined } };
     const ledgerPath = join(root, "packages", "ledger.json");
     const ledger = await ContentLedger.open(ledgerPath);
     await ledger.put(legacy);
