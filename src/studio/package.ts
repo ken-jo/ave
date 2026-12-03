@@ -255,8 +255,12 @@ function matchesZipFile(named: BigIntStats, opened: BigIntStats): boolean {
     && named.size === opened.size && named.mtimeNs === opened.mtimeNs;
 }
 
+function sameObject(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
 async function readPosixZip(binding: Awaited<ReturnType<typeof bindStudioPath>>, path: string,
-  selected: BigIntStats, maxBytes: number): Promise<Buffer> {
+  selected: BigIntStats, parent: BigIntStats, maxBytes: number): Promise<Buffer> {
   if (!selected.isFile()) throw new Error("Select a zip file");
   // A replacement FIFO must not block the open before its type can be checked.
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -268,7 +272,8 @@ async function readPosixZip(binding: Awaited<ReturnType<typeof bindStudioPath>>,
     const bytes = await readBoundedFolderFile(file, maxBytes);
     try {
       const current = await resolvePosixZipLeaf(binding);
-      if (current === path && matchesZipFile(await lstat(current, { bigint: true }), opened)) return bytes;
+      if (current === path && sameObject(await lstat(posix.dirname(current), { bigint: true }), parent)
+        && matchesZipFile(await lstat(current, { bigint: true }), opened)) return bytes;
     } catch (cause) {
       throw new StudioCaptureError("capture-stale-object", "Selected package file changed while it was read", { cause });
     }
@@ -296,6 +301,7 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
       ? await resolvePosixZipLeaf(binding)
       : undefined;
     const selectedZip = zipLeaf ? await lstat(zipLeaf, { bigint: true }) : undefined;
+    const selectedParent = zipLeaf ? await lstat(posix.dirname(zipLeaf), { bigint: true }) : undefined;
     const stat = selectedZip ? nodeFolderStat(selectedZip, platform) : held?.stat ?? await fs.lstat(path);
     result = await capture({
       path, stat,
@@ -304,8 +310,8 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
       async readZip(maxBytes) {
         if (held && stat.ino === 0n) return held.readFile(maxBytes);
         if (fs.readPinnedFile) return fs.readPinnedFile(path, stat, maxBytes);
-        if (!zipLeaf || !selectedZip) throw new Error("Select a zip file");
-        return readPosixZip(binding, zipLeaf, selectedZip, maxBytes);
+        if (!zipLeaf || !selectedZip || !selectedParent) throw new Error("Select a zip file");
+        return readPosixZip(binding, zipLeaf, selectedZip, selectedParent, maxBytes);
       },
     });
     await held?.finish();

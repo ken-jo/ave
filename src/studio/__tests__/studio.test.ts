@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fileSystem from "node:fs/promises";
-import { chmod, mkdtemp, mkdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdtemp, mkdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PluginStudioStore } from "../store.js";
@@ -363,6 +363,32 @@ describe("Studio drafts and package projections", () => {
     });
     try {
       await expect(capture(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
+      expect(read).toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP whose parent is replaced during install preview capture", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
+    const parent = join(root, "archives");
+    const selected = join(parent, "kit.zip");
+    await mkdir(parent);
+    await writeFile(selected, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
+
+    const { readBoundedFolderFile } = await vi.importActual<typeof folderFileSystem>("../../marketplace/sources/folder-fs.js");
+    const read = vi.mocked(folderFileSystem.readBoundedFolderFile).mockImplementationOnce(async (file, maxBytes) => {
+      const leaf = await stat(selected, { bigint: true });
+      await rename(parent, join(root, "archives-old"));
+      await mkdir(parent);
+      await link(join(root, "archives-old", "kit.zip"), selected);
+      const swapped = await stat(selected, { bigint: true });
+      expect([swapped.ino, swapped.size, swapped.mtimeNs]).toEqual([leaf.ino, leaf.size, leaf.mtimeNs]);
+      return readBoundedFolderFile(file, maxBytes);
+    });
+    try {
+      await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
       expect(read).toHaveBeenCalled();
     } finally {
       read.mockRestore();
