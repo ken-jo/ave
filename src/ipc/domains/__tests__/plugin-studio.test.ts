@@ -20,6 +20,7 @@ import { withSourceHostResources } from "../../../__tests__/support/source-host-
 import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
+import * as windowsPathKind from "../../../main/windows-path-kind-launcher.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
 
@@ -133,27 +134,39 @@ describe("plugin Studio IPC", () => {
       .resolves.toMatchObject({ ok: true, value: { name: "team-kit", diagnostics: [{ path: "plugin.json.labels" }] } });
   });
 
-  it("rejects a selected file replaced between inspection and open", async () => {
+  it("rejects a selected file whose identity changes between inspection and open", async () => {
     const { lstat } = await vi.importActual<typeof fs>("node:fs/promises");
     const file = join(root, "selected", "plugin.json");
     const replacement = join(root, "replacement.json");
     await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
     let replaced = false;
-    const lookup = async (...args: Parameters<typeof lstat>) => {
-      const observed = await lstat(...args);
-      if (args[0] === file && !replaced) {
+    const replace = async (path: unknown) => {
+      if (path === file && !replaced) {
         replaced = true;
         await fs.rename(replacement, file);
       }
+    };
+    const lookup = async (...args: Parameters<typeof lstat>) => {
+      const observed = await lstat(...args);
+      await replace(args[0]);
       return observed;
     };
-    vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+    const nativeStat = windowsPathKind.statWindowsFolderEntry;
+    const probe = process.platform === "win32"
+      ? vi.spyOn(windowsPathKind, "statWindowsFolderEntry").mockImplementation(async (...args) => {
+        if (args[0] === file && !replaced) {
+          replaced = true;
+          return nativeStat(replacement, args[1]);
+        }
+        return nativeStat(...args);
+      })
+      : vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
         ok: false, message: expect.stringContaining("is not the file the walk saw"),
       });
     } finally {
-      vi.mocked(fs.lstat).mockReset();
+      probe.mockRestore();
     }
   });
 
@@ -631,14 +644,20 @@ it("refuses ZIP bytes when the selection and opened identities differ", async ()
     if (args[0] === path && ++archiveLookups !== 2) return selected;
     return lstat(...args);
   };
-  vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+  const hold = windowsPathKind.holdWindowsFolderSelection;
+  const probe = process.platform === "win32"
+    ? vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+      const selection = await hold(...args);
+      return args[0] === path ? { ...selection, stat: { ...selection.stat, ino: selection.stat.ino ^ (1n << 100n) } } : selection;
+    })
+    : vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
   try {
     vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
     await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
       ok: false, message: expect.stringContaining("is not the file the walk saw"),
     });
   } finally {
-    vi.mocked(fs.lstat).mockReset();
+    probe.mockRestore();
   }
 });
 

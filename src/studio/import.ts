@@ -1,9 +1,9 @@
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../plugins/public-contract.js";
-import { openStudioFolder } from "./package.js";
+import { type StudioSelection, withStudioSelection } from "./package.js";
 import { readStudioArchiveEntries } from "./archive.js";
 import type { FolderTree } from "../marketplace/sources/folder-tree.js";
 import { parseAgentPluginManifest, readManifestDocument } from "../plugins/agent-plugin-manifest.js";
@@ -184,7 +184,12 @@ async function mergedDefinition(tree: FolderTree, paths: readonly string[], decl
 }
 
 export async function importStudioPackage(root: string): Promise<ImportedStudioPackage> {
-  const { tree, checkBindings, selectedStat } = await openStudioFolder(root);
+  return withStudioSelection(root, importStudioFolder);
+}
+
+async function importStudioFolder(selection: StudioSelection): Promise<ImportedStudioPackage> {
+  if (selection.stat.kind !== "directory") throw new Error("Import path must be a directory");
+  const tree = await selection.openFolder();
   const diagnostics: StudioDiagnostic[] = [];
   const files = new Map<string, Buffer>();
   const pendingHooks: ImportedStudioPackage["pendingHooks"] = [];
@@ -202,10 +207,9 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
       for (const file of await filesBelow(tree, prefix)) files.set(file.path, file.data);
     }
     const ignored = [];
-    for (const path of LEGACY_SIDE_PATHS) if (await selectedStat(join(root, path)).then(() => true, () => false)) ignored.push(path);
+    for (const path of LEGACY_SIDE_PATHS) if (await selection.statEntry(join(selection.path, path)).then(() => true, () => false)) ignored.push(path);
     if (ignored.length) diagnostics.push(diagnostic("rewritten", "plugin.json", `Ignored legacy projection: ${ignored.join(", ")}`));
     // Sort by listed path order so namespace directory names cannot affect reimport equality.
-    await checkBindings();
     return { files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({ path, data })), diagnostics, pendingHooks,
       name: String(manifest.name), version: typeof manifest.version === "string" ? manifest.version : undefined,
       description: typeof manifest.description === "string" ? manifest.description : undefined };
@@ -330,15 +334,18 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
       )));
     }
   }
-  await checkBindings();
   return { files: [...files].map(([path, data]) => ({ path, data })), diagnostics, pendingHooks, name, ...(version ? { version } : {}), ...(description ? { description } : {}) };
 }
 
 export async function importStudioArchive(path: string): Promise<ImportedStudioPackage> {
-  const stat = await lstat(path);
-  if (stat.isDirectory()) return importStudioPackage(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || !path.toLowerCase().endsWith(".zip")) throw new Error("Select a plugin folder or zip file");
-  const bytes = await readFile(path);
+  return withStudioSelection(path, importStudioArchiveSelection);
+}
+
+async function importStudioArchiveSelection(selection: StudioSelection): Promise<ImportedStudioPackage> {
+  if (selection.stat.kind === "directory") return importStudioFolder(selection);
+  if (selection.stat.kind !== "file" || !selection.path.toLowerCase().endsWith(".zip")) throw new Error("Select a plugin folder or zip file");
+  if (selection.stat.size > MAX_BYTES) throw new Error("Plugin archive exceeds the byte limit");
+  const bytes = await selection.readZip(MAX_BYTES);
   if (bytes.length > MAX_BYTES) throw new Error("Plugin archive exceeds the byte limit");
   const entries = readStudioArchiveEntries(bytes);
   const rootManifest = entries.find((entry) => entry.entryName === "plugin.json" && !entry.isDirectory);

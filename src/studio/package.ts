@@ -1,9 +1,8 @@
 import AdmZip from "adm-zip";
-import { lstat } from "node:fs/promises";
 import { basename, dirname, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { queryDosDevice } from "../main/windows-path-kind-launcher.js";
-import { createNodeFolderFs } from "../marketplace/sources/folder-fs.js";
+import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
+import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree } from "../marketplace/sources/folder-tree.js";
 import { normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
@@ -154,7 +153,8 @@ export function studioZip(files: readonly AgentPluginFile[]): Buffer {
 async function bindStudioPath(entered: string) {
   const platform = process.platform;
   const bindings = new Map<string, string | null>();
-  const fs = createNodeFolderFs({ platform, proveWindowsKind: true, async queryDosDevice(drive) {
+  const windowsBindings = () => [...bindings].map(([drive, mapping]) => `${drive}${mapping ?? ""}`);
+  const fs = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, async queryDosDevice(drive) {
     if (!bindings.has(drive)) bindings.set(drive, await queryDosDevice(drive));
     return bindings.get(drive) ?? null;
   } });
@@ -175,26 +175,16 @@ async function bindStudioPath(entered: string) {
     }
   };
   const checkBindings = async () => {
+    let changed = false;
     for (const [drive, mapping] of bindings) {
-      if (await queryDosDevice(drive) !== mapping) throw new Error("Selected package drive mapping changed");
+      const matches = await queryDosDevice(drive).then(current => current === mapping, () => false);
+      if (!matches) changed = true;
     }
+    if (changed) throw new Error("Selected package drive mapping changed");
   };
-  if (platform === "win32") {
-    await requireLocalFolder(path, platform, fs, path);
-    await requireLocalFolder(resolvedPath(path), platform, fs, path);
-  }
-  const selectedStat = async (candidate: string) => {
-    await checkBindings();
-    const stat = await lstat(resolvedPath(candidate), { bigint: true });
-    await checkBindings();
-    return stat;
-  };
-  return { fs: { ...fs, lstat: async (candidate: string) => {
-    await checkBindings();
-    const stat = await fs.lstat(resolvedPath(candidate));
-    await checkBindings();
-    return stat;
-  } }, path, platform, checkBindings, selectedStat };
+  await requireLocalFolder(path, platform, fs, path);
+  if (platform === "win32") await requireLocalFolder(resolvedPath(path), platform, fs, path);
+  return { fs, path, platform, windowsBindings, checkBindings };
 }
 
 async function studioFolder(binding: Awaited<ReturnType<typeof bindStudioPath>>, path: string, selected: { dev: bigint; ino: bigint }) {
@@ -205,24 +195,59 @@ async function studioFolder(binding: Awaited<ReturnType<typeof bindStudioPath>>,
     limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
 }
 
-export async function openStudioFolder(entered: string) {
+export interface StudioSelection {
+  path: string;
+  stat: FolderStat;
+  openFolder(): Promise<FolderTree>;
+  statEntry(path: string): Promise<FolderStat>;
+  readZip(maxBytes: number): Promise<Buffer>;
+}
+
+export async function withStudioSelection<T>(entered: string, capture: (selection: StudioSelection) => Promise<T>): Promise<T> {
   const binding = await bindStudioPath(entered);
-  const { path, selectedStat, checkBindings } = binding;
-  const selected = await selectedStat(path);
-  if (!selected.isDirectory() || selected.isSymbolicLink()) throw new Error("Import path must be a directory");
-  return { tree: await studioFolder(binding, path, selected), checkBindings, selectedStat };
+  const { fs, path, platform, windowsBindings, checkBindings } = binding;
+  const held = platform === "win32" ? await holdWindowsFolderSelection(path, windowsBindings()) : undefined;
+  let result: T;
+  try {
+    const stat = held?.stat ?? await fs.lstat(path);
+    result = await capture({
+      path, stat,
+      openFolder: () => studioFolder(binding, path, stat),
+      statEntry: (candidate) => fs.lstat(candidate),
+      async readZip(maxBytes) {
+        if (fs.readPinnedFile) {
+          try {
+            return await fs.readPinnedFile(path, stat, maxBytes);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ESTALE") {
+              throw new Error("Selected archive is not the file the walk saw", { cause: error });
+            }
+            throw error;
+          }
+        }
+        const parent = dirname(path);
+        const folder = await studioFolder(binding, parent, await fs.lstat(parent));
+        return folder.readSelectedFile(basename(path), stat, maxBytes);
+      },
+    });
+    await held?.finish();
+  } finally {
+    await held?.close();
+  }
+  // This final observation follows all reads and conversion. A transient
+  // rebind between observations cannot redirect the held native reads.
+  await checkBindings();
+  return result;
 }
 
 function isLegacyProjection(path: string): boolean {
   return /^\.(?:claude|codex)-plugin\//u.test(path) || path === ".mcp.json" || /^(?:commands|agents|hooks)\//u.test(path);
 }
 
-async function readStudioArchive(binding: Awaited<ReturnType<typeof bindStudioPath>>, selected: { dev: bigint; ino: bigint; size: bigint }) {
-  const { path, selectedStat } = binding;
-  if (selected.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
-  const parent = dirname(path);
-  const folder = await studioFolder(binding, parent, await selectedStat(parent));
-  const bytes = await folder.readSelectedFile(basename(path), selected, MAX_BYTES);
+async function readStudioArchive(selection: StudioSelection) {
+  if (selection.stat.size > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
+  const bytes = await selection.readZip(MAX_BYTES);
+  if (bytes.length > MAX_BYTES) throw new Error("Archive exceeds package byte limit");
   const entries = readStudioArchiveEntries(bytes);
   const index = new PackageEntryIndex();
   const files: AgentPluginFile[] = [];
@@ -257,13 +282,15 @@ async function readStudioArchive(binding: Awaited<ReturnType<typeof bindStudioPa
 
 /** Only host-selected paths may reach this reader, never plugin-frame input. */
 export async function readLocalAgentPlugin(entered: string) {
-  const binding = await bindStudioPath(entered);
-  const { path, selectedStat, checkBindings } = binding;
-  const stat = await selectedStat(path);
-  if (stat.isSymbolicLink()) throw new Error("A package file cannot be a symbolic link");
+  return withStudioSelection(entered, readAgentPluginSelection);
+}
+
+async function readAgentPluginSelection(selection: StudioSelection) {
+  const { path, stat } = selection;
+  if (stat.kind === "link") throw new Error("A package file cannot be a symbolic link");
   let capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence };
-  if (stat.isDirectory()) capture = await (await studioFolder(binding, path, stat)).readLocalAgentPluginFiles();
-  else if (stat.isFile() && basename(path).toLowerCase().endsWith(".zip")) capture = await readStudioArchive(binding, stat);
+  if (stat.kind === "directory") capture = await (await selection.openFolder()).readLocalAgentPluginFiles();
+  else if (stat.kind === "file" && basename(path).toLowerCase().endsWith(".zip")) capture = await readStudioArchive(selection);
   else throw new Error("Select a package directory or zip file");
   const descriptorBytes = capture.files.find((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE)?.data;
   const files = capture.files.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE && !isLegacyProjection(file.path));
@@ -294,6 +321,5 @@ export async function readLocalAgentPlugin(entered: string) {
     onIgnoredField: (path, message) => diagnostics.push({ group: "lost", path, message }),
   });
   const declaredMinimum = descriptorBytes ? descriptor.minAppVersion : manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null;
-  await checkBindings();
   return { files, descriptor, treeDigest: digest, declaredMinimum, diagnostics, evidence: capture.evidence };
 }

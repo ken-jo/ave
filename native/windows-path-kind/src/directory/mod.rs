@@ -3,7 +3,7 @@ mod recovery;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 
-use crate::pin::{child_name, components, pin_capture, redirects, verify};
+use crate::pin::{CapturePath, child_name, components, pin_capture, redirects, verify_capture};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -847,27 +847,84 @@ fn sweep(args: &[Arg]) -> Outcome<u8> {
     Ok(done(&format!("swept {count}")))
 }
 
+fn refuse_capture() -> u8 {
+    diagnose("capture path no longer matches");
+    3
+}
+
+fn publish_capture(capture: &CapturePath, bytes: &[u8]) -> Outcome<u8> {
+    publish_checked(capture, bytes, dos_device_mapping, |bytes| {
+        write_all(unsafe { GetStdHandle(STDOUT) }, bytes)
+    })
+}
+
+fn publish_checked(
+    capture: &CapturePath,
+    bytes: &[u8],
+    mapping: impl Fn(&[u16]) -> Result<Vec<u16>, u32>,
+    emit: impl FnOnce(&[u8]) -> Result<(), u32>,
+) -> Outcome<u8> {
+    // Check the whole chain after the last read. An alias flipped and restored
+    // between observations cannot redirect reads on the already-held handles.
+    let verified = verify_capture(&capture.pinned);
+    if !capture.still_bound_with(mapping) || !verified {
+        return Err(refuse_capture());
+    }
+    emit(bytes).map_err(failed)?;
+    Ok(0)
+}
+
+fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
+    let capture = pin_capture(&args[0], &args[1..]).ok_or_else(refuse_capture)?;
+    let facts = &capture.pinned.facts;
+    let last = facts.last().ok_or_else(refuse_capture)?;
+    if facts[..facts.len() - 1].iter().any(|part| part.tag.attributes & REPARSE != 0) {
+        return Err(refuse_capture());
+    }
+    if last.exists == Some(false) {
+        return Err(5);
+    }
+    let kind = if last.tag.attributes & REPARSE != 0 { "link" }
+        else if last.tag.attributes & DIRECTORY != 0 { "directory" }
+        else { "file" };
+    let size = (u64::from(last.legacy.size_high) << 32) | u64::from(last.legacy.size_low);
+    let index = u128::from_le_bytes(last.id.bytes);
+    let reply = format!("{kind} {} {index} {size}\n", last.id.volume);
+    publish_capture(&capture, reply.as_bytes())?;
+    if hold {
+        // The parent acknowledges after its last read. Keep this selection
+        // continuously held without delete sharing, including on legacy volumes.
+        let mut ack = [0];
+        read_exact(input(), &mut ack).map_err(failed)?;
+        let verified = verify_capture(&capture.pinned);
+        if !capture.still_bound() || !verified || ack != [1] {
+            return Err(refuse_capture());
+        }
+    }
+    Ok(0)
+}
+
 fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
-    let volume = number(&args[1]).filter(|value| *value != 0).ok_or(2_u8)?;
-    let index = number(&args[2]).filter(|value| *value != 0).ok_or(2_u8)?;
-    let capture = pin_capture(&args[0]).ok_or_else(|| refused("capture path"))?;
+    let volume = number(&args[1]).ok_or(2_u8)?;
+    let index = String::from_utf16(&args[2]).ok().and_then(|text| text.parse::<u128>().ok()).ok_or(2_u8)?;
+    let capture = pin_capture(&args[0], &args[if directory { 3 } else { 4 }..]).ok_or_else(refuse_capture)?;
     let pinned = &capture.pinned;
-    let facts = pinned.facts.last().ok_or_else(|| refused("capture path"))?;
+    let facts = pinned.facts.last().ok_or_else(refuse_capture)?;
     if facts.exists != Some(true)
         || pinned
             .facts
             .iter()
             .any(|part| part.tag.attributes & REPARSE != 0)
         || (facts.tag.attributes & DIRECTORY != 0) != directory
-        || u64::from(facts.legacy.volume) != volume
-        || facts.legacy.index() != index
+        || facts.id.volume != volume
+        || u128::from_le_bytes(facts.id.bytes) != index
     {
-        return Err(refused("capture path"));
+        return Err(refuse_capture());
     }
     let handle = pinned
         .handles
         .last()
-        .ok_or_else(|| refused("capture path"))?
+        .ok_or_else(refuse_capture)?
         .raw();
     let mut bytes = Vec::new();
     if directory {
@@ -895,11 +952,7 @@ fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
             bytes.extend_from_slice(&chunk[..count]);
         }
     }
-    if !verify(pinned) || !capture.still_bound() {
-        return Err(refused("capture path"));
-    }
-    write_all(unsafe { GetStdHandle(STDOUT) }, &bytes).map_err(failed)?;
-    Ok(0)
+    publish_capture(&capture, &bytes)
 }
 
 pub fn run(mode: &str, args: &[Arg]) -> u8 {
@@ -910,8 +963,10 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         "--dir-remove" if count >= 4 => remove_download(args),
         "--dir-stamp" if count == 4 => stamp_name(args),
         "--dir-sweep" if count >= 3 => sweep(args),
-        "--dir-capture-list" if count == 3 => capture(args, true),
-        "--dir-capture-read" if count == 4 => capture(args, false),
+        "--dir-capture-stat" if count >= 1 => capture_stat(args, false),
+        "--dir-capture-hold" if count >= 1 => capture_stat(args, true),
+        "--dir-capture-list" if count >= 3 => capture(args, true),
+        "--dir-capture-read" if count >= 4 => capture(args, false),
         "--dir-list-records" if count == 3 => list_records(args),
         "--dir-read" if count == 5 => record(args, RecordMode::Read),
         "--dir-write-record" if count == 5 => record(args, RecordMode::Write),
@@ -926,4 +981,53 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         }
     };
     result.unwrap_or_else(|status| status)
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::pin::pin_capture_with;
+    use std::cell::{Cell, RefCell};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn final_capture_pass_queries_every_binding_and_suppresses_output() {
+        let executable = std::env::current_exe().unwrap();
+        let path: Vec<_> = executable.as_os_str().encode_wide().collect();
+        let terminal = ascii(&String::from_utf16(&path[..2]).unwrap().to_ascii_uppercase());
+        let alias = if terminal == ascii("X:") { ascii("Y:") } else { ascii("X:") };
+        let rebound = Cell::new(false);
+        let final_queries = RefCell::new(vec![]);
+        let mapping = |drive: &[u16]| {
+            if rebound.get() {
+                final_queries.borrow_mut().push(drive.to_vec());
+            }
+            if drive == alias {
+                if rebound.get() {
+                    Ok(ascii(r"\Device\Mup\example\share"))
+                } else {
+                    Ok([ascii(r"\??\"), path.clone()].concat())
+                }
+            } else {
+                dos_device_mapping(drive)
+            }
+        };
+        // Model a drive prefix pointing to the executable's parent directory.
+        let split = path.iter().rposition(|unit| *unit == 92).unwrap();
+        let selection = [alias.clone(), path[split..].to_vec()].concat();
+        let resolve = |drive: &[u16]| mapping(drive).map(|target| {
+            if drive == alias && !rebound.get() {
+                target[..4 + split].to_vec()
+            } else {
+                target
+            }
+        });
+        let capture = pin_capture_with(&selection, resolve).unwrap();
+        let mut bytes = [0; 2];
+        read_exact(capture.pinned.handles.last().unwrap().raw(), &mut bytes).unwrap();
+        assert_eq!(&bytes, b"MZ");
+        rebound.set(true);
+        assert_eq!(publish_checked(&capture, &bytes, resolve, |_| panic!("stale bytes emitted")), Err(3));
+        assert_eq!(*final_queries.borrow(), [alias, terminal]);
+    }
 }

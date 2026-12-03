@@ -39,5 +39,8 @@ if ($Operation -eq 'add') {
   $flags = $flags -bor 6
 }
 if (-not [DosDeviceFixture]::DefineDosDevice($flags, $Drive, $rawTarget)) {
-  throw [ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+  $failure = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  if ($Operation -ne 'remove' -or $failure -ne 2) {
+    throw [ComponentModel.Win32Exception]::new($failure)
+  }
 }

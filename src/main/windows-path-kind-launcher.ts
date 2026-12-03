@@ -190,19 +190,33 @@ interface WindowsFolderIdentity {
   ino: bigint;
 }
 
-function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-read", path: string, expected: WindowsFolderIdentity, maxBuffer: number, operand: string[] = []): Promise<Buffer> {
-  if (expected.dev === 0n || expected.ino === 0n) {
-    throw new Error("Windows folder entry has no verifiable file identity");
-  }
+interface WindowsFolderStat extends WindowsFolderIdentity {
+  kind: "directory" | "file" | "link";
+  size: number;
+  executable: false;
+}
+
+function parseCaptureStat(bytes: Buffer): WindowsFolderStat {
+  const match = /^(directory|file|link) (\d+) (\d+) (\d+)\n$/u.exec(bytes.toString("ascii"));
+  if (!match) throw new Error("Invalid Windows folder metadata");
+  const [, kind, dev = "", ino = "", size = ""] = match;
+  return { kind: kind as WindowsFolderStat["kind"], dev: BigInt(dev), ino: BigInt(ino), size: Number(size), executable: false };
+}
+
+function captureError(code?: string | number | null): Error {
+  if (code === 3) return Object.assign(new Error("Windows folder entry no longer matches the pinned object"), { code: "ESTALE" });
+  if (code === 5) return Object.assign(new Error("Folder entry does not exist"), { code: "ENOENT" });
+  return new Error("Windows folder capture failed");
+}
+
+function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-read" | "--dir-capture-stat", path: string, maxBuffer: number, operands: readonly string[]): Promise<Buffer> {
   return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
-    const args = [mode, path, expected.dev.toString(), expected.ino.toString(), ...operand];
+    const args = [mode, path, ...operands];
     execFile(helper, args, {
       windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs, encoding: "buffer", maxBuffer: Math.max(maxBuffer, 4096),
     }, (error, stdout) => {
-      if (error?.code === 3) {
-        reject(Object.assign(new Error("Windows folder entry no longer matches the pinned object"), { code: "ESTALE" }));
-      } else if (error || stdout.length > maxBuffer) {
-        reject(new Error("Windows folder capture failed"));
+      if (error || stdout.length > maxBuffer) {
+        reject(captureError(error?.code));
       } else {
         resolve(stdout);
       }
@@ -210,15 +224,64 @@ function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-r
   })));
 }
 
-export function readWindowsFolderFile(path: string, expected: WindowsFolderIdentity, maxBytes: number): Promise<Buffer> {
+export function readWindowsFolderFile(path: string, expected: WindowsFolderIdentity, maxBytes: number, bindings: readonly string[] = []): Promise<Buffer> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 16 * 1024 * 1024) {
     throw new RangeError("Windows folder read exceeds the native byte limit");
   }
-  return captureWindowsFolderEntry("--dir-capture-read", path, expected, maxBytes + 1, [String(maxBytes)]);
+  return captureWindowsFolderEntry("--dir-capture-read", path, maxBytes + 1, [String(expected.dev), String(expected.ino), String(maxBytes), ...bindings]);
 }
 
-export async function listWindowsFolder(path: string, expected: WindowsFolderIdentity): Promise<string[]> {
-  const bytes = await captureWindowsFolderEntry("--dir-capture-list", path, expected, 8 * 1024 * 1024);
+export async function statWindowsFolderEntry(path: string, bindings: readonly string[] = []): Promise<WindowsFolderStat> {
+  return parseCaptureStat(await captureWindowsFolderEntry("--dir-capture-stat", path, 256, bindings));
+}
+
+export function holdWindowsFolderSelection(path: string, bindings: readonly string[]): Promise<{
+  stat: WindowsFolderStat;
+  finish(): Promise<void>;
+  close(): Promise<void>;
+}> {
+  return runWindowsNative(() => withWindowsPathKindHelper((helper) => new Promise((resolve, reject) => {
+    let exited: (error: Error | null) => void = () => {};
+    const done = new Promise<Error | null>(resolve => { exited = resolve; });
+    const child = execFile(helper, ["--dir-capture-hold", path, ...bindings], {
+      windowsHide: true, encoding: "buffer", maxBuffer: 4096,
+    }, (error) => {
+      clearTimeout(timer);
+      const failure = error ? captureError(error.code) : null;
+      exited(failure);
+      reject(failure ?? captureError());
+    });
+    const timer = setTimeout(() => { child.kill(); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    child.stdin?.on("error", () => {}); // An exited helper reports the error via done.
+    let reply = Buffer.alloc(0);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      reply = Buffer.concat([reply, chunk]);
+      if (!reply.includes(10)) return;
+      clearTimeout(timer);
+      try {
+        const stat = parseCaptureStat(reply);
+        resolve({
+          stat,
+          async finish() {
+            child.stdin?.end(Buffer.from([1]));
+            const failure = await done;
+            if (failure) throw failure;
+          },
+          async close() {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+            await done;
+          },
+        });
+      } catch (error) {
+        child.kill();
+        reject(error);
+      }
+    });
+  })));
+}
+
+export async function listWindowsFolder(path: string, expected: WindowsFolderIdentity, bindings: readonly string[] = []): Promise<string[]> {
+  const bytes = await captureWindowsFolderEntry("--dir-capture-list", path, 8 * 1024 * 1024, [String(expected.dev), String(expected.ino), ...bindings]);
   if (bytes.length === 0) return [];
   const names = bytes.toString("utf16le").split("\0");
   if (bytes.length % 2 !== 0 || names.pop() !== "" || names.some((name) => !name || /[\\/]/u.test(name) || name === "." || name === "..")) {
