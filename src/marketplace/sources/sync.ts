@@ -7,7 +7,7 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { forgetAveHomeInputSync, readAveHomeInput } from "../../shared/ave-home-trust.js";
+import { forgetAveHomeInputSync, readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeAuthority, bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { MarketplaceError, isMarketplaceError, scrubMarketplaceErrorDetail, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
@@ -20,7 +20,7 @@ import type { FolderFs } from "./folder-fs.js";
 import { FolderTree, type FolderCapture } from "./folder-tree.js";
 import { folderIdentityState, fsErrorCode, readSourceState, type FolderSource, type SourceDataUse, type GitSource, type ResolvedSource, type SourceRegistry, type SourceState } from "./registry.js";
 import { pinnedArtifactSha256s, SnapshotBuilder, type SnapshotSubject, type SourceSnapshot } from "./snapshot.js";
-import { GitTree, rootNameOf } from "./source-tree.js";
+import { GitTree, isSourcePin, rootNameOf } from "./source-tree.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { SOURCE_ID_RE } from "./official.js";
 
@@ -475,6 +475,27 @@ export class SourceSyncer {
     if (input.status !== "trusted") return null;
     const validated = validateCachedSnapshotText(input.bytes.toString("utf8"));
     return validated.ok && validated.value.sourceId === id && validated.value.commit === commit ? validated.value : null;
+  }
+
+  captureRevocationInputs(id: string): () => void {
+    const read = (path: string) => readAveHomeInputSync(path, { requireRegularFile: true });
+    const statePath = join(this.sourceDir(id), "state.json");
+    const state = read(statePath);
+    const document = state.status === "absent" ? null : parseStrictJson(state.bytes.toString("utf8"));
+    const pin = document && typeof document === "object" && "pinnedCommit" in document ? document.pinnedCommit : null;
+    const paths = new Map([[statePath, state]]);
+    if (typeof pin === "string" && isSourcePin(pin)) {
+      const snapshotPath = this.snapshotPath(id, pin);
+      paths.set(snapshotPath, read(snapshotPath));
+    }
+    return () => {
+      for (const [path, before] of paths) {
+        const after = read(path);
+        if (before.status !== after.status || (before.status !== "absent" && after.status !== "absent" && !before.bytes.equals(after.bytes))) {
+          throw new MarketplaceError("PLAN_EXPIRED", "Source revocation evidence changed before package selection");
+        }
+      }
+    };
   }
 
   readRevocations(id: string, appVersion: string): Promise<SourceSnapshot["revocations"]> {

@@ -190,7 +190,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     return loaded;
   };
   return {
-    list: async (purpose) => contentInstallRecords((await runtime()).store, purpose),
+    list: async () => contentInstallRecords((await runtime()).store),
     selected: async () => (await runtime()).store.list(),
     baseline: async (kind, name, descriptor) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
@@ -206,7 +206,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     },
     installId: async (kind, name) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
-      return (await runtime()).store.list("management").find((entry) => entry.kind === kind && entry.name === name)?.origin.installId ?? null;
+      return (await runtime()).store.list().find((entry) => entry.kind === kind && entry.name === name)?.origin.installId ?? null;
     },
     componentApprovals: async (name) => {
       const approvals = await (await runtime()).componentApprovals(name);
@@ -237,9 +237,9 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const loaded = await runtime();
       const installed = options?.removeData && kind === "agent-plugin" ? (await loaded.store.load()).loaded : [];
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
-      await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection);
+      await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection, options?.validateRemoval);
       await loaded.reload();
-      if (options?.removeData && kind === "agent-plugin") {
+      if (options?.removeData && kind === "agent-plugin" && content) {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);
       }
     },
@@ -345,7 +345,7 @@ async function createGitMarketplaceService(
     root,
     retainedCommits: retainedCommitsFrom([
       pluginRegistryOrigins(pluginPaths.registryPath),
-      contentLedgerOrigins(join(packagesRoot, "ledger.json"), process.platform === "win32" ? () => deps.settingsService.getSavedMarketplaceContentSelection() : undefined, "retained"),
+      contentLedgerOrigins(join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained", true),
       mcpInstallOrigins(mcpRecordsPath),
     ]),
     onCatalogChanged: events.onCatalogChanged,

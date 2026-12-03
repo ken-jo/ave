@@ -516,7 +516,7 @@ export async function bootstrap(
     appVersion: getAveAppVersion(),
     home: aveHome(),
     pluginRegistryPath: resolvePluginPaths().registryPath,
-    contentSelections: process.platform === "win32" ? () => settingsService.getSavedMarketplaceContentSelection() : undefined,
+    contentSelections: () => settingsService.getSavedMarketplaceContentSelection(),
   });
 
   // PermissionManager is built BEFORE initPluginRuntime

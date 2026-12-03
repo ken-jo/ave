@@ -1,3 +1,4 @@
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 const trust = vi.hoisted(() => ({ pending: new Set<string>() }));
@@ -78,7 +79,7 @@ describe("content package store", () => {
       activated.push({ op: "approve", key: `${entry.kind}:${entry.name}@${entry.version}`, content: null });
     },
     async deactivate(entry, content) {
-      activated.push({ op: "deactivate", key: `${entry.kind}:${entry.name}@${entry.version}`, content });
+      activated.push({ op: "deactivate", key: `${entry.kind}:${entry.name}@${"version" in entry ? entry.version : ""}`, content });
     },
   };
 
@@ -289,8 +290,9 @@ describe("content package store", () => {
       .rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
     expect(await reopened.uninstall("skill", "harbor", EMPTY_MARKETPLACE_POLICY)).toEqual(entry);
     expect(activated.at(-1)).toMatchObject({ op: "deactivate", key: "skill:harbor@1.0.0", content: staged.content });
-    expect(existsSync(join(root, "packages", "skill", "harbor"))).toBe(false);
-    expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [] });
+    expect(existsSync(store.packageDir(entry))).toBe(process.platform === "win32");
+    expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual(process.platform === "win32"
+      ? { version: 3, packages: [], retainedEntries: [entry] } : { version: 1, packages: [] });
     expect(await reopened.uninstall("skill", "harbor", EMPTY_MARKETPLACE_POLICY)).toBeNull();
 
     await reopened.install(staged, { adopt: true });
@@ -321,6 +323,95 @@ describe("content package store", () => {
     expect((await store.load()).loaded[0]!.content).toMatchObject({ name: "harbor", description: "Harbor Two instructions." });
   });
 
+  it.skipIf(process.platform === "win32").each([
+    { operation: "install", incumbent: false, result: "pending" },
+    { operation: "replace", incumbent: true, result: "pending" },
+    { operation: "replace", incumbent: true, result: "refused" },
+  ])("observes the POSIX cut at activation: $operation / $result", async ({ incumbent, result }) => {
+    const { commit, syncer, store } = await openHarborMarket();
+    const [initial] = await rows(syncer);
+    assert(initial, "Expected a package candidate");
+    const prior = incumbent ? await store.install(await stage(syncer, initial)) : undefined;
+    if (prior) commit({ "skills/harbor/ave-package.json": descriptor("skill", "harbor", "1.1.0", { entry: "SKILL.md" }) });
+    const [candidateRow] = await rows(syncer);
+    assert(candidateRow, "Expected a package candidate");
+    const staged = await stage(syncer, candidateRow);
+    const entered = deferred<LedgerEntry>();
+    const resume = deferred<void>();
+    const apply = activation.activate;
+    const spy = vi.spyOn(activation, "activate").mockImplementation(async (...args) => {
+      entered.resolve(args[1]);
+      await resume.promise;
+      if (result === "refused") throw new Error("injected activation refusal");
+      return apply(...args);
+    });
+    const mutation = store.install(staged);
+    try {
+      const candidate = await entered.promise;
+      expect(existsSync(store.packageDir(candidate))).toBe(true);
+      const ledgerPath = join(root, "packages", "ledger.json");
+      expect(existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, "utf8")).packages : []).toEqual(prior ? [prior.entry] : []);
+      expect(store.list()).toEqual(prior ? [prior.entry] : []);
+      expect(await contentLedgerOrigins(ledgerPath)()).toEqual(prior ? [
+        { kind: "skill", name: "harbor", sourceId: prior.entry.origin.sourceId, commit: prior.entry.origin.commit },
+      ] : []);
+      const reopened = await openStore();
+      expect((await reopened.load()).loaded.map((item) => item.entry.origin.installId)).toEqual(prior ? [prior.entry.origin.installId] : []);
+      expect(activated.map((call) => call.key)).toEqual(prior ? ["skill:harbor@1.0.0"] : []);
+    } finally {
+      resume.resolve();
+      try {
+        if (result === "refused") {
+          await expect(mutation).rejects.toThrow("injected activation refusal");
+          expect(store.list()).toEqual(prior ? [prior.entry] : []);
+        } else {
+          await mutation;
+        }
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("publishes the ledger and prepared activation at rename while completion waits", async () => {
+    const { commit, syncer, store } = await openHarborMarket();
+    const [initial] = await rows(syncer);
+    assert(initial, "Expected a package candidate");
+    const prior = await store.install(await stage(syncer, initial));
+    commit({ "skills/harbor/ave-package.json": descriptor("skill", "harbor", "1.1.0", { entry: "SKILL.md" }) });
+    const [candidateRow] = await rows(syncer);
+    assert(candidateRow, "Expected a package candidate");
+    const staged = await stage(syncer, candidateRow);
+    const renamed = deferred<LedgerEntry>();
+    const resume = deferred<void>();
+    let active = prior.entry;
+    const writer = await import("../../../main/storage/feature-namespace.js");
+    const write = writer.writeAuthorityFileAtomicAtPath;
+    const delayed = vi.spyOn(writer, "writeAuthorityFileAtomicAtPath").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      renamed.resolve(active);
+      await resume.promise;
+    });
+    const activate = vi.spyOn(activation, "activate").mockImplementationOnce(async (_content, entry, _previous, _adopt, _dir, _consents, select) => {
+      if (!select) throw new Error("Expected a selection turn");
+      await select({ validate() {}, publish: () => { active = entry; } });
+      return { retired: Promise.resolve() };
+    });
+    const mutation = store.install(staged);
+    try {
+      const selected = await Promise.race([renamed.promise, mutation.then(() => { throw new Error("Rename was not paused"); })]);
+      expect(selected.version).toBe("1.1.0");
+      expect(store.list()).toEqual([selected]);
+      expect((await (await openStore()).load()).loaded.map(({ entry }) => entry)).toEqual([selected]);
+      expect(existsSync(store.packageDir(prior.entry))).toBe(true);
+    } finally {
+      resume.resolve();
+      delayed.mockRestore();
+      activate.mockRestore();
+      await mutation;
+    }
+  });
+
   it("puts the previous install back when activation fails", async () => {
     const { commit, syncer, store } = await openHarborMarket();
     const first = await store.install(await stage(syncer, (await rows(syncer))[0]!));
@@ -339,8 +430,7 @@ describe("content package store", () => {
     expect(store.list()).toEqual([]);
     expect(installs("skill", "harbor")).toEqual([]);
     const path = join(root, "packages", "ledger.json");
-    if (process.platform === "win32") expect(existsSync(path)).toBe(false);
-    else expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, packages: [] });
+    expect(existsSync(path)).toBe(false);
   });
 
   it("puts the live directory back when reinstalling the same version fails to activate", async () => {
@@ -355,7 +445,7 @@ describe("content package store", () => {
     expect(installs("skill", "harbor")).toEqual([first.entry.origin.installId]);
   });
 
-  it.each(["darwin", "linux"] as const)("rejects a pending install before loading its candidate on %s", async (platform) => {
+  it.each(["darwin", "linux"] as const)("rolls back a passive pending install before loading its candidate on %s", async (platform) => {
     const { syncer, store } = await openHarborMarket();
     const [row] = await rows(syncer);
     assert(row, "Expected the candidate in the catalog");
@@ -370,41 +460,12 @@ describe("content package store", () => {
 
     const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     try {
-      await expect(openStore()).rejects.toHaveProperty("message", `${ledgerPath}: unknown field`);
+      const reopened = await openStore();
+      expect((await reopened.load()).loaded).toEqual([]);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toEqual({ version: 1, packages: [] });
     } finally {
       platformSpy.mockRestore();
     }
-  });
-
-  it("rethrows the activation error when the rollback's own ledger write fails too", async () => {
-    const { commit, syncer, store } = await openHarborMarket();
-    const first = await store.install(await stage(syncer, (await rows(syncer))[0]!));
-    commit({ "skills/harbor/ave-package.json": descriptor("skill", "harbor", "1.1.0", { entry: "SKILL.md" }) });
-    const staged = await stage(syncer, (await rows(syncer))[0]!);
-    const put = ContentLedger.prototype.put;
-    let calls = 0;
-    if (process.platform !== "win32") {
-      vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
-        calls += 1;
-        return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
-      });
-    }
-    failActivation = true;
-    try {
-      await expect(store.install(staged)).rejects.toThrow("settings write failed");
-    } finally {
-      vi.restoreAllMocks();
-    }
-    if (process.platform === "win32") {
-      expect(installs("skill", "harbor")).toHaveLength(1);
-      const reopened = await openStore();
-      expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([first.entry]);
-      expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [first.entry] });
-      await reopened.sweep();
-    } else {
-      expect(calls).toBe(2);
-    }
-    expect(installs("skill", "harbor")).toEqual([first.entry.origin.installId]);
   });
 
   it("refuses language staging and forged installs before any writes", async () => {

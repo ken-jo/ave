@@ -336,9 +336,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
   const entry = detail?.entry ?? null;
   const state = entry?.state ?? null;
   const installedHere = state?.state === "installed" || state?.state === "update";
-  const { marketplaceRecoveryPackages } = useInstalledContent();
-  const reinstall = target !== null && installedHere && detail?.versions.some((version) => version.candidate)
-    && marketplaceRecoveryPackages?.includes(`${target.key.kind}:${target.key.name}`);
+  const { marketplaceRepairPackages } = useInstalledContent();
+  const repair = target !== null && marketplaceRepairPackages?.includes(`${target.key.kind}:${target.key.name}`);
+  const reinstall = repair && target?.key.sourceId !== null && detail?.versions.some((version) => version.candidate);
   // What is installed from this key when its detail is refused: removable by that key beside the refusal's reason, unless required.
   const installedWithoutDetail = detail === null && loadFailure !== null && target !== null && installedRow !== null && sameKey(installedRow.key, target.key)
     ? installedRow.entry
@@ -690,9 +690,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
         </div>
 
         <DialogFooter className="flex-wrap gap-2">
-          {stage.stage === "detail" && target && !required && ((state && installedHere) || installedWithoutDetail !== null) && (
+          {stage.stage === "detail" && target && !required && ((state && installedHere) || repair && target.key.sourceId === null || installedWithoutDetail !== null && state?.state !== "unavailable") && (
             <div className="mr-auto flex items-center gap-2">
-              {(target.key.kind === "mcp" || target.key.kind === "agent-plugin") && (
+              {!repair && (target.key.kind === "mcp" || target.key.kind === "agent-plugin") && (
                 <label className="flex items-center gap-1.5 text-xs">
                   <Checkbox checked={removeData} onCheckedChange={(checked) => setRemoveData(checked === true)} />
                   {t(target.key.kind === "agent-plugin" ? "gitMarketplace.uninstall.removePluginData" : "gitMarketplace.uninstall.removeData")}

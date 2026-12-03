@@ -63,11 +63,15 @@ export function ensureInstalledContent(
   if (pending) return pending;
   const bridge = api?.installedContent;
   if (!bridge) return Promise.resolve();
-  const read = () =>
-    bridge.installed().then((value) => {
+  let request = 0;
+  const read = () => {
+    const currentRequest = ++request;
+    return bridge.installed().then((value) => {
+      if (currentRequest !== request) return;
       const result = parseInstalledContentResult(value);
       if (result?.ok) applyInstalledContent(result.content);
     });
+  };
   pending = read();
   offInstalledContentChanged = bridge.onChanged(() => void read());
   // A package installed or removed in the marketplace changes what this window lists.

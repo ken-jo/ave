@@ -229,7 +229,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       seenMcp.add(item.name);
       return { name: item.name, digest: item.digest };
     });
-    await runtime.store.install(staged, { componentConsents });
+    await runtime.store.install(staged, { componentConsents, repair: true });
     await runtime.reload();
     return { name: staged.plan.name, version: staged.plan.version, sourceId: null };
   });

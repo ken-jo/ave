@@ -1,4 +1,5 @@
 /** Duplicate font families fail installation; corrupt ledgers apply the first claimant deterministically. */
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { MarketplaceError } from "../errors.js";
@@ -19,13 +20,13 @@ import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routi
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
 
-function revocationReason(kind: ContentKind, name: string, version: string, authoredVersion?: string | null): string | null {
-  const decision = revocationRegistry.evaluate(kind, name, version, undefined, authoredVersion);
+function revocationReason(kind: ContentKind, name: string, version: string, authoredVersion?: string | null, sourceId?: string): string | null {
+  const decision = revocationRegistry.evaluate(kind, name, version, sourceId, authoredVersion);
   return decision.kind === "block" ? `revoked by ${decision.sourceId}: ${decision.reason}` : null;
 }
 
 export function installedContentRevocation(entry: LedgerEntry, revoked = revocationReason): string | null {
-  return entry.origin.sourceId === null ? null : revoked(entry.kind, entry.name, entry.version, entry.origin.authoredVersion);
+  return entry.origin.sourceId === null ? null : revoked(entry.kind, entry.name, entry.version, entry.origin.authoredVersion, entry.origin.sourceId);
 }
 
 export interface ServedContentFile {
@@ -74,7 +75,16 @@ export class InstalledContentService {
   }
 
   async prepareReload() {
-    return this.prepare(await this.store.load());
+    const loaded = await this.store.load();
+    const expected = new Map([...loaded.loaded, ...loaded.broken].map(({ entry }) => [`${entry.kind}:${entry.name}`, entry]));
+    const prepared = this.prepare(loaded);
+    return { ...prepared, validate: () => {
+      const current = this.store.list().filter((entry) => entry.kind !== "language");
+      if (current.length !== expected.size || current.some((entry) => !isDeepStrictEqual(expected.get(`${entry.kind}:${entry.name}`), entry))) {
+        throw new Error("Content selection changed during reload");
+      }
+      prepared.validate();
+    } };
   }
 
   prepare({ loaded, broken }: { loaded: LoadedContent[]; broken: BrokenContent[] }) {

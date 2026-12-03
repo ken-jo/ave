@@ -24,7 +24,7 @@ export async function feedRevocationsFromSnapshots(input: RevocationBootstrapInp
   const packagesRoot = join(input.home, "packages");
   const readers: Array<[string, OriginReader]> = [
     ["plugins", pluginRegistryOrigins(input.pluginRegistryPath)],
-    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"), input.contentSelections)],
+    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"), input.contentSelections, "active", input.contentSelections !== undefined)],
     ["mcp", mcpInstallOrigins(join(packagesRoot, "mcp-installs.json"))],
   ];
   const installed: InstalledOrigin[] = [];
