@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
-import { join, win32 as winPath } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { getHostResources } from "../main/host-resources.js";
 import { spawnManaged } from "../main/managed-child-processes.js";
@@ -13,9 +13,10 @@ import { observeWindowsBackend, reportWindowsBackendLoss } from "./windows-confi
 import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
-import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
+import { assertMxcSupervisorRuntimeSupported, isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
-import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
+import { MxcIntegrityError, verifyMxcSdk, verifyMxcSupervisorRuntime } from "../../scripts/lib/mxc-sdk-integrity.mjs";
+import PINS from "./mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
@@ -388,11 +389,63 @@ export function assertMxcExtensionSupervisorArtifacts(): void {
   }
 }
 
+interface StaticPayloadVerifiers {
+  verifyMxcSdk: typeof verifyMxcSdk;
+  verifyMxcSupervisorRuntime: typeof verifyMxcSupervisorRuntime;
+}
+
+const STATIC_PAYLOAD_VERIFIERS: StaticPayloadVerifiers = { verifyMxcSdk, verifyMxcSupervisorRuntime };
+let verifiedPayload: {
+  deps: StaticPayloadVerifiers;
+  signature: string;
+  runtimeFiles: string[];
+} | undefined;
+
+function assertMxcSupervisorPayloadStatic(env: NodeJS.ProcessEnv, deps: StaticPayloadVerifiers): void {
+  try {
+    assertMxcSupervisorRuntimeSupported();
+    const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();
+    const arch = process.arch as keyof typeof PINS.sdk.architectures;
+    const executable = process.execPath;
+    const runtimePins = join(resourcePath, "mxc", arch, "supervisor-runtime-pins.json");
+    const sdkFiles = Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[arch] })
+      .map(relative => join(nodeModules, relative));
+    const directories = [
+      join(nodeModules, PINS.sdk.packages["@microsoft/mxc-sdk"], "bin", arch),
+      join(nodeModules, `@koromix/koffi-win32-${arch}`, `win32_${arch}`),
+    ];
+    const signature = (runtimeFiles: readonly string[]) => JSON.stringify([
+      arch,
+      [...sdkFiles, runtimePins, ...runtimeFiles].map(path => {
+        const { size, mtimeNs, ino } = lstatSync(path, { bigint: true });
+        return [path, String(size), String(mtimeNs), String(ino)];
+      }),
+      [...directories, dirname(realpathSync(executable))].map(path => [path, readdirSync(path).sort()]),
+    ]);
+    if (verifiedPayload?.deps === deps) {
+      try {
+        if (signature(verifiedPayload.runtimeFiles) === verifiedPayload.signature) return;
+      } catch {
+        // A missing input invalidates the memo. Let the verifiers report the refusal.
+        verifiedPayload = undefined;
+      }
+    }
+    deps.verifyMxcSdk(nodeModules, arch, PINS, env, true);
+    const runtimeFiles = deps.verifyMxcSupervisorRuntime(executable, resourcePath, arch);
+    verifiedPayload = { deps, signature: signature(runtimeFiles), runtimeFiles };
+  } catch (error) {
+    verifiedPayload = undefined;
+    throw error;
+  }
+}
+
 /** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */
-export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest, root: string, holderPaths: readonly string[]): void {
+export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest, root: string, holderPaths: readonly string[],
+  deps: StaticPayloadVerifiers = STATIC_PAYLOAD_VERIFIERS): void {
   assertMxcExtensionSupervisorArtifacts();
   assertMxcStartFrameEncodable(request);
-  composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
+  const env = composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
+  assertMxcSupervisorPayloadStatic(env, deps);
   assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
 

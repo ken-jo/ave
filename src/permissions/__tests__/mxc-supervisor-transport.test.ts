@@ -13,6 +13,7 @@ import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
+import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
 import { substitutionOutcome } from "../../../tools/mxc-probes/packaged-release-gate.mjs";
@@ -20,9 +21,9 @@ import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
 import { holdWindowsDirectory, type HeldWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { adoptMxcSupervisorDirectoryHold } from "../mxc-supervisor-cwd-hold.js";
@@ -36,7 +37,15 @@ import * as releaseGate from "../mxc-release-gate.js";
 vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
 
-function withPackagedSupervisor(run: (parent: string) => void): void {
+
+function passingPayloadVerifiers() {
+  return {
+    verifyMxcSdk: vi.fn(() => ({ sdkRoot: "", nativeDirectories: [], addonPath: "" })),
+    verifyMxcSupervisorRuntime: vi.fn(() => [process.execPath]),
+  };
+}
+
+function withPackagedSupervisor(run: (parent: string, nodeModules: string) => void): void {
   const parent = mkdtempSync(join(tmpdir(), "mxc-supervisor-preflight-"));
   const entry = join(parent, "app.asar", "dist", "src", "main");
   const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
@@ -44,8 +53,17 @@ function withPackagedSupervisor(run: (parent: string) => void): void {
   try {
     mkdirSync(entry, { recursive: true });
     writeFileSync(join(entry, "mxc-extension-supervisor.js"), "");
-    mkdirSync(join(parent, "app.asar.unpacked", "node_modules"), { recursive: true });
-    run(parent);
+    const nodeModules = join(parent, "app.asar.unpacked", "node_modules");
+    const architecture = process.arch as keyof typeof PINS.sdk.architectures;
+    for (const relative of Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[architecture] })) {
+      const file = join(nodeModules, relative);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    const runtimePins = join(parent, "mxc", process.arch, "supervisor-runtime-pins.json");
+    mkdirSync(dirname(runtimePins), { recursive: true });
+    writeFileSync(runtimePins, "");
+    run(parent, nodeModules);
   } finally {
     vi.mocked(getHostResources).mockReset();
     staging.mockRestore();
@@ -468,12 +486,56 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
         const frame = encodeMxcFrame({ version: 1, generation: "0".repeat(64), sequence: 0, type: "start", request },
           Buffer.alloc(32), "host", "windows-extension");
         request.environment!.FRAME_PADDING = "x".repeat(MXC_FRAME_MAX_BYTES - frame.readUInt32BE(0) + Number(oversized));
-        const preflight = () => assertMxcExtensionSupervisorPreflight(request, parent, []);
+        const preflight = () => assertMxcExtensionSupervisorPreflight(request, parent, [], passingPayloadVerifiers());
         if (oversized) expect(preflight).toThrow(new MxcProcessContractError("Supervisor frame exceeds limit"));
         else expect(preflight).not.toThrow();
       });
     },
   );
+
+  it.runIf(process.platform === "win32")("preserves an SDK integrity refusal from supervisor preflight", () => {
+    withPackagedSupervisor(parent => {
+      const deps = passingPayloadVerifiers();
+      const error = new MxcIntegrityError("Native payload hash mismatch");
+      deps.verifyMxcSdk.mockImplementation(() => { throw error; });
+      expect(() => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], deps)).toThrow(error);
+      expect(deps.verifyMxcSupervisorRuntime).not.toHaveBeenCalled();
+    });
+  });
+
+  it.runIf(process.platform === "win32")("rejects an unsupported supervisor architecture in preflight", () => {
+    withPackagedSupervisor(parent => {
+      const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
+      Object.defineProperty(process, "arch", { ...arch, value: "ia32" });
+      try {
+        expect(() => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], passingPayloadVerifiers()))
+          .toThrow(new MxcCapabilityUnavailableError("Native extension supervisor requires a supported Windows architecture"));
+      } finally {
+        Object.defineProperty(process, "arch", arch);
+      }
+    });
+  });
+
+  it.runIf(process.platform === "win32")("reuses static payload verification until a pinned file changes", () => {
+    withPackagedSupervisor((parent, nodeModules) => {
+      const deps = passingPayloadVerifiers();
+      const pinnedFile = join(nodeModules, "@microsoft", "mxc-sdk", "package.json");
+      deps.verifyMxcSdk.mockImplementation(() => {
+        readFileSync(pinnedFile);
+        return { sdkRoot: "", nativeDirectories: [], addonPath: "" };
+      });
+      const preflight = () => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], deps);
+      preflight();
+      preflight();
+      expect(deps.verifyMxcSdk).toHaveBeenCalledTimes(1);
+      expect(deps.verifyMxcSupervisorRuntime).toHaveBeenCalledTimes(1);
+      const touched = new Date(Date.now() - 2_000);
+      utimesSync(pinnedFile, touched, touched);
+      preflight();
+      expect(deps.verifyMxcSdk).toHaveBeenCalledTimes(2);
+      expect(deps.verifyMxcSupervisorRuntime).toHaveBeenCalledTimes(2);
+    });
+  });
 
   it.runIf(process.platform === "win32")("checks artifacts only in trusted-host classification and keeps ordinary supervisor launch ordering", async () => {
     const request = createMxcExtensionRequest();
