@@ -203,7 +203,7 @@ describe("installed content mutation admission", () => {
     expect(boot.settings.getSaved("marketplace")?.contentProviderKeyRevisions?.["retained-router"]).toBeUndefined();
     expect(boot.content.list()).toEqual([]);
     expect(contentInstallRecords(boot.content)).toContainEqual(expect.objectContaining({
-      kind: "provider", name: "retained-router", origin: expect.objectContaining({ sourceId: null }),
+      kind: "provider", name: "retained-router", held: true, sourceId: null, originCommit: null,
     }));
     if (record === "unreadable") expect(readFileSync(recordPath, "utf8")).toBe("{invalid");
     else expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual(keys);
@@ -357,7 +357,8 @@ describe("installed content mutation admission", () => {
       });
       const probeSource = vi.spyOn(filesystem, "lstatSync").mockImplementation((file, options) => {
         const entry = lstat(file, options);
-        if (!ordinary && checkingSource && file === path && options?.throwIfNoEntry === false && entry === undefined) {
+        if (!ordinary && checkingSource && file === path && options?.throwIfNoEntry === false && entry === undefined
+          && trace.at(-1) !== "settings source absence probed") {
           trace.push("settings source absence probed");
         }
         return entry;
@@ -439,7 +440,7 @@ describe("installed content mutation admission", () => {
       expect(next.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
       expect(next.content.list()).toEqual([]);
       expect(contentInstallRecords(next.content)).toContainEqual(
-        expect.objectContaining({ kind: "provider", name, origin: expect.objectContaining({ sourceId: null }) }),
+        expect.objectContaining({ kind: "provider", name, held: true, sourceId: null, originCommit: null }),
       );
       if (ordinary) {
         expect(next.settings.getSaved("features")?.onboardingCompleted).toBe(false);
