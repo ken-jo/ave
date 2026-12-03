@@ -199,6 +199,7 @@ import type {
   RuntimePlugin,
 } from "../../types.js";
 import { servePluginChild } from "../plugin-child-main.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../../../permissions/windows-extension-lifecycle.js";
 import { createOutOfProcessPluginFactory, PluginSandboxGrantError, pluginFactoryDeadlineMs, spawnConfinedPluginChild } from "../out-of-process-plugin.js";
 import { TOOL_TIMEOUT_POLICY, windowsSrtPluginChildFactoryBudgetMs } from "../../../shared/tool-timeout-policy.js";
 import { setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
@@ -1231,6 +1232,20 @@ describe("native floor pierces", () => {
 
 // The runtime routes a factory to one route from the selection it reads then; a later change is refused, never run.
 describe.skipIf(process.platform !== "win32")("container backend selection changed after routing", () => {
+  it.each([undefined, "local/linked-entry"] as const)("uses the canonical entry child lifecycle key for principal %s", async principal => {
+    const waiting = openWindowsExtensionAttempt(windowsExtensionKey("plugin-child", principal ?? MANIFEST.id, "entry"));
+    waiting.enterHost({ policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
+      capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true });
+    const roots = spawnableRoots();
+    try {
+      const factory = createOutOfProcessPluginFactory({ manifest: MANIFEST, ...(principal ? { principal } : {}),
+        launch: { kind: "entry", entryPath: process.execPath } });
+      await expect(factory(hostContext(fakeHostApi(), roots.context))).rejects.toThrow("Trusted Windows extension start was refused");
+    } finally {
+      waiting.abandon();
+      roots.remove();
+    }
+  });
   it("refuses the start in either direction, on no route", async () => {
     const roots = spawnableRoots();
     const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };

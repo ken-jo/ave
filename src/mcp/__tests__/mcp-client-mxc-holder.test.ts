@@ -12,7 +12,7 @@ import { installProgramsOnPath } from "../../__tests__/support/planted-program-p
 import { t } from "../../i18n/runtime.js";
 import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import type { WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import type { WindowsExtensionAttempt, WindowsExtensionKey } from "../../permissions/windows-extension-lifecycle.js";
 import { userServerFingerprint } from "../user-server-trust.js";
 
 const state = vi.hoisted(() => ({
@@ -24,8 +24,28 @@ const state = vi.hoisted(() => ({
   holderSpawn: vi.fn(),
   legacySpawn: vi.fn(),
   posixWrap: vi.fn(),
+  lifecycleGate: undefined as ((key: WindowsExtensionKey, route: string) => void) | undefined,
+  legacyTarget: undefined as (() => never) | undefined,
 }));
 
+vi.mock("node:child_process", async original => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    if (Array.isArray(args[1]) && args[1][0] === "fixture lifecycle gate") state.legacyTarget?.();
+    return actual.spawn(...args);
+  } };
+});
+vi.mock("../../permissions/windows-extension-lifecycle.js", async original => {
+  const actual = await original<typeof import("../../permissions/windows-extension-lifecycle.js")>();
+  return { ...actual, openWindowsExtensionAttempt: (...args: Parameters<typeof actual.openWindowsExtensionAttempt>) => {
+    const attempt = actual.openWindowsExtensionAttempt(...args);
+    if (!state.lifecycleGate) return attempt;
+    return { ...attempt, assertCreate: (route: Parameters<WindowsExtensionAttempt["assertCreate"]>[0]) => {
+      attempt.assertCreate(route);
+      state.lifecycleGate?.(args[0], route);
+    } };
+  } };
+});
 vi.mock("../../main/managed-child-processes.js", async (original) => {
   const actual = await original<typeof import("../../main/managed-child-processes.js")>();
   return {
@@ -61,6 +81,7 @@ vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
 }));
 
 const { McpClient } = await import("../mcp-client.js");
+const { windowsExtensionKey } = await import("../../permissions/windows-extension-lifecycle.js");
 const { ToolRegistry } = await import("../../tools/registry.js");
 const { unusedNetworkFetch } = await import("../../__tests__/support/network-fetch-stubs.js");
 const { governanceWithPolicy, buildPolicy, stdioApproval } = await import("./test-helpers.js");
@@ -137,6 +158,8 @@ beforeEach(() => {
   state.holderSpawn.mockReset();
   state.legacySpawn.mockReset();
   state.posixWrap.mockReset();
+  state.lifecycleGate = undefined;
+  state.legacyTarget = undefined;
   __resetWrappedMcpServersForTest();
 });
 
@@ -146,6 +169,40 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
+  it.each(["host", "mxc", "account", "legacy"] as const)("crosses the %s lifecycle gate before target creation", async route => {
+    const id = "lifecycle-gate-" + route;
+    const create = vi.fn((): never => { throw new Error("Fixture reached target creation"); });
+    const gate = vi.fn(() => { throw new Error("Fixture stopped at the lifecycle gate"); });
+    state.lifecycleGate = gate;
+    state.legacyTarget = create;
+    state.selected = route === "mxc";
+    state.gateActive = route === "account";
+    if (route === "host") state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+      enterMockHost(attempt);
+      attempt.assertCreate("host");
+      create();
+    });
+    const startConfined = async ({ beforeCreate, refreshStillValid, assertStillValid }: {
+      beforeCreate?: () => Promise<void>; refreshStillValid?: () => Promise<void>; assertStillValid(phase?: "create"): void;
+    }) => {
+      expect(beforeCreate).toBeUndefined();
+      expect(refreshStillValid).toBeUndefined();
+      assertStillValid();
+      expect(gate).not.toHaveBeenCalled();
+      assertStillValid("create");
+      create();
+    };
+    state.holderSpawn.mockImplementation(startConfined);
+    state.legacySpawn.mockImplementation(startConfined);
+    const connection = client({ id, command: process.execPath, args: ["fixture lifecycle gate"] });
+    try {
+      await expect(connection.connect()).rejects.toThrow("Fixture stopped at the lifecycle gate");
+      expect(gate).toHaveBeenCalledExactlyOnceWith(windowsExtensionKey("mcp-stdio", null, id), route);
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      await connection.disconnect();
+    }
+  });
   it("does not start a staged server when policy is withdrawn during the approval card", async () => {
     const { McpManager } = await import("../mcp-manager.js");
     const { McpGovernance } = await import("../mcp-governance.js");

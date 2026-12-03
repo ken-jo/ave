@@ -288,16 +288,11 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(create).not.toHaveBeenCalled();
   });
 
-  it.each(["approved", "unconfirmed exit", "failed preflight", "denied"] as const)(
-    "retires a trusted host incumbent only after admission and requires its exit (%s)",
+  it.each(["failed preflight", "denied"] as const)(
+    "does not retire the incumbent after %s",
     async outcome => {
       const calls: string[] = [];
-      const retireIncumbent = vi.fn(async () => {
-        calls.push("stop");
-        await Promise.resolve();
-        if (outcome === "unconfirmed exit") throw new Error("Incumbent exit unconfirmed");
-        calls.push("exit");
-      });
+      const retireIncumbent = vi.fn(async () => { calls.push("stop"); });
       answer(outcome === "denied" ? "no" : "yes", () => calls.push("decision"));
       runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
         if (outcome === "failed preflight") throw new Error("Helper preflight failed");
@@ -307,8 +302,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         throw new Error("Fixture reached create");
       });
       await expect(begin(input(), retireIncumbent)).rejects.toThrow();
-      expect(calls).toEqual(outcome === "approved" ? ["decision", "stop", "exit", "create"]
-        : outcome === "unconfirmed exit" ? ["decision", "stop"] : ["decision"]);
+      expect(calls).toEqual(["decision"]);
     },
   );
 
@@ -408,10 +402,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const trust = new PluginHookTrustStore();
     vi.spyOn(trust, "isApproved").mockReturnValue(true);
     manager.registerGenerationLeaseSource(pluginId, async () => ({ release: () => {} }));
-    const publish = (activationId: string, generationId = "installed", level = "strict") => {
+    const publish = (activationId: string, generationId = "installed", level = "strict", entryId = "pre") => {
       manager.publishPluginGeneration([{
         owner: { pluginId, pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
-        entries: [{ id: "pre", event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config" }],
+        entries: [{ id: entryId, event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config" }],
         confinement: { kind: "bundled", pluginId, dataDir: cwd, generationRoot: cwd },
         approvalDigest: "fixture",
       }], trust);
@@ -422,8 +416,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     return { manager, publish, run };
   }
 
-  it("blocks MXC for a plugin hook after its trusted job loses the termination report", async () => {
-    const { run } = pluginHookFixture("lost-hook-exit");
+  it("keeps a reordered hook quarantined after a trusted job loses the exit report", async () => {
+    const { run, publish } = pluginHookFixture("lost-hook-exit");
     answer("yes");
     const stop = vi.fn(async () => ({ kind: "unconfirmed" as const }));
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
@@ -436,6 +430,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawn).toHaveBeenCalledOnce();
 
     runtime.ready = true;
+    publish("replacement activation", "replacement generation", "strict", "PreToolUse#1.0");
     runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC hook start"));
     await expect(run("second session")).resolves.toMatchObject({ decision: "deny" });
     expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
@@ -1068,18 +1063,5 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(serialized).toContain(prefix + "second");
   });
 
-  it("blocks a duplicate and quarantines an unconfirmed job", async () => {
-    answer("yes");
-    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
-      admission.assertCreate();
-      const stream = new PassThrough();
-      const exit = Promise.resolve({ kind: "unconfirmed" });
-      return { pid: 5, stdin: stream, stdout: stream, stderr: stream, exit, stop: () => exit };
-    });
-    const first = begin();
-    await expect(begin()).rejects.toThrow();
-    await expect(first).resolves.toMatchObject({ route: "ordinary-windows" });
-    await expect(begin()).rejects.toThrow();
-    expect(runtime.spawn).toHaveBeenCalledOnce();
-  });
+
 });

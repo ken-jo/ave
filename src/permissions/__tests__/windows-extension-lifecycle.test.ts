@@ -81,12 +81,12 @@ describe.each(COMPONENTS)("%s reconnect", component => {
     expect(target).toHaveBeenCalledTimes(1);
     expect(events).toEqual(strict ? ["retire", "settle", "assertCreate"] : ["assertCreate"]);
     incumbent.settle("verified");
-    if (to === "host") {
-      const late = openWindowsExtensionAttempt(key);
-      expect(() => create(late, "legacy", target)).toThrow();
-      late.abandon();
-      expect(target).toHaveBeenCalledTimes(1);
-    }
+    const overlappingRoute = to === "host" ? "legacy" : "host";
+    const late = openWindowsExtensionAttempt(key);
+    if (overlappingRoute === "host") evidence(late);
+    expect(() => create(late, overlappingRoute, target)).toThrow();
+    late.abandon();
+    expect(target).toHaveBeenCalledTimes(1);
     candidate.settle("verified");
     expect(isWindowsExtensionQuarantined(key)).toBe(false);
   });
@@ -200,9 +200,9 @@ describe.each(["limitation", "unsupported"])("%s host evidence", cause => {
   });
 });
 
-it.each(["policy before", "policy during", "capability before", "capability during", "membership before", "membership during"])(
+it.each(["policy before", "policy during", "capability before", "capability during", "capability after", "membership before", "membership during"])(
   "checks %s handoff and only accepts membership change from its retirement", async scenario => {
-    const [binding, phase] = scenario.split(" ") as ["policy" | "capability" | "membership", "before" | "during"];
+    const [binding, phase] = scenario.split(" ") as ["policy" | "capability" | "membership", "before" | "during" | "after"];
     const key = componentKey("user MCP");
     const incumbent = openWindowsExtensionAttempt(key);
     incumbent.assertCreate("mxc");
@@ -220,6 +220,7 @@ it.each(["policy before", "policy during", "capability before", "capability duri
       expect(retire).not.toHaveBeenCalled();
     } else {
       await candidate.handoff("host");
+      if (phase === "after") change();
     }
     const target = vi.fn();
     if (scenario === "membership during") {
