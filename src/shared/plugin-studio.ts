@@ -99,7 +99,7 @@ export interface StudioLocalPreview {
   expiresAt: string;
 }
 const STUDIO_CAPTURE_ERROR_CODES = [
-  "capture-stale-object", "capture-drive-changed", "capture-volume-evidence", "capture-remote-target",
+  "capture-stale-object", "capture-drive-changed", "capture-volume-evidence", "capture-remote-target", "capture-metadata-file",
 ] as const;
 type StudioCaptureErrorCode = typeof STUDIO_CAPTURE_ERROR_CODES[number];
 export type StudioErrorCode = "invalid-request" | "unavailable" | "connector-changed" | StudioCaptureErrorCode;

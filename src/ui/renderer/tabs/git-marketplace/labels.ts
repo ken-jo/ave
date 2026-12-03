@@ -939,5 +939,6 @@ export function studioErrorText(t: Translate, code: StudioErrorCode): string {
     case "capture-drive-changed": return t("pluginStudio.captureDriveChanged");
     case "capture-volume-evidence": return t("pluginStudio.captureVolumeEvidence");
     case "capture-remote-target": return t("pluginStudio.captureRemoteTarget");
+    case "capture-metadata-file": return t("pluginStudio.captureMetadataFile");
   }
 }

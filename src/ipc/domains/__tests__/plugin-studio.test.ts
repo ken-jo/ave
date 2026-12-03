@@ -302,15 +302,15 @@ describe("plugin Studio IPC", () => {
   });
 
   it.skipIf(process.platform === "win32").each([
-    { label: "an absolute automount link", target: "/net/ave-studio-test/archives" },
-    { label: "a relative link reaching an automount path", target: `${"../".repeat(64)}net/ave-studio-test/archives` },
-  ])("reports a POSIX ZIP parent through $label as a remote target", async ({ target }) => {
+    { label: "an absolute automount link", target: "/net/ave-studio-test" },
+    { label: "a relative link reaching an automount path", target: `${"../".repeat(64)}net/ave-studio-test` },
+  ])("reports a POSIX ZIP ancestor through $label as a remote target", async ({ target }) => {
     const channels = CHANNELS.pluginStudio;
     const event = hostFrameEvent();
-    const alias = join(root, "linked-archives");
+    const alias = join(root, "linked");
     await symlink(target, alias);
     for (const channel of [channels.previewInstallFromFile, channels.importPackage]) {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [join(alias, "kit.zip")] });
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [join(alias, "archives", "kit.zip")] });
       await expect(invoke(channel, event)).resolves.toEqual({ ok: false, code: "capture-remote-target", message: "Package capture failed" });
     }
   });
@@ -690,8 +690,8 @@ it("refuses ZIP bytes when the selection and opened identities differ", async ()
     : vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
   try {
     vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
-    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
-      ok: false, ...(process.platform === "win32" ? { code: "capture-stale-object", message: "Package capture failed" } : { message: expect.stringContaining("is not the file the walk saw") }),
+    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toEqual({
+      ok: false, code: "capture-stale-object", message: "Package capture failed",
     });
   } finally {
     probe.mockRestore();

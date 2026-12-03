@@ -254,7 +254,7 @@ describe("Studio drafts and package projections", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
     { label: "search-only parent", ancestorMode: 0o700, parentMode: 0o311 },
     { label: "execute-only ancestor", ancestorMode: 0o111, parentMode: 0o700 },
-  ])("imports a draft ZIP with a $label", async ({ ancestorMode, parentMode }) => {
+  ])("imports a draft ZIP but refuses its install preview with a $label", async ({ ancestorMode, parentMode }) => {
     const store = new PluginStudioStore();
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
     const files = await store.packageFiles("team-kit");
@@ -269,6 +269,7 @@ describe("Studio drafts and package projections", () => {
       const unlistable = parentMode === 0o311 ? parent : ancestor;
       await expect(fileSystem.readdir(unlistable)).rejects.toMatchObject({ code: "EACCES" });
       expect((await importStudioArchive(archive)).files).toEqual(files);
+      await expect(readLocalAgentPlugin(archive)).rejects.toThrow();
     } finally {
       await chmod(ancestor, 0o700);
       await chmod(parent, 0o700);
@@ -343,6 +344,16 @@ describe("Studio drafts and package projections", () => {
     }
   });
 
+  // Replace entries once the descriptor is open, before its bytes are read.
+  async function afterOpen(change: () => Promise<void>) {
+    const { open } = await vi.importActual<typeof fileSystem>("node:fs/promises");
+    return vi.mocked(fileSystem.open).mockImplementationOnce(async (...args: Parameters<typeof open>) => {
+      const file = await open(...args);
+      await change();
+      return file;
+    });
+  }
+
   it.skipIf(process.platform === "win32").each([
     { action: "install preview", capture: readLocalAgentPlugin },
     { action: "draft import", capture: importStudioArchive },
@@ -356,16 +367,12 @@ describe("Studio drafts and package projections", () => {
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Replacement plugin" });
     await writeFile(replacement, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
 
-    const { readBoundedFolderFile } = await vi.importActual<typeof folderFileSystem>("../../marketplace/sources/folder-fs.js");
-    const read = vi.mocked(folderFileSystem.readBoundedFolderFile).mockImplementationOnce(async (file, maxBytes) => {
-      await rename(replacement, selected);
-      return readBoundedFolderFile(file, maxBytes);
-    });
+    const opening = await afterOpen(() => rename(replacement, selected));
     try {
       await expect(capture(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
-      expect(read).toHaveBeenCalled();
+      expect(opening).toHaveBeenCalled();
     } finally {
-      read.mockRestore();
+      opening.mockRestore();
     }
   });
 
@@ -377,21 +384,19 @@ describe("Studio drafts and package projections", () => {
     await mkdir(parent);
     await writeFile(selected, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
 
-    const { readBoundedFolderFile } = await vi.importActual<typeof folderFileSystem>("../../marketplace/sources/folder-fs.js");
-    const read = vi.mocked(folderFileSystem.readBoundedFolderFile).mockImplementationOnce(async (file, maxBytes) => {
+    const opening = await afterOpen(async () => {
       const leaf = await stat(selected, { bigint: true });
       await rename(parent, join(root, "archives-old"));
       await mkdir(parent);
       await link(join(root, "archives-old", "kit.zip"), selected);
       const swapped = await stat(selected, { bigint: true });
       expect([swapped.ino, swapped.size, swapped.mtimeNs]).toEqual([leaf.ino, leaf.size, leaf.mtimeNs]);
-      return readBoundedFolderFile(file, maxBytes);
     });
     try {
       await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
-      expect(read).toHaveBeenCalled();
+      expect(opening).toHaveBeenCalled();
     } finally {
-      read.mockRestore();
+      opening.mockRestore();
     }
   });
 
@@ -407,13 +412,40 @@ describe("Studio drafts and package projections", () => {
 
     expect((await importStudioArchive(selected)).files).toEqual(files);
     await expect(readLocalAgentPlugin(join(root, "linked-outer", "archives", "kit.zip"))).resolves.toBeDefined();
-    const read = vi.mocked(folderFileSystem.readBoundedFolderFile);
-    read.mockClear();
+    vi.mocked(fileSystem.open).mockClear();
     await expect(readLocalAgentPlugin(selected)).rejects.toThrow("Selected package folder is a symbolic link or reparse point");
-    expect(read).not.toHaveBeenCalled();
+    expect(fileSystem.open).not.toHaveBeenCalled();
   });
 
-  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP install preview of a metadata file name", async () => {
+  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP install preview when an ancestor link's dot-dot reaches a different parent", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const zip = studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, []));
+    for (const base of [join(root, "base"), join(root, "other", "base")]) {
+      await mkdir(join(base, "archives"), { recursive: true });
+      await writeFile(join(base, "archives", "kit.zip"), zip);
+    }
+    await mkdir(join(root, "other", "nested"));
+    await symlink("other/nested", join(root, "hop"));
+    await symlink("hop/../base", join(root, "linked"));
+
+    await expect(readLocalAgentPlugin(join(root, "linked", "archives", "kit.zip"))).rejects.toMatchObject({ code: "capture-stale-object" });
+  });
+
+  it.skipIf(process.platform === "win32")("imports a draft ZIP through a link into a non-UTF-8 local directory", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const name = Buffer.from([0x61, 0xff, 0x62]);
+    const parent = Buffer.concat([Buffer.from(`${root}/`), name]);
+    await mkdir(parent);
+    await writeFile(Buffer.concat([parent, Buffer.from("/kit.zip")]), studioZip(studioExportFiles(files, false, [])));
+    await symlink(name, join(root, "linked-archives"));
+
+    expect((await importStudioArchive(join(root, "linked-archives", "kit.zip"))).files).toEqual(files);
+  });
+
+  it("refuses a ZIP install preview of a metadata file name", async () => {
     const store = new PluginStudioStore();
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
     const files = await store.packageFiles("team-kit");
@@ -421,10 +453,9 @@ describe("Studio drafts and package projections", () => {
     await writeFile(selected, studioZip(studioExportFiles(files, false, [])));
 
     expect((await importStudioArchive(selected)).files).toEqual(files);
-    const read = vi.mocked(folderFileSystem.readBoundedFolderFile);
-    read.mockClear();
-    await expect(readLocalAgentPlugin(selected)).rejects.toThrow("filesystem metadata");
-    expect(read).not.toHaveBeenCalled();
+    vi.mocked(fileSystem.open).mockClear();
+    await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-metadata-file" });
+    expect(fileSystem.open).not.toHaveBeenCalled();
   });
 
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {
