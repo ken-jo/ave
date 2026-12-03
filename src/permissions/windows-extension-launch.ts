@@ -107,6 +107,20 @@ function refusal(): MxcProcessContractError {
   return new MxcProcessContractError("Trusted Windows extension start was refused");
 }
 
+function displayArguments(args: readonly string[], display: (value: string) => string): string[] {
+  let redactNext = false;
+  return args.map(argument => {
+    if (redactNext) {
+      redactNext = false;
+      return "[redacted]";
+    }
+    const option = /^(--?[\w-]*(?:token|secret|password|passphrase|credential|authorization|api[-_]?key|access[-_]?key)[\w-]*)(?:[=:].*)?$/iu.exec(argument);
+    if (!option) return display(argument);
+    redactNext = option[1] === argument;
+    return redactNext ? display(argument) : `${option[1]}=[redacted]`;
+  });
+}
+
 interface WindowsExtensionStart {
   readonly kind: ExactLaunchDefinition["kind"];
   readonly componentId: string;
@@ -244,7 +258,7 @@ export async function startTrustedWindowsExtension<T>(
     const permit = await authorizeTrustedWindowsStart({
       start: { key: startKey, identity, kind: input.kind, label: display(input.componentId), cause: "no-backend",
         trustedWindows: { source: display(input.source), command: display(exact.image.path), cwd: display(exact.cwd.path),
-          argv: argv.map(argument => exact.scripts.some(script => script.path === argument) ? display(argument) : "[redacted]"), reason: cause.code } },
+          argv: displayArguments(argv, display), reason: cause.code } },
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
     });
     if (!permit) throw refusal();

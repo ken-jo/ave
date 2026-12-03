@@ -129,6 +129,15 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
+  it("shows reviewed arguments while masking credential options", async () => {
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+    await expect(begin({ ...input(), args: ["serve", "--mode=read", "--api-key", "fixture-secret", "--password=another-secret"] })).rejects.toThrow();
+    expect(ask).toHaveBeenCalledWith([expect.objectContaining({
+      trustedWindows: expect.objectContaining({ argv: ["serve", "--mode=read", "--api-key", "[redacted]", "--password=[redacted]"] }),
+    })], expect.anything());
+  });
+
   it("blocks a duplicate and quarantines an unconfirmed job", async () => {
     answer("yes");
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void; assertResume(): void }) => {
