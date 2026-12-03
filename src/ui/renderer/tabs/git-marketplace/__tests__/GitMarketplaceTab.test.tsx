@@ -34,7 +34,7 @@ describe("GitMarketplaceTab browse", () => {
   it.each([
     ["capture-stale-object", "확인하는 동안 선택한 패키지가 변경되었습니다."],
     ["capture-drive-changed", "패키지를 확인하는 동안 드라이브 매핑이 변경되었습니다."],
-    ["capture-volume-evidence", "Windows 볼륨에서 패키지 항목의 파일 식별자를 확인할 수 없습니다."],
+    ["capture-volume-evidence", "스튜디오에서 선택한 Windows 볼륨이 로컬 볼륨인지 확인할 수 없습니다."],
     ["capture-remote-target", "스튜디오에서는 로컬 패키지만 열 수 있습니다."],
   ] as const)("localizes %s in Marketplace and Studio", async (code, text) => {
     const { api } = renderTab(fakeMarketplace({}));

@@ -1,12 +1,13 @@
 import AdmZip from "adm-zip";
+import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
+import { holdWindowsFolderSelection, queryDosDevice, statWindowsFolderEntry } from "../main/windows-path-kind-launcher.js";
 import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../marketplace/sources/agent-plugin-package-record.js";
-import { normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
+import { isWindowsVolumeDevice, normalizeFolderPath, requireLocalFolder, resolveFolderRoot, resolveWindowsStudioSelection, splitFolderPath, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
@@ -167,23 +168,25 @@ async function bindStudioPath(entered: string) {
   const platform = process.platform;
   const bindings = new Map<string, string | null>();
   const windowsBindings = () => [...bindings].map(([drive, mapping]) => `${drive}${mapping ?? ""}`);
-  const fs = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, async queryDosDevice(drive) {
+  const boundQuery = async (drive: string) => {
     if (!bindings.has(drive)) bindings.set(drive, await queryDosDevice(drive));
     return bindings.get(drive) ?? null;
-  } });
+  };
+  const fs = { ...createNodeFolderFs({ platform, studioWindows: true, queryDosDevice: boundQuery }), proveWindowsVolume: true };
   const path = normalizeFolderPath(entered, platform, "");
   // Classify both spellings using one binding snapshot.
-  const resolvedPath = (candidate: string): string => {
+  const backingPath = (candidate: ReturnType<typeof splitFolderPath>) => {
     let resolved = candidate;
     const seen = new Set<string>();
     while (true) {
-      const drive = resolved.slice(0, 2).toUpperCase();
+      const drive = resolved.root.slice(0, 2).toUpperCase();
       const mapping = bindings.get(drive);
       const target = mapping && windowsSubstTarget(mapping);
       if (!target) return resolved;
       if (seen.has(drive)) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping contains a loop");
       seen.add(drive);
-      resolved = normalizeFolderPath(win32.join(`${target.drive}\\`, target.prefix, resolved.slice(3)), platform, "");
+      const prefix = splitFolderPath(normalizeFolderPath(target.drive + (target.prefix || "\\"), platform, ""), platform);
+      resolved = { root: prefix.root, segments: [...prefix.segments, ...resolved.segments] };
     }
   };
   const checkBindings = async () => {
@@ -195,8 +198,18 @@ async function bindStudioPath(entered: string) {
     if (changed) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping changed");
   };
   await requireLocalStudioFolder(path, platform, fs, path);
-  await requireLocalStudioFolder(resolvedPath(path), platform, fs, path);
-  return { fs, path, platform, windowsBindings, checkBindings };
+  const backing = backingPath(splitFolderPath(path, platform));
+  const backingName = backing.root + backing.segments.join("\\");
+  await requireLocalStudioFolder(backingName, platform, fs, path);
+  const mapping = bindings.get(backing.root.slice(0, 2));
+  if (mapping && isWindowsVolumeDevice(mapping)) {
+    await checkBindings();
+    // A missing leaf attests that the helper reached the local volume without needing an entry ID.
+    await statWindowsFolderEntry(`${backing.root}.ave-volume-${randomUUID()}`, windowsBindings()).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    });
+  }
+  return { fs, path, backingName, backingPath, platform, windowsBindings, checkBindings, boundQuery };
 }
 
 async function requireLocalStudioFolder(...args: Parameters<typeof requireLocalFolder>): Promise<void> {
@@ -210,11 +223,23 @@ async function requireLocalStudioFolder(...args: Parameters<typeof requireLocalF
   }
 }
 
-async function studioFolder({ fs, platform }: Awaited<ReturnType<typeof bindStudioPath>>, path: string, selected: { dev: bigint; ino: bigint }) {
-  const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
-  if (root.dev !== selected.dev || root.ino !== selected.ino) throw new StudioCaptureError("capture-stale-object", "Selected package folder changed before it was read");
+function studioFolder({ fs, platform, backingName, backingPath, checkBindings }: Awaited<ReturnType<typeof bindStudioPath>>,
+  selected: Awaited<ReturnType<typeof resolveWindowsStudioSelection>>) {
+  const root = { path: selected.path, dev: selected.stat.dev, ino: selected.stat.ino, ancestors: selected.chain };
+  const recheckSelection = async () => {
+    const current = await resolveWindowsStudioSelection(backingName, fs).catch((error: unknown) => {
+      if (error instanceof StudioCaptureError) throw error;
+      throw new StudioCaptureError("capture-stale-object", "Selected package folder changed during capture", { cause: error });
+    });
+    if (current.path !== selected.path || current.stat.kind !== "directory" || current.chain.length !== selected.chain.length ||
+      [...current.chain, current.stat].some((stat, index) => {
+        const original = selected.chain[index] ?? selected.stat;
+        return stat.dev !== original.dev || stat.ino !== original.ino;
+      })) throw new StudioCaptureError("capture-stale-object", "Selected package folder changed during capture");
+  };
   return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
-    limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
+    limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false,
+    studioWindows: { backingPath, admittedPath: backingName, recheckSelection, checkBindings } });
 }
 
 /** Install preview applies the metadata exclusion to the entered name and the held handle's on-disk name. */
@@ -228,27 +253,43 @@ export interface StudioSelection {
   path: string;
   stat: FolderStat;
   openFolder(): Promise<FolderTree>;
-  statEntry(path: string): Promise<FolderStat>;
   readZip(maxBytes: number): Promise<Buffer>;
 }
 
 /** Windows capture holds the selected object without delete sharing; `strictZip` adds install preview's metadata-name rule. */
 export async function withStudioSelection<T>(entered: string, capture: (selection: StudioSelection) => Promise<T>, { strictZip = false } = {}): Promise<T> {
   const binding = await bindStudioPath(entered);
-  const { fs, path, windowsBindings, checkBindings } = binding;
+  const { fs, path, backingName, windowsBindings, checkBindings, platform, boundQuery } = binding;
+  await checkBindings();
+  const selected = await resolveWindowsStudioSelection(backingName, fs);
+  if (selected.stat.kind === "directory") {
+    const tree = studioFolder(binding, selected);
+    const result = await capture({
+      path: selected.path, stat: selected.stat,
+      openFolder: async () => tree,
+      readZip: async () => { throw new Error("Select a ZIP file"); },
+    });
+    await tree.finishStudioCapture();
+    return result;
+  }
+  if (selected.stat.kind !== "file" || !win32.basename(path).toLowerCase().endsWith(".zip")) {
+    throw new Error("Select a package directory or zip file");
+  }
+  const pinned = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, queryDosDevice: boundQuery });
+  await checkBindings();
   const held = await holdWindowsFolderSelection(path, windowsBindings());
   let result: T;
   try {
     const { stat } = held;
     result = await capture({
       path, stat,
-      openFolder: () => studioFolder(binding, path, stat),
-      statEntry: (candidate) => fs.lstat(candidate),
+      openFolder: async () => { throw new StudioCaptureError("capture-stale-object", "Selected ZIP changed during admission"); },
       async readZip(maxBytes) {
+        await checkBindings();
         if (strictZip) requireWindowsPackageName(path, held);
         if (stat.ino === 0n) return held.readFile(maxBytes);
-        if (!fs.readPinnedFile) throw new Error("Windows file capture requires the pinned reader");
-        return fs.readPinnedFile(path, stat, maxBytes);
+        if (!pinned.readPinnedFile) throw new Error("Windows file capture requires the pinned reader");
+        return pinned.readPinnedFile(path, stat, maxBytes);
       },
     });
     await held.finish();
@@ -339,7 +380,8 @@ async function folderAgentPlugin(folder: FolderTree) {
     descriptor = checked.value;
     if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
   }
-  const record = buildAgentPluginPackageRecord({ ...capture, files: capture.files.filter(({ path }) => !isLegacyProjection(path)) }, descriptor, "studio");
+  const record = buildAgentPluginPackageRecord({ ...capture, files: capture.files.filter(({ path }) => !isLegacyProjection(path)) },
+    descriptor, folder.studioFolderEvidence ? "studio-windows" : "studio");
   const diagnostics = [...record.diagnostics, ...record.ignoredManifestFields].map(({ subject, message }): StudioDiagnostic =>
     ({ group: "lost", path: subject, message }));
   return { record, files: record.installFiles(), descriptor: record.descriptor(), treeDigest: record.installDigest,

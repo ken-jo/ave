@@ -165,20 +165,21 @@ describe("plugin Studio IPC", () => {
     const replacement = join(root, "replacement.json");
     await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
     let replaced = false;
-    const nativeStat = windowsPathKind.statWindowsFolderEntry;
-    const probe = vi.spyOn(windowsPathKind, "statWindowsFolderEntry").mockImplementation(async (...args) => {
+    const { lstat: ordinaryStat } = await vi.importActual<typeof fs>("node:fs/promises");
+    const lookup = async (...args: Parameters<typeof ordinaryStat>) => {
       if (args[0] === file && !replaced) {
         replaced = true;
-        return nativeStat(replacement, args[1]);
+        return ordinaryStat(replacement, args[1]);
       }
-      return nativeStat(...args);
-    });
+      return ordinaryStat(...args);
+    };
+    vi.mocked(fs.lstat).mockImplementation(lookup as typeof fs.lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
         ok: false, code: "capture-stale-object", message: "Package capture failed",
       });
     } finally {
-      probe.mockRestore();
+      vi.mocked(fs.lstat).mockReset();
     }
   });
 
@@ -445,6 +446,8 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   });
   expect(loaded[0]?.content.kind === "agent-plugin" && loaded[0].content.files.map(({ path }) => path))
     .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
+  expect(loaded[0]?.content.kind === "agent-plugin" &&
+    loaded[0].content.files.find(({ path }) => path === "skills/z-valid/SKILL.md")?.data.toString()).toContain("description: Notes");
 });
 
 it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {

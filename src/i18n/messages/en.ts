@@ -4862,7 +4862,7 @@ export const en = {
   "pluginStudio.connectorChanged": "The connector changed. Review and confirm its current values again.",
   "pluginStudio.captureStaleObject": "The selected package changed while it was being checked. Select it again.",
   "pluginStudio.captureDriveChanged": "The drive mapping changed while the package was being checked. Select the package again on its current local drive.",
-  "pluginStudio.captureVolumeEvidence": "A Windows volume could not prove the identity of a package entry. Select a ZIP archive or move the package to a local volume that provides file identities.",
+  "pluginStudio.captureVolumeEvidence": "Studio could not verify the selected Windows volume as local.",
   "pluginStudio.captureRemoteTarget": "Studio opens local packages only. Copy the package to a local drive and select it again.",
   "pluginStudio.captureMetadataFile": "This file is filesystem metadata, not a package. Select the package ZIP archive itself.",
   "pluginStudio.saveConnectorConfirmation": "Save value confirmations",
