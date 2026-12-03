@@ -85,7 +85,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 
 import { BashTool, PowerShellTool } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
-import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
+import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
 import type { ToolExecutionContext } from "../types.js";
 import { MXC_BASH_UNAVAILABLE_MESSAGE } from "../../permissions/mxc-windows.js";
@@ -531,7 +531,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const write = vi.fn();
     const finish = vi.fn();
     const bindEgress = vi.fn();
-    const start = vi.fn(() => {
+    const start = vi.fn<AgentTerminalObservationSink["start"]>(() => {
       if (refused) endMxcRoute();
       return { signal: new AbortController().signal, write, finish, bindEgress, releaseHeldOutput: vi.fn(), revoke: vi.fn() };
     });
@@ -545,11 +545,14 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(result.isError).toBe(refused);
       expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(2);
       expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ kind: "shell", command: "Write-Output hi", cwd,
-        sandbox: { mode: "isolated", detail: "filesystem/process confinement" } }));
+        sandbox: { mode: "isolated", detail: "filesystem/process confinement" },
+        route: { kind: "contained", backend: "process-container" } }));
       if (refused) {
         expect(childProcessMock.spawn.mock.calls.filter(([file]) => file === WXC_EXEC)).toHaveLength(1);
         expect(write).not.toHaveBeenCalled();
-        expect(finish).toHaveBeenCalledExactlyOnceWith(null, "failed", { route: { kind: "not-run", reason: "container-refused" } });
+        expect(finish).toHaveBeenCalledExactlyOnceWith(null, "failed", {
+          route: { kind: "not-run", reason: "container-refused", selectedRoute: start.mock.calls[0][1].route },
+        });
       } else {
         expect(write.mock.calls.map((call) => call[0]).join("")).toBe(`${CONTAINER_OUTPUT}\n`);
         expect(finish).toHaveBeenCalledExactlyOnceWith(0, undefined);
@@ -2034,7 +2037,9 @@ describe("builtin shell — Windows MXC containers", () => {
     const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
       () => new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, ctx)));
     expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({
-      command: "echo hi", route: { kind: "not-run", reason: "container-refused" },
+      command: "echo hi", route: {
+        kind: "not-run", reason: "container-refused", selectedRoute: { kind: "contained", backend: "process-container" },
+      },
     }));
     expect(finish).toHaveBeenCalledExactlyOnceWith(null, "failed");
     expect(result).toMatchObject({ isError: true, output: MXC_BASH_UNAVAILABLE_MESSAGE, metadata: { sandboxed: false } });

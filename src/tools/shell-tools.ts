@@ -1,4 +1,4 @@
-import { commandRouteOf } from "../shared/shell-execution-environment.js";
+import { preStartCommandRouteOf } from "../shared/shell-execution-environment.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
@@ -1878,7 +1878,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (preflightError !== null) {
       const plan = ctx.hostShellExecutionPlan;
       if (plan !== undefined && isIssuedHostShellExecutionPlan(plan)) {
-        const route = commandRouteOf(getHostShellExecutionPlanAuditProjection(plan), "denied");
+        const route = preStartCommandRouteOf(getHostShellExecutionPlanAuditProjection(plan), "denied");
         startShellObservation(input.command, resolveHostShellWorkingDirectory(ctx.cwd, input.cwd),
           { ...shellObservationSandbox(plan), route })?.finish(null, "failed");
       }
@@ -2060,7 +2060,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       // denied the named-object directory it creates at startup (measured,
       // 0xC0000022, in every session). The PowerShell tool runs contained;
       // an explicit host request still runs Bash after approval.
-      const route = commandRouteOf(getHostShellExecutionPlanAuditProjection(hostShellPlan), "container-refused");
+      const route = preStartCommandRouteOf(getHostShellExecutionPlanAuditProjection(hostShellPlan), "container-refused");
       startShellObservation(input.command, resolvedCwd, { route, sandbox: { mode: "unconfined", detail: "container-refused" } })
         ?.finish(null, "failed");
       return {
@@ -2568,7 +2568,7 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   if (!observationScope.attemptedObservation && result.isError && !attempt.disposable) {
     const reason = signal?.aborted ? "cancelled-before-start" : attempt.plan.sandboxed ? "container-refused" : "denied";
     startShellObservation(attempt.command, attempt.cwd, {
-      ...shellObservationSandbox(attempt.plan), route: commandRouteOf(attempt.plan, reason),
+      ...shellObservationSandbox(attempt.plan), route: preStartCommandRouteOf(getHostShellExecutionPlanAuditProjection(attempt.plan), reason),
     })?.finish(null, signal?.aborted ? "cancelled" : "failed");
   }
   const abortedBeforeCheck = signal?.aborted === true;
@@ -2910,7 +2910,7 @@ async function runPosixContainerShell(input: {
     const refused = exit.rejected || ("startFailed" in exit && exit.startFailed);
     collector.finishObservation(exit.code === -1 ? null : exit.code,
       exit.cancelled ? "cancelled" : interrupted || exit.rejected ? "failed" : undefined, {
-        ...(refused ? { route: commandRouteOf(input.plan, "container-refused") } : {}),
+        ...(refused ? { route: preStartCommandRouteOf(getHostShellExecutionPlanAuditProjection(input.plan), "container-refused") } : {}),
         ...(exit.timedOut ? { timedOut: true } : {}),
       });
     if (("cwdChanged" in exit && exit.cwdChanged) || ("grantWithheld" in exit && exit.grantWithheld)) {
@@ -2962,7 +2962,7 @@ async function runPosixContainerShell(input: {
       async () => { await collector?.finish(true); },
       () => {
         if (collector) collector.finishObservation(null, "failed");
-        else observation?.finish(null, "failed", { route: commandRouteOf(input.plan,
+        else observation?.finish(null, "failed", { route: preStartCommandRouteOf(getHostShellExecutionPlanAuditProjection(input.plan),
           input.signal?.aborted ? "cancelled-before-start" : "container-refused") });
       },
     ]);
@@ -4946,8 +4946,8 @@ async function spawnPowerShellInMxc(
     const cancelled = signal?.aborted === true && error === signal.reason;
     const ended = await runReleaseSteps([() => {
       if (observation === undefined || launcherSpawned) endObservation(null, "failed");
-      else endObservation(null, cancelled ? "cancelled" : "failed", { route: commandRouteOf(
-        requireMxcObservationPlan(plan),
+      else endObservation(null, cancelled ? "cancelled" : "failed", { route: preStartCommandRouteOf(
+        getHostShellExecutionPlanAuditProjection(requireMxcObservationPlan(plan)),
         cancelled ? "cancelled-before-start" : "container-refused",
       ) });
     }]);

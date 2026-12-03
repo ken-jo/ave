@@ -10,12 +10,8 @@ type ShellEnvironmentPlan = Pick<HostShellExecutionPlanAuditProjection,
 type CommandRoutePlan = Pick<HostShellExecutionPlanAuditProjection,
   "platform" | "mode" | "executionRequest" | "fallbackReason">;
 
-/** Describe the selected route or a known refusal before the command started. */
-export function commandRouteOf(
-  projection: CommandRoutePlan,
-  outcome: "selected" | Extract<CommandRoute, { kind: "not-run" }>["reason"],
-): CommandRoute {
-  if (outcome !== "selected") return { kind: "not-run", reason: outcome };
+/** Describe the route selected by the shell plan. */
+export function commandRouteOf(projection: CommandRoutePlan): CommandRoute {
   if (projection.mode === "blocked") return { kind: "not-run", reason: "denied" };
   if (projection.mode === "asrt") {
     const platform = containerPlatform(projection.platform);
@@ -31,6 +27,18 @@ export function commandRouteOf(
     case "windows-partial-shell-acl-unsafe": return { kind: "host", reason: "no-confinement" };
     default: throw new Error("Host shell route has no reason.");
   }
+}
+
+type PreStartCommandRoute = Extract<CommandRoute, { kind: "not-run" }>;
+
+/** Keep the approval card's route when the command ends before launch. */
+export function preStartCommandRouteOf(
+  plan: Pick<HostShellExecutionPlanAuditProjection, "route">,
+  reason: PreStartCommandRoute["reason"],
+): PreStartCommandRoute {
+  return plan.route.kind === "not-run"
+    ? { kind: "not-run", reason }
+    : { kind: "not-run", reason, selectedRoute: plan.route };
 }
 
 export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {

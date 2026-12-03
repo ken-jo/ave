@@ -111,7 +111,7 @@ export function getHostShellExecutionPlanAuditProjection(
   const projection = Object.freeze({
     version: plan.version,
     identity: plan.identity,
-    route: Object.freeze(commandRouteOf(plan, "selected")),
+    route: Object.freeze(commandRouteOf(plan)),
     platform: plan.platform,
     requestedSandbox: plan.requestedSandbox,
     executionRequest: plan.executionRequest,
