@@ -1,11 +1,12 @@
 import type { ObservationIdentity, TerminalObservedCommand, TerminalObservationDecision, TerminalOutputAvailability } from "../shared/agent-observation.js";
-import { currentAgentObservationIdentity } from "./agent-observation-context.js";
+import { currentAgentObservationIdentity, refusedCommandObservationIdentity } from "./agent-observation-context.js";
 
 export interface AgentTerminalObservationInput {
   kind: "shell" | "terminal";
   command: string;
   cwd: string;
   sandbox: TerminalObservedCommand["sandbox"];
+  route?: TerminalObservedCommand["route"];
   tabId?: string;
   terminalSessionId?: string;
   outputAvailability?: TerminalOutputAvailability;
@@ -16,7 +17,9 @@ export interface AgentTerminalObservationInput {
 export interface AgentTerminalObservationLease {
   readonly signal: AbortSignal;
   write(text: string, options?: { truncated?: boolean }): void;
-  finish(exitCode: number | null, status?: Exclude<TerminalObservedCommand["status"], "running">): void;
+  finish(exitCode: number | null, status?: Exclude<TerminalObservedCommand["status"], "running">,
+    ending?: Pick<TerminalObservedCommand, "timedOut" | "signal" | "route">): void;
+  setNextCwd?(cwd: string): void;
   bindEgress(token: string, attribution?: TerminalObservationDecision["attribution"]): void;
   /** After the command finished: publish held output if the result was validated, otherwise discard it. Only for `outputHeld` leases. */
   releaseHeldOutput(validated: boolean): void;
@@ -50,4 +53,17 @@ export function observeAgentTerminalEgressDecision(token: string | undefined, de
 
 export function releaseAgentTerminalObservationSessions(ended: (sessionId: string) => boolean): void {
   sink?.releaseSessions(ended);
+}
+
+/** A policy refusal has a terminal block but never enters the effect observation scope. */
+export function observeRefusedShellCommand(
+  sessionId: string | undefined, toolUseId: string,
+  input: Pick<AgentTerminalObservationInput, "command" | "cwd"> & {
+    route: Extract<NonNullable<TerminalObservedCommand["route"]>, { kind: "not-run" }>;
+  },
+): void {
+  const identity = refusedCommandObservationIdentity(sessionId, toolUseId);
+  if (identity === undefined) return;
+  sink?.start(identity, { kind: "shell", ...input, sandbox: { mode: "unconfined", detail: input.route.reason } })
+    .finish(null, input.route.reason === "cancelled-before-start" ? "cancelled" : "failed");
 }

@@ -71,6 +71,13 @@ export function captureAgentObservationInvocation(): { identity: ObservationIden
   return { identity, isCurrent: () => invocation.active && invocation.turn.active };
 }
 
+/** Refused commands can be presented for the current turn without admitting effects. */
+export function refusedCommandObservationIdentity(sessionId: string | undefined, toolUseId: string): ObservationIdentity | undefined {
+  const turn = turnContext.getStore();
+  if (!turn?.active || turn.sessionId !== sessionId || currentInvocationOrigin() !== undefined) return undefined;
+  return { sessionId: turn.sessionId, turnId: turn.turnId, toolUseId };
+}
+
 /** Entered only after the executor's final permission/approval admission. */
 export async function runWithAgentObservationInvocation<T>(
   identity: { sessionId?: string; toolUseId: string }, run: () => Promise<T>, preparedHome?: string, signal?: AbortSignal,

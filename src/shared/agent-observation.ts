@@ -87,6 +87,10 @@ export interface TerminalObservedCommand {
   durationMs: number;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
   exitCode: number | null;
+  route?: CommandRoute;
+  timedOut?: true;
+  signal?: NodeJS.Signals;
+  nextCwd?: string;
   outputTail: string;
   outputTruncated: boolean;
   sandbox: { mode: "isolated" | "unconfined" | "disposable"; detail: string };

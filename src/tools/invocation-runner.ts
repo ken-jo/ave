@@ -1,3 +1,4 @@
+import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -551,6 +552,20 @@ async function runToolInvocationAttempt(
       if (before !== "open" || terminal.state === "open") return written;
       written.catch(() => {});
       const denied = args[8];
+      if (hostShellExecutionPlanAudit !== undefined && terminal.denyKind !== undefined) {
+        const shell = parseHostShellExecutionInput(args[4]);
+        if (shell !== undefined) {
+          try {
+            observeRefusedShellCommand(sessionId, toolUse.id, {
+              command: shell.command,
+              cwd: resolveHostShellWorkingDirectory(executionCwd, shell.cwd),
+              route: { kind: "not-run", reason: terminal.denyKind === "cancelled" ? "cancelled-before-start" : "denied" },
+            });
+          } catch (error) {
+            log.warn("refused shell observation failed: %s", errorMessage(error));
+          }
+        }
+      }
       const history = services.permissionManager?.getRecentlyDenied();
       if (terminal.denyKind === "denied" && denied?.decision === "deny" && history && !denialRecorded) {
         denialRecorded = true;

@@ -130,6 +130,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       ...(input.terminalSessionId ? { terminalSessionId: redact(input.terminalSessionId, 256) } : {}),
       startedAt: Date.now(), finishedAt: null, durationMs: 0, status: "running", exitCode: null,
       outputTail: "", outputTruncated: false,
+      ...(input.route === undefined ? {} : { route: input.route }),
       sandbox: { mode: input.sandbox.mode, detail: redact(input.sandbox.detail, 256) },
       outputAvailability: input.outputAvailability ?? "streaming", decisions: [],
     };
@@ -157,7 +158,8 @@ export class TerminalObservationAdapter implements ObservationAdapter {
     const unbind = (): void => {
       for (const [token, binding] of this.egress) if (binding.owner === owner) this.egress.delete(token);
     };
-    const finish = (exitCode: number | null, status: Exclude<TerminalObservedCommand["status"], "running"> = exitCode === 0 ? "completed" : "failed"): void => {
+    const finish = (exitCode: number | null, status: Exclude<TerminalObservedCommand["status"], "running"> = exitCode === 0 ? "completed" : "failed",
+      ending?: Parameters<AgentTerminalObservationLease["finish"]>[2]): void => {
       if (!active()) return;
       if (exitCode !== null && !Number.isSafeInteger(exitCode)) throw new Error("Invalid observed terminal exit code.");
       framer.end();
@@ -165,6 +167,9 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       closed = true;
       unbind();
       command.exitCode = exitCode;
+      if (ending?.route !== undefined) command.route = ending.route;
+      if (ending?.timedOut === true) command.timedOut = true;
+      if (ending?.signal !== undefined) command.signal = ending.signal;
       command.status = status;
       command.finishedAt = Date.now();
       command.durationMs = Math.max(0, command.finishedAt - command.startedAt);
@@ -186,6 +191,12 @@ export class TerminalObservationAdapter implements ObservationAdapter {
         framer.write(text);
       },
       finish,
+      setNextCwd: (cwd) => {
+        if (this.disposed || this.sessions.get(identity.sessionId) !== session || session.commands.get(command.id) !== owner
+          || command.status !== "completed" || command.exitCode !== 0) return;
+        command.nextCwd = redact(cwd, TERMINAL_OBSERVATION_LIMITS.maxCwdChars);
+        this.changed(identity.sessionId);
+      },
       bindEgress: (token, attribution = "command") => {
         if (command.outputAvailability === "withheld-user-input") throw new Error("Terminal observation egress is withheld for this command.");
         if (!active()) return;
