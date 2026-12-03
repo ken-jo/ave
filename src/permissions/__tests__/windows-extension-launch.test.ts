@@ -8,6 +8,12 @@ import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import { nativePluginLaunch } from "../../__tests__/support/mxc-plugin-launch.js";
+import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
+import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
+import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
+import { createNoopHostApiForTests } from "../../plugins/runtime.js";
+import type { MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
@@ -77,7 +83,7 @@ const runtime = vi.hoisted(() => {
     rejectedPlan: { selectedBackend: "none", readiness: "rejected" },
     unavailableMxc: { mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
       accountBackendAbsent: true },
-    ready: false, spawn: vi.fn(), spawnHolder: vi.fn(),
+    ready: false, spawn: vi.fn(), spawnHolder: vi.fn(), spawnPluginChild: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
     readiness: "unavailable" as "unavailable" | "off" | "checking" | "rejected",
@@ -167,6 +173,18 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async original => ({
   isMxcExtensionBackendSelected: () => runtime.ready,
   spawnMxcBundledHolder: (...args: unknown[]) => runtime.spawnHolder(...args),
 }));
+vi.mock("../confined-child.js", async original => ({
+  ...await original<typeof import("../confined-child.js")>(),
+  spawnMxcConfinedChild: (spec: MxcConfinedChildSpec) => runtime.spawnPluginChild(spec),
+}));
+vi.mock("../mxc-runtime-root.js", async original => ({
+  ...await original<typeof import("../mxc-runtime-root.js")>(),
+  mxcStagingParent: () => SYNTHETIC_MXC_STAGING_PARENT,
+}));
+vi.mock("../../plugins/isolation/mxc-plugin-child-launch.js", async original => ({
+  ...await original<typeof import("../../plugins/isolation/mxc-plugin-child-launch.js")>(),
+  prepareMxcPluginChildLaunch: async () => nativePluginLaunch(),
+}));
 vi.mock("../windows-extension-job.js", async original => ({
   ...await original<typeof import("../windows-extension-job.js")>(),
   startWindowsExtensionJob: (...args: unknown[]) => runtime.spawn(...args),
@@ -242,6 +260,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.revisions.clear();
     runtime.spawn.mockReset();
     runtime.spawnHolder.mockReset();
+    runtime.spawnPluginChild.mockReset();
     startMxc.mockReset();
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
@@ -395,6 +414,49 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(connect()).rejects.toMatchObject({ code: "mcp-entry-script-unidentified" });
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  function pluginChildFixture(pluginId: string) {
+    const bootstrap = join(cwd, "child.js");
+    writeFileSync(bootstrap, "fixture bootstrap");
+    mkdirSync(join(cwd, "storage"));
+    const registration = { assertCurrent: vi.fn(), dispose: vi.fn(), quarantine: vi.fn(), terminating: vi.fn() };
+    const run = (version: string, prepareMxcChild?: () => Promise<ReturnType<typeof nativePluginLaunch>>) => {
+      const entry = join(cwd, `plugin-${version}.js`);
+      writeFileSync(entry, "fixture entry");
+      const manifest = { id: pluginId, name: pluginId, version, entry, description: "Fixture", requires: { hostProtocol: "5" } };
+      const pluginDataDir = join(cwd, "data");
+      const factory = createOutOfProcessPluginFactory({
+        manifest,
+        launch: { kind: "entry", entryPath: entry }, childEntryPath: bootstrap,
+        registerSandboxEnvelope: () => registration,
+        ...(prepareMxcChild ? { prepareMxcChild } : {}),
+      });
+      return runWithWindowsExtensionDesktopOwner("local", signal.signal, () => factory({
+        pluginId, pluginRoot: cwd, hostRoot: cwd, pluginDataDir, pluginSocketDir: join(cwd, "sockets"),
+        userHome: cwd, aveHome: cwd, config: {}, hostApi: createNoopHostApiForTests(pluginId, manifest, pluginDataDir),
+      }));
+    };
+    return { run, registration };
+  }
+
+  it("blocks a host plugin-child successor after MXC fallback loses its startup report", async () => {
+    const { run, registration } = pluginChildFixture("lost-plugin-fallback");
+    runtime.spawnPluginChild.mockImplementation(async (spec: MxcConfinedChildSpec) => {
+      spec.assertStillValid?.("create");
+      throw new MxcProcessCleanupError("Fixture lost the startup report");
+    });
+    answer("yes", () => { runtime.ready = true; });
+    await expect(run("1.0.0")).rejects.toBeInstanceOf(PluginChildTerminationUnverifiedError);
+    expect(runtime.spawnPluginChild).toHaveBeenCalledOnce();
+    expect(registration.quarantine).toHaveBeenCalledOnce();
+    expect(registration.dispose).not.toHaveBeenCalled();
+
+    runtime.ready = false;
+    answer("yes");
+    runtime.spawn.mockRejectedValue(new Error("Unexpected host create"));
+    await expect(run("2.0.0")).rejects.toThrow("Trusted Windows extension start was refused");
+    expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
   function pluginHookFixture(pluginId = "fixture") {

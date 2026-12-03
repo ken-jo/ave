@@ -1007,7 +1007,11 @@ export function createOutOfProcessPluginFactory(
             ...intent,
             envelope,
             floorPierces,
-          }, terminating);
+          }, terminating).catch((error: unknown) => {
+            // Once the adapter reports unverified cleanup, a host offer cannot release this attempt.
+            if (error instanceof PluginChildTerminationUnverifiedError) attempt.settle("unconfirmed");
+            throw error;
+          });
         };
         let native: MxcPluginChild | undefined;
         let limitation: MxcProtectedNameLimitationError | undefined;
