@@ -256,9 +256,17 @@ export interface StudioSelection {
   readZip(maxBytes: number): Promise<Buffer>;
 }
 
-async function captureStudioFolder<T>(binding: Awaited<ReturnType<typeof bindStudioPath>>, capture: (selection: StudioSelection) => Promise<T>): Promise<T> {
-  const selected = await resolveWindowsStudioSelection(binding.backingName, binding.fs);
-  if (selected.stat.kind !== "directory") throw new Error("Select a package directory or zip file");
+async function captureStudioFolder<T>(
+  binding: Awaited<ReturnType<typeof bindStudioPath>>,
+  capture: (selection: StudioSelection) => Promise<T>,
+  nativeFailure?: { error: unknown },
+): Promise<T> {
+  const selected = await resolveWindowsStudioSelection(binding.backingName, binding.fs).catch((error: unknown) => {
+    throw nativeFailure ? nativeFailure.error : error;
+  });
+  if (selected.stat.kind !== "directory") {
+    throw nativeFailure ? nativeFailure.error : new Error("Select a package directory or zip file");
+  }
   const tree = studioFolder(binding, selected);
   const result = await capture({
     path: selected.path, stat: selected.stat,
@@ -279,16 +287,23 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   // A guarded lookup of an absent child can identify a directory without listing
   // its parents or requiring a file ID for the directory itself.
   const child = win32.join(path, `.ave-selection-${randomUUID()}`);
-  const directory = await statWindowsFolderEntry(child, windowsBindings()).then(
-    () => false,
-    (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT",
+  const missingChild = await statWindowsFolderEntry(child, windowsBindings()).then(
+    () => null,
+    (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? { error } : null,
   );
-  if (directory) {
+  if (missingChild) {
     await checkBindings();
-    return captureStudioFolder(binding, capture);
+    return captureStudioFolder(binding, capture, missingChild);
   }
 
-  const held = await holdWindowsFolderSelection(path, windowsBindings());
+  // Regular ZIPs can be held even when an ancestor cannot be listed.
+  let held: Awaited<ReturnType<typeof holdWindowsFolderSelection>>;
+  try {
+    held = await holdWindowsFolderSelection(path, windowsBindings());
+  } catch (error) {
+    await checkBindings();
+    return captureStudioFolder(binding, capture, { error });
+  }
   const pinned = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, queryDosDevice: boundQuery });
   let result: T;
   try {

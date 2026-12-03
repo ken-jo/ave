@@ -206,6 +206,44 @@ windows.each(folderCaptures)("captures a .zip-named directory without a usable f
   }, true, false, root);
 });
 
+windows.each(folderCaptures)("captures a readable .zip-named directory after native admission denial in %s", async (_name, capture) => {
+  const root = "C:\\package.zip";
+  await withVolume(async (volume, hold) => {
+    volume.file(`${ROOT}\\plugin.json`, MANIFEST).file(PAYLOAD, "payload");
+    const control = await capture(ROOT);
+    expect(control.files.find(({ path }) => path === "README.md")?.data).toEqual(Buffer.from("payload"));
+    expect(volume.paths("read").filter(path => path === PAYLOAD)).toHaveLength(1);
+
+    const denied = Object.assign(new Error("Native directory admission denied"), { code: "EACCES" });
+    const stat = vi.spyOn(native, "statWindowsFolderEntry").mockRejectedValue(denied);
+    hold.mockRejectedValue(denied);
+    try {
+      const result = await capture(root);
+      expect(result.files).toEqual(control.files);
+      expect(volume.paths("read").filter(path => path === `${root}\\README.md`)).toHaveLength(1);
+      expect(stat).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^C:\\package\.zip\\\.ave-selection-/u), expect.any(Array));
+    } finally {
+      stat.mockRestore();
+    }
+  }, false, false, root);
+});
+
+windows.each(folderCaptures)("keeps the native error for a regular ZIP after held admission denial in %s", async (_name, capture) => {
+  const path = "C:\\package.zip";
+  await withVolume(async (volume, hold) => {
+    volume.file(path, "archive");
+    const denied = Object.assign(new Error("Native ZIP admission denied"), { code: "EACCES" });
+    const stat = vi.spyOn(native, "statWindowsFolderEntry").mockRejectedValue(new Error("Child probe failed"));
+    hold.mockRejectedValue(denied);
+    try {
+      await expect(capture(path)).rejects.toBe(denied);
+      expect(volume.paths("read")).toEqual([]);
+    } finally {
+      stat.mockRestore();
+    }
+  });
+});
+
 const mutationCases = ["size", "mtime", "identity", "ctime"].flatMap(field =>
   folderCaptures.map(([entry, capture]) => ({ field, entry, capture })));
 
