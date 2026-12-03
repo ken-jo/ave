@@ -6,6 +6,7 @@ import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
@@ -393,6 +394,79 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC hook start"));
     await expect(run("second session")).resolves.toMatchObject({ decision: "deny" });
     expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
+  });
+
+  it("starts a new bundled activation after the trusted incumbent's verified exit", async () => {
+    const pluginId = "trusted-mcp-handoff";
+    const project = (activationId: string) => prepareBundledMcpProjection({
+      pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId, localId: "notes", fingerprint: "b".repeat(64),
+    }, { transport: "stdio", command, cwd }, "d".repeat(64));
+    const first = project("first");
+    const second = project("second");
+    expect(first.serverId).not.toBe(second.serverId);
+    const manager = new McpManager(new McpGovernance(join(cwd, "policy.json")), new ToolRegistry(),
+      unusedNetworkFetch, join(cwd, "servers.json"));
+    const trust = new PluginMcpTrustStore(join(cwd, "trust.json"));
+    trust.approve(first);
+    const prepare = (projection: typeof first) => runWithWindowsExtensionDesktopOwner("local", signal.signal,
+      () => manager.prepareBundledGeneration({ pluginId, generationId: projection.owner.activationId }, [projection], trust));
+    const calls: string[] = [];
+    const stopping = deferred<void>();
+    const verifyExit = deferred<void>();
+    answer("yes");
+    runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+      await admission.beforeCreate?.();
+      admission.assertCreate();
+      const incumbent = calls.length === 0;
+      calls.push(incumbent ? "create incumbent" : "create replacement");
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const result = { kind: "verified", code: 0 } as const;
+      const exit = deferred<typeof result>();
+      stdin.on("data", (chunk: Buffer) => {
+        const { id, method } = JSON.parse(chunk.toString());
+        if (id === undefined) return;
+        const response = method === "initialize"
+          ? { result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } } }
+          : method === "tools/list" ? { result: { tools: [] } }
+            : { error: { code: -32601, message: "Method not found" } };
+        queueMicrotask(() => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`));
+      });
+      return { pid: 1, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop: async () => {
+        if (incumbent) {
+          calls.push("stop incumbent");
+          stopping.resolve();
+          await verifyExit.promise;
+          calls.push("verify incumbent exit");
+        }
+        exit.resolve(result);
+        return result;
+      } };
+    });
+
+    const initial = await prepare(first);
+    expect(initial.degraded).toEqual([]);
+    expect(initial.records).toHaveLength(1);
+    manager.publishBundledGeneration(initial);
+    try {
+      const replacement = prepare(second);
+      let prepared: Awaited<typeof replacement>;
+      try {
+        await Promise.race([stopping.promise, replacement]);
+        expect(calls).toEqual(["create incumbent", "stop incumbent"]);
+      } finally {
+        verifyExit.resolve();
+        prepared = await replacement;
+        manager.publishBundledGeneration(prepared);
+      }
+      expect(prepared.degraded).toEqual([]);
+      expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
+      expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);
+    } finally {
+      verifyExit.resolve();
+      await manager.disconnectBundledGeneration(pluginId, "second");
+      await manager.disconnectBundledGeneration(pluginId, "first");
+    }
   });
 
   it("blocks MXC for a new bundled MCP activation after the trusted startup report is lost", async () => {

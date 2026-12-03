@@ -1554,12 +1554,17 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
+        const stableId = windowsStdio && bundledEntry
+          ? bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server) : undefined;
+        const incumbentId = (stableId === undefined ? undefined : [...this.activeBundledServerIds].find((id) =>
+          this.bundledStableIds.get(id) === stableId && this.clients.get(id)?.ownsTrustedWindowsJob)) ?? projection.serverId;
+        const incumbent = this.clients.get(incumbentId);
         const retireIncumbent = windowsStdio ? async () => {
-          if (this.clients.get(projection.serverId) !== existing) throw new Error("MCP connection retired");
-          if (existing) {
-            this.retiredBundledClients.add(existing);
-            await existing.disconnect(true);
-            if (this.clients.get(projection.serverId) !== existing) throw new Error("MCP connection retired");
+          if (this.clients.get(incumbentId) !== incumbent) throw new Error("MCP connection retired");
+          if (incumbent) {
+            this.retiredBundledClients.add(incumbent);
+            await incumbent.disconnect(true);
+            if (this.clients.get(incumbentId) !== incumbent) throw new Error("MCP connection retired");
           }
         } : undefined;
         const client = new McpClient(
@@ -1574,7 +1579,7 @@ export class McpManager {
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
           retireIncumbent,
-          retireIncumbent !== undefined && existing?.ownsTrustedWindowsJob === true,
+          retireIncumbent !== undefined && incumbent?.ownsTrustedWindowsJob === true,
         );
         try {
           await client.connect(signal);
