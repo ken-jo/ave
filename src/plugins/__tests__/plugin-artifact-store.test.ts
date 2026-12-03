@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 // Use the real retry ladder with injected sleep; assert cleanup, not elapsed time.
 vi.mock("../../lib/transient-fs-lock-retry.js", async (importOriginal) => {
@@ -55,6 +56,7 @@ import {
   assertSafeArtifactSlug,
 } from "../plugin-artifact-store.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { verifyInstallReceiptRaw } from "../plugin-install-receipt.js";
 import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
 import { PLUGIN_SOCKET_DISCARD_DIR_NAME } from "../plugin-storage-layout.js";
 import * as installedEntryFs from "../installed-entry-fs.js";
@@ -67,6 +69,54 @@ import {
   readPluginDataFixture,
   seedPluginDataFixture,
 } from "./test-helpers.js";
+
+withSourceHostResources();
+
+describe("Local capture stages", () => {
+  const manifest = Buffer.from(JSON.stringify(agentPluginsDocument({
+    id: "acme", version: "1.0.0", name: "Acme", entry: "dist/main.js", tools: [],
+  })));
+
+  it("checks staged bytes and rejects the capture as registry provenance", async () => {
+    const tmp = makeTmpDir();
+    try {
+      const store = makeStore(tmp);
+      const sourceBinding = "a".repeat(64);
+      await store.withLocalCapture("acme", {
+        sourceBinding,
+        files: [{ path: "plugin.json", data: manifest }, { path: "dist/main.js", data: Buffer.from("first") }],
+      }, async ({ pluginRoot, receipt, receiptRaw }) => {
+        expect(receipt).toMatchObject({ installSource: "local-capture", signerKeyId: null, admission: null, sourceBinding });
+        await expect(verifyInstallReceiptRaw(receiptRaw, "acme", pluginRoot)).resolves.toEqual({
+          ok: false, reason: "local capture cannot authorize a registry install",
+        });
+        await expect(verifyInstallReceiptRaw(receiptRaw, "acme", pluginRoot, { ...receipt, sourceBinding: "b".repeat(64) }))
+          .resolves.toMatchObject({ ok: false, reason: "local capture receipt has invalid provenance" });
+        await expect(verifyInstallReceiptRaw(JSON.stringify({ ...receipt, version: "2.0.0" }), "acme", pluginRoot, receipt))
+          .resolves.toMatchObject({ ok: false, reason: "local capture receipt has invalid provenance" });
+        await writeFile(resolve(pluginRoot, "dist/main.js"), "second");
+        await expect(verifyInstallReceiptRaw(receiptRaw, "acme", pluginRoot, receipt))
+          .resolves.toMatchObject({ ok: false, reason: "receipt hash mismatch: dist/main.js" });
+      });
+      expect(await readdir(resolve(store.installDirFor("acme"), ".."))).toEqual([]);
+    } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+
+  it("removes the stage when activation is cancelled", async () => {
+    const tmp = makeTmpDir();
+    try {
+      const store = makeStore(tmp);
+      await expect(store.withLocalCapture("acme", {
+        sourceBinding: "a".repeat(64), files: [{ path: "plugin.json", data: manifest }],
+      }, async () => { throw new Error("Reload cancelled"); })).rejects.toThrow("Reload cancelled");
+      expect(await readdir(resolve(store.installDirFor("acme"), ".."))).toEqual([]);
+    } finally {
+      await cleanupTmpDir(tmp);
+    }
+  });
+});
 
 it("leaves a partially created stage alone when stage creation fails", async () => {
   const tmp = makeTmpDir();

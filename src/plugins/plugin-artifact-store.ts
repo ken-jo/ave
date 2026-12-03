@@ -19,7 +19,10 @@ import { stripLegacyPluginToolGrants } from "./registry.js";
 import { removePluginTreeNowOrAtBoot, tombstoneAndDeferredRemove } from "./installed-entry-fs.js";
 import {
   buildInstallReceipt,
+  buildLocalCaptureReceipt,
   restoreInstallReceiptRaw,
+  verifyInstallReceiptRaw,
+  type LocalCaptureReceipt,
   type PluginInstallReceipt,
 } from "./plugin-install-receipt.js";
 import { createLogger } from "../lib/logger.js";
@@ -37,6 +40,8 @@ import {
   type CommittedPluginGenerationPublicationError,
 } from "./committed-generation-publication-error.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
+import { PackageEntryIndex } from "../marketplace/content/package-entry-index.js";
+import { validatePluginManifestShape } from "./agent-plugin-manifest.js";
 export { assertSafeArtifactSlug } from "./plugin-id.js";
 
 const log = createLogger("plugin-artifact-store");
@@ -589,6 +594,57 @@ export class PluginArtifactStore {
       artifactSha256: null,
       signerKeyId: null,
     });
+  }
+
+  /** Prepare only captured bytes in an isolated stage. The caller cannot promote it to an install. */
+  async withLocalCapture<T>(
+    slug: string,
+    input: { sourceBinding: string; files: readonly { path: string; data: Buffer }[] },
+    use: (stage: { pluginRoot: string; receipt: LocalCaptureReceipt; receiptRaw: string }) => Promise<T>,
+  ): Promise<T> {
+    const safeSlug = assertSafeArtifactSlug(slug);
+    const payload = new Map<string, Buffer>();
+    const paths = new PackageEntryIndex();
+    let bytes = 0;
+    if (input.files.length > this.artifactLimits.maxEntryCount) throw new Error("Local build has too many files");
+    for (const file of input.files) {
+      const path = sanitizeZipEntryPath(safeSlug, file.path);
+      if (path === null || path !== file.path) throw new Error("Local build has an invalid file path");
+      paths.add(path, "file");
+      bytes += file.data.byteLength;
+      if (file.data.byteLength > this.artifactLimits.maxEntryUncompressedBytes
+        || bytes > this.artifactLimits.maxTotalUncompressedBytes) {
+        throw new Error("Local build exceeds the artifact byte limit");
+      }
+      payload.set(path, Buffer.from(file.data));
+    }
+    const manifestBytes = payload.get("plugin.json");
+    if (!manifestBytes) throw new Error("Local build has no plugin manifest");
+    const { executable, projected } = validatePluginManifestShape(manifestBytes);
+    if (!executable || projected.name !== safeSlug || !projected.version) {
+      throw new Error("Local build requires a matching extension manifest and version");
+    }
+    const stage = resolve(this.installRoot, `.${safeSlug}.stage-${randomUUID()}`);
+    await bindAveHomeFiles(this.installRoot).mkdir(this.installRoot, { recursive: true, mode: 0o700 });
+    await bindAveHomeFiles(stage).mkdir(stage, { recursive: false, mode: 0o700 });
+    try {
+      for (const [path, data] of payload) {
+        const target = resolve(stage, path);
+        await bindAveHomeFiles(target).mkdir(dirname(target), { recursive: true });
+        await bindAveHomeFiles(target).write(target, data, { flag: "wx" });
+      }
+      const { receipt, raw } = await buildLocalCaptureReceipt(stage, {
+        pluginId: safeSlug,
+        version: projected.version,
+        sourceBinding: input.sourceBinding,
+        verifiedPayload: payload,
+      });
+      const verified = await verifyInstallReceiptRaw(raw, safeSlug, stage, receipt);
+      if (!verified.ok) throw new Error(`Local build stage failed verification: ${verified.reason}`);
+      return await use({ pluginRoot: stage, receipt, receiptRaw: raw });
+    } finally {
+      await this.removeAbandonedStage(stage);
+    }
   }
 
   persistPreparedInstallReceipt(slug: string, raw: string): Promise<void> {

@@ -899,6 +899,10 @@ export class FolderTree implements SourceTree {
     return (await this.slotAt(base, slot, maxBytes))?.data ?? null;
   }
 
+  readPackageManifest(path: string): Promise<Buffer | null> {
+    return this.readAgentPluginSlot(path, "plugin.json", PACKAGE_READ_LIMIT);
+  }
+
   async readPolicySlot(slot: string): Promise<Buffer | null> {
     const captured = await this.slotAt({ segments: [], stat: this.rootStat }, slot, REVOCATIONS_FILE_LIMIT);
     this.reads.set(slot, captured ? sha256Hex(captured.data) : "absent");
@@ -906,6 +910,17 @@ export class FolderTree implements SourceTree {
   }
 
   async readAgentPluginPackage(path: string): Promise<AgentPluginFolderCapture> {
+    return this.capturePackage(path, "agent-plugin");
+  }
+
+  /** Read a linked extension build with the same identity checks as an Agent Plugin capture. */
+  async readExtensionBuildFiles(path: string): Promise<FolderFile[]> {
+    const capture = await this.capturePackage(path, "plugin");
+    if (!capture.manifest) throw this.changed([], "Extension manifest disappeared during capture");
+    return capture.files;
+  }
+
+  private async capturePackage(path: string, kind: "agent-plugin" | "plugin"): Promise<AgentPluginFolderCapture> {
     const { base, scope: rootScope } = await this.resolvePackageRoot(path);
     const descriptor = await this.slotAt(base, MARKETPLACE_DESCRIPTOR_FILE, DESCRIPTOR_ALLOWANCE_BYTES);
     const manifest = await this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT);
@@ -923,12 +938,12 @@ export class FolderTree implements SourceTree {
         }
       }
     }
-    const rule = CONTENT_RULES["agent-plugin"];
     const metadataFiles = retained.filter((slot): slot is CapturedSlot => slot !== null && slot !== manifest);
     const metadataBytes = metadataFiles.reduce((size, slot) => size + slot.data.length, 0);
     if (metadataBytes > this.options.limits.maxBytes || metadataFiles.length > this.options.limits.maxFiles) {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package metadata exceeds the source capture limit");
     }
+    const rule = kind === "agent-plugin" ? CONTENT_RULES[kind] : this.options.limits;
     const limits = {
       maxFiles: Math.min(this.options.limits.maxFiles - metadataFiles.length, rule.maxFiles),
       maxBytes: Math.min(this.options.limits.maxBytes - metadataBytes, rule.maxBytes),
@@ -941,7 +956,10 @@ export class FolderTree implements SourceTree {
     const directories: string[] = [];
     const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: true };
     const bytes = new Map<string, CapturedBytes>();
-    const { files } = await this.walk(path, null, limits, true, { agentPlugin: true, base, scope, evidence, directories, metadata, bytes });
+    const { files } = await this.walk(path, kind === "plugin" ? kind : null, limits, true, {
+      ...(kind === "agent-plugin" ? { agentPlugin: true as const } : {}),
+      base, scope, evidence, directories, metadata, bytes,
+    });
     await this.verifyLinks(scope);
     if (!this.options.studioWindows) await this.verifyCapturedFiles(bytes);
     for (const slot of retained) {
@@ -1130,7 +1148,7 @@ export class FolderTree implements SourceTree {
         if (evidence && index && sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
         }
-        if (packageWalk?.agentPlugin && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
+        if (packageWalk && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
           throw this.changed(childSegments, "Package metadata appeared during capture");
         }
         if (metadataSlot) {
