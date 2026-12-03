@@ -24,7 +24,8 @@ import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
 import { useOptionalChatContext } from "../context/ChatContext.js";
 import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
-import type { TerminalObservedCommand } from "../../../shared/agent-observation.js";
+import { commandRouteLabel } from "../../../shared/shell-execution-environment.js";
+import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -33,18 +34,22 @@ export type PermissionReviewsByToolUseId = ReadonlyMap<string, PermissionReviewE
 
 export type ToolSandboxMode = TerminalObservedCommand["sandbox"]["mode"];
 /** toolUseId → how the shell or terminal command that tool ran was confined. */
-export type ToolSandboxModesByToolUseId = ReadonlyMap<string, ToolSandboxMode>;
+type ToolSandboxDisplay = CommandRoute | ToolSandboxMode;
+export type ToolSandboxModesByToolUseId = ReadonlyMap<string, ToolSandboxDisplay>;
 
 // Least confined first. A tool that ran several commands shows the least confined of them.
 const SANDBOX_MODE_ORDER: readonly ToolSandboxMode[] = ["unconfined", "isolated", "disposable"];
 
-export function toolSandboxModes(commands: readonly Pick<TerminalObservedCommand, "toolUseId" | "sandbox">[]): ToolSandboxModesByToolUseId {
-  const modes = new Map<string, ToolSandboxMode>();
-  for (const { toolUseId, sandbox } of commands) {
-    const known = modes.get(toolUseId);
-    if (known === undefined || SANDBOX_MODE_ORDER.indexOf(sandbox.mode) < SANDBOX_MODE_ORDER.indexOf(known)) modes.set(toolUseId, sandbox.mode);
+export function toolSandboxModes(commands: readonly Pick<TerminalObservedCommand, "toolUseId" | "sandbox" | "route">[]): ToolSandboxModesByToolUseId {
+  const observed = new Map<string, { display: ToolSandboxDisplay; rank: number }>();
+  for (const { toolUseId, sandbox, route } of commands) {
+    const rank = route?.kind === "not-run" ? SANDBOX_MODE_ORDER.length : SANDBOX_MODE_ORDER.indexOf(sandbox.mode);
+    const previous = observed.get(toolUseId);
+    if (previous === undefined || rank < previous.rank || (rank === previous.rank && route !== undefined)) {
+      observed.set(toolUseId, { display: route ?? sandbox.mode, rank });
+    }
   }
-  return modes;
+  return new Map([...observed].map(([toolUseId, { display }]) => [toolUseId, display]));
 }
 
 /**
@@ -199,19 +204,22 @@ function ToolSourceBadge({ tool }: { tool: ToolItem }) {
 }
 
 /** How the tool's shell or terminal command ran; rows without an observed command show nothing. */
-function ToolSandboxBadge({ mode }: { mode?: ToolSandboxMode }) {
+function ToolSandboxBadge({ mode }: { mode?: ToolSandboxDisplay }) {
   const { t } = useTranslation();
   if (!mode) return null;
+  const legacy = typeof mode === "string";
+  const host = legacy ? mode === "unconfined" : mode.kind === "host";
+  const label = legacy ? t(`toolGroupCard.sandbox.${mode}`) : commandRouteLabel(mode, t);
   return (
     <Badge
       variant="outline"
       className={cn("shrink-0 px-1 py-0 text-tiny",
-        mode === "unconfined" ? "border-primary/(--opacity-medium) text-primary" : "border-agent/(--opacity-medium) text-agent")}
-      title={t(`terminalObservation.sandbox.${mode}`)}
+        host ? "border-primary/(--opacity-medium) text-primary" : "border-agent/(--opacity-medium) text-agent")}
+      title={legacy ? t(`terminalObservation.sandbox.${mode}`) : label}
       data-testid="tool-sandbox"
-      data-sandbox-mode={mode}
+      data-sandbox-mode={legacy ? mode : mode.kind}
     >
-      {t(`toolGroupCard.sandbox.${mode}`)}
+      {label}
     </Badge>
   );
 }
@@ -273,7 +281,7 @@ function SingleToolInline({
   tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
   sessionId?: string;
   review?: PermissionReviewEntry;
-  sandbox?: ToolSandboxMode;
+  sandbox?: ToolSandboxDisplay;
 }) {
   const { t } = useTranslation();
   const onOpenRoutine = useOptionalChatContext()?.onOpenRoutine;

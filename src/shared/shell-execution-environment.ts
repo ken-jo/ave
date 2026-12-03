@@ -5,7 +5,7 @@ import { t } from "../i18n/runtime.js";
 import { exactRulePassesUnsandboxedShellAsk, requiresUnsandboxedShellAsk } from "./unsandboxed-shell-ask.js";
 
 type ShellEnvironmentPlan = Pick<HostShellExecutionPlanAuditProjection,
-  "platform" | "mode" | "substrate" | "capability" | "requiresExplicitUserApproval" | "fallbackReason" | "installHints">;
+  "platform" | "mode" | "substrate" | "capability" | "requiresExplicitUserApproval" | "fallbackReason" | "installHints"> & Partial<Pick<HostShellExecutionPlanAuditProjection, "route">>;
 
 type CommandRoutePlan = Pick<HostShellExecutionPlanAuditProjection,
   "platform" | "mode" | "executionRequest" | "fallbackReason">;
@@ -33,12 +33,20 @@ export function commandRouteOf(
   }
 }
 
+export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
+  const label = translate(`commandRoute.${route.kind}`);
+  const detail = route.kind === "contained" ? route.backend : translate(`commandRoute.reason.${route.reason}`);
+  return `${label} · ${detail}`;
+}
+
 const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", ripgrep: "ripgrep (rg)" } as const;
 
 /** Public descriptions of the selected child, never the host's environment values. */
 export function shellExecutionEnvironmentLines(plan: ShellEnvironmentPlan, options?: { sessionOffered: boolean }): readonly string[] {
-  if (plan.mode === "blocked") return [t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
+  const routeLine = plan.route === undefined ? [] : [commandRouteLabel(plan.route, t)];
+  if (plan.mode === "blocked") return [...routeLine, t(plan.fallbackReason === "home-privacy-helper-unavailable" ? "shellExecution.homePrivacyHelperUnavailable" : "shellExecution.blocked")];
   return [
+    ...routeLine,
     // When requested confinement is unavailable, report the unsandboxed route wherever the plan is shown.
     ...(plan.fallbackReason === "requested-sandbox-unavailable"
       ? [t(options?.sessionOffered === false ? "shellExecution.sandboxUnavailableOneTime" : "shellExecution.sandboxUnavailableAsk"),

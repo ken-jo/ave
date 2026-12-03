@@ -1,3 +1,4 @@
+import { commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -216,7 +217,9 @@ export function TerminalObservationCommands({ observation, commands = observatio
         {commands.map((command) => <li key={command.id} className={cn("min-w-0 border-b border-l-4 pl-2 last:border-b-0", command.sandbox.mode === "unconfined" ? "border-l-primary" : "border-l-agent")}>
           <span className={cn("mt-1 inline-block rounded px-1.5 py-0.5 text-dense font-medium", command.sandbox.mode === "unconfined" ? "bg-primary/(--opacity-subtle) text-primary" : "bg-agent/(--opacity-subtle) text-agent")}
             data-testid={command.sandbox.mode === "unconfined" ? "terminal-approved-host-identity" : "terminal-isolated-identity"}>
-            {t(command.sandbox.mode === "unconfined" ? "terminalObservation.approvedHostLabel" : "terminalObservation.isolatedLabel")}
+            {command.route
+              ? commandRouteLabel(command.route, t)
+              : t(command.sandbox.mode === "unconfined" ? "terminalObservation.approvedHostLabel" : "terminalObservation.isolatedLabel")}
           </span>
           <details className="group py-1" data-testid="terminal-observation-command-row" data-command-id={command.id}>
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-dense marker:hidden">
@@ -228,15 +231,24 @@ export function TerminalObservationCommands({ observation, commands = observatio
               <span className="shrink-0 font-mono text-muted-foreground">{elapsedSeconds(command, now)}s</span>
               <span className="flex w-full min-w-0 gap-2 pl-3 text-tiny text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono" title={command.cwd} data-testid="terminal-observation-cwd">{command.cwd}</span>
-                <span>{t("terminalObservation.exitCode", { code: command.exitCode === null ? t("terminalObservation.unknown") : command.exitCode })}</span>
+                {command.timedOut
+                  ? <span>{t("terminalObservation.timedOut")}</span>
+                  : command.signal
+                    ? <span>{t("terminalObservation.signal", { signal: command.signal })}</span>
+                    : command.status !== "running" && command.route?.kind !== "not-run"
+                      ? <span>{t("terminalObservation.exitCode", { code: command.exitCode === null ? t("terminalObservation.unknown") : command.exitCode })}</span>
+                      : null}
               </span>
             </summary>
             <div className="space-y-1 pb-1 pl-3 text-tiny text-muted-foreground">
               <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-                <span>{t(`terminalObservation.sandbox.${command.sandbox.mode}`)}</span>
+                {command.route === undefined ? <span>{t(`terminalObservation.sandbox.${command.sandbox.mode}`)}</span> : null}
                 {command.outputAvailability === "on-completion" ? <span>{t("terminalObservation.outputOnCompletion")}</span> : null}
               </div>
-              {command.sandbox.detail ? <div className="break-words">{command.sandbox.detail}</div> : null}
+              {command.nextCwd ? <div className="break-all font-mono" data-testid="terminal-observation-next-cwd">
+                {t("terminalObservation.nextCwd", { cwd: command.nextCwd })}
+              </div> : null}
+              {command.route === undefined && command.sandbox.detail ? <div className="break-words">{command.sandbox.detail}</div> : null}
               {command.outputAvailability === "withheld-user-input"
                 ? <p className="break-words" data-testid="terminal-observation-withheld">{t("terminalObservation.outputWithheldUserInput")}</p> : null}
               {command.outputTail ? <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/(--opacity-medium) p-1.5 font-mono text-tiny text-foreground"
