@@ -17,7 +17,7 @@ import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
 import { MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
-import { createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
+import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
 import { commitUnderAdmission } from "../shared/admission-commit.js";
 import type { HeldWindowsDirectory } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -350,8 +350,7 @@ interface MxcNativeSpawnOptions {
 /** The supervisor's own environment. No loader override reaches it, OS tools resolve before anything else on PATH,
  * and the runtime's per-user state lands beside the holder staging (`mxcStagingParent`) instead of the account's
  * application data. */
-export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> = buildSafeChildEnv(),
-  stateDirectory: string = winPath.join(mxcStagingParent("win32"), "supervisor-state")): Record<string, string> {
+function composeMxcSupervisorEnvironment(base: Readonly<Record<string, string>>, stateDirectory: string): Record<string, string> {
   const env: Record<string, string> = {};
   let systemRoot: string | undefined, path = "";
   for (const [key, value] of Object.entries(base)) {
@@ -362,9 +361,15 @@ export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> 
     env[key] = value;
   }
   if (!systemRoot || !winPath.isAbsolute(systemRoot)) throw new MxcCapabilityUnavailableError("Native extension supervisor needs the Windows directory");
-  mkdirSync(stateDirectory, { recursive: true });
   return { ...env, PATH: [winPath.join(systemRoot, "System32"), systemRoot, ...path.split(";").filter(Boolean)].join(";"),
     LOCALAPPDATA: stateDirectory, ELECTRON_RUN_AS_NODE: "1" };
+}
+
+export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> = buildSafeChildEnv(),
+  stateDirectory: string = winPath.join(mxcStagingParent("win32"), "supervisor-state")): Record<string, string> {
+  const env = composeMxcSupervisorEnvironment(base, stateDirectory);
+  mkdirSync(stateDirectory, { recursive: true });
+  return env;
 }
 
 function resolveMxcExtensionSupervisor() {
@@ -381,6 +386,22 @@ export function assertMxcExtensionSupervisorArtifacts(): void {
   if (!statSync(entry, { throwIfNoEntry: false })?.isFile() || !statSync(nodeModules, { throwIfNoEntry: false })?.isDirectory()) {
     throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
   }
+}
+
+/** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */
+export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest, root: string, holderPaths: readonly string[]): void {
+  assertMxcExtensionSupervisorArtifacts();
+  composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
+  assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
+}
+
+function supervisorReleasePaths(request: ContainerRequest, holderPaths: readonly string[]): string[] {
+  const paths = [request.workingDirectory, ...(request.filesystem?.readwritePaths ?? []), ...(request.filesystem?.readonlyPaths ?? []),
+    ...(request.filesystem?.deniedPaths ?? []), ...holderPaths];
+  for (const [key, value] of Object.entries(request.environment ?? {})) {
+    if (/^(?:HOME|TEMP|TMP|LOCALAPPDATA|USERPROFILE)$/iu.test(key)) paths.push(value);
+  }
+  return paths.filter((path): path is string => path !== undefined);
 }
 
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
@@ -410,12 +431,8 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
     assertDirectoryHold();
     holder?.beforeSupervisor();
   };
-  const paths = [request.workingDirectory, ...(filesystem?.readwritePaths ?? []), ...(filesystem?.readonlyPaths ?? []),
-    ...(filesystem?.deniedPaths ?? []), ...(holder?.paths ?? [])];
-  for (const [key, value] of Object.entries(request.environment ?? {})) {
-    if (/^(?:HOME|TEMP|TMP|LOCALAPPDATA|USERPROFILE)$/iu.test(key)) paths.push(value);
-  }
-  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths.filter((path) => path !== undefined), cwdSource));
+  const paths = supervisorReleasePaths(request, holder?.paths ?? []);
+  const release = commitUnderAdmission(beforeSupervisor, () => createMxcReleaseGate(root, paths, cwdSource));
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {

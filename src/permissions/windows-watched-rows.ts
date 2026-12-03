@@ -247,6 +247,42 @@ function vacant(path: string): boolean {
   return entryAt(path) === undefined || heldPlaceholderAt(path);
 }
 
+function checkWatchedRows(rows: readonly MxcWatchedRow[]) {
+  return rows.map((row) => {
+    const target = plain(row.path);
+    const anchor = plain(row.anchor);
+    let identity: FileIdentity | undefined;
+    try {
+      // The folder the ranker admitted, by the helper's identity, read between two looks at the same object.
+      const before = entryAt(anchor, true);
+      // Windows names the folder by volume serial and file id; the Linux ranker records its device and inode there.
+      const facts = process.platform !== "linux" ? pinWindowsPaths([anchor])[0]
+        : before === undefined ? undefined : { volumeSerial: String(before.dev), fileId: String(before.ino) };
+      // Linux: the ranker's birth time too, where it recorded one, so a folder made again at a reused inode is refused.
+      const bornAsRanked = process.platform !== "linux" || row.birth === undefined
+        || (before !== undefined && String(before.birthtimeNs) === row.birth);
+      const known = watched.get(key(target));
+      if (before?.isDirectory() === true && !before.isSymbolicLink() && sameIdentity(anchor, before)
+        && facts?.volumeSerial === row.volumeSerial && facts.fileId === row.fileId && bornAsRanked
+        && within(anchor, target) && key(anchor) !== key(target)
+        // Still as ranked: once the first missing folder exists the name can carry an exact deny, so a stale ranking is refused.
+        && vacant(join(anchor, relative(anchor, target).split(/[\\/]/)[0] ?? ""))
+        && (known === undefined || (known.anchorIdentity.dev === before.dev && known.anchorIdentity.ino === before.ino
+          && sameBirth(known.anchorIdentity, before)))) {
+        identity = linuxIdentity(before);
+      }
+    } catch (error) {
+      throw refusal(row.path, error);
+    }
+    if (identity === undefined) throw refusal(row.path);
+    return { target, anchor, identity };
+  });
+}
+
+export function assertMxcWatchedRowsCurrent(rows: readonly MxcWatchedRow[]): void {
+  withLocalityDecision(() => checkWatchedRows(rows));
+}
+
 /**
  * Claim the rows a container launch ranked as watched. Nothing is recorded until `start`, and `start` records every row or none.
  * Only a started claim fences host consumers and is swept at release: a launch that never started could not have written anything.
@@ -258,35 +294,7 @@ export function claimMxcWatchedRows(rows: readonly MxcWatchedRow[], context: Wat
     start: (assertStillValid) => {
       if (started) return;
       const checked = withLocalityDecision(() => {
-        const anchors = rows.map((row) => {
-          const target = plain(row.path);
-          const anchor = plain(row.anchor);
-          let identity: FileIdentity | undefined;
-          try {
-            // The folder the ranker admitted, by the helper's identity, read between two looks at the same object.
-            const before = entryAt(anchor, true);
-            // Windows names the folder by volume serial and file id; the Linux ranker records its device and inode there.
-            const facts = process.platform !== "linux" ? pinWindowsPaths([anchor])[0]
-              : before === undefined ? undefined : { volumeSerial: String(before.dev), fileId: String(before.ino) };
-            // Linux: the ranker's birth time too, where it recorded one, so a folder made again at a reused inode is refused.
-            const bornAsRanked = process.platform !== "linux" || row.birth === undefined
-              || (before !== undefined && String(before.birthtimeNs) === row.birth);
-            const known = watched.get(key(target));
-            if (before?.isDirectory() === true && !before.isSymbolicLink() && sameIdentity(anchor, before)
-              && facts?.volumeSerial === row.volumeSerial && facts.fileId === row.fileId && bornAsRanked
-              && within(anchor, target) && key(anchor) !== key(target)
-              // Still as ranked: once the first missing folder exists the name can carry an exact deny, so a stale ranking is refused.
-              && vacant(join(anchor, relative(anchor, target).split(/[\\/]/)[0] ?? ""))
-              && (known === undefined || (known.anchorIdentity.dev === before.dev && known.anchorIdentity.ino === before.ino
-                && sameBirth(known.anchorIdentity, before)))) {
-              identity = linuxIdentity(before);
-            }
-          } catch (error) {
-            throw refusal(row.path, error);
-          }
-          if (identity === undefined) throw refusal(row.path);
-          return { target, anchor, identity };
-        });
+        const anchors = checkWatchedRows(rows);
         assertStillValid?.();
         return anchors;
       });

@@ -6,7 +6,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { declaredHostDirectoryFloorPierces } from "../../plugins/sandbox-authority.js";
 import * as aveHome from "../../shared/ave-home.js";
 import { liveEgressInvocationCount } from "../egress-invocations.js";
-import { MxcCapabilityUnavailableError, MxcNativeEntryRequiredError, MxcProcessCleanupError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
 import { registerMxcReleaseGateEvidence } from "../mxc-extension-admission.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
@@ -74,7 +74,7 @@ vi.mock("../sandbox-capability.js", async (original) => {
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
-  assertMxcExtensionSupervisorArtifacts: () => state.resolveSupervisor(),
+  assertMxcExtensionSupervisorPreflight: () => state.resolveSupervisor(),
 }));
 vi.mock("../admitted-obligation.js", async (original) => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
@@ -370,6 +370,30 @@ describe("native confined holder admission", () => {
     const holder = await spawnMxcConfinedChild(spec());
     expect(state.spawn.mock.calls[0]?.[0].filesystem.deniedPaths).toContain(deny);
     await holder.release();
+  });
+
+  it.each([
+    { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "server" },
+    { kind: "worker", role: "plugin-child", pluginId: "sample" },
+    { kind: "worker", role: "hook", pluginId: "sample", instanceId: "pre" },
+  ] as const)("refuses a line-break argument before a protected-name host offer ($role)", async egressOwner => {
+    const deny = "D:\\work\\.ave\\commands";
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
+      denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const offer = vi.fn();
+    const start = spawnMxcConfinedChild({ ...spec(), egressOwner, args: ["first\nsecond"] }).catch((error: unknown) => {
+      if (error instanceof MxcProtectedNameLimitationError) offer();
+      throw error;
+    });
+
+    const failure = await start.catch((error: unknown) => error);
+    expect(offer).not.toHaveBeenCalled();
+    expect(state.lease).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+    expect(failure).toMatchObject({ message: "Container arguments contain a forbidden control character" });
   });
 
   it.each([true, false])("preflights supervisor availability (%s) for a protected-name conflict", async supervisorPresent => {

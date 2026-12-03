@@ -34,9 +34,13 @@ function releaseHolder(holder: MxcHolderLifetime): Promise<void> {
   return holder.pending;
 }
 
+export function assertMxcHolderLifetimeAdmissionOpen(): void {
+  if (admissionClosedReason !== undefined) throw new Error(`Container holder admission is closed: ${admissionClosedReason}`);
+}
+
 /** Register before native creation; the closure also owns resources allocated by a failed start. */
 export function registerMxcHolderLifetime(label: string, cleanup: () => Promise<void>): { release(): Promise<void> } {
-  if (admissionClosedReason !== undefined) throw new Error(`Container holder admission is closed: ${admissionClosedReason}`);
+  assertMxcHolderLifetimeAdmissionOpen();
   const holder: MxcHolderLifetime = { label, cleanup };
   holders.add(holder);
   return { release: () => releaseHolder(holder) };
