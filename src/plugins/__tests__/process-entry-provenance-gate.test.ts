@@ -32,6 +32,7 @@ import {
   agentPluginsDocument,
   makeTestPluginRuntime,
   makeTestPluginRuntimeFixture,
+  makeTestPluginPaths,
   makeTestTreeWritable,
   stopTestPluginRuntimes,
   makeTestManifest,
@@ -68,6 +69,13 @@ import { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginLoopbackManager } from "../../mcp/plugin-loopback-manager.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { PluginBundleLifecycle } from "../plugin-bundle-lifecycle.js";
+import { PluginMarketplaceService } from "../marketplace.js";
+import { pluginInstaller } from "../../ipc/domains/git-marketplace.js";
+import { whileRunning } from "../../marketplace/app/background.js";
+import { nodeFolders } from "../../marketplace/__tests__/fixtures/folder-fs.js";
+import { folderService } from "../../marketplace/__tests__/fixtures/folder-service.js";
+import { INSTALLED_EXTENSION_VERSION, INSTALLED_SOURCE_ID, LINKED_EXTENSION_ENTRY, LINKED_EXTENSION_ID,
+  LINKED_EXTENSION_TOOL, writeInstalledExtensionSource, writeLinkedExtension } from "../../../test/e2e/fixtures/linked-extension.js";
 
 withSourceHostResources();
 
@@ -188,16 +196,7 @@ async function unidentifiedRuntime(): Promise<PluginRuntime> {
   return makeTestPluginRuntime(fixture, { installReceiptCacheRoot: cacheRoot, manifestPaths: [manifestPath] });
 }
 
-it("switches an installed extension to a consented local entry and restores the installed payload", async () => {
-  setIsPackaged(true);
-  const tool = { name: "read_build", inputSchema: { type: "object" as const, properties: {} } };
-  const raw = JSON.stringify(agentPluginsDocument(makeTestManifest({ id: PLUGIN_ID, entry: "entry.mjs", tools: [tool] })));
-  const entry = (text: string) => `export default () => ({handlers:{read_build:()=>${JSON.stringify(text)}}});`;
-  await writeFile(manifestPath, raw);
-  await writeFile(join(pluginDir, "entry.mjs"), entry("installed"));
-  await writeReceipt(cacheRoot, pluginDir, "v3");
-  const savedReceipt = await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8");
-  const runtime = await registryRuntime();
+function attachBundleLifecycle(runtime: PluginRuntime): void {
   const tools = new ToolRegistry();
   const lifecycle = new PluginBundleLifecycle({
     pluginRuntime: runtime,
@@ -213,6 +212,82 @@ it("switches an installed extension to a consented local entry and restores the 
     onContributionsUpdated: () => {},
   });
   runtime.setGenerationAccess(lifecycle);
+}
+
+async function startLinkedExtension() {
+  setIsPackaged(true);
+  await writeTestPluginRegistry(fixture, []);
+  const runtime = makeTestPluginRuntime(fixture, { installReceiptCacheRoot: cacheRoot });
+  attachBundleLifecycle(runtime);
+  const checkout = join(fixture.rootDir, "checkout");
+  await writeLinkedExtension(checkout);
+  const store = new PluginArtifactStore({ installRoot: fixture.pluginsRoot, cacheRoot });
+  const sourceBinding = "a".repeat(64);
+  const files = await Promise.all(["plugin.json", LINKED_EXTENSION_ENTRY].map(async (path) => ({
+    path,
+    data: await readFile(join(checkout, path)),
+  })));
+  const capture = await store.retainLocalCapture(LINKED_EXTENSION_ID, { sourceBinding, files });
+  const trust = new PluginContributionTrustStore("extensionEntry");
+  const owner = {
+    pluginId: sourceBinding, pluginVersion: capture.receipt.version, generationId: capture.generationId,
+    localId: "entry", fingerprint: capture.receipt.artifactSha256,
+    localExecution: { sourceId: "fixture-source", receiptScope: { child: "", physicalPath: checkout } },
+  };
+  trust.approveLocal(owner, capture.receipt.artifactSha256);
+  const localCapture = trust.bindLocalExtensionStart(owner, capture, new AbortController().signal, () => {});
+  const activated = await runtime.activateLocalArtifact({ localCapture, confirmSwitch: false, assertPublicationAllowed: () => {} });
+  await activated.completion;
+  return { runtime, sourceBinding };
+}
+
+it("installs a folder marketplace extension after stopping a linked build with the same ID", async () => {
+  const { runtime, sourceBinding } = await startLinkedExtension();
+  expect(await runtime.call(LINKED_EXTENSION_TOOL)).toEqual({ greeting: "v1" });
+  await runtime.retireLocalArtifact(LINKED_EXTENSION_ID, sourceBinding, "switch");
+  expect(runtime.listPluginIds()).not.toContain(LINKED_EXTENSION_ID);
+
+  const folder = join(fixture.rootDir, "market");
+  await writeInstalledExtensionSource(folder);
+  const harness = await folderService({ root: fixture.rootDir, folders: nodeFolders() });
+  const paths = makeTestPluginPaths({ rootDir: fixture.rootDir, pluginsRoot: fixture.pluginsRoot, cacheRoot });
+  const pluginPaths = { ...paths, registryPath: fixture.registryPath };
+  const port = pluginInstaller({
+    pluginRuntime: runtime,
+    pluginPaths,
+    pluginMarketplace: new PluginMarketplaceService(pluginPaths),
+    settingsService: { deletePluginConfig: vi.fn(), deletePluginSecrets: vi.fn() },
+    clearAuthPartitionService: vi.fn(),
+    listPluginAuthPartitionsService: vi.fn(),
+    forgetPluginAuthPartitionsService: vi.fn(),
+  } as never, whileRunning(new AbortController().signal));
+  harness.installers.plugin.install = port.install;
+  try {
+    const preview = await harness.service.previewSource({ input: folder, auth: "none" });
+    if (preview.type !== "marketplace") throw new Error("Expected a folder marketplace preview");
+    await harness.service.addSource({ previewId: preview.previewId, id: INSTALLED_SOURCE_ID });
+    const plan = await harness.service.planInstall({ sourceId: INSTALLED_SOURCE_ID, name: LINKED_EXTENSION_ID, kind: "plugin" });
+    await expect(harness.service.executeInstall(plan.planId, [], true)).resolves.toMatchObject({
+      version: INSTALLED_EXTENSION_VERSION, action: { action: "install" }, rungs: [{ rung: "folder", outcome: "used" }],
+    });
+    expect(runtime.resolvePluginInstallId(LINKED_EXTENSION_ID)).toBe(LINKED_EXTENSION_ID);
+    expect(await runtime.call(LINKED_EXTENSION_TOOL)).toEqual({ greeting: "installed" });
+  } finally {
+    await harness.service.close();
+  }
+});
+
+it("switches an installed extension to a consented local entry and restores the installed payload", async () => {
+  setIsPackaged(true);
+  const tool = { name: "read_build", inputSchema: { type: "object" as const, properties: {} } };
+  const raw = JSON.stringify(agentPluginsDocument(makeTestManifest({ id: PLUGIN_ID, entry: "entry.mjs", tools: [tool] })));
+  const entry = (text: string) => `export default () => ({handlers:{read_build:()=>${JSON.stringify(text)}}});`;
+  await writeFile(manifestPath, raw);
+  await writeFile(join(pluginDir, "entry.mjs"), entry("installed"));
+  await writeReceipt(cacheRoot, pluginDir, "v3");
+  const savedReceipt = await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8");
+  const runtime = await registryRuntime();
+  attachBundleLifecycle(runtime);
   await runtime.load();
   await runtime.startAll();
   expect(await runtime.call("read_build")).toBe("installed");

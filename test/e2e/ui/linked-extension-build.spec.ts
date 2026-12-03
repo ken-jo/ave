@@ -163,6 +163,7 @@ async function installSameIdFixture(page: Page, app: ElectronApplication, folder
     if (!plan.ok) throw new Error(`Fixture install planning failed: ${plan.code}: ${plan.message}`);
     return marketplace.executeInstall(plan.value.planId);
   }, { sourceId: INSTALLED_SOURCE_ID, name: LINKED_EXTENSION_ID });
+  if (!result.ok) throw new Error(`Fixture install failed: ${result.code}: ${result.message}`);
   expect(result).toMatchObject({
     ok: true,
     value: {

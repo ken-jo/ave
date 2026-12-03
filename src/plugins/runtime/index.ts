@@ -3154,7 +3154,9 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
     return Object.freeze({
       activationId: plugin.activationId,
       ...(plugin.localCapture ? { localCapture: plugin.localCapture } : {}),
-      installId: this.requirePluginInstallClaim(pluginId),
+      installId: plugin.localCapture
+        ? this.getPluginInstallClaim(pluginId) ?? null
+        : this.requirePluginInstallClaim(pluginId),
       manifest: plugin.manifest,
       pluginRoot: plugin.pluginRoot,
       instance: plugin.instance,
@@ -3243,7 +3245,10 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         const nextMethods = this.methodMapWith(pluginId, runtime.methods);
         this.plugins.get(pluginId)?.hostEffects?.supersede();
         publishHostEffects?.();
-        this.publishValidatedPluginInstallAlias(pluginId, runtime.installId ?? undefined);
+        // A linked generation leaves installed and static provenance unchanged.
+        if (!runtime.localCapture) {
+          this.publishValidatedPluginInstallAlias(pluginId, runtime.installId ?? undefined);
+        }
         this.methodMap = nextMethods;
         this.plugins = new Map(this.plugins).set(pluginId, plugin);
         this.disposers = new Map(this.disposers).set(pluginId, disposers);
@@ -4741,7 +4746,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     if (!local && incumbent?.localCapture !== restoring) {
       throw new Error("Stop using the local build before changing the installed extension");
     }
-    if (local && knownClaim === null && incumbent && !incumbent.localCapture) {
+    if (local && knownClaim === null) {
       throw new Error("A built-in extension already uses this ID");
     }
     if (local && knownClaim && (!incumbent?.localCapture || incumbent.localCapture.capture.receipt.sourceBinding !== capture?.receipt.sourceBinding)) {
