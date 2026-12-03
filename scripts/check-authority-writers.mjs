@@ -55,7 +55,7 @@ const authorityModules = [
   "src/plugins/plugin-removal-transaction.ts",
   "src/plugins/registry.ts",
 ];
-const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync", "fstatSync", "lstat", "lstatSync", "readFile", "readFileSync", "readdir", "readdirSync", "readlink", "readSync", "realpath", "realpathSync", "stat", "statSync", "watch"]);
+const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync", "fstatSync", "lstat", "lstatSync", "readFile", "readFileSync", "readdir", "readdirSync", "readlink", "readSync", "realpath", "realpathSync", "stat", "statSync", "unwatchFile", "watch", "watchFile"]);
 const adapterImports = new Map([
   ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError", "PRIVATE_DIR_MODE", "PRIVATE_FILE_MODE"])],
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
@@ -137,6 +137,7 @@ function violations(source) {
 
 const example = "authority-probe.ts";
 const probes = parseSourceTexts(new Map([[example, `
+  import { watchFile, unwatchFile } from "node:fs";
   import { writeFile as persist, stat } from "node:fs/promises";
   import { writeUtf8FileAtomicSync } from "../lib/atomic-file.js";
   import * as native from "../shared/windows-native-host.js";

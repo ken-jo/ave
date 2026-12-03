@@ -7,7 +7,7 @@ import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { isRecord } from "../../shared/is-record.js";
-import { watch, type FSWatcher } from "node:fs";
+import { unwatchFile, watch, watchFile } from "node:fs";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -29,6 +29,7 @@ import { stageAgentPluginRecord } from "./store.js";
 import type { LocalApprovedComponent, LocalContentSourceView } from "../../shared/plugin-studio.js";
 
 const WATCH_DELAY_MS = 200;
+const WATCH_POLL_INTERVAL_MS = 500;
 const SOURCE_LIMIT = 32;
 const CAPTURED_BYTES_LIMIT = 64 * 1024 * 1024;
 const SOURCE_REGISTRY = openFeatureNamespace("plugins", undefined, { role: "authority" });
@@ -148,7 +149,7 @@ function message(error: unknown): string {
 
 export class LocalContent {
   private readonly sources = new Map<string, LocalSource>();
-  private readonly watchers = new Map<string, FSWatcher>();
+  private readonly watchers = new Map<string, () => void>();
   private readonly revoking = new Set<string>();
   private tail = Promise.resolve();
   private closed = false;
@@ -229,9 +230,12 @@ export class LocalContent {
     await SOURCE_REGISTRY.writeJson(SOURCE_REGISTRY_FILE, entries);
   }
 
-  private async open(source: LocalSource, path: string): Promise<FolderTree> {
+  private async open(source: LocalSource, path: string, watched?: Set<string>): Promise<FolderTree> {
     if (!this.policyAllows(path)) throw new Error("Managed policy refused the local folder");
-    const folder = await openLocalFolder(path, { networkConsented: source.networkConsented, studio: !!source.studioGuard });
+    const folder = await openLocalFolder(path, {
+      networkConsented: source.networkConsented, studio: !!source.studioGuard,
+      observeCapturePath: process.platform === "win32" && watched ? (path) => this.watchPath(path, watched) : undefined,
+    });
     if (!this.policyAllows(folder.root.path)) throw new Error("Managed policy refused the linked folder target");
     return folder;
   }
@@ -384,7 +388,7 @@ export class LocalContent {
     clearTimeout(this.timer);
     this.sources.clear();
     this.pending = undefined;
-    for (const watcher of this.watchers.values()) watcher.close();
+    for (const stop of this.watchers.values()) stop();
     this.watchers.clear();
   }
 
@@ -399,13 +403,21 @@ export class LocalContent {
     };
   }
 
-  private watchDirectory(path: string, paths: Set<string>): void {
+  private watchPath(path: string, paths: Set<string>): void {
     if (this.closed) return;
     paths.add(path);
     if (this.watchers.has(path)) return;
     try {
-      const watcher = watch(path, { persistent: false }, () => this.scheduleReload());
-      this.watchers.set(path, watcher);
+      const onChange = () => this.scheduleReload();
+      if (process.platform === "win32") {
+        // Open directory watches within a subtree can block moving the subtree.
+        // Poll named paths so the watcher doesn't keep any directory handle open.
+        watchFile(path, { persistent: false, interval: WATCH_POLL_INTERVAL_MS }, onChange);
+        this.watchers.set(path, () => unwatchFile(path, onChange));
+        return;
+      }
+      const watcher = watch(path, { persistent: false }, onChange);
+      this.watchers.set(path, () => watcher.close());
       watcher.on("error", () => {
         watcher.close();
         this.watchers.delete(path);
@@ -434,9 +446,9 @@ export class LocalContent {
     for (const source of [...this.sources.values()]) {
       await this.refreshSource(source, watched, explicitReload);
     }
-    for (const [path, watcher] of this.watchers) {
+    for (const [path, stop] of this.watchers) {
       if (watched.has(path)) continue;
-      watcher.close();
+      stop();
       this.watchers.delete(path);
     }
     this.options.execution?.retireUnavailable();
@@ -468,7 +480,7 @@ export class LocalContent {
         source.workspaceRoot = workspace;
       }
       const previous = source.root;
-      root = await this.open(source, source.path);
+      root = await this.open(source, source.path, watched);
       const registration = source.registration;
       if ((previous && !sameRoot(previous, root)) || (registration?.physicalPath && (registration.physicalPath !== root.root.path || registration.identity !== localFolderRegistrationIdentity(root)))) {
         source.candidates.clear();
@@ -481,7 +493,7 @@ export class LocalContent {
         if (binding && (!this.options.workspaceAllowed?.(binding.path) || !source.workspaceRoot || !localFolderIsCurrent(source.workspaceRoot))) {
           throw new Error("Workspace admission changed during local reload");
         }
-        const readmitted = await this.open(source, source.path);
+        const readmitted = await this.open(source, source.path, watched);
         if (!sameRoot(root, readmitted)) throw new Error("Local folder changed during reload");
         root = readmitted;
       }
@@ -492,20 +504,20 @@ export class LocalContent {
       source.candidates.clear();
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
-        if (parent) this.watchDirectory(parent.root.path, watched);
-        else if (source.workspaceRoot) this.watchDirectory(source.workspaceRoot.root.path, watched);
+        if (parent) this.watchPath(parent.root.path, watched);
+        else if (source.workspaceRoot) this.watchPath(source.workspaceRoot.root.path, watched);
         else {
           const ancestor = await this.open(source, dirname(dirname(source.path))).catch(() => null);
-          if (ancestor) this.watchDirectory(ancestor.root.path, watched);
+          if (ancestor) this.watchPath(ancestor.root.path, watched);
         }
         return;
       }
       source.warning = message(error);
       return;
     }
-    this.watchDirectory(root.root.path, watched);
-    if (!source.studioGuard && source.path !== root.root.path) this.watchDirectory(dirname(source.path), watched);
-    if (source.studioGuard) this.watchDirectory(dirname(root.root.path), watched);
+    this.watchPath(root.root.path, watched);
+    if (!source.studioGuard && source.path !== root.root.path) this.watchPath(dirname(source.path), watched);
+    if (source.studioGuard) this.watchPath(dirname(root.root.path), watched);
     const observed = new Map<string, PackageObservation>();
     try {
       const stillComplete = await source.studioGuard?.();
@@ -544,7 +556,7 @@ export class LocalContent {
     for (const { name } of children) {
       let folder: FolderTree;
       try {
-        folder = await this.open(source, join(source.path, name));
+        folder = await this.open(source, join(source.path, name), watched);
       } catch (error) {
         source.warning = message(error);
         source.candidates.delete(name);
@@ -556,7 +568,7 @@ export class LocalContent {
       const pluginId = this.executionName(source, name, root, folder);
       const previous = source.candidates.get(name);
       if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
-      this.watchDirectory(folder.root.path, watched);
+      this.watchPath(folder.root.path, watched);
       try {
         const content = await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
         observed.set(pluginId, { key: name, folder, content });
@@ -573,8 +585,8 @@ export class LocalContent {
       return;
     }
     const files = capture.kind === "plugin" ? capture.record.installFiles() : capture.files;
-    for (const file of files) {
-      this.watchDirectory(dirname(join(folder.root.path, file.path)), watched);
+    if (process.platform !== "win32") {
+      for (const file of files) this.watchPath(dirname(join(folder.root.path, file.path)), watched);
     }
     const bytes = files.reduce((size, { data }) => size + data.length, 0);
     const retained = [...this.sources.values()].reduce((size, item) =>

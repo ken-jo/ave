@@ -1,7 +1,7 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, type WatchFileOptions } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, sep, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -20,6 +20,7 @@ const ENTRY = `${FOLDER}\\SKILL.md`;
 const originalPlatform = process.platform;
 let fixture: string;
 let editDuringRead: (() => Promise<void>) | undefined;
+const openWatches = new Set<string>();
 
 function isFixturePath(path: unknown): path is string {
   return typeof path === "string" && path.startsWith(DRIVE);
@@ -49,6 +50,19 @@ vi.mock("node:fs", async original => {
     ...actual,
     lstatSync: (...[path, options]: Parameters<typeof actual.lstatSync>) => actual.lstatSync(fixturePath(path), options),
     readlinkSync: (path: string) => windowsLinkText(actual.readlinkSync(fixturePath(path))),
+    watch: (path: string, options: { persistent: boolean }, listener: () => void) => {
+      const mapped = fixturePath(path);
+      const watcher = actual.watch(mapped, options, listener);
+      if (isFixturePath(path)) {
+        openWatches.add(mapped);
+        watcher.once("close", () => openWatches.delete(mapped));
+      }
+      return watcher;
+    },
+    watchFile: (path: string, options: WatchFileOptions & { bigint?: false }, listener: () => void) =>
+      actual.watchFile(fixturePath(path), options, listener),
+    unwatchFile: (path: string, listener: () => void) =>
+      actual.unwatchFile(fixturePath(path), listener),
   };
 });
 
@@ -58,6 +72,14 @@ vi.mock("node:fs/promises", async original => {
     ...actual,
     lstat: (...[path, options]: Parameters<typeof actual.lstat>) => actual.lstat(fixturePath(path), options),
     readdir: (path: string) => actual.readdir(fixturePath(path)),
+    rename: async (from: string, to: string) => {
+      const source = fixturePath(from);
+      // Model a Windows rename denied by a directory watch below the renamed path.
+      if ([...openWatches].some((path) => path.startsWith(`${source}${sep}`))) {
+        throw Object.assign(new Error("Open descendant directory watch"), { code: "EPERM" });
+      }
+      await actual.rename(source, fixturePath(to));
+    },
     readlink: async (path: string) => windowsLinkText(await actual.readlink(fixturePath(path))),
     open: async (path: string, flags: number) => {
       const handle = await actual.open(fixturePath(path), flags);
@@ -151,8 +173,57 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       if (!selector) throw new Error("Expected a restored skill");
       expect((await skills.load(selector))?.body).toBe("First edit");
       await save("Other edit");
+      await vi.waitFor(async () => expect((await skills.load(selector))?.body).toBe("Other edit"), { timeout: 5_000 });
+      await fs.rename(FOLDER, `${FOLDER}-old`);
+      expect(await skills.load(selector)).toBeNull();
+      await fs.rename(`${FOLDER}-old`, FOLDER);
       await runtime.reload();
       expect((await skills.load(selector))?.body).toBe("Other edit");
+    } finally {
+      runtime.close();
+    }
+  });
+
+  it("renames and recreates an automatic root while monitoring nested content", async () => {
+    const discovery = `${DRIVE}.agents`;
+    const root = join(discovery, "skills");
+    const nested = join(root, "review");
+    await fs.mkdir(fixturePath(root), { recursive: true });
+    await fs.rename(FOLDER, nested);
+    const entry = join(nested, "SKILL.md");
+    const saveNested = (body: string) =>
+      fs.writeFile(fixturePath(entry), `---\nname: review\ndescription: Review code\n---\n${body}`);
+    const home = join(fixture, "profile");
+    const skills = new SkillStore({ userDir: join(home, "skills") });
+    const runtime = new LocalContent({
+      activity: createConversationActivityCoordinator(), skills,
+      agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+      prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+      policy: policySource(), onPublished: () => {}, checkFiles: async () => {},
+    });
+    try {
+      await runtime.restore(discovery);
+      const selector = skills.listCatalogSync()[0]?.name;
+      if (!selector) throw new Error("Expected a discovered skill");
+      expect((await skills.load(selector))?.body).toBe("First edit");
+
+      await fs.rename(root, `${root}-old`);
+      expect(await skills.load(selector)).toBeNull();
+      await fs.mkdir(fixturePath(nested), { recursive: true });
+      await saveNested("Replacement");
+      await vi.waitFor(() => expect(runtime.list()).toContainEqual(expect.objectContaining({
+        path: root, candidates: [], warning: expect.stringMatching(/identity changed/u),
+      })), { timeout: 5_000 });
+      expect(await skills.load(selector)).toBeNull();
+      await runtime.reload();
+      expect((await skills.load(selector))?.body).toBe("Replacement");
+
+      await fs.rename(discovery, `${discovery}-old`);
+      expect(await skills.load(selector)).toBeNull();
+      await fs.mkdir(fixturePath(nested), { recursive: true });
+      await saveNested("Recreated");
+      await runtime.reload();
+      expect((await skills.load(selector))?.body).toBe("Recreated");
     } finally {
       runtime.close();
     }
