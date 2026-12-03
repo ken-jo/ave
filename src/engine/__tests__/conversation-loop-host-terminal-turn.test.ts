@@ -2,6 +2,8 @@
 // own, carries it into its tool calls, and it ends with the turn. A tool cannot mint it from metadata.
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
+import { trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -56,6 +58,32 @@ async function turnSeenByTool(inputOrigin: ChatInputOrigin, input = "run it in m
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 describe("host-terminal turn capability", () => {
+  it.runIf(process.platform === "win32")("binds the verified desktop owner during tool hooks", async () => {
+    const manager = new ScriptHookManager();
+    const owners: Array<string | undefined> = [];
+    vi.spyOn(manager, "runPreToolUse").mockImplementation(async () => {
+      owners.push(trustedWindowsDesktopOwner.getStore()?.sessionId);
+      return { decision: "allow", reason: "allowed", results: [] };
+    });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "probe_turn",
+      description: "Invokes the pre-tool hook",
+      source: "builtin",
+      category: "read",
+      jsonSchema: { type: "object", properties: {} },
+      execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, scriptHookManager: manager, disableSessionPersistence: true,
+    }));
+    (loop as { provider: LLMProvider | null }).provider = oneToolRound();
+    await loop.runTurn("Run the tool", {}, undefined, userKeyboardTurn());
+    (loop as { provider: LLMProvider | null }).provider = oneToolRound();
+    await loop.runTurn("Run the tool", {}, undefined, { inputOrigin: "queue-auto" });
+    expect(owners).toEqual([loop.getSessionId(), undefined]);
+  });
+
   it("is carried into the tool calls of a turn the user typed, for that conversation, and ends with the turn", async () => {
     const { loop, seen } = await turnSeenByTool("user-keyboard");
     expect(seen).toHaveLength(1);

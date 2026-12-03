@@ -718,7 +718,7 @@ async function runTurnInSpan(
       ),
     )));
     if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
-    const runQuery = () => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext();
+    const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
     result = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
