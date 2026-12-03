@@ -159,10 +159,10 @@ windows.each(folderCaptures)("classifies network link text before probing any ta
   await withVolume(async volume => {
     for (const [name, target] of Object.entries({
       forward: "//host/share/payload", unc: "\\\\host\\share\\payload", mapped: "Y:\\payload", chained: "X:\\payload",
-    })) volume.link(ROOT + "\\server\\" + name, target);
+    })) volume.link(`${ROOT}\\server\\${name}`, target);
     // An opaque reparse entry can look like a directory if the OS follows it during lstat.
     const originalStat = volume.lstat.bind(volume);
-    const forward = ROOT + "\\server\\forward";
+    const forward = `${ROOT}\\server\\forward`;
     const probe = vi.spyOn(volume, "lstat").mockImplementation(path =>
       path === forward ? Promise.resolve({ kind: "directory", dev: 7n, ino: 1n, size: 0, executable: false }) : originalStat(path));
     const result = await capture(ROOT);
@@ -170,7 +170,7 @@ windows.each(folderCaptures)("classifies network link text before probing any ta
       ? result.evidence.omissions.map(({ path, reason }) => ({ path, reason }))
       : result.diagnostics.filter(({ group }) => group === "lost").map(({ path, message }) => ({ path, reason: message }));
     expect(omissions).toEqual(["chained", "forward", "mapped", "unc"].map(name => ({
-      path: "server/" + name, reason: "link-to-network",
+      path: `server/${name}`, reason: "link-to-network",
     })));
     expect(volume.paths("queryDosDevice")).toEqual(expect.arrayContaining(["X:", "Y:"]));
     expect(volume.calls.filter(({ op, path }) => op !== "queryDosDevice" && !path.startsWith("C:\\"))).toEqual([]);
@@ -267,27 +267,27 @@ windows.each(folderCaptures)("refuses a file that gains a second link after the 
 windows.each(folderCaptures)("omits refused MCP references outside the draft walk in %s", async (_name, capture) => {
   await withVolume(async volume => {
     const auth = { auth: "api-key", apiKeyEnv: "EXAMPLE_API_KEY" };
-    volume.file(ROOT + "\\plugin.json", JSON.stringify({
+    volume.file(`${ROOT}\\plugin.json`, JSON.stringify({
       ...JSON.parse(MANIFEST),
       extensions: { [AVE_EXTENSION_NAMESPACE]: { mcpAuth: { deniedCommand: auth, deniedCwd: auth, healthy: auth } } },
-    })).file(ROOT + "\\mcp.json", JSON.stringify({
+    })).file(`${ROOT}\\mcp.json`, JSON.stringify({
       $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
       mcpServers: {
         deniedCommand: { type: "stdio", command: "./bin/denied.cmd" },
-        deniedCwd: { type: "stdio", command: "./server/healthy.cmd", cwd: "${PLUGIN_ROOT}/data/denied" },
+        deniedCwd: { type: "stdio", command: "./server/healthy.cmd", cwd: `\${PLUGIN_ROOT}/data/denied` },
         healthy: { type: "stdio", command: "./server/healthy.cmd" },
       },
-    })).file(ROOT + "\\server\\healthy.cmd", "fixture")
-      .link(ROOT + "\\bin\\denied.cmd", "C:\\outside\\denied.cmd")
-      .dir(ROOT + "\\data\\denied")
-      .fail(ROOT + "\\data", "EACCES");
+    })).file(`${ROOT}\\server\\healthy.cmd`, "fixture")
+      .link(`${ROOT}\\bin\\denied.cmd`, "C:\\outside\\denied.cmd")
+      .dir(`${ROOT}\\data\\denied`)
+      .fail(`${ROOT}\\data`, "EACCES");
     const result = await capture(ROOT);
-    const mcp = JSON.parse(result.files.find(file => file.path === "mcp.json")!.data.toString());
-    const manifest = JSON.parse(result.files.find(file => file.path === "plugin.json")!.data.toString());
+    const mcp = JSON.parse(result.files.find(file => file.path === "mcp.json")?.data.toString() ?? "{}");
+    const manifest = JSON.parse(result.files.find(file => file.path === "plugin.json")?.data.toString() ?? "{}");
     expect(Object.keys(mcp.mcpServers)).toEqual(["healthy"]);
     expect(manifest.extensions[AVE_EXTENSION_NAMESPACE].mcpAuth).toEqual({ healthy: auth });
     expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
-    expect(volume.paths("lstat")).toContain(ROOT + "\\data");
+    expect(volume.paths("lstat")).toContain(`${ROOT}\\data`);
   });
 });
 
@@ -300,26 +300,26 @@ const caseCases = [
 
 windows.each(caseCases)("checks $sample in $entry", async ({ capture, caseSensitive, noId, target, follows }) => {
   await withVolume(async volume => {
-    const note = ROOT + "\\server\\note.txt";
-    volume.file(note, "fixture notes").link(ROOT + "\\server\\alias.txt", target);
+    const note = `${ROOT}\\server\\note.txt`;
+    volume.file(note, "fixture notes").link(`${ROOT}\\server\\alias.txt`, target);
     const result = await capture(ROOT);
     const alias = result.files.find(file => file.path === "server/alias.txt");
     expect(alias?.data.toString()).toBe(follows ? "fixture notes" : undefined);
-    if (target !== "note.txt" && !noId) expect(volume.paths("lstat")).toContain(ROOT + "\\server\\" + target);
+    if (target !== "note.txt" && !noId) expect(volume.paths("lstat")).toContain(`${ROOT}\\server\\${target}`);
     expect(volume.paths("read").filter(path => path === note)).toHaveLength(1);
   }, noId, caseSensitive);
 });
 
 windows("omits a refused legacy MCP declaration and keeps an independent one", async () => {
   await withVolume(async volume => {
-    volume.remove(ROOT + "\\plugin.json")
-      .file(ROOT + "\\.claude-plugin\\plugin.json", JSON.stringify({
+    volume.remove(`${ROOT}\\plugin.json`)
+      .file(`${ROOT}\\.claude-plugin\\plugin.json`, JSON.stringify({
         name: "legacy-mcp", mcpServers: ["./config/denied.json", "config/healthy.json"],
       }))
-      .link(ROOT + "\\config\\denied.json", "C:\\outside\\mcp.json")
-      .file(ROOT + "\\config\\healthy.json", JSON.stringify({ mcpServers: { healthy: { command: "allowed" } } }));
+      .link(`${ROOT}\\config\\denied.json`, "C:\\outside\\mcp.json")
+      .file(`${ROOT}\\config\\healthy.json`, JSON.stringify({ mcpServers: { healthy: { command: "allowed" } } }));
     const result = await importStudioPackage(ROOT);
-    const output = JSON.parse(result.files.find(file => file.path === "mcp.json")!.data.toString());
+    const output = JSON.parse(result.files.find(file => file.path === "mcp.json")?.data.toString() ?? "{}");
     expect(Object.keys(output.mcpServers)).toEqual(["healthy"]);
     expect(result.diagnostics).toContainEqual({ group: "lost", path: "config/denied.json", message: "link-outside-folder" });
     expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
@@ -328,7 +328,7 @@ windows("omits a refused legacy MCP declaration and keeps an independent one", a
 
 windows("still rejects a genuinely missing legacy MCP declaration", async () => {
   await withVolume(async volume => {
-    volume.remove(ROOT + "\\plugin.json").file(ROOT + "\\.claude-plugin\\plugin.json", JSON.stringify({
+    volume.remove(`${ROOT}\\plugin.json`).file(`${ROOT}\\.claude-plugin\\plugin.json`, JSON.stringify({
       name: "legacy-mcp", mcpServers: "config/missing.json",
     }));
     await expect(importStudioPackage(ROOT)).rejects.toThrow("mcpServers declared file is missing: config/missing.json");
