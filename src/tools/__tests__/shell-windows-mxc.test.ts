@@ -13,9 +13,9 @@ import * as backendEvidence from "../../permissions/windows-confinement-evidence
 import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, win32 } from "node:path";
+import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
-import { configureHostResources } from "../../main/host-resources.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { consumeMxcExtensionAdmission, createMxcExtensionAdmission, registerMxcReleaseGateEvidence } from "../../permissions/mxc-extension-admission.js";
@@ -215,6 +215,8 @@ function executePowerShell(toolContext: ToolExecutionContext, command = "Write-O
   return new PowerShellTool().execute({ command, timeoutSeconds: 7 }, toolContext);
 }
 
+withSourceHostResources();
+
 describe("builtin shell — Windows MXC containers", () => {
   it.runIf(ORIGINAL_PLATFORM === "win32").each([1, 2])(
     "refuses a different working directory before container start %i",
@@ -398,7 +400,6 @@ describe("builtin shell — Windows MXC containers", () => {
       stdio: identity === undefined ? undefined : ["pipe", "pipe", "pipe", "pipe", "pipe"],
       bind: () => undefined, dispose() {},
     }));
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     vi.stubEnv("SystemRoot", "C:\\Windows");
     installationMock.resolve.mockReturnValue({ executable: String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
       kind: "windows-powershell", assertStillValid: () => {} });
@@ -525,12 +526,15 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(records.slice(0, stages.length)).toEqual(stages.map(stage => ({ id: expect.any(Number), stage, elapsedMs: expect.any(Number) })));
   });
 
-  it("observes only the approved command container and excludes its internal parser", async () => {
+  it.each([false, true])("observes only the caller command when launch admission fails: %s", async (refused) => {
     bootMxcShells();
     const write = vi.fn();
     const finish = vi.fn();
     const bindEgress = vi.fn();
-    const start = vi.fn(() => ({ signal: new AbortController().signal, write, finish, bindEgress, releaseHeldOutput: vi.fn(), revoke: vi.fn() }));
+    const start = vi.fn(() => {
+      if (refused) endMxcRoute();
+      return { signal: new AbortController().signal, write, finish, bindEgress, releaseHeldOutput: vi.fn(), revoke: vi.fn() };
+    });
     setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-observed" };
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-observed-")));
@@ -538,12 +542,18 @@ describe("builtin shell — Windows MXC containers", () => {
       const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
         () => executePowerShell(
           { ...context(identity.toolUseId), cwd, metadata: { ...context(identity.toolUseId).metadata, sessionId: identity.sessionId } })));
-      expect(result.isError).toBe(false);
+      expect(result.isError).toBe(refused);
       expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(2);
       expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ kind: "shell", command: "Write-Output hi", cwd,
         sandbox: { mode: "isolated", detail: "filesystem/process confinement" } }));
-      expect(write.mock.calls.map((call) => call[0]).join("")).toBe(`${CONTAINER_OUTPUT}\n`);
-      expect(finish).toHaveBeenCalledExactlyOnceWith(0, undefined);
+      if (refused) {
+        expect(childProcessMock.spawn.mock.calls.filter(([file]) => file === WXC_EXEC)).toHaveLength(1);
+        expect(write).not.toHaveBeenCalled();
+        expect(finish).toHaveBeenCalledExactlyOnceWith(null, "failed", { route: { kind: "not-run", reason: "container-refused" } });
+      } else {
+        expect(write.mock.calls.map((call) => call[0]).join("")).toBe(`${CONTAINER_OUTPUT}\n`);
+        expect(finish).toHaveBeenCalledExactlyOnceWith(0, undefined);
+      }
       expect(bindEgress).toHaveBeenCalledExactlyOnceWith(mxcLaunchMock.prepare.mock.calls[1][0].egressToken);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
@@ -2016,7 +2026,17 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("refuses a sandboxed Bash command with the PowerShell guidance instead of running it", async () => {
     bootMxcShells();
-    const result = await new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, context("bash-mxc"));
+    const finish = vi.fn();
+    const start = vi.fn(() => ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn() }));
+    setAgentTerminalObservationSink({ start, egress: vi.fn(), releaseSessions: vi.fn() });
+    const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "bash-mxc" };
+    const ctx = { ...context(identity.toolUseId), metadata: { ...identity } };
+    const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(identity,
+      () => new BashTool().execute({ command: "echo hi", timeoutSeconds: 7 }, ctx)));
+    expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({
+      command: "echo hi", route: { kind: "not-run", reason: "container-refused" },
+    }));
+    expect(finish).toHaveBeenCalledExactlyOnceWith(null, "failed");
     expect(result).toMatchObject({ isError: true, output: MXC_BASH_UNAVAILABLE_MESSAGE, metadata: { sandboxed: false } });
     expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
     expect(childProcessMock.spawn.mock.calls.some((call) => call[0] === WXC_EXEC)).toBe(false);

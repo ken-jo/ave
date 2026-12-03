@@ -204,10 +204,11 @@ function shellObservationSandbox(plan: HostShellExecutionPlan, disposable = fals
 }
 
 /** Observations started while a checked shell result is pending ({@link checkedShellResult}); their output is released only with that result. */
-const shellObservations = new AsyncLocalStorage<{ held: boolean; leases: AgentTerminalObservationLease[] }>();
+const shellObservations = new AsyncLocalStorage<{ held: boolean; attemptedObservation: boolean; leases: AgentTerminalObservationLease[] }>();
 
 function startShellObservation(command: string, cwd: string, route: ShellObservationRoute, token?: string) {
   const scope = shellObservations.getStore();
+  if (scope) scope.attemptedObservation = true;
   const observation = beginAgentTerminalObservation({ kind: "shell", command, cwd, ...route,
     ...(scope?.held ? { outputAvailability: "on-completion" as const, outputHeld: true as const } : {}) });
   if (observation) scope?.leases.push(observation);
@@ -2059,6 +2060,9 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
       // denied the named-object directory it creates at startup (measured,
       // 0xC0000022, in every session). The PowerShell tool runs contained;
       // an explicit host request still runs Bash after approval.
+      const route = commandRouteOf(getHostShellExecutionPlanAuditProjection(hostShellPlan), "container-refused");
+      startShellObservation(input.command, resolvedCwd, { route, sandbox: { mode: "unconfined", detail: "container-refused" } })
+        ?.finish(null, "failed");
       return {
         output: MXC_BASH_UNAVAILABLE_MESSAGE,
         isError: true,
@@ -2552,15 +2556,16 @@ async function checkedShellResult<T extends ToolExecutionResult>(
   const requiresResultCheck = verifiedShellRequiresResultCheck(handle, identity);
   // Agent observation of a checked execution follows the same quarantine as its result: no output before revalidation, none at all on refusal.
   const leases: AgentTerminalObservationLease[] = [];
+  const observationScope = { held: requiresResultCheck, attemptedObservation: false, leases };
   let result: T | SpawnResult;
   try {
-    result = await shellObservations.run({ held: requiresResultCheck, leases }, execute);
+    result = await shellObservations.run(observationScope, execute);
   } catch (error) {
     if (!requiresResultCheck) throw error;
     const prefix = identity.dialect === "powershell" ? "PowerShell " : "";
     result = { output: `${prefix}spawn failed: ${errorMessage(error)}`, isError: true, metadata: {} };
   }
-  if (leases.length === 0 && result.isError && !attempt.disposable) {
+  if (!observationScope.attemptedObservation && result.isError && !attempt.disposable) {
     const reason = signal?.aborted ? "cancelled-before-start" : attempt.plan.sandboxed ? "container-refused" : "denied";
     startShellObservation(attempt.command, attempt.cwd, {
       ...shellObservationSandbox(attempt.plan), route: commandRouteOf(attempt.plan, reason),
@@ -4800,6 +4805,7 @@ async function spawnPowerShellInMxc(
   let observation: AgentTerminalObservationLease | undefined;
   let collector: ReturnType<typeof createOutputCollector> | undefined;
   let observationEnded = false;
+  let launcherSpawned = false;
   const endObservation = (code: number | null, status?: Parameters<AgentTerminalObservationLease["finish"]>[1],
     ending?: Parameters<AgentTerminalObservationLease["finish"]>[2]): void => {
     if (observationEnded) return;
@@ -4924,6 +4930,7 @@ async function spawnPowerShellInMxc(
         // The launcher's own environment: the container's is in the request.
         env: launcherEnv,
       });
+      launcherSpawned = true;
       const launcher = child;
       held = bindForegroundShellHold(cwdHold, launcher, sessionId, bindHeldPolicy === undefined ? undefined : {
         bindReader: (pid, onFailure) => bindHeldPolicy(launcher, pid, onFailure),
@@ -4936,13 +4943,20 @@ async function spawnPowerShellInMxc(
     }
   } catch (error) {
     lifecycle.revoke();
-    const ended = await runReleaseSteps([() => endObservation(null, "failed")]);
+    const cancelled = signal?.aborted === true && error === signal.reason;
+    const ended = await runReleaseSteps([() => {
+      if (observation === undefined || launcherSpawned) endObservation(null, "failed");
+      else endObservation(null, cancelled ? "cancelled" : "failed", { route: commandRouteOf(
+        requireMxcObservationPlan(plan),
+        cancelled ? "cancelled-before-start" : "container-refused",
+      ) });
+    }]);
     const released = [...ended, ...await lifecycle.dispose()];
     if (error === controllerRevoked) {
       logReleaseFailures(MXC_SHELL_LABEL, released);
       throw error;
     }
-    if (signal?.aborted === true && error === signal.reason) {
+    if (cancelled) {
       return withContainedReleaseFailures({ output: "Shell command cancelled.", isError: true, metadata: { aborted: true, sandboxed: false } }, released);
     }
     if (error instanceof HostShellDirectoryHoldError) return withContainedReleaseFailures(mxcSpawnFailure(`${failurePrefix}${error.message}`), released);
