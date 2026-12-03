@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { join, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { getHostResources } from "../main/host-resources.js";
@@ -367,15 +367,23 @@ export function mxcSupervisorEnvironment(base: Readonly<Record<string, string>> 
     LOCALAPPDATA: stateDirectory, ELECTRON_RUN_AS_NODE: "1" };
 }
 
+export function resolveMxcExtensionSupervisor() {
+  if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
+  const { isPackaged, resourcePath } = getHostResources();
+  if (!isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
+  const nodeModules = join(resourcePath, "app.asar.unpacked", "node_modules");
+  const entry = join(resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  if (!statSync(entry, { throwIfNoEntry: false })?.isFile() || !statSync(nodeModules, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
+  }
+  return { resourcePath, nodeModules, entry };
+}
+
 async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnOptions, holder?: {
   cwdHold: HeldWindowsDirectory;
   beforeSpawn: () => void; beforeSupervisor: () => void; paths: readonly string[]; watchRelease: (revoke: () => void) => () => void;
 }): Promise<OwnedMxcExtensionProcess> {
-  if (process.platform !== "win32") throw new MxcCapabilityUnavailableError("Native extension processes require Windows");
-  const resources = getHostResources();
-  if (!resources.isPackaged) throw new MxcCapabilityUnavailableError("Native extension processes require a verified packaged installation");
-  const nodeModules = join(resources.resourcePath, "app.asar.unpacked", "node_modules");
-  const entry = join(resources.resourcePath, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+  const { resourcePath, nodeModules, entry } = resolveMxcExtensionSupervisor();
   // The supervisor needs only the runtime mode; the admitted container environment
   // is a separate sealed request and never inherits the supervisor's environment.
   assertMxcExtensionRequest(request);
@@ -407,7 +415,7 @@ async function spawnPackaged(request: ContainerRequest, options: MxcNativeSpawnO
   try {
     const env = commitUnderAdmission(beforeSupervisor, () => mxcSupervisorEnvironment());
     return await spawnWith(request, nodeModules, entry, (file, modules, generation) => spawnManaged(process.execPath, [file, modules, generation], {
-      env, cwd: resources.resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
+      env, cwd: resourcePath, stdio: ["pipe", "pipe", "pipe", "pipe"],
     }, { label: "extension-native-supervisor" }), options.signal, options.onLifecycle, holder?.beforeSpawn, options.onOwned,
     { beforeSupervisor, beforeReady: assertDirectoryHold, release, watchRelease: holder?.watchRelease });
   } finally { release.revoke(); }

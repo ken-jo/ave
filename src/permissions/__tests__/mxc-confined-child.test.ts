@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   replacedPaths: new Set<string>(),
   nativeRoot: undefined as string | undefined,
   missing: new Set<string>(),
+  resolveSupervisor: vi.fn(),
   spawn: vi.fn(), close: vi.fn(), admit: vi.fn(), validate: vi.fn(), allowed: vi.fn(), lease: vi.fn(),
   pierceNotices: vi.fn(() => []),
   // The runtime root start-up proved, or the refusal of one that was not.
@@ -70,7 +71,10 @@ vi.mock("../sandbox-capability.js", async (original) => {
   };
 });
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
-vi.mock("../mxc-extension-process.js", () => ({ spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args) }));
+vi.mock("../mxc-extension-process.js", () => ({
+  spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
+  resolveMxcExtensionSupervisor: () => state.resolveSupervisor(),
+}));
 vi.mock("../admitted-obligation.js", async (original) => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
   windowsObligationsApply: () => process.platform === "win32",
@@ -367,7 +371,7 @@ describe("native confined holder admission", () => {
     await holder.release();
   });
 
-  it("refuses a vacant protected name beneath an existing in-grant directory the holder could rename", async () => {
+  it.each([true, false])("preflights supervisor availability (%s) for a protected-name conflict", async supervisorPresent => {
     configureHostResources({ resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
     const deny = "D:\\work\\.ave\\commands";
     state.missing.add(deny);
@@ -375,10 +379,16 @@ describe("native confined holder admission", () => {
       allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: ["D:\\work"],
       denyRead: [], denyWrite: [deny], requiredWriteDenies: [deny], protectedFloor: [],
     }), assertStillValid: state.validate });
-    await expect(spawnMxcConfinedChild({
+    if (!supervisorPresent) state.resolveSupervisor.mockImplementationOnce(() => {
+      throw new MxcCapabilityUnavailableError("Native extension supervisor is unavailable");
+    });
+    const start = spawnMxcConfinedChild({
       ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
-    })).rejects.toMatchObject({ code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
-      scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name" }] });
+    });
+    await expect(start).rejects.toMatchObject(supervisorPresent
+      ? { code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
+        scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name" }] }
+      : { name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
   });

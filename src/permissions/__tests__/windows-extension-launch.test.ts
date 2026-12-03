@@ -8,6 +8,7 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setExtensionStartAsker } from "../extension-start-consent.js";
+import { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
@@ -50,10 +51,12 @@ const runtime = vi.hoisted(() => {
   const account = { isCurrent: () => true };
   return {
     account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn(),
+    mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     readiness: "unavailable", releaseRefused: false, releaseRegistered: true,
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
     imageAlias: undefined as { path: string; target: string } | undefined,
+    resourcePath: undefined as string | undefined,
     revisions: new Map<string, string>(), deniedPaths: [] as string[],
   };
 });
@@ -71,9 +74,14 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => ({
   readWindowsDacls: () => [{ exists: true, currentUserSid: "S-1-5-21-1000", elevated: false }],
 }));
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
+vi.mock("../../main/host-resources.js", async original => {
+  const actual = await original<typeof import("../../main/host-resources.js")>();
+  return { ...actual, getHostResources: () => runtime.resourcePath === undefined ? actual.getHostResources()
+    : { resourcePath: runtime.resourcePath, isPackaged: true } };
+});
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
-  getExtensionBackendPlan: () => runtime.ready ? { selectedBackend: "mxc", readiness: "ready" }
+  getExtensionBackendPlan: () => runtime.ready ? runtime.mxcPlan
     : { selectedBackend: "none", readiness: runtime.readiness },
   getWindowsSandboxSubstrate: () => ({ mxc: { state: "unavailable", containerBackendAbsent: true } }),
 }));
@@ -148,9 +156,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.bootstrap = undefined;
     runtime.projectIdentity = undefined;
     runtime.imageAlias = undefined;
+    runtime.resourcePath = undefined;
     runtime.revisions.clear();
     runtime.spawn.mockReset();
-    startMxc.mockClear();
+    startMxc.mockReset();
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
   afterEach(() => {
@@ -372,6 +381,36 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin({ ...input(), command: image, args: [...args] })).rejects.toThrow();
     expect(ask).toHaveBeenCalledOnce();
     expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.runOnceOnly).toBeUndefined();
+  });
+
+  it.each(["before the offer", "at helper readiness"] as const)("refuses a protected-name host launch with a supervisor missing %s", async when => {
+    runtime.ready = true;
+    runtime.resourcePath = cwd;
+    const supervisor = join(cwd, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+    mkdirSync(join(cwd, "app.asar.unpacked", "node_modules"), { recursive: true });
+    mkdirSync(join(supervisor, ".."), { recursive: true });
+    if (when === "at helper readiness") writeFileSync(supervisor, "fixture supervisor");
+    const deny = join(cwd, ".ave", "commands");
+    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
+      { denied: deny, grant: cwd, kind: "required-protected-name", identities: [] },
+    ]);
+    startMxc.mockRejectedValueOnce(limitation);
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      if (when === "at helper readiness") rmSync(supervisor);
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "yes"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    const failure: unknown = await begin({ ...input(), limitation }).catch((error: unknown) => error);
+    expect(create).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(when === "before the offer" ? 0 : 1);
+    expect(startMxc).toHaveBeenCalledTimes(when === "before the offer" ? 0 : 1);
+    expect(failure).toMatchObject({ name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
   });
 
   it.each(["checking", "rejected", "refused record"])("keeps a separate %s refusal ahead of platform absence", async blocker => {

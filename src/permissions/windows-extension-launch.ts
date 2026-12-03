@@ -14,6 +14,7 @@ import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError, type ExtensionStartUnconfinedCause } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type ProtectedNameScope } from "./mxc-extension-errors.js";
+import { resolveMxcExtensionSupervisor } from "./mxc-extension-process.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
@@ -302,7 +303,11 @@ export async function startTrustedWindowsExtension<T>(
     };
     if (input.limitation !== undefined) {
       cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };
-      probeCurrent = () => getExtensionBackendPlan() === expectedPlan;
+      probeCurrent = () => {
+        if (getExtensionBackendPlan() !== expectedPlan) return false;
+        resolveMxcExtensionSupervisor();
+        return true;
+      };
     } else {
       const proof = await proveUnsupported();
       cause = { kind: "unsupported-isolation-backend", code: proof.code };
