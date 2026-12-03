@@ -175,9 +175,9 @@ function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarket
   return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }) };
 }
 
-describe("loadInstalledContent", () => {
-  withSourceHostResources();
+withSourceHostResources();
 
+describe("loadInstalledContent", () => {
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "ave-installed-content-"));
@@ -598,9 +598,11 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
       await mkdir(snapshots, { recursive: true });
       const historical = ["a", "b"].map((letter) => join(snapshots, `${letter.repeat(40)}.json`));
       const unreferenced = join(snapshots, `${"e".repeat(40)}.json`);
-      await Promise.all([...historical, unreferenced].map((snapshot) => writeFile(snapshot, "{}")));
+      const pin = "c".repeat(40);
+      await Promise.all([...historical, unreferenced, join(snapshots, `${pin}.json`)].map((snapshot) => writeFile(snapshot, "{}")));
+      await writeFile(join(snapshots, "..", "state.json"), JSON.stringify({ pinnedCommit: pin, enabled: true }));
       // biome-ignore lint/complexity/useLiteralKeys: Exercise the source sync keep set with independently chosen pins.
-      await harness.syncer["prune"]("fixture", "c".repeat(40), "d".repeat(40));
+      await harness.syncer["prune"]("fixture", pin, "d".repeat(40));
       for (const snapshot of historical) expect(await readFile(snapshot, "utf8")).toBe("{}");
       await expect(access(unreferenced)).rejects.toHaveProperty("code", "ENOENT");
     } finally {

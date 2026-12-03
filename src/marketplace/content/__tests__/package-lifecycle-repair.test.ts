@@ -21,6 +21,8 @@ import { contentInstallRecords } from "../../app/ports.js";
 import { revocationFeed } from "../../app/revocations.js";
 import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
+import { retainedCommitsFrom } from "../../sources/retained.js";
+import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
 import { contentLedgerOrigins, updateRecoveryIdentities } from "../ledger.js";
 import { InstalledContentService } from "../service.js";
 import { ContentStore, type StagedContent } from "../store.js";
@@ -110,6 +112,14 @@ describe("package repair publication", () => {
     }
     await authority.writeAuthorityFileAtomicAtPath(ledgerPath, JSON.stringify({ version, packages: [candidate, sibling], pendingInstall: journal }));
     const preRepairSettings = readFileSync(settingsPath);
+    const sources = join(fixture.root, "marketplaces");
+    const source = join(sources, "fixture");
+    const pinned = "9".repeat(40);
+    const unrelatedSnapshot = join(source, "snapshots", `${"f".repeat(40)}.json`);
+    await authority.writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: pinned }));
+    for (const commit of [pinned, prior.origin.commit, candidate.origin.commit, sibling.origin.commit]) {
+      await authority.writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit}.json`), "{}");
+    }
     const open = async () => {
       const settings = makeSettings();
       const selections = () => settings.getSavedMarketplaceContentSelection();
@@ -185,9 +195,18 @@ describe("package repair publication", () => {
         { kind: prior.kind, name: prior.name, versions: "*", action: "uninstall", reason: "Fixture", at: "2026-01-01T00:00:00Z" },
       ]);
       expect(feed.rules).toHaveLength(visible ? 1 : 0);
-      const retained = await contentLedgerOrigins(ledgerPath, view.selections, "retained")();
+      const retainedOrigins = contentLedgerOrigins(ledgerPath, view.selections, "retained");
+      const retained = await retainedOrigins();
       expect(retained.map(({ commit }) => commit)).toEqual(expect.arrayContaining([prior.origin.commit, candidate.origin.commit, sibling.origin.commit]));
-      for (const entry of [prior, candidate, sibling]) expect(existsSync(view.store.packageDir(entry))).toBe(true);
+      const syncer = new SourceSyncer({ root: sources, retainedCommits: retainedCommitsFrom([retainedOrigins]) } as SourceSyncOptions);
+      await fs.writeFile(unrelatedSnapshot, "{}");
+      // biome-ignore lint/complexity/useLiteralKeys: Invoke the actual pruning phase without a remote or folder fetch.
+      await syncer["prune"]("fixture", pinned, null);
+      expect(existsSync(unrelatedSnapshot)).toBe(false);
+      for (const entry of [prior, candidate, sibling]) {
+        expect(existsSync(view.store.packageDir(entry))).toBe(true);
+        expect(existsSync(join(source, "snapshots", `${entry.origin.commit}.json`))).toBe(true);
+      }
     };
     await observe(installed, "withheld-ambiguous");
     await assertControls(true);

@@ -85,8 +85,10 @@ export async function reopenRecovery(options: ConstructorParameters<typeof Setti
   return recoveryRuntime(new SettingsService({ ...options, sealLegacyMarketplace }), packageRoot);
 }
 
-export async function recoveryRuntime(settings: SettingsService, packageRoot: string) {
-  const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+export async function recoveryRuntime(
+  settings: SettingsService, packageRoot: string, mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+) {
+  const deps = { settingsService: settings, mcpManager,
     getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
   const token = `t${"a".repeat(32)}`;
   const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
