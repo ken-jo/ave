@@ -24,7 +24,7 @@ import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
 import { useOptionalChatContext } from "../context/ChatContext.js";
 import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
-import { commandRouteLabel } from "../../../shared/shell-execution-environment.js";
+import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
@@ -215,7 +215,7 @@ function ToolSandboxBadge({ mode }: { mode?: ToolSandboxDisplay }) {
       variant="outline"
       className={cn("shrink-0 px-1 py-0 text-tiny",
         host ? "border-primary/(--opacity-medium) text-primary" : "border-agent/(--opacity-medium) text-agent")}
-      title={legacy ? t(`terminalObservation.sandbox.${mode}`) : label}
+      title={legacy ? t(`terminalObservation.sandbox.${mode}`) : commandRouteBackendDetail(mode, t) ?? label}
       data-testid="tool-sandbox"
       data-sandbox-mode={legacy ? mode : mode.kind}
     >

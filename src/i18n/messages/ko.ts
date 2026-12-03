@@ -6314,7 +6314,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "terminalObservation.scope.project": "이 프로젝트",
   "terminalObservation.scope.always": "항상",
   "terminalObservation.scope.none": "허용 없음",
-  "commandRoute.contained": "격리",
+  "commandRoute.backend": "격리 백엔드: {backend}",
   "commandRoute.host": "호스트",
   "commandRoute.not-run": "실행 안 됨",
   "commandRoute.reason.conversation-off": "이 대화에서 격리 꺼짐",

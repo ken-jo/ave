@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { getLocale, setLocale, t } from "../../i18n/runtime.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection, HOME_PRIVACY_HELPER_UNAVAILABLE_SHELL_DENIAL } from "../../permissions/host-shell-execution-plan.js";
-import { commandRouteLabel, preStartCommandRouteOf, shellExecutionEnvironmentLines, shellExecutionEnvironmentPrompt } from "../shell-execution-environment.js";
+import { commandRouteBackendDetail, commandRouteLabel, preStartCommandRouteOf, shellExecutionEnvironmentLines, shellExecutionEnvironmentPrompt } from "../shell-execution-environment.js";
 
 function helperUnavailablePlan() {
   return buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false,
@@ -46,6 +46,8 @@ describe("shell execution environment", () => {
 
     expect(cardPlan.route).toEqual({ kind: "contained", backend: "process-container" });
     expect(blockRoute).toEqual({ kind: "not-run", reason, selectedRoute: cardPlan.route });
+    expect(commandRouteLabel(cardPlan.route, t)).toBe(t("terminalObservation.isolatedLabel"));
+    expect(commandRouteBackendDetail(blockRoute, t)).toBe(t("commandRoute.backend", { backend: "process-container" }));
     expect(commandRouteLabel(blockRoute, t)).toBe(
       `${shellExecutionEnvironmentLines(cardPlan)[0]} / ${t("commandRoute.not-run")} · ${t(`commandRoute.reason.${reason}`)}`,
     );

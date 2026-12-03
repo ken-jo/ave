@@ -108,8 +108,14 @@ describe("ToolApprovalContent sandbox confines label", () => {
       sandbox: { mode: projection.route.kind === "contained" ? "isolated" : "unconfined", detail: "" },
     }] }} />);
     const line = commandRouteLabel(projection.route, t);
-    expect(container.querySelector('[data-testid="tool-approval-shell-environment"] p')).toHaveTextContent(line);
-    expect(screen.getByText(line, { selector: "span" })).toBeInTheDocument();
+    const cardRoute = container.querySelector('[data-testid="tool-approval-shell-environment"] p');
+    const blockRoute = screen.getByText(line, { selector: "span" });
+    expect(cardRoute?.textContent).toBe(line);
+    expect(blockRoute).toBeInTheDocument();
+    if (projection.route.kind === "contained") {
+      expect(line).toBe("에이전트 (격리)");
+      for (const element of [cardRoute, blockRoute]) expect(element).toHaveAttribute("title", "격리 백엔드: seatbelt");
+    }
   });
 
   it("names the broker guest instead of calling it partial isolation", () => {

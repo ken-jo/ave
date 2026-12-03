@@ -6312,7 +6312,7 @@ export const en = {
   "terminalObservation.scope.project": "this project",
   "terminalObservation.scope.always": "always",
   "terminalObservation.scope.none": "no permission grant",
-  "commandRoute.contained": "Isolated",
+  "commandRoute.backend": "Isolation backend: {backend}",
   "commandRoute.host": "Host",
   "commandRoute.not-run": "Not run",
   "commandRoute.reason.conversation-off": "Isolation disabled for this conversation",

@@ -42,12 +42,17 @@ export function preStartCommandRouteOf(
 }
 
 export function commandRouteLabel(route: CommandRoute, translate: typeof t): string {
+  if (route.kind === "contained") return translate("terminalObservation.isolatedLabel");
   const label = translate(`commandRoute.${route.kind}`);
-  const detail = route.kind === "contained" ? route.backend : translate(`commandRoute.reason.${route.reason}`);
-  const outcome = `${label} · ${detail}`;
+  const outcome = `${label} · ${translate(`commandRoute.reason.${route.reason}`)}`;
   return route.kind === "not-run" && route.selectedRoute !== undefined
     ? `${commandRouteLabel(route.selectedRoute, translate)} / ${outcome}`
     : outcome;
+}
+
+export function commandRouteBackendDetail(route: CommandRoute, translate: typeof t): string | undefined {
+  const selected = route.kind === "not-run" ? route.selectedRoute : route;
+  return selected?.kind === "contained" ? translate("commandRoute.backend", { backend: selected.backend }) : undefined;
 }
 
 const INSTALL_HINT_NAMES = { bubblewrap: "bubblewrap (bwrap)", socat: "socat", ripgrep: "ripgrep (rg)" } as const;

@@ -63,7 +63,7 @@ import { ApprovalEditDiff } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
-import { shellExecutionEnvironmentLines } from "../../../shared/shell-execution-environment.js";
+import { commandRouteBackendDetail, shellExecutionEnvironmentLines } from "../../../shared/shell-execution-environment.js";
 import { containerPlatform } from "../../../shared/container-platform.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ApprovalDecisionBar, decisionSlotsDisabled, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
@@ -1187,7 +1187,11 @@ export function ToolApprovalContent({
                   ) : null}
                   {request.executionPlan ? (
                     <div className="mt-1 space-y-0.5 text-xs text-muted-foreground" data-testid="tool-approval-shell-environment">
-                      {shellExecutionEnvironmentLines(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).map((line) => <p key={line}>{line}</p>)}
+                      {shellExecutionEnvironmentLines(request.executionPlan, { sessionOffered: offersFloorSessionWaiver(request.shellRule) }).map((line, index) => (
+                        <p key={line} title={index === 0 && request.executionPlan?.route ? commandRouteBackendDetail(request.executionPlan.route, tHook) : undefined}>
+                          {line}
+                        </p>
+                      ))}
                     </div>
                   ) : null}
                   {requiresHostConsent ? (
