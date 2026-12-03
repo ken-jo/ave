@@ -46,6 +46,7 @@ describe("installed content mutation admission", () => {
     expect(ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [key] })).toEqual(new Set([key]));
     const before = await reopenRecovery(options, packages);
     await before.content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY);
+    await reopenRecovery(options, packages);
     const original = readFileSync(path);
     const saved = JSON.parse(original.toString());
     const removalId = saved.marketplace.contentSelections[key];
@@ -55,6 +56,7 @@ describe("installed content mutation admission", () => {
       kind: "provider", name, origin: expect.objectContaining({ installId: removalId }),
       settingsBinding: expect.objectContaining({ removed: true }),
     }));
+    expect(JSON.parse(ledger.toString())).not.toHaveProperty("settingsRepairs");
     expect(ledgerModule.updateRecoveryIdentities(ledgerPath, { add: keys })).toEqual(new Set(keys));
     const record = readFileSync(recordPath);
     const winner = JSON.stringify({ ...saved, features: { ...saved.features, onboardingCompleted: true } }, null, 2);
