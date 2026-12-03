@@ -55,7 +55,7 @@ import {
   assertSafeArtifactSlug,
 } from "../plugin-artifact-store.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
-import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
 import { PLUGIN_SOCKET_DISCARD_DIR_NAME } from "../plugin-storage-layout.js";
 import * as installedEntryFs from "../installed-entry-fs.js";
 import { cleanupTmpDir, makeStore, makeTmpDir } from "./artifact-store-test-helpers.js";

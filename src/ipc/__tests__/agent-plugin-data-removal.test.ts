@@ -9,7 +9,7 @@ import { setProcessPlatform } from "../../__tests__/support/process-platform.js"
 import { agentPluginDataDir } from "../../marketplace/content/agent-plugin-data.js";
 import { ContentLedger } from "../../marketplace/content/ledger.js";
 import { removeAgentPluginData } from "../domains/marketplace-content.js";
-import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-layout.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 
 withSourceHostResources();

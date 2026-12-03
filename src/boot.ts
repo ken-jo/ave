@@ -53,7 +53,7 @@ import { configureHostResources, getConfiguredHostResources } from "./main/host-
 import { CHANNELS } from "./contract/app-contract.js";
 import { basename, join, resolve } from "node:path";
 import { sweepOrphanUninstallDirs } from "./plugins/orphan-uninstall-sweeper.js";
-import { sweepAgentPluginData } from "./marketplace/content/agent-plugin-data.js";
+import { sweepAgentPluginData } from "./marketplace/content/agent-plugin-data-retirement.js";
 import { migratePluginHostStorage, sweepPluginSocketDiscardDirs } from "./plugins/plugin-storage-layout.js";
 import { preparePluginRegistryForBoot } from "./plugins/plugin-boot-recovery.js";
 import { purgeStaleSessionDiffDirs, clearSessionDiffCache,

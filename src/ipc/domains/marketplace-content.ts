@@ -26,7 +26,7 @@ import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
 import { agentPluginDataRoot } from "../../marketplace/content/agent-plugin-data.js";
-import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-layout.js";
 import { confinedProcessesMayBeRunning } from "../../lib/confined-process-phase.js";
 import { proveRemoval, removeContent } from "../../marketplace/content/removal.js";
 import { randomBytes } from "node:crypto";

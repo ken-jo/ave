@@ -35,7 +35,8 @@ import {
 } from "../plugin-removal-transaction.js";
 import { updatePluginRegistry } from "../registry.js";
 import { sweepOrphanUninstallDirs } from "../orphan-uninstall-sweeper.js";
-import { TOMBSTONE_SUBDIR, restoreOwnerAccess } from "../installed-entry-fs.js";
+import { restoreOwnerAccess } from "../installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 import { readPluginDataFixture, seedPluginDataFixture } from "./test-helpers.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";

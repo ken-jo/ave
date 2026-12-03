@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sweepOrphanUninstallDirs } from "../orphan-uninstall-sweeper.js";
-import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 import { makeTestTreeWritable, seedChildLockedTree } from "./test-helpers.js";
 
