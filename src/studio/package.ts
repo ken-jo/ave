@@ -276,7 +276,18 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   await checkBindings();
   if (!win32.basename(path).toLowerCase().endsWith(".zip")) return captureStudioFolder(binding, capture);
 
-  // Traversing to an exact ZIP can succeed even when its ancestor cannot be listed.
+  // A guarded lookup of an absent child can identify a directory without listing
+  // its parents or requiring a file ID for the directory itself.
+  const child = win32.join(path, `.ave-selection-${randomUUID()}`);
+  const directory = await statWindowsFolderEntry(child, windowsBindings()).then(
+    () => false,
+    (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT",
+  );
+  if (directory) {
+    await checkBindings();
+    return captureStudioFolder(binding, capture);
+  }
+
   const held = await holdWindowsFolderSelection(path, windowsBindings());
   const pinned = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, queryDosDevice: boundQuery });
   let result: T;

@@ -22,11 +22,11 @@ const folderCaptures = [
   ["draft import", importStudioPackage],
 ] as const;
 
-async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof native.holdWindowsFolderSelection>) => Promise<void>, noId = false, caseSensitive = false) {
+async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof native.holdWindowsFolderSelection>) => Promise<void>, noId = false, caseSensitive = false, root = ROOT) {
   const volume = new FakeVolume("win32", { caseSensitive, drives: {
     "C:": "\\Device\\HarddiskVolume1", "X:": "\\??\\Y:\\mapped", "Y:": "\\Device\\Mup\\host\\share",
   } });
-  volume.file(`${ROOT}\\plugin.json`, MANIFEST).file(PAYLOAD, "payload");
+  volume.file(`${root}\\plugin.json`, MANIFEST).file(`${root}\\README.md`, "payload");
   const query = vi.spyOn(native, "queryDosDevice").mockImplementation(volume.queryDosDevice.bind(volume));
   const stat = async (path: string) => {
     const info = await volume.lstat(path);
@@ -185,6 +185,25 @@ windows.each(folderCaptures)("captures a volume without a usable file identity t
     expect(volume.paths("read").filter(path => path === PAYLOAD)).toHaveLength(1);
     expect(hold).not.toHaveBeenCalled();
   }, true);
+});
+
+windows.each(folderCaptures)("captures a .zip-named directory without a usable file identity in %s", async (_name, capture) => {
+  const root = "C:\\package.zip";
+  await withVolume(async (volume, hold) => {
+    const stat = vi.spyOn(native, "statWindowsFolderEntry").mockImplementation(async path => {
+      expect(path).toMatch(/^C:\\package\.zip\\\.ave-selection-/u);
+      await volume.lstat(path);
+      throw new Error("Probe should reference an absent child");
+    });
+    try {
+      const result = await capture(root);
+      expect(result.files.find(({ path }) => path === "README.md")?.data.toString()).toBe("payload");
+      expect(volume.paths("read").filter(path => path === `${root}\\README.md`)).toHaveLength(1);
+      expect(hold).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+    }
+  }, true, false, root);
 });
 
 const mutationCases = ["size", "mtime", "identity", "ctime"].flatMap(field =>
