@@ -112,7 +112,10 @@ export class ScriptHookManager {
   }
 
   private async registryFor(options?: RunOneHookOptions): Promise<HookRegistryEntry[]> {
-    const registry = this.snapshotRegistry();
+    const snapshot = this.snapshotRegistry();
+    const sources = new Set(snapshot.flatMap(({ owner }) => owner?.localExecution ? [owner.localExecution.refreshPolicy] : []));
+    for (const refresh of sources) await refresh();
+    const registry = snapshot.filter((entry) => !entry.owner?.localExecution || entry.owner.localExecution.isCurrent(options?.cwd));
     if (this.projectHookResolver && options?.cwd && !this.hookPolicy.allowManagedHooksOnly && !this.hookPolicy.disableAllHooks) {
       registry.push(...await this.projectHookResolver(options.cwd));
     }

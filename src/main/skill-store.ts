@@ -678,6 +678,7 @@ export class SkillStore {
     if (parseMcpSkillSelector(name)) return this.mcpSource?.load(name) ?? null;
     if (AGENT_PLUGIN_SKILL_SELECTOR_ALLOWLIST.test(name)) {
       const selector = parseAgentPluginSkillSelector(name);
+      await this.localSkills.get(name)?.localOrigin?.refreshPolicy();
       return selector ? this.getProjectedSkill(name, workspace) ?? null : null;
     }
     if (PLUGIN_SKILL_SELECTOR_ALLOWLIST.test(name)) {

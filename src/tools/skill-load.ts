@@ -218,6 +218,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
         }
       }
       if (!invocationCurrent() || !await refreshController() || !invocationCurrent()) return interrupted();
+      await skill.localOrigin?.refreshPolicy();
       if (!skillCurrent()) return skillChanged();
       const lateSkillDenial = deps.overlay.mcpAdmissionDenial?.(deps.store, sessionId, "skill_load", { skillName });
       if (lateSkillDenial) return { output: JSON.stringify({ error: lateSkillDenial }), isError: true };

@@ -196,6 +196,13 @@ export class PersonaPromptStore {
       ...[...this.localTemplates.values()].filter(({ origin }) => origin.isCurrent(workspace)).map(({ prompt }) => prompt)];
   }
 
+  async getLocalTemplate(id: string, workspace?: string): Promise<AgentPluginTemplatePrompt | null> {
+    const current = this.localTemplates.get(id);
+    if (!current) return null;
+    await current.origin.refreshPolicy();
+    return this.localTemplates.get(id) === current && current.origin.isCurrent(workspace) ? current.prompt : null;
+  }
+
   async list(workspace?: string): Promise<PersonaPrompt[]> {
     let entries: Dirent[];
     try {
@@ -288,7 +295,8 @@ export class PersonaPromptStore {
     }
     if (trimmed.startsWith("local:")) {
       const prompt = this.localPersonas.get(trimmed);
-      return prompt?.localOrigin?.isCurrent(workspace) ? prompt : null;
+      await prompt?.localOrigin?.refreshPolicy();
+      return this.localPersonas.get(trimmed) === prompt && prompt?.localOrigin?.isCurrent(workspace) ? prompt : null;
     }
     if (trimmed.startsWith("agent-plugin:")) return this.agentPluginPersonas.get(trimmed) ?? null;
     if (trimmed.startsWith("extension:")) return this.extensionPersonas.get(trimmed) ?? null;

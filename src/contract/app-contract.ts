@@ -382,6 +382,8 @@ export const CHANNELS = {
     listLocalContent: "ave:plugin-studio:local-content:list",
     trustLocalProject: "ave:plugin-studio:local-content:trust-project",
     linkLocalFolder: "ave:plugin-studio:local-content:link",
+    openLocalAuthoringDirectory: "ave:plugin-studio:local-content:open-authoring-directory",
+    approveLocalExecution: "ave:plugin-studio:local-content:approve-execution",
     reloadLocalContent: "ave:plugin-studio:local-content:reload",
     unlinkLocalFolder: "ave:plugin-studio:local-content:unlink",
     installFromFile: "ave:plugin-studio:file:install",

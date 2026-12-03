@@ -671,6 +671,7 @@ describe("preload contextBridge world shape lock", () => {
           "pauseSessionGoal": "function",
           "pickSettingsDirectory": "function",
           "pluginStudio": [
+            "approveLocalExecution",
             "availableParts",
             "confirmConnectorCopy",
             "connectorCopyPreview",
@@ -682,6 +683,7 @@ describe("preload contextBridge world shape lock", () => {
             "linkLocalFolder",
             "listDrafts",
             "listLocalContent",
+            "openLocalAuthoringDirectory",
             "previewInstallFromFile",
             "readDraft",
             "reloadLocalContent",

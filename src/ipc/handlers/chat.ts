@@ -455,8 +455,7 @@ export async function handleChatSend(
     try {
       abortSignal?.throwIfAborted();
       if (pluginPromptId?.startsWith("local:")) {
-        const template = personaPromptStore?.listTemplates(conversationLoop.getSessionProjectRoot?.() ?? undefined)
-          .find((prompt) => prompt.id === pluginPromptId);
+        const template = await personaPromptStore?.getLocalTemplate(pluginPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
         if (!template || parseStagedEnvelope(input)?.source !== agentPluginPromptEnvelopeSource(template)) {
           return { ok: false, error: "local-prompt-unavailable" };
         }

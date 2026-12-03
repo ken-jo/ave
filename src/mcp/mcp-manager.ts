@@ -35,7 +35,7 @@ import { MAX_SERVER_ID_LEN } from "../shared/mcp-app-partition.js";
 import { t } from "../i18n/index.js";
 import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
 import { containsStoredCredential } from "./studio-credential-guard.js";
-import type { PluginMcpOwner, PluginMcpTrustStore, PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
+import { bundledMcpPackageId, type PluginMcpOwner, type PluginMcpTrustStore, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-generation.js";
 import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
@@ -60,6 +60,7 @@ interface BundledCredentialDeclaration {
   oauth?: McpHttpServerConfig["oauth"];
   apiKeyEnv?: string;
   apiKeyHeader?: string;
+  credentialDefinition?: string;
   args?: string[];
   env?: Record<string, string>;
 }
@@ -343,7 +344,7 @@ export class McpManager {
     const separator = packageId.indexOf("/");
     const kind = packageId.slice(0, separator);
     const name = packageId.slice(separator + 1);
-    if ((kind !== "plugin" && kind !== "agent-plugin") || !name) {
+    if ((kind !== "plugin" && kind !== "agent-plugin" && kind !== "local-agent-plugin") || !name) {
       throw new Error("bundled MCP approval has an invalid package identity");
     }
     return { kind, name };
@@ -352,7 +353,7 @@ export class McpManager {
   bundledCredentialRefForConfigId(id: string): { packageRef: BundledPackageRef; server: string } | null {
     const owner = this.bundledOwners.get(id);
     if (owner && this.activeBundledServerIds.has(id)) {
-      return { packageRef: this.packageRefFromApproval(owner.pluginId.startsWith("agent-plugin/") ? owner.pluginId : `plugin/${owner.pluginId}`), server: owner.localId };
+      return { packageRef: this.packageRefFromApproval(bundledMcpPackageId(owner)), server: owner.localId };
     }
     return parseBundledConfigId(id);
   }
@@ -1108,7 +1109,7 @@ export class McpManager {
         ) {
           throw new Error(`bundled MCP owner mismatch for '${projection.serverId}'`);
         }
-        if (!policyApproval && !trust.isApproved(projection)) {
+        if ((!policyApproval || projection.owner.localExecution) && !trust.isApproved(projection)) {
           if (replacingConnection) throw new Error("bundled MCP trust required");
           continue;
         }
@@ -1159,9 +1160,10 @@ export class McpManager {
           if (!bundled) throw new Error("bundled MCP approval is missing its package identity");
           const packageRef = this.packageRefFromApproval(bundled.package);
           const stored = await this.bundledSecrets.getSecret(bundledCredentialKey(packageRef, bundled.server));
-          const bound = packageRef.kind === "agent-plugin" ? readBoundBundledCredential(stored) : null;
-          credential = packageRef.kind === "agent-plugin"
-            ? (bound?.declaration === bundledCredentialDeclaration(projection.config) ? bound.secret : null)
+          const bound = packageRef.kind !== "plugin" ? readBoundBundledCredential(stored) : null;
+          credential = packageRef.kind !== "plugin"
+            ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution ? projection.approvalDigest ?? undefined : undefined)
+              ? bound.secret : null)
             : stored;
           if (!credential) {
             if (replacingConnection) throw new Error("bundled MCP credential required");
@@ -1186,7 +1188,12 @@ export class McpManager {
         const connectConfig = projection.config.transport === "stdio"
           ? { ...projection.config, ...(credential ? { apiKey: credential } : {}), sandboxRoot: await this.ensureStdioSandboxRoot(projection.serverId) }
           : { ...projection.config, ...(credential ? { apiKey: credential } : {}) };
-        const admitStart = process.platform === "win32" ? this.admitConfigEffect : undefined;
+        const local = projection.owner.localExecution;
+        if (local) await local.refreshPolicy();
+        const admitStart = local ? () => {
+          this.admitConfigEffect();
+          local.assertStart();
+        } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
         const client = new McpClient(
           connectConfig,
@@ -1200,6 +1207,10 @@ export class McpManager {
         );
         try {
           await client.connect();
+          if (local) logPermissionEvent("local_component_started", {
+            component: "mcp", source: local.source, scope: local.scope,
+            sourceId: permissionLogId(local.sourceId), reason: local.launchReason, transport: projection.config.transport,
+          });
         } catch (error) {
           if (oauthSession && stagedSessions.delete(oauthSession)) oauthSession.dispose();
           try {
@@ -1724,9 +1735,9 @@ export class McpManager {
       item.packageName === packageRef.name && item.serverName === server);
     if (!declaration || declaration.auth !== "api-key" || !this.bundledSecrets) return null;
     const stored = await this.bundledSecrets.getSecret(bundledCredentialKey(packageRef, server));
-    if (packageRef.kind !== "agent-plugin") return stored;
+    if (packageRef.kind === "plugin") return stored;
     const bound = readBoundBundledCredential(stored);
-    return bound?.declaration === bundledCredentialDeclaration(declaration) ? bound.secret : null;
+    return bound?.declaration === bundledCredentialDeclaration(declaration, declaration.credentialDefinition) ? bound.secret : null;
   }
 
   async getStudioStoredCredentialValues(): Promise<string[]> {
@@ -2019,7 +2030,7 @@ export class McpManager {
       const secret = validatedApiKey(value);
       this.admitConfigEffect();
       await this.bundledSecrets.setSecret(bundledCredentialKey(packageRef, serverName),
-        packageRef.kind === "agent-plugin" ? boundBundledCredential(bundledCredentialDeclaration(declaration), secret) : secret);
+        packageRef.kind !== "plugin" ? boundBundledCredential(bundledCredentialDeclaration(declaration, declaration.credentialDefinition), secret) : secret);
       if (process.platform !== "win32") {
         for (const serverId of this.bundledOwners.keys()) {
           if (this.activeBundledServerIds.has(serverId) && this.isBundledCredentialServer(serverId, packageRef, serverName)) {
@@ -2334,11 +2345,10 @@ export class McpManager {
     const execute = tool.execute.bind(tool);
     const bound = Object.freeze({
       ...tool,
-      pluginGeneration: Object.freeze({
-        pluginId: owner.pluginId,
-        generationId: owner.activationId,
+      ...(owner.localExecution ? { availableInWorkspace: owner.localExecution.isCurrent } : {
+        pluginGeneration: Object.freeze({ pluginId: owner.pluginId, generationId: owner.activationId }),
       }),
-      execute: (...args: Parameters<Tool["execute"]>) => this.withBundledOwnerLease(client, owner, () => execute(...args)),
+      execute: (...args: Parameters<Tool["execute"]>) => this.withBundledOwnerLease(client, owner, () => execute(...args), args[1]?.cwd),
     });
     this.bundledBaseTools.set(bound, tool);
     return bound;
@@ -2349,7 +2359,9 @@ export class McpManager {
     return owner ? this.withBundledOwnerLease(client, owner, operation) : operation();
   }
 
-  private async withBundledOwnerLease<T>(client: McpClient, owner: PluginMcpOwner, operation: () => Promise<T>): Promise<T> {
+  private async withBundledOwnerLease<T>(client: McpClient, owner: PluginMcpOwner, operation: () => Promise<T>, workspace?: string): Promise<T> {
+    if (owner.localExecution) await owner.localExecution.refreshPolicy();
+    if (owner.localExecution && !owner.localExecution.isCurrent(workspace)) throw new Error("Local MCP source is unavailable in this workspace");
     // An in-place reconnect keeps the activation but replaces the client. Pin the exact
     // client before awaiting the activation lease so retirement covers that interval.
     let clientLease: { count: number; onDrain?: () => Promise<void> } | undefined;
@@ -2362,6 +2374,8 @@ export class McpManager {
     let ownerLease: { release(): void } | undefined;
     try {
       ownerLease = await this.acquireOwnerLease(owner);
+      if (owner.localExecution && !owner.localExecution.isCurrent(workspace)) throw new Error("Local MCP source is unavailable in this workspace");
+      owner.localExecution?.assertStart();
       return await operation();
     } finally {
       ownerLease?.release();

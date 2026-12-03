@@ -81,6 +81,7 @@ export function createSkillReadTool(deps: SkillReadToolDeps): Tool {
         }
         if (parseAgentPluginSkillSelector(skillName)) {
           if (!entry.agentPluginOwner) return toolErrorResult("skill package identity is missing");
+          if (skillName.startsWith("local:")) await deps.store.load(skillName, ctx.cwd);
           const resource = deps.store.readAgentPluginResource(skillName, entry.agentPluginOwner, resourcePath, ctx.cwd);
           if (!resource) return toolErrorResult(`resource not found: ${resourcePath}`);
           return { output: JSON.stringify({ skillName, ...resource }), isError: false };

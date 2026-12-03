@@ -1,8 +1,8 @@
 import "../../../../test/renderer/setup.js";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
-import type { PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../../../shared/plugin-studio.js";
+import type { LocalExecutionReview, PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../../../shared/plugin-studio.js";
 import { LocalPluginPackageSheet, PluginStudioView } from "../tabs/git-marketplace/PluginStudioView.js";
 
 describe("Studio review page", () => {
@@ -44,4 +44,31 @@ describe("Studio review page", () => {
     fireEvent.click(screen.getByTestId("plugin-studio:install-confirm"));
     await waitFor(() => expect(installFromFile).toHaveBeenCalledWith("one", [{ kind: "hook", index: 0, digest }]));
   });
+});
+
+it("shows the source and scope on the reused card and submits only pending local definitions", async () => {
+  const digest = "b".repeat(64);
+  const preview: LocalExecutionReview = {
+    previewId: "review-token", name: "review", path: "/example/project/.agents/plugins/review", scope: "project",
+    hookConfinement: "user-permissions", pendingHooks: [1], pendingMcp: [],
+    components: {
+      skills: [], prompts: [], agents: [], mcpServers: {}, routineTemplates: [],
+      hooks: [
+        { event: "pre", command: ["node", "./server/retained.cjs"], timeoutMs: 1200, digest },
+        { event: "pre", command: ["node", "./server/changed.cjs"], timeoutMs: 1200, digest },
+      ],
+    },
+  };
+  const approveLocalExecution = vi.fn(async () => ({ ok: true as const, value: [] }));
+  const installFromFile = vi.fn();
+  render(<LocalPluginPackageSheet api={{ approveLocalExecution, installFromFile } as unknown as PluginStudioApi}
+    preview={preview} onClose={vi.fn()} onInstalled={vi.fn()} />);
+  expect(screen.getByText(`${t("pluginStudio.localDevelopment")} · ${t("pluginStudio.projectScope")} · ${preview.path}`)).toBeInTheDocument();
+  expect(screen.queryByTestId("plugin-studio:hook-consent:0")).toBeNull();
+  const changed = screen.getByTestId("plugin-studio:hook-consent:1");
+  expect(changed).toHaveTextContent("changed.cjs");
+  fireEvent.click(within(changed).getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: t("pluginStudio.applyLocalExecution") }));
+  await waitFor(() => expect(approveLocalExecution).toHaveBeenCalledWith("review-token", [{ kind: "hook", index: 1, digest }]));
+  expect(installFromFile).not.toHaveBeenCalled();
 });

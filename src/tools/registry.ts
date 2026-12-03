@@ -421,18 +421,19 @@ export class ToolRegistry {
 
   // Apply deny and modelVisible filters here for every model listing across plugin and external sources.
   // Lookup still resolves app-only tools for governed card execution.
-  getModelVisibleTools(): Tool[] {
-    return this.getVisibleTools().filter(isModelExposedTool);
+  getModelVisibleTools(workspace?: string): Tool[] {
+    return this.getVisibleTools().filter((tool) => isModelExposedTool(tool) && (tool.availableInWorkspace?.(workspace) ?? true));
   }
 
-  getToolSchemas(): ToolSchemaEntry[] {
-    return this.getModelVisibleTools().map((tool) =>
+  getToolSchemas(workspace?: string): ToolSchemaEntry[] {
+    return this.getModelVisibleTools(workspace).map((tool) =>
       schemaEntryForTool(tool, tool.toJsonSchema()),
     );
   }
 
   // Apply deny and model-visibility before scope; promote eligible plugin/external schemas only by activeToolNames.
   getToolSchemasForScope(scope: {
+    workspace?: string;
     activePluginIds: Set<string> | string[];
     activeToolNames?: Set<string> | string[];
     includeBuiltins: boolean;
@@ -450,7 +451,7 @@ export class ToolRegistry {
     // Below the exposure ceiling, load all in-scope schemas; otherwise defer unpromoted tools to the catalogue.
     const deferral = scope.deferral !== false;
 
-    return this.getModelVisibleTools()
+    return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
         if (tool.source === "builtin") {
           // Builtins are eager and do not count toward the exposure ceiling.
@@ -492,6 +493,7 @@ export class ToolRegistry {
   // Catalogue only in-scope, unloaded plugin/external tools after deny and model-visibility filtering.
   // Loaded tools and builtins must never appear as deferred promotion candidates.
   getToolCatalogForScope(scope: {
+    workspace?: string;
     activePluginIds: Set<string> | string[];
     activeToolNames?: Set<string> | string[];
     includeMcp: boolean;
@@ -507,7 +509,7 @@ export class ToolRegistry {
       ? scope.activeToolNames
       : new Set(scope.activeToolNames ?? []);
 
-    return this.getModelVisibleTools()
+    return this.getModelVisibleTools(scope.workspace)
       .filter((tool) => {
         if (activeNames.has(tool.name)) return false;
         if (tool.source === "mcp") return scope.includeMcp;

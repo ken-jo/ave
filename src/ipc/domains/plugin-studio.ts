@@ -4,14 +4,17 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { LocalExecution, localHookConfinement } from "../../marketplace/content/local-execution.js";
+import { openLocalFolder } from "../../marketplace/content/local-content-capture.js";
 import { LocalContent } from "../../marketplace/content/local-content.js";
-import { FilePolicySource } from "../../marketplace/sources/policy.js";
+import { FilePolicySource, folderPolicyBlock } from "../../marketplace/sources/policy.js";
 import { ConfirmationRequiredError } from "../../marketplace/errors.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { registerShutdownHook } from "../../main/app-shutdown.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
 import { createLogger } from "../../lib/logger.js";
-import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -19,7 +22,6 @@ import { getAveAppVersion } from "../../shared/app-version.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { classifyInstall } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
-import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
 import type { StudioConnectorConfirmation, StudioLocalPreview, StudioResult, StudioWriteRequest } from "../../shared/plugin-studio.js";
 import { PluginStudioStore } from "../../studio/store.js";
@@ -72,6 +74,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     return deps.mcpManager.getStudioStoredCredentialValues();
   };
   const workspace = () => deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined;
+  let executable: LocalExecution | undefined;
   let local: Promise<LocalContent> | undefined;
   const getLocal = () => {
     const { conversationSurfaceRuntime, skillStore, agentProfileStore, personaPromptStore } = deps;
@@ -79,7 +82,10 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       throw new Error("Local content runtime is unavailable");
     }
     local ??= FilePolicySource.open().then(async (policy) => {
-      const runtime = new LocalContent({ activity: conversationSurfaceRuntime.activity,
+      if (deps.mcpManager && deps.scriptHookManager) {
+        executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.activity, workspace);
+      }
+      const runtime = new LocalContent({ execution: executable, activity: conversationSurfaceRuntime.activity,
         skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
         checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
         onPublished: () => broadcastPromptsUpdated(deps),
@@ -91,6 +97,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
         for (const kind of ["skills", "plugins"] as const) {
           await runtime.add(join(homedir(), ".agents", kind), kind, { automatic: true });
         }
+        registerShutdownHook("local-content", () => runtime.close());
         return runtime;
       } catch (error) {
         runtime.close();
@@ -138,8 +145,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       components: structuredClone(staged.content.components),
       // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
       // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
-      hookConfinement: isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
-        ? process.platform === "win32" ? "unavailable" : "sandboxed" : "user-permissions",
+      hookConfinement: localHookConfinement(),
       treeDigest: staged.contentSha256, expiresAt: new Date(expires).toISOString() };
   };
   const saveExport = async (files: Files): Promise<string | null> => {
@@ -238,8 +244,34 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
   handle(channels.listLocalContent, async () => (await getLocal()).list(workspace()));
   handle(channels.reloadLocalContent, async () => {
     const runtime = await getLocal();
-    await runtime.reload();
-    return runtime.list(workspace());
+    return runtime.reload(workspace());
+  });
+  handle(channels.openLocalAuthoringDirectory, async () => {
+    const path = join(homedir(), ".agents");
+    const policy = await FilePolicySource.open();
+    if (!policy.load.ok || folderPolicyBlock(policy.load.policy, path)) throw new Error("Managed policy refused the authoring directory");
+    await mkdir(path, { recursive: true });
+    const folder = await openLocalFolder(path);
+    if (folderPolicyBlock(policy.load.policy, folder.root.path)) throw new Error("Managed policy refused the authoring directory");
+    if (await shell.openPath(folder.root.path)) throw new Error("Could not open the authoring directory");
+    return null;
+  });
+  handle(channels.approveLocalExecution, async (rawId, rawApprovals) => {
+    if (!Array.isArray(rawApprovals) || rawApprovals.length > 128) throw new Error("Component approvals are invalid");
+    const approvals = rawApprovals.map((value: unknown) => {
+      if (!value || typeof value !== "object" || !("digest" in value) || typeof value.digest !== "string") {
+        throw new Error("Component approval is invalid");
+      }
+      if ("kind" in value) {
+        if (value.kind !== "hook" || !("index" in value) || typeof value.index !== "number" || !Number.isInteger(value.index)) {
+          throw new Error("Hook approval is invalid");
+        }
+        return { kind: "hook" as const, index: value.index, digest: value.digest };
+      }
+      if (!("name" in value) || typeof value.name !== "string") throw new Error("MCP approval is invalid");
+      return { name: value.name, digest: value.digest };
+    });
+    return (await getLocal()).approveExecution(string(rawId, "id"), approvals, workspace());
   });
   handle(channels.unlinkLocalFolder, async (id) => {
     const runtime = await getLocal();

@@ -2,5 +2,6 @@
 export interface LocalContentOrigin {
   id: string;
   label: string;
+  refreshPolicy(): Promise<void>;
   isCurrent(workspace?: string): boolean;
 }

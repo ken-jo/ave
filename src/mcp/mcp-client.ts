@@ -1913,6 +1913,7 @@ class StdioTransport implements McpTransport {
       this.wrappedOwner = markMcpServerWrapped(this.config.id);
 
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}:asrt`);
+      this.admitStart?.();
       this.process = spawn(cmd, args, {
         // stdin pipe MUST stay writable for newline-delimited JSON-RPC.
         stdio: targetLaunch.withStdio(["pipe", "pipe", "pipe"]),

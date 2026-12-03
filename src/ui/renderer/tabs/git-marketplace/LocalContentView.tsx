@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import type { LocalContentSourceView, PluginStudioApi } from "../../../../shared/plugin-studio.js";
+import { LocalPluginPackageSheet } from "./PluginStudioView.js";
+import type { LocalExecutionReview, LocalContentSourceView, PluginStudioApi } from "../../../../shared/plugin-studio.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
 import { Button } from "../../../../components/ui/button.js";
@@ -9,6 +10,7 @@ export function LocalContentView({ api, subscribe }: { api: PluginStudioApi; sub
   const [sources, setSources] = useState<LocalContentSourceView[]>([]);
   const profileScopeLabel = useId();
   const [profileSkills, setProfileSkills] = useState(false);
+  const [review, setReview] = useState<LocalExecutionReview | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -24,10 +26,14 @@ export function LocalContentView({ api, subscribe }: { api: PluginStudioApi; sub
     refresh();
     return () => { mounted = false; unsubscribe?.(); };
   }, [api, subscribe]);
-  const update = async (action: "link" | "skills" | "trust" | "reload" | "unlink", id?: string) => {
+  const update = async (action: "link" | "skills" | "trust" | "reload" | "unlink" | "open" | "list", id?: string) => {
     setBusy(true);
     setFailed(false);
     try {
+      if (action === "open") {
+        setFailed(!(await api.openLocalAuthoringDirectory()).ok);
+        return;
+      }
       if (action === "link" || action === "skills") {
         const linked = await api.linkLocalFolder(action === "link" ? "plugins-and-skills" : profileSkills ? "profile-skills" : "project-skills");
         if (!linked.ok) { setFailed(true); return; }
@@ -46,6 +52,7 @@ export function LocalContentView({ api, subscribe }: { api: PluginStudioApi; sub
       <Button size="sm" disabled={busy} onClick={() => void update("link")}>{t("pluginStudio.linkFolder")}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("trust")}>{t("pluginStudio.trustProject")}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("reload")}>{t("pluginStudio.reloadLocalContent")}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("open")}>{t("pluginStudio.openAuthoringDirectory")}</Button>
     </div>
     <div className="flex flex-wrap items-center gap-2">
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("skills")}>{t("pluginStudio.registerSkills")}</Button>
@@ -62,8 +69,11 @@ export function LocalContentView({ api, subscribe }: { api: PluginStudioApi; sub
           {!source.automatic && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update("unlink", source.id)}>{t("pluginStudio.unlinkFolder")}</Button>}
         </div>
         <p className="text-muted-foreground">{t(source.scope === "profile" ? "pluginStudio.profileScope" : "pluginStudio.projectScope")}{source.candidates.length ? ` · ${source.candidates.join(", ")}` : ""}</p>
+        {source.reviews.map((pending) => <Button key={pending.previewId} size="sm" variant="outline" disabled={busy}
+          onClick={() => setReview(pending)}>{t("pluginStudio.reviewLocalExecution")} · {pending.name}</Button>)}
         {source.warning && <p role="status">{source.warning}</p>}
       </li>)}
     </ul>
+    <LocalPluginPackageSheet api={api} preview={review} onClose={() => setReview(null)} onInstalled={() => void update("list")} />
   </div>;
 }

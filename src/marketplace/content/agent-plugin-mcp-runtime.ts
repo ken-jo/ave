@@ -25,6 +25,7 @@ type BundledManager = Pick<McpManager,
   | "disconnectBundledGeneration"
   | "stageBundledCredentialDrop"
   | "registerGenerationLeaseSource"
+  | "getBundledGenerationDegraded"
 >;
 
 interface ActivePackage {
@@ -42,23 +43,26 @@ interface ActivationLeases {
   leases: number;
   retired: boolean;
   drained: Array<() => void>;
+  projections: readonly PreparedPluginMcpProjection[];
+  disconnecting?: Promise<void>;
 }
 
 function credentialDeclarations(item: InstalledAgentPluginRuntime): Record<string, string> {
+  const definitions = item.localExecution && agentPluginComponentDigests(item.content.components, item.content.files).mcpServers;
   return Object.fromEntries(Object.entries(item.content.components.mcpServers)
     .filter(([, server]) => server.auth === "api-key")
-    .map(([name, server]) => [name, bundledCredentialDeclaration(server)]));
+    .map(([name, server]) => [name, bundledCredentialDeclaration(server, definitions ? definitions[name] ?? undefined : undefined)]));
 }
 
 export interface AgentPluginMcpRuntimeOptions {
   trust?: PluginMcpTrustStore;
+  local?: true;
   dataDirForPackage?: (name: string) => Promise<string>;
 }
 
-const OWNER_PREFIX = "agent-plugin/";
-
 /** Calls lease the exact published activation; updates retire old servers only after their calls drain. */
 export class AgentPluginMcpRuntime {
+  private readonly ownerPrefix: string;
   private active = new Map<string, ActivePackage>();
   private readonly activations = new Map<string, ActivationLeases>();
   private trust: PluginMcpTrustStore | undefined;
@@ -66,13 +70,14 @@ export class AgentPluginMcpRuntime {
 
   constructor(private readonly manager: BundledManager, private readonly options: AgentPluginMcpRuntimeOptions = {}) {
     this.trust = options.trust;
-    manager.registerGenerationLeaseSource(OWNER_PREFIX, async (pluginId, activationId) => this.acquireExact(pluginId, activationId));
+    this.ownerPrefix = options.local ? "local-agent-plugin/" : "agent-plugin/";
+    manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => this.acquireExact(pluginId, activationId));
   }
 
   /** A lease on the exact activation; throws for one that is retired or never published. */
   acquireExact(pluginId: string, activationId: string): { release(): void } {
     const record = this.activations.get(activationId);
-    if (!record || record.retired || `${OWNER_PREFIX}${record.name}` !== pluginId) {
+    if (!record || record.retired || `${this.ownerPrefix}${record.name}` !== pluginId) {
       throw new Error(`bundled MCP generation ${activationId} of ${pluginId} is retired`);
     }
     record.leases += 1;
@@ -98,6 +103,11 @@ export class AgentPluginMcpRuntime {
     return current !== undefined && (this.activations.get(current.activationId)?.leases ?? 0) > 0;
   }
 
+  degraded(name: string) {
+    const active = this.active.get(name);
+    return active ? this.manager.getBundledGenerationDegraded(this.ownerPrefix + name, active.activationId) : [];
+  }
+
   /** Approval digests are null when legacy approvals cannot be matched to running bytes. */
   async approvals(name: string): Promise<Array<{ name: string; approvalDigest: string | null; approved: boolean; recordDigest: string | null }>> {
     const current = this.active.get(name);
@@ -117,6 +127,9 @@ export class AgentPluginMcpRuntime {
   }
 
   private async dataDir(name: string): Promise<string> {
+    if (this.options.local && !this.options.dataDirForPackage) {
+      return openFeatureNamespace("plugins", undefined, { role: "authority" }).childDir(`local-data/${name}`);
+    }
     return agentPluginDataDir(name, this.options.dataDirForPackage);
   }
 
@@ -131,14 +144,32 @@ export class AgentPluginMcpRuntime {
     const record = this.activations.get(activationId);
     if (record) record.retired = true;
     await this.waitForDrain(activationId);
-    await this.manager.disconnectBundledGeneration(`${OWNER_PREFIX}${name}`, activationId);
+    await this.disconnect(name, activationId, record);
+    if (this.options.local && record) {
+      const trust = await this.trustStore();
+      const current = this.active.get(name);
+      for (const projection of record.projections) {
+        if (current?.generationId !== projection.owner.generationId) trust.revoke(projection);
+      }
+    }
     this.activations.delete(activationId);
   }
 
-  private async removeOne(name: string): Promise<void> {
+  private disconnect(name: string, activationId: string, record?: ActivationLeases): Promise<void> {
+    if (!record) return this.manager.disconnectBundledGeneration(this.ownerPrefix + name, activationId);
+    record.disconnecting ??= this.manager.disconnectBundledGeneration(this.ownerPrefix + name, activationId);
+    return record.disconnecting;
+  }
+
+  private async removeOne(name: string, revoke = false): Promise<void> {
     const previous = this.active.get(name);
     if (!previous) return;
     this.active.delete(name);
+    if (revoke) {
+      const retiring = [...this.activations].filter(([, record]) => record.name === name);
+      for (const [, record] of retiring) record.retired = true;
+      await Promise.all(retiring.map(([activationId, record]) => this.disconnect(name, activationId, record)));
+    }
     await this.retire(name, previous.activationId);
   }
 
@@ -151,7 +182,7 @@ export class AgentPluginMcpRuntime {
     };
     try {
       for (const serverName of new Set([...Object.keys(previous?.credentialDeclarations ?? {}), ...serverNames])) {
-        restores.push(await this.manager.stageBundledCredentialDrop({ kind: "agent-plugin", name }, serverName, next[serverName]));
+        restores.push(await this.manager.stageBundledCredentialDrop({ kind: this.options.local ? "local-agent-plugin" : "agent-plugin", name }, serverName, next[serverName]));
       }
     } catch (error) {
       try { await restore(); }
@@ -163,7 +194,7 @@ export class AgentPluginMcpRuntime {
 
   /** Publication resolves first; retired resolves after the predecessor drains and disconnects. */
   private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined): Promise<{ retired: Promise<void> }> {
-    const pluginId = `${OWNER_PREFIX}${item.name}`;
+    const pluginId = `${this.ownerPrefix}${item.name}`;
     const previous = this.active.get(item.name);
     const nextCredentials = credentialDeclarations(item);
     const selected = new Set<string>();
@@ -206,6 +237,7 @@ export class AgentPluginMcpRuntime {
     const activationId = force && sameGeneration ? previous.activationId : randomUUID();
     const projections = resolveRuntimeMcp(item.content.components.mcpServers, {
       packageName: item.name,
+      localExecution: item.localExecution,
       version: item.version,
       generationRoot: item.dir,
       dataDir: await this.dataDir(item.name),
@@ -222,7 +254,9 @@ export class AgentPluginMcpRuntime {
       ? await this.stageChangedCredentials(item.name, previous, nextCredentials, Object.keys(item.content.components.mcpServers))
       : undefined;
     const replacing = previous !== undefined && previous.activationId !== activationId;
-    if (!this.activations.has(activationId)) this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [] });
+    if (!this.activations.has(activationId)) {
+      this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [], projections });
+    }
     try {
       for (const projection of newApprovals) trust.approve(projection);
       // Carry approval only for identical active-generation server bytes.
@@ -293,7 +327,7 @@ export class AgentPluginMcpRuntime {
       return { retired: Promise.resolve() };
     }
     const prepared = await this.manager.prepareBundledGeneration(
-      { pluginId: OWNER_PREFIX + name, generationId: randomUUID() }, [], await this.trustStore(),
+      { pluginId: this.ownerPrefix + name, generationId: randomUUID() }, [], await this.trustStore(),
     );
     try {
       await commit({
@@ -312,8 +346,8 @@ export class AgentPluginMcpRuntime {
     return { retired: this.retire(name, previous.activationId) };
   }
 
-  async deactivate(name: string): Promise<void> {
-    await this.serialize(() => this.removeOne(name));
+  async deactivate(name: string, revoke = false): Promise<void> {
+    await this.serialize(() => this.removeOne(name, revoke));
   }
 
   async reconnect(item: InstalledAgentPluginRuntime): Promise<void> {

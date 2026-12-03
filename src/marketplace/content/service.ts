@@ -47,9 +47,22 @@ export interface InstalledAgentPlugin {
   content: Extract<ParsedContent, { kind: "agent-plugin" }>;
 }
 
+export interface LocalExecutionAuthority {
+  sourceId: string;
+  signal: AbortSignal;
+  launchReason: "reload" | "component-approval";
+  source: "linked" | "discovered" | "studio";
+  scope: "profile" | "project";
+  workspace?: string;
+  refreshPolicy(): Promise<void>;
+  isCurrent(workspace?: string): boolean;
+  assertStart(): void;
+}
+
 export interface InstalledAgentPluginRuntime extends InstalledAgentPlugin {
   dir: string;
   generationId: string;
+  localExecution?: LocalExecutionAuthority;
 }
 
 export class InstalledContentService {

@@ -1,3 +1,5 @@
+import type { LocalExecution, LocalExecutionCandidate } from "./local-execution.js";
+import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
@@ -75,10 +77,13 @@ interface LocalSource {
   automatic?: boolean;
   studioGuard?: () => Promise<() => Promise<void>>;
   warning?: string;
+  captureFailed?: boolean;
+  failedCandidates?: Set<string>;
   candidates: Map<string, { folder: FolderTree; capture: Capture; bytes: number }>;
 }
 
 interface LocalContentOptions {
+  execution?: LocalExecution;
   activity: Pick<ConversationActivityCoordinator, "isBusy" | "onIdle">;
   skills: SkillStore;
   agents: AgentProfileStore;
@@ -109,6 +114,8 @@ export class LocalContent {
   private tail = Promise.resolve();
   private closed = false;
   private pending: (() => void) | undefined;
+  private executableReload?: AbortController;
+  private policyCheck?: Promise<void>;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private readonly unsubscribe: () => void;
 
@@ -130,10 +137,15 @@ export class LocalContent {
     return !isAveHomeConfigurationRefused(aveHome()) && load.ok && !folderPolicyBlock(load.policy, path);
   }
 
-  private async checkPolicy(): Promise<void> {
-    const update = await this.options.policy.check();
-    if (update) this.options.policy.apply(update);
-  }
+  private checkPolicy = (): Promise<void> => {
+    this.policyCheck ??= this.options.policy.check().then((update) => {
+      if (update) {
+        this.options.policy.apply(update);
+        this.options.execution?.revokeUnavailable();
+      }
+    }).finally(() => { this.policyCheck = undefined; });
+    return this.policyCheck;
+  };
 
   async restore(): Promise<void> {
     const stored = readAveHomeInputSync(join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE), { requireRegularFile: true });
@@ -147,7 +159,7 @@ export class LocalContent {
       if (entry.studioDraft !== undefined && !studioGuard) throw new Error("Studio source has no completed-write guard");
       this.sources.set(id, { ...entry, id, candidates: new Map(), registration: entry, studioGuard, automatic: entry.physicalPath === null });
     }
-    await this.reload();
+    await this.serialize(() => this.refresh());
   }
 
   private sourceId(kind: LocalFolderKind, path: string, workspace?: string): string {
@@ -206,7 +218,11 @@ export class LocalContent {
 
   detach(id: string): Promise<LocalContentSourceView[]> {
     const source = this.sources.get(id);
-    if (source) this.revoking.add(id);
+    if (source) {
+      this.revoking.add(id);
+      this.options.execution?.revokeSource(id);
+    }
+    this.executableReload?.abort(new Error("Local source was unlinked"));
     this.pending = undefined;
     return this.serialize(async () => {
       this.sources.delete(id);
@@ -226,15 +242,54 @@ export class LocalContent {
       || projectRootEquals(workspace, source.registration.workspace.path)).map((source) => this.view(source));
   }
 
-  reload(): Promise<LocalContentSourceView[]> {
+  reload(workspace?: string): Promise<LocalContentSourceView[]> {
+    const signal = this.beginExecutableReload();
     return this.serialize(async () => {
-      await this.refresh();
-      return this.list();
+      signal.throwIfAborted();
+      const candidates = await this.refresh();
+      const execution = this.options.execution;
+      if (execution) {
+        for (const { source, key, item } of candidates) {
+          signal.throwIfAborted();
+          if (!item.source.isCurrent(workspace) || source.captureFailed || source.failedCandidates?.has(key)) continue;
+          try { await execution.replace(item, signal); }
+          catch (error) {
+            signal.throwIfAborted();
+            source.warning = message(error);
+          }
+        }
+        const present = new Set(candidates.map(({ item }) => item.name));
+        execution.revokeUnavailable();
+        await execution.removeMissing(present, workspace, signal);
+        this.options.onPublished();
+      }
+      return this.list(workspace);
     });
+  }
+
+  approveExecution(id: string, selected: readonly (McpComponentConsent | HookComponentConsent)[], workspace?: string): Promise<LocalContentSourceView[]> {
+    const signal = this.executableReload?.signal;
+    return this.serialize(async () => {
+      if (!signal || !this.options.execution) throw new Error("Local component review is unavailable");
+      signal.throwIfAborted();
+      await this.checkPolicy();
+      await this.options.execution.approve(id, selected, workspace, signal);
+      this.options.onPublished();
+      return this.list(workspace);
+    });
+  }
+
+  private beginExecutableReload(): AbortSignal {
+    this.executableReload?.abort(new Error("Local reload was superseded"));
+    this.options.execution?.invalidateReviews();
+    this.executableReload = new AbortController();
+    return this.executableReload.signal;
   }
 
   close(): void {
     this.closed = true;
+    this.executableReload?.abort(new Error("Local content runtime has closed"));
+    this.options.execution?.close();
     this.unsubscribe();
     clearTimeout(this.timer);
     this.sources.clear();
@@ -244,10 +299,12 @@ export class LocalContent {
   }
 
   private view(source: LocalSource): LocalContentSourceView {
+    const warning = source.warning ?? this.options.execution?.warning(source.id);
     return {
       id: source.id, path: source.path, scope: source.registration?.workspace ? "project" : "profile", automatic: source.automatic === true && !source.registration,
       candidates: [...source.candidates.values()].map(({ capture }) => capture.kind === "plugin" ? capture.record.descriptor().name : capture.name),
-      ...(source.warning ? { warning: source.warning } : {}),
+      ...(warning ? { warning: message(new Error(warning)) } : {}),
+      reviews: this.options.execution?.reviews(source.id) ?? [],
     };
   }
 
@@ -272,14 +329,14 @@ export class LocalContent {
     if (this.closed) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      void this.reload().catch((error: unknown) => {
+      void this.serialize(() => this.refresh()).catch((error: unknown) => {
         for (const source of this.sources.values()) source.warning = message(error);
       });
     }, WATCH_DELAY_MS);
     this.timer.unref();
   }
 
-  private async refresh(): Promise<void> {
+  private async refresh(): Promise<Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }>> {
     this.pending = undefined;
     await this.checkPolicy();
     const watched = new Set<string>();
@@ -291,8 +348,10 @@ export class LocalContent {
       watcher.close();
       this.watchers.delete(path);
     }
-    this.preparePublication();
+    const candidates = this.preparePublication();
     this.publishWhenIdle();
+    this.options.execution?.revokeUnavailable();
+    return candidates;
   }
 
   private async admitWorkspace(path: string): Promise<FolderTree> {
@@ -304,6 +363,8 @@ export class LocalContent {
 
   private async refreshSource(source: LocalSource, watched: Set<string>): Promise<void> {
     source.warning = undefined;
+    source.captureFailed = false;
+    source.failedCandidates = new Set();
     let root: FolderTree;
     try {
       const binding = source.registration?.workspace;
@@ -365,10 +426,12 @@ export class LocalContent {
           await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
         } catch (error) {
           source.warning = message(error);
+          source.failedCandidates.add(name);
         }
       }
     } catch (error) {
       source.warning = message(error);
+      source.captureFailed = true;
     }
   }
 
@@ -396,14 +459,12 @@ export class LocalContent {
       }
       const diagnostics = [...capture.record.diagnostics, ...capture.record.ignoredManifestFields];
       source.warning = diagnostics[0] ? message(new Error(diagnostics[0].message)) : undefined;
-      if (Object.keys(staged.content.components.mcpServers).length || staged.content.components.hooks.length) {
-        source.warning = "Local MCP servers and hooks are unavailable";
-      }
     }
     source.candidates.set(key, { folder, capture, bytes });
   }
 
-  private preparePublication(): void {
+  private preparePublication(): Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }> {
+    const candidates: Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }> = [];
     const plugins: InstalledAgentPlugin[] = [];
     const skills: LocalStandaloneSkill[] = [];
     for (const source of this.sources.values()) for (const [key, { folder, capture }] of source.candidates) {
@@ -411,6 +472,7 @@ export class LocalContent {
       const origin: LocalContentOrigin = {
         id: localId(`${source.id}\0${key}`),
         label: capture.kind === "plugin" ? capture.record.descriptor().name : basename(folder.root.path),
+        refreshPolicy: this.checkPolicy,
         isCurrent: (workspace) => this.sources.get(source.id) === source && !this.revoking.has(source.id)
           && (!source.registration?.workspace || (projectRootEquals(workspace, source.registration.workspace.path)
             && !!source.workspaceRoot && localFolderIsCurrent(source.workspaceRoot)
@@ -423,7 +485,20 @@ export class LocalContent {
         skills.push({ ...capture, localOrigin: origin });
       } else {
         const { plan, content } = stageAgentPluginRecord(capture.record);
-        plugins.push({ name: plan.name, version: plan.version, content, localOrigin: origin });
+        const plugin = { name: plan.name, version: plan.version, content, localOrigin: origin };
+        plugins.push(plugin);
+        const workspace = source.registration?.workspace;
+        candidates.push({ source, key, item: {
+          ...plugin,
+          name: localId([origin.id, root && rootIdentity(root), rootIdentity(folder), folder.root.path, workspace?.identity ?? ""].join("\0")),
+          path: folder.root.path,
+          source: {
+            sourceId: source.id, scope: workspace ? "project" : "profile", workspace: workspace?.path,
+            source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked",
+            refreshPolicy: this.checkPolicy,
+            isCurrent: origin.isCurrent,
+          },
+        } });
       }
     }
     const publishSkills = this.options.skills.prepareLocalContent(plugins, skills);
@@ -435,6 +510,7 @@ export class LocalContent {
       publishPrompts();
       this.options.onPublished();
     };
+    return candidates;
   }
 
   private publishWhenIdle(): void {

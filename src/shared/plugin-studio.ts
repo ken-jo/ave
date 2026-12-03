@@ -108,12 +108,24 @@ export function parseStudioResult<T>(value: unknown): StudioResult<T> {
   }
   return { ok: false, code: "unavailable", message: "Studio returned an invalid response" };
 }
+export interface LocalExecutionReview {
+  previewId: string;
+  name: string;
+  path: string;
+  scope: "profile" | "project";
+  components: AgentPluginComponents;
+  hookConfinement: StudioLocalPreview["hookConfinement"];
+  pendingMcp: string[];
+  pendingHooks: number[];
+}
+
 export interface LocalContentSourceView {
   id: string;
   scope: "profile" | "project";
   path: string;
   automatic: boolean;
   candidates: string[];
+  reviews: LocalExecutionReview[];
   warning?: string;
 }
 
@@ -132,6 +144,8 @@ export interface PluginStudioApi {
   exportToCheckout(name: string): Promise<StudioResult<{ path: string; steps: string[] } | null>>;
   previewInstallFromFile(): Promise<StudioResult<StudioLocalPreview | null>>;
   runLocalDraft(name: string): Promise<StudioResult<LocalContentSourceView>>;
+  openLocalAuthoringDirectory(): Promise<StudioResult<null>>;
+  approveLocalExecution(previewId: string, componentConsents: ComponentConsent[]): Promise<StudioResult<LocalContentSourceView[]>>;
   listLocalContent(): Promise<StudioResult<LocalContentSourceView[]>>;
   trustLocalProject(): Promise<StudioResult<LocalContentSourceView[]>>;
   linkLocalFolder(mode?: "plugins-and-skills" | "project-skills" | "profile-skills"): Promise<StudioResult<LocalContentSourceView | null>>;

@@ -1,3 +1,4 @@
+import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { AgentPluginComponents } from "../marketplace/catalog/types.js";
@@ -8,6 +9,7 @@ import { prepareBundledMcpProjection, type PreparedPluginMcpProjection } from ".
 
 export interface AgentPluginMcpActivation {
   packageName: string;
+  localExecution?: LocalExecutionAuthority;
   version: string;
   generationRoot: string;
   dataDir: string;
@@ -65,7 +67,8 @@ export function resolveRuntimeMcp(
     if (!Object.hasOwn(activation.approvalDigests, localId)) throw new Error(`agent plugin ${activation.packageName} MCP ${localId} has no approval digest`);
     const approvalDigest = activation.approvalDigests[localId]!;
     const owner = {
-      pluginId: `agent-plugin/${activation.packageName}`,
+      pluginId: `${activation.localExecution ? "local-agent-plugin" : "agent-plugin"}/${activation.packageName}`,
+      ...(activation.localExecution ? { localExecution: activation.localExecution } : {}),
       pluginVersion: activation.version,
       activationId: activation.activationId,
       generationId: activation.generationId,

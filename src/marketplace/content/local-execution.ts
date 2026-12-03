@@ -1,0 +1,273 @@
+import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
+import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
+import type { StudioLocalPreview } from "../../shared/plugin-studio.js";
+import { randomUUID } from "node:crypto";
+import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
+import type { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
+import { createLogger } from "../../lib/logger.js";
+import type { McpManager } from "../../mcp/mcp-manager.js";
+import { PluginMcpTrustStore } from "../../mcp/plugin-mcp-projection.js";
+import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
+import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
+import type { LocalExecutionReview } from "../../shared/plugin-studio.js";
+import { AgentPluginHookRuntime } from "./agent-plugin-hook-runtime.js";
+import { AgentPluginMcpRuntime } from "./agent-plugin-mcp-runtime.js";
+import { stageLocalGeneration, type LocalGeneration } from "./local-generation.js";
+import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
+import type { InstalledAgentPluginRuntime, LocalExecutionAuthority } from "./service.js";
+
+const log = createLogger("local-execution");
+
+export interface LocalExecutionCandidate extends Omit<InstalledAgentPluginRuntime, "dir" | "generationId"> {
+  source: Omit<LocalExecutionAuthority, "assertStart" | "signal" | "launchReason">;
+  path: string;
+}
+
+export function localHookConfinement(): StudioLocalPreview["hookConfinement"] {
+  return isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
+    ? process.platform === "win32" ? "unavailable" : "sandboxed" : "user-permissions";
+}
+
+interface LocalActivation {
+  candidate: LocalExecutionCandidate;
+  generation: LocalGeneration;
+  item: InstalledAgentPluginRuntime;
+  revoked: AbortController;
+  retirements: Promise<void>[];
+  review?: LocalExecutionReview;
+}
+
+type Activity = Pick<ConversationActivityCoordinator, "isBusy" | "onIdle">;
+
+export class LocalExecution {
+  private readonly mcp: AgentPluginMcpRuntime;
+  private readonly hooks: AgentPluginHookRuntime;
+  private readonly active = new Map<string, LocalActivation>();
+  private readonly retiring = new Set<LocalActivation>();
+  private readonly removals = new Map<string, Promise<void>>();
+
+  constructor(manager: McpManager, hooks: ScriptHookManager, private readonly activity: Activity, private readonly workspace: () => string | undefined) {
+    this.mcp = new AgentPluginMcpRuntime(manager, { local: true, trust: new PluginMcpTrustStore() });
+    this.hooks = new AgentPluginHookRuntime(hooks, { local: true, trust: new PluginHookTrustStore() });
+    manager.registerBundledCredentialSource("local-agent-plugin", {
+      installedPackages: async () => undefined,
+      list: () => [...this.active.values()].flatMap(({ candidate }) => {
+        if (!candidate.source.isCurrent(this.workspace())) return [];
+        const { components, files } = candidate.content;
+        const digests = agentPluginComponentDigests(components, files).mcpServers;
+        return Object.entries(components.mcpServers).flatMap(([serverName, server]) => {
+          const credentialDefinition = digests[serverName];
+          return credentialDefinition ? [{ ...server, credentialDefinition, packageName: candidate.name, serverName }] : [];
+        });
+      }),
+      reconnect: async () => { throw new Error("Reload local content to reconnect this component"); },
+    });
+  }
+
+  reviews(sourceId: string): LocalExecutionReview[] {
+    return [...this.active.values()].flatMap(({ candidate, review }) => candidate.source.sourceId === sourceId && review ? [review] : []);
+  }
+
+  warning(sourceId: string): string | undefined {
+    for (const { candidate } of this.active.values()) {
+      if (candidate.source.sourceId !== sourceId) continue;
+      const [degraded] = this.mcp.degraded(candidate.name);
+      if (degraded) return `${degraded.localId}: ${degraded.message}`;
+    }
+  }
+
+  invalidateReviews(): void {
+    for (const active of this.active.values()) active.review = undefined;
+  }
+
+  async replace(candidate: LocalExecutionCandidate, signal: AbortSignal): Promise<void> {
+    await this.removals.get(candidate.name);
+    if (!Object.keys(candidate.content.components.mcpServers).length && !candidate.content.components.hooks.length) {
+      if (this.active.has(candidate.name)) await this.removeAtIdle(candidate.name, signal);
+      return;
+    }
+    signal.throwIfAborted();
+    const generation = await stageLocalGeneration(candidate.content.files);
+    const revoked = new AbortController();
+    let published = false;
+    const localExecution: LocalExecutionAuthority = {
+      ...candidate.source,
+      signal: revoked.signal,
+      launchReason: "reload",
+      isCurrent: (workspace) => !revoked.signal.aborted && candidate.source.isCurrent(workspace),
+      assertStart: () => {
+        if (!published) signal.throwIfAborted();
+        revoked.signal.throwIfAborted();
+        if (!candidate.source.isCurrent(candidate.source.workspace)) throw new Error("Local execution source is unavailable");
+        generation.verify();
+      },
+    };
+    const item = { ...candidate, dir: generation.dir, generationId: generation.generationId, localExecution };
+    const next: LocalActivation = { candidate, generation, item, revoked, retirements: [] };
+    const previous = this.active.get(candidate.name);
+    try {
+      const retired = await this.publish(next, signal, [], [], () => {
+        published = true;
+        this.active.set(candidate.name, next);
+      });
+      if (previous) this.cleanAfter(previous, retired);
+      await this.updateReview(next);
+    } finally {
+      if (!published) await generation.remove();
+    }
+  }
+
+  async approve(token: string, selected: readonly (McpComponentConsent | HookComponentConsent)[], workspace: string | undefined, signal: AbortSignal): Promise<void> {
+    const active = [...this.active.values()].find(({ review }) => review?.previewId === token);
+    const review = active?.review;
+    if (!active || !review || !active.candidate.source.isCurrent(workspace)) throw new Error("Local component review expired; reload local content");
+    active.review = undefined;
+    const mcp: McpComponentConsent[] = [];
+    const hooks: HookComponentConsent[] = [];
+    for (const consent of selected) {
+      if ("kind" in consent) {
+        if (consent.kind !== "hook" || localHookConfinement() === "unavailable" || !review.pendingHooks.includes(consent.index)
+          || review.components.hooks[consent.index]?.digest !== consent.digest) throw new Error("Local hook approval does not match its review");
+        hooks.push(consent);
+      } else {
+        if (!review.pendingMcp.includes(consent.name) || review.components.mcpServers[consent.name]?.digest !== consent.digest) {
+          throw new Error("Local MCP approval does not match its review");
+        }
+        mcp.push(consent);
+      }
+    }
+    try {
+      active.retirements.push(...await this.publish(active, signal, mcp, hooks, () => {}));
+    } finally {
+      if (!signal.aborted) await this.updateReview(active);
+    }
+  }
+
+  private async updateReview(active: LocalActivation): Promise<void> {
+    const { candidate, item } = active;
+    const components = item.content.components;
+    const digests = agentPluginComponentDigests(components, item.content.files);
+    const mcp = await this.mcp.approvals(item.name);
+    const hooks = await this.hooks.approvals(item.name);
+    const pendingMcp = mcp.filter(({ name, approved }) => !approved && digests.mcpServers[name] !== null).map(({ name }) => name);
+    const pendingHooks = hooks.filter(({ index, approved }) => !approved && digests.hooks[index] !== null).map(({ index }) => index);
+    active.review = pendingMcp.length || pendingHooks.length ? {
+      previewId: randomUUID(), name: item.localOrigin?.label ?? item.name, path: candidate.path, scope: candidate.source.scope,
+      components, pendingMcp, pendingHooks, hookConfinement: localHookConfinement(),
+    } : undefined;
+  }
+
+  private async publish(
+    active: LocalActivation, signal: AbortSignal, mcp: readonly McpComponentConsent[], hooks: readonly HookComponentConsent[], onPublished: () => void,
+  ): Promise<Promise<void>[]> {
+    const retired: Promise<void>[] = [];
+    const base = active.item.localExecution;
+    if (!base) throw new Error("Local activation has no execution authority");
+    let preparing = true;
+    const localExecution: LocalExecutionAuthority = {
+      ...base,
+      launchReason: mcp.length || hooks.length ? "component-approval" : "reload",
+      assertStart: () => {
+        if (preparing) {
+          signal.throwIfAborted();
+          if (base.workspace && !base.isCurrent(this.workspace())) throw new Error("Workspace changed during local reload");
+        }
+        base.assertStart();
+      },
+    };
+    const item = { ...active.item, localExecution };
+    const prepare = (commit: ContentProjectionCommit) => async (publication?: Parameters<ContentProjectionCommit>[0]) => {
+      signal.throwIfAborted();
+      await commit(publication);
+    };
+    await commitContentProjections([
+      async (commit) => { retired.push((await this.hooks.activate(item, hooks, prepare(commit))).retired); },
+      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit))).retired); },
+    ], async (publication) => {
+      await this.atIdle(signal, () => {
+        localExecution.assertStart();
+        publication?.validate();
+        publication?.publish();
+        onPublished();
+        preparing = false;
+      }, localExecution.refreshPolicy);
+    });
+    return retired;
+  }
+
+  private async atIdle(signal: AbortSignal, publish: () => void, refresh?: () => Promise<void>): Promise<void> {
+    for (;;) {
+      signal.throwIfAborted();
+      if (!this.activity.isBusy()) {
+        if (refresh) await refresh();
+        signal.throwIfAborted();
+        if (this.activity.isBusy()) continue;
+        publish();
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => { unsubscribe(); reject(signal.reason); };
+        const unsubscribe = this.activity.onIdle(() => {
+          unsubscribe();
+          signal.removeEventListener("abort", stop);
+          resolve();
+        });
+        signal.addEventListener("abort", stop, { once: true });
+      });
+    }
+  }
+
+  async removeMissing(present: ReadonlySet<string>, workspace: string | undefined, signal: AbortSignal): Promise<void> {
+    for (const [name, { candidate }] of this.active) {
+      if (present.has(name) || !candidate.source.isCurrent(workspace)) continue;
+      await this.removeAtIdle(name, signal);
+    }
+  }
+
+  private async removeAtIdle(name: string, signal: AbortSignal): Promise<void> {
+    let removed: Promise<void> | undefined;
+    await this.atIdle(signal, () => { removed = this.remove(name); });
+    await removed;
+  }
+
+  revokeUnavailable(): void {
+    for (const { candidate } of this.active.values()) {
+      if (!candidate.source.isCurrent(candidate.source.workspace)) this.revokeSource(candidate.source.sourceId, candidate.name);
+    }
+  }
+
+  revokeSource(sourceId: string, name?: string): void {
+    for (const active of this.retiring) {
+      if (active.candidate.source.sourceId === sourceId && (name === undefined || active.item.name === name)) active.revoked.abort();
+    }
+    for (const active of this.active.values()) {
+      if (active.candidate.source.sourceId !== sourceId || (name !== undefined && active.item.name !== name)) continue;
+      active.revoked.abort();
+      this.cleanAfter(active, [this.remove(active.item.name, true)]);
+    }
+  }
+
+  close(): void {
+    for (const activation of this.retiring) activation.revoked.abort();
+    for (const { candidate } of this.active.values()) this.revokeSource(candidate.source.sourceId);
+  }
+
+  private remove(name: string, revoke = false): Promise<void> {
+    const active = this.active.get(name);
+    if (!active) return Promise.resolve();
+    this.active.delete(name);
+    const retirement = Promise.all([this.mcp.deactivate(name, revoke), this.hooks.deactivate(name)]).then(() => undefined);
+    const removal = retirement.finally(() => this.removals.delete(name));
+    this.removals.set(name, removal);
+    if (!revoke) this.cleanAfter(active, [retirement]);
+    return removal;
+  }
+
+  private cleanAfter(active: LocalActivation, retired: readonly Promise<unknown>[]): void {
+    this.retiring.add(active);
+    void Promise.all([...retired, ...active.retirements]).then(() => active.generation.remove()).catch((error: unknown) => {
+      log.warn({ err: error }, "Local generation retirement failed");
+    }).finally(() => this.retiring.delete(active));
+  }
+}

@@ -6,9 +6,10 @@ import { captureLocalCandidate, openLocalFolder } from "../local-content-capture
 import { LocalContent } from "../local-content.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { SkillStore } from "../../../main/skill-store.js";
+import { SkillOverlay } from "../../../main/skill-overlay.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
-import { policySource } from "../../__tests__/fixtures/policy.js";
+import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 let fixture: string;
 
@@ -132,6 +133,104 @@ it("watches project skill edits and withholds them from other workspaces", async
     await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("Second change"));
     workspaceAllowed = false;
     expect(await skills.load(selector, workspace)).toBeNull();
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("refuses retained project prompt buttons and skill resources on project switch, policy rotation and unlink", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const root = join(workspace, ".agents", "plugins", "review");
+  const skill = join(root, "skills", "review");
+  const promptsDir = join(root, "ai.agent-connector.ave", "prompts");
+  await mkdir(skill, { recursive: true });
+  await mkdir(promptsDir, { recursive: true });
+  await mkdir(join(skill, "references"));
+  await writeFile(join(root, "plugin.json"), JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "review", version: "1.0.0" }));
+  await writeFile(join(skill, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nReview changes");
+  await writeFile(join(skill, "references", "guide.md"), "Project resource");
+  await writeFile(join(promptsDir, "review.md"), "---\nname: review\ndescription: Review code\nkind: template\n---\nReview {args}");
+  const policy = policySource();
+  const activity = createConversationActivityCoordinator();
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const prompts = new PersonaPromptStore({ userDir: join(home, "prompts") });
+  const runtime = new LocalContent({
+    activity, skills, prompts, policy,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    checkFiles: async () => {}, onPublished: () => {},
+    workspaceAllowed: (path) => path === workspace,
+  });
+  try {
+    const linked = await runtime.add(join(workspace, ".agents", "plugins"), "plugins", { workspace, automatic: true });
+    const [prompt] = prompts.listTemplates(workspace);
+    if (!prompt) throw new Error("Expected project prompt");
+    const selector = skills.listCatalogSync(workspace)[0]?.name;
+    if (!selector) throw new Error("Expected project skill selector");
+    const loaded = await skills.load(selector, workspace);
+    if (!loaded?.agentPluginOwner) throw new Error("Expected project skill");
+    const owner = loaded.agentPluginOwner;
+    expect((await prompts.getLocalTemplate(prompt.id, workspace))?.body).toBe("Review {args}");
+    expect(await prompts.getLocalTemplate(prompt.id, fixture)).toBeNull();
+    expect(skills.readAgentPluginResource(selector, owner, "references/guide.md", workspace)?.content).toBe("Project resource");
+    expect(() => skills.readAgentPluginResource(selector, owner, "references/guide.md", fixture)).toThrow(/changed/u);
+
+    policy.change(policyLoad({ allowLocalSources: false }));
+    expect(await prompts.getLocalTemplate(prompt.id, workspace)).toBeNull();
+    expect(await skills.load(selector, workspace)).toBeNull();
+    policy.change(policyLoad());
+    expect(await skills.load(selector, workspace)).not.toBeNull();
+
+    const firstTile = new SkillOverlay(skills);
+    const secondTile = new SkillOverlay(skills);
+    firstTile.register("one", loaded);
+    secondTile.register("two", loaded);
+    const detaching = runtime.detach(linked.id);
+    for (const [overlay, session] of [[firstTile, "one"], [secondTile, "two"]] as const) {
+      const [held] = overlay.list(session);
+      const heldOwner = held?.agentPluginOwner;
+      if (!heldOwner) throw new Error("Expected retained tile overlay");
+      expect(() => skills.readAgentPluginResource(selector, heldOwner, "references/guide.md", workspace)).toThrow(/changed/u);
+    }
+    expect(await prompts.getLocalTemplate(prompt.id, workspace)).toBeNull();
+    await detaching;
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("retains the last valid collection capture when a read fails and removes a deleted candidate", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const collection = join(fixture, "collection");
+  const root = join(collection, "review");
+  await mkdir(root, { recursive: true });
+  const file = join(root, "SKILL.md");
+  const save = (body: string) => writeFile(file, `---\nname: review\ndescription: Review code\n---\n${body}`);
+  await save("Retained");
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  let interrupted = false;
+  const runtime = new LocalContent({
+    activity: createConversationActivityCoordinator(), skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => { if (interrupted) throw new Error("Capture interrupted"); }, onPublished: () => {},
+  });
+  try {
+    await runtime.add(collection, "skills");
+    const selector = skills.listCatalogSync()[0]?.name;
+    if (!selector) throw new Error("Expected linked skill selector");
+    await save("Interrupted");
+    interrupted = true;
+    await runtime.reload();
+    expect(runtime.list()[0]?.warning).toBe("Capture interrupted");
+    expect((await skills.load(selector))?.body).toBe("Retained");
+    await rm(root, { recursive: true });
+    await runtime.reload();
+    expect(await skills.load(selector)).toBeNull();
   } finally {
     runtime.close();
     vi.unstubAllEnvs();

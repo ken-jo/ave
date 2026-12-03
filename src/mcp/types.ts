@@ -162,7 +162,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type McpServerConfigDto = DistributiveOmit<
   McpServerConfig,
   "apiKey" | "headers" | "env" | "args" | "sandboxRoot" | "cwd" | "pluginDataDir" | "bundledPayloadRoot"
-> & { bundled?: { kind: "plugin" | "agent-plugin"; name: string; server: string } };
+> & { bundled?: { kind: import("./bundled-credential.js").BundledPackageRef["kind"]; name: string; server: string } };
 
 /** MCP Apps spec `McpUiToolVisibility`; WHO may call a tool. - `"model"`: the agent may call it. - `"app"`: the tool's OWN app (this server's `ui://` card) may call it. ONE declaration: this is an alias of {@link ToolSurface} (`plugins/runtime/
  * tool-visibility.ts`, the host's single surface-visibility reader), which had the identical `"model" | "app"` union. A type-only import, so the reverse edge (tool-visibility.ts already imports this module's `Tool` type-only) is erased at runtime; no cycle. */

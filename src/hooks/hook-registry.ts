@@ -9,6 +9,7 @@ import type { HookSourceKind } from "./hook-source-policy.js";
 export type HookRegistryEntry = ShHookRegistryEntry | ConfigHookRegistryEntry;
 
 export interface PluginHookOwner {
+  localExecution?: import("../marketplace/content/service.js").LocalExecutionAuthority;
   pluginId: string;
   pluginVersion: string;
   // Unique runtime activation identity; excluded from durable trust keys.

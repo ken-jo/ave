@@ -7,9 +7,9 @@ import * as fs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import AdmZip from "adm-zip";
-import { dialog } from "electron";
+import { dialog, shell } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
@@ -24,10 +24,12 @@ import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:os", { spy: true });
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>() }));
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => handlers.set(channel, fn) },
+  shell: { openPath: vi.fn(async () => "") },
   dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })), showSaveDialog: vi.fn(async () => ({ canceled: true })) },
 }));
 
@@ -659,4 +661,21 @@ it.each([
   await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
     ok: false, message: expect.stringMatching(/Archive exceeds.*limit/u),
   });
+});
+
+it("opens the fixed user authoring directory only from the host renderer", async () => {
+  const userHome = join(root, "author");
+  await mkdir(userHome);
+  const homeDirectory = vi.mocked(homedir).mockReturnValue(userHome);
+  try {
+    const handler = handlers.get(CHANNELS.pluginStudio.openLocalAuthoringDirectory);
+    if (!handler) throw new Error("Authoring directory handler was not registered");
+    expect(await handler(isolatedAppFrameEvent(), "/other/path")).toMatchObject({ ok: false });
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(await handler(hostFrameEvent(), "/other/path")).toEqual({ ok: true, value: null });
+    expect(shell.openPath).toHaveBeenCalledWith(join(userHome, ".agents"));
+    expect((await fs.stat(join(userHome, ".agents"))).isDirectory()).toBe(true);
+  } finally {
+    homeDirectory.mockRestore();
+  }
 });

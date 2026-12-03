@@ -29,6 +29,8 @@ export function buildPluginStudioApiSurface(): PluginStudioApi {
     listLocalContent: () => call(channels.listLocalContent),
     trustLocalProject: () => call(channels.trustLocalProject),
     linkLocalFolder: (mode) => call(channels.linkLocalFolder, mode),
+    openLocalAuthoringDirectory: () => call(channels.openLocalAuthoringDirectory),
+    approveLocalExecution: (id, approvals) => call(channels.approveLocalExecution, id, approvals),
     reloadLocalContent: () => call(channels.reloadLocalContent),
     unlinkLocalFolder: (id) => call(channels.unlinkLocalFolder, id),
     installFromFile: (previewId, componentConsents) => call(channels.installFromFile, previewId, componentConsents),

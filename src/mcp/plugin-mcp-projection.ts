@@ -1,3 +1,4 @@
+import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { realpathSync } from "node:fs";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import type { McpServerApproval, McpServerConfig } from "./types.js";
@@ -11,6 +12,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 
 export interface PluginMcpOwner {
   pluginId: string;
+  localExecution?: LocalExecutionAuthority;
   pluginVersion: string;
   /** Unique runtime activation identity; excluded from durable trust keys. */
   activationId: string;
@@ -120,7 +122,16 @@ function parseStaticConfig(raw: unknown, label: string): Omit<McpServerConfig, "
   return Object.freeze({ ...raw }) as Omit<McpServerConfig, "id">;
 }
 
+export function bundledMcpPackageId(owner: PluginMcpOwner): string {
+  return owner.localExecution || owner.pluginId.startsWith("agent-plugin/") ? owner.pluginId : `plugin/${owner.pluginId}`;
+}
+
 function safePrefix(owner: PluginMcpOwner): string {
+  if (owner.localExecution) {
+    const name = owner.localId.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 24);
+    const identity = sha256Hex(`${owner.pluginId}\0${owner.localId}`).slice(0, 12);
+    return `local_${name}_${identity}`;
+  }
   return `${owner.pluginId}_${owner.localId}`.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 48);
 }
 
@@ -151,7 +162,7 @@ function buildProjection(
     name: `${owner.pluginId}:${owner.localId}`,
     status: "approved",
     provenance: "user",
-    bundled: { package: owner.pluginId.startsWith("agent-plugin/") ? owner.pluginId : `plugin/${owner.pluginId}`,
+    bundled: { package: bundledMcpPackageId(owner),
       server: owner.localId, fingerprint: owner.fingerprint },
     transport: config.transport,
     ...(config.transport === "stdio" ? { allowedCommands: [config.command] } : { allowedUrls: [new URL(config.url).hostname] }),

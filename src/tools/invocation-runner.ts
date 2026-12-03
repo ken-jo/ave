@@ -623,9 +623,9 @@ async function runToolInvocationAttempt(
       return services.auditWriter.auditToolCall(sessionId, toolUse.name, hostSource, trustFromSource(hostSource), toolUse.input, detail, true, startTime,
         denial, Infinity, permissionContext, resolvedTool?.category ?? "meta", executionCwd, undefined, selectedRefusal === undefined ? cause : undefined, undefined, currentAuditMetadata(toolUse.input), { row, kind });
     }, denialLifecycle);
-    const tool = opts.advertisedToolNames && !opts.advertisedToolNames.has(toolUse.name)
-      ? undefined
-      : services.toolRegistry.findByName(toolUse.name);
+    const candidate = services.toolRegistry.findByName(toolUse.name);
+    const tool = (opts.advertisedToolNames && !opts.advertisedToolNames.has(toolUse.name))
+      || candidate?.availableInWorkspace?.(executionCwd) === false ? undefined : candidate;
     resolvedTool = tool;
     if (!tool) {
       const durationMs = Date.now() - startTime;
