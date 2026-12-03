@@ -18,7 +18,7 @@ import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shar
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
+import { __resetExtensionStartsForTest, listPendingExtensionStarts, mcpStdioStartKey, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import type { WindowsBackendEvidence } from "../windows-confinement-evidence.js";
@@ -466,6 +466,54 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       verifyExit.resolve();
       await manager.disconnectBundledGeneration(pluginId, "second");
       await manager.disconnectBundledGeneration(pluginId, "first");
+    }
+  });
+
+  it("creates no target when the bundled API key is cleared during the first-start card", async () => {
+    const ref = { kind: "plugin", name: "trusted-mcp-credential" } as const;
+    const serverName = "notes";
+    const declaration = { transport: "stdio", command, cwd, auth: "api-key", apiKeyEnv: "FIXTURE_TOKEN" } as const;
+    const projection = prepareBundledMcpProjection({
+      pluginId: ref.name, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId: "first", localId: serverName,
+      fingerprint: "b".repeat(64),
+    }, declaration, "d".repeat(64));
+    let credential: string | null = "fixture-key";
+    const manager = new McpManager(new McpGovernance(join(cwd, "policy.json")), new ToolRegistry(),
+      unusedNetworkFetch, join(cwd, "servers.json"), undefined, undefined, {
+        getSecret: async () => credential, setSecret: async () => {}, deleteSecret: async () => { credential = null; },
+      });
+    manager.registerBundledCredentialSource(ref.kind, {
+      list: () => [{ ...declaration, packageName: ref.name, serverName }],
+      installedPackages: async () => new Set([ref.name]), reconnect: async () => {},
+    });
+    const trust = new PluginMcpTrustStore(join(cwd, "trust.json"));
+    trust.approve(projection);
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+      await admission.beforeCreate?.();
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+    const key = mcpStdioStartKey(projection.serverId);
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(async ([request]) => {
+      await manager.clearBundledApiKey(ref, serverName);
+      return new Map([[request!.key, "yes"]]);
+    });
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    try {
+      const prepared = await manager.prepareBundledGeneration({ pluginId: ref.name, generationId: "first" }, [projection], trust);
+      expect(prepared.records).toEqual([]);
+      manager.publishBundledGeneration(prepared);
+      expect(listPendingExtensionStarts()).toMatchObject([{ key, state: "pending" }]);
+      await runWithWindowsExtensionDesktopOwner("local", signal.signal,
+        () => settlePendingExtensionStarts({ sessionId: "local", attended: true }));
+      expect(ask).toHaveBeenCalledOnce();
+      expect(credential).toBeNull();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      await manager.disconnectBundledGeneration(ref.name, "first");
     }
   });
 

@@ -195,6 +195,7 @@ interface WindowsExtensionStart {
   readonly assertCurrent: () => void;
   readonly assertPackageCurrent?: () => void;
   readonly retireIncumbent?: () => Promise<void>;
+  readonly assertCredentialCurrent?: () => Promise<void>;
   readonly limitation?: MxcProtectedNameLimitationError;
 }
 
@@ -443,9 +444,10 @@ export async function startTrustedWindowsExtension<T>(
         signal,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
         image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
-        ...(retireIncumbent ? { beforeCreate: async () => {
+        ...(retireIncumbent || input.assertCredentialCurrent ? { beforeCreate: async () => {
           if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
-          await retireIncumbent();
+          if (retireIncumbent) await retireIncumbent();
+          if (input.assertCredentialCurrent) await input.assertCredentialCurrent();
         } } : {}),
         assertCreate: () => { if (ownedStarts.has(jobKey) || quarantinedStarts.has(jobKey) || !ordinaryCurrent() || !permit.spend()) throw refusal(); },
       });

@@ -457,6 +457,7 @@ export class McpClient {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly retireIncumbent?: () => Promise<void>,
     private readonly requiresIncumbentExit = false,
+    private readonly assertCredentialCurrent?: () => Promise<void>,
   ) {
     this.state = {
       id: config.id,
@@ -505,7 +506,7 @@ export class McpClient {
             windowsExtensionJobKey("mcp-stdio", bundled?.package ?? null, bundled?.server ?? this.config.id),
             admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject, this.marketplacePackage, this.retireIncumbent, this.requiresIncumbentExit)
+            }, this.windowsProject, this.marketplacePackage, this.retireIncumbent, this.requiresIncumbentExit, this.assertCredentialCurrent)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
 
@@ -1833,6 +1834,7 @@ class StdioTransport implements McpTransport {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly retireIncumbent?: () => Promise<void>,
     private readonly requiresIncumbentExit = false,
+    private readonly assertCredentialCurrent?: () => Promise<void>,
   ) {}
 
   get ownsTrustedWindowsJob(): boolean {
@@ -1940,6 +1942,7 @@ class StdioTransport implements McpTransport {
           this.admitStart?.();
         },
         ...(waitForIncumbent ? { retireIncumbent: waitForIncumbent } : {}),
+        ...(this.assertCredentialCurrent ? { assertCredentialCurrent: this.assertCredentialCurrent } : {}),
         ...(limitation ? { limitation } : {}),
       }, startMxc).catch((error: unknown) => {
         if (error instanceof MxcProcessCleanupError) this.quarantineContained(error);

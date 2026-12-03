@@ -1504,12 +1504,15 @@ export class McpManager {
           }
         }
         let credential: string | null = null;
+        let assertCredentialCurrent: (() => Promise<void>) | undefined;
         if (projection.config.auth === "api-key") {
-          if (!this.bundledSecrets) throw new Error("bundled MCP credential store is unavailable");
+          const secrets = this.bundledSecrets;
+          if (!secrets) throw new Error("bundled MCP credential store is unavailable");
           const bundled = projection.approval.bundled;
           if (!bundled) throw new Error("bundled MCP approval is missing its package identity");
           const packageRef = this.packageRefFromApproval(bundled.package);
-          const stored = await this.bundledSecrets.getSecret(bundledCredentialKey(packageRef, bundled.server));
+          const key = bundledCredentialKey(packageRef, bundled.server);
+          const stored = await secrets.getSecret(key);
           const bound = packageRef.kind !== "plugin" ? readBoundBundledCredential(stored) : null;
           credential = packageRef.kind !== "plugin"
             ? (bound?.declaration === bundledCredentialDeclaration(projection.config, projection.owner.localExecution ? projection.approvalDigest ?? undefined : undefined)
@@ -1521,6 +1524,11 @@ export class McpManager {
               localId: projection.owner.localId, code: "credential_required", message: "credential required",
               retryable: true, lastAttemptAt: new Date().toISOString() }));
             continue;
+          }
+          if (process.platform === "win32" && projection.config.transport === "stdio") {
+            assertCredentialCurrent = async () => {
+              if (await secrets.getSecret(key) !== stored) throw new Error("Bundled MCP credential changed");
+            };
           }
         }
         if (reuse) {
@@ -1580,6 +1588,7 @@ export class McpManager {
           undefined,
           retireIncumbent,
           retireIncumbent !== undefined && incumbent?.ownsTrustedWindowsJob === true,
+          assertCredentialCurrent,
         );
         try {
           await client.connect(signal);
