@@ -7,12 +7,14 @@ import * as fs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import AdmZip from "adm-zip";
 import { dialog } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
+import { installPayloadDir } from "../../../marketplace/content/ledger.js";
 import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
@@ -420,6 +422,39 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   });
   expect(loaded[0]?.content.kind === "agent-plugin" && loaded[0].content.files.map(({ path }) => path))
     .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
+});
+
+it("reinstalls an unbound folder package through a fresh Studio review after interrupted replacement", async () => {
+  const path = join(root, "source");
+  const name = "team-kit";
+  await mkdir(path);
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name, version: "1.0.0" }));
+  const channels = CHANNELS.pluginStudio;
+  const review = async () => {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    const result = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+    expect(result.ok).toBe(true);
+    return result.value.previewId;
+  };
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), await review(), [])).toMatchObject({ ok: true });
+  const [previous] = content.list();
+  if (!previous) throw new Error("Expected an installed folder projection");
+  const repair = await review();
+  const installId = randomUUID();
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(previous.kind, name, installId) } };
+  await writeFile(join(content.packageDir(previous), "plugin.json"), "Changed after install");
+  const packages = join(root, "packages");
+  await writeFile(join(packages, "ledger.json"), JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } }));
+
+  setProcessPlatform("win32");
+  content = await ContentStore.open({ root: packages, activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  expect(content.list("repair")).toEqual([previous]);
+  expect((await content.load()).loaded).toEqual([]);
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), repair, [])).toMatchObject({ ok: true });
+  expect(content.list("repair")).toEqual([]);
+  expect((await content.load()).loaded).toHaveLength(1);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {

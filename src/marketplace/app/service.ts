@@ -182,6 +182,7 @@ interface StagedReview {
 
 interface InstallReview {
   reviewedAppVersion: string | null;
+  repairPendingFolder?: boolean;
   assertConsent?: (consent: ConsentFingerprint) => void;
 }
 
@@ -1722,8 +1723,15 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   async executeInstall(planId: string, componentConsents: readonly ComponentConsent[] = [], reviewedAuthority = false): Promise<InstallResultView> {
+    return this.executeInstallWithReview(planId, componentConsents, {
+      reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null,
+      repairPendingFolder: reviewedAuthority,
+    });
+  }
+
+  private async executeInstallWithReview(planId: string, componentConsents: readonly ComponentConsent[], review: InstallReview): Promise<InstallResultView> {
     assertAveHomeAcceptsInstalls();
-    return withMarketplaceInstall(() => this.operation(() => this.executeInstallNow(planId, componentConsents, { reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null })));
+    return withMarketplaceInstall(() => this.operation(() => this.executeInstallNow(planId, componentConsents, review)));
   }
 
   private async executeInstallNow(planId: string, componentConsents: readonly ComponentConsent[], review: InstallReview): Promise<InstallResultView> {
@@ -1858,6 +1866,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         switchSource: held.switchSource,
         adopt: held.adopt,
         componentConsents,
+        ...(review.repairPendingFolder && staged.projection ? { repairPendingFolder: true } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
       });
       result = { key: { sourceId: plan.sourceId, kind: plan.kind, name: plan.name }, version: plan.version, action: installActionView(outcome.action), rungs: [], connectionWarning: null };
@@ -2392,7 +2401,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       installed: (kind, name) => this.installed(kind, name),
       install: async (row, options) => {
         const plan = await this.planInstall({ sourceId: row.sourceId, kind: row.kind, name: row.name, ...(options.switchSource ? { switchSource: true } : {}) });
-        await this.executeInstall(plan.planId, [], options.required);
+        await this.executeInstallWithReview(plan.planId, [], { reviewedAppVersion: options.required ? getAveAppVersion() : null });
       },
       applied,
       now: () => this.now(),

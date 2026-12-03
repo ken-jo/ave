@@ -14,7 +14,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { t } from "../../i18n/index.js";
 import { createMarketplaceLogger } from "../../marketplace/log.js";
 import { getBootInstallNotice, getMarketplaceLifetime, setBootInstallNotice, takePendingGitMarketplaceLink } from "../../main/app-state.js";
-import { isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
+import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";

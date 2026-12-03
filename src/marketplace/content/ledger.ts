@@ -20,7 +20,8 @@ import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName } from "../catalog/types.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
-import { agentPluginStorageName, isPortablePluginName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
+import { agentPluginStorageName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
+import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
 import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import { checkContentFiles, CONTENT_KINDS, CONTENT_RULES, type ContentKind } from "./rules.js";
@@ -85,7 +86,12 @@ export type MarketplaceContentSelection =
   | { status: "missing" }
   | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null> };
 type SettingsSelections = () => MarketplaceContentSelection;
-type LedgerSelection = { validate(): void; publish(): void };
+type LedgerSelection = { validate(): void; publish(): void; repairPendingFolder?: boolean };
+
+function isFolderAgentPlugin(entry: LedgerEntry): boolean {
+  return entry.kind === "agent-plugin" && (entry.origin.agentPluginReceipt?.provenance === "folder-record"
+    || (entry.origin.commit !== null && isFolderRevision(entry.origin.commit)));
+}
 
 function findSettingsRevision(revisions: readonly LedgerEntry[], key: string, installId: string | null): LedgerEntry | undefined {
   return revisions.find((entry) => entry.origin.installId === installId && ledgerKey(entry.kind, entry.name) === key);
@@ -651,6 +657,8 @@ async function removeRetiredPayloads(root: string, payloads: readonly RetiredPay
 }
 
 export class ContentLedger {
+  #verifiedPendingPredecessor?: LedgerEntry;
+
   private constructor(
     private readonly path: string,
     private readonly entries: Map<string, LedgerEntry>,
@@ -684,15 +692,30 @@ export class ContentLedger {
         log.info({ entriesRemoved: retiredPayloads.length, payloadsRemoved: payloadsRemoved.length }, "Retired content migrated");
       });
     }
-    return new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
+    const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
       false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings, storedVersion);
+    const previous = metadata.pendingInstall?.previous;
+    const candidate = ledger.pendingCandidate()?.[1];
+    if (candidate && isFolderAgentPlugin(candidate) && ledger.#pendingFolderEntry() && previous?.origin.payloadDir) {
+      try {
+        if (!await retiredPathExists(dirname(path), previous.origin.payloadDir)) throw new Error("Missing predecessor payload");
+        const { readVerifiedFolderAgentPlugin } = await import("./installed-agent-plugin-projection.js");
+        await readVerifiedFolderAgentPlugin(previous, join(dirname(path), previous.origin.payloadDir));
+        ledger.#verifiedPendingPredecessor = previous;
+      } catch (error) {
+        log.warn({ err: error }, "Folder Agent Plugin predecessor could not be verified");
+      }
+    }
+    return ledger;
   }
 
   get(kind: ContentKind, name: string): LedgerEntry | undefined {
     return process.platform === "win32" ? this.list(kind).find((entry) => entry.name === name) : this.entries.get(ledgerKey(kind, name));
   }
 
-  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" = "active"): LedgerEntry[] {
+  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" | "repair" = "active"): LedgerEntry[] {
+    const repair = process.platform === "win32" && !this.#verifiedPendingPredecessor ? this.#pendingFolderEntry() : undefined;
+    if (purpose === "repair") return repair && (!kind || repair.kind === kind) ? [repair] : [];
     if (process.platform === "win32" && purpose === "retained") {
       const entries = [...this.entries.values(), ...this.settingsRevisions];
       if (this.pendingInstall?.previous) entries.push(this.pendingInstall.previous);
@@ -712,8 +735,10 @@ export class ContentLedger {
       const candidate = this.pendingCandidate();
       if (candidate && this.pendingInstall) {
         const [key, entry] = candidate;
-        if (pendingMayHaveActivated(entry.kind) || !this.pendingInstall.previous) selected.delete(key);
-        else selected.set(key, this.pendingInstall.previous);
+        const previous = pendingMayHaveActivated(entry.kind) ? this.#verifiedPendingPredecessor : this.pendingInstall.previous;
+        if (previous) selected.set(key, previous);
+        else if (purpose === "management" && repair) selected.set(key, repair);
+        else selected.delete(key);
       }
       if (settings && settings.status !== "missing") {
         const withheld = settings.status === "verified" ? settings.withheld : undefined;
@@ -742,10 +767,12 @@ export class ContentLedger {
   async put(entry: LedgerEntry, selection?: LedgerSelection): Promise<void> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
-      this.assertNoPendingInstall(entry.kind, entry.name);
+      const repair = selection?.repairPendingFolder === true;
+      this.assertNoPendingInstall(entry.kind, entry.name, repair);
       const next = new Map(this.entries);
       next.set(ledgerKey(entry.kind, entry.name), entry);
-      await this.write(next, selection);
+      const pending = repair && this.pendingCandidate()?.[0] === ledgerKey(entry.kind, entry.name) ? null : this.pendingInstall;
+      await this.write(next, selection, this.settingsRevisions, pending);
     });
   }
 
@@ -836,8 +863,13 @@ export class ContentLedger {
       const next = new Map(this.entries);
       const candidate = this.pendingCandidate();
       if (!candidate) throw new Error("Pending replacement missing");
-      // The former protocol could update settings before recording selection. Without proof of that
-      // replacement, withhold the item and retain both payloads for installed-content repair.
+      if (this.#verifiedPendingPredecessor) {
+        // The v2 folder journal names the committed generation in its predecessor slot.
+        next.set(candidate[0], this.#verifiedPendingPredecessor);
+        await this.write(next, undefined, this.settingsRevisions, null);
+        return;
+      }
+      // The former protocol could publish effects before recording selection.
       if (pendingMayHaveActivated(candidate[1].kind)) return;
       const { payloadDir, contentSha256 } = candidate[1].origin;
       if (process.platform === "win32" && payloadDir) {
@@ -859,8 +891,17 @@ export class ContentLedger {
     return id ? [...this.entries].find(([, entry]) => entry.origin.installId === id) : undefined;
   }
 
-  assertNoPendingInstall(kind: ContentKind, name: string): void {
-    if (this.pendingCandidate()?.[0] === ledgerKey(kind, name)) {
+  #pendingFolderEntry(): LedgerEntry | undefined {
+    if (process.platform !== "win32" || this.version !== 2) return;
+    const previous = this.pendingInstall?.previous;
+    if (previous && isFolderAgentPlugin(previous)) return previous;
+    const candidate = this.pendingCandidate()?.[1];
+    return candidate && isFolderAgentPlugin(candidate) ? candidate : undefined;
+  }
+
+  assertNoPendingInstall(kind: ContentKind, name: string, repair = false): void {
+    if (this.pendingCandidate()?.[0] === ledgerKey(kind, name)
+      && !(repair && !this.#verifiedPendingPredecessor && this.#pendingFolderEntry())) {
       throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "permissions");
     }
   }
@@ -868,12 +909,14 @@ export class ContentLedger {
   async remove(kind: ContentKind, name: string, selection?: LedgerSelection): Promise<boolean> {
     return withInstalledStateMutation(async () => {
       await this.reloadIfPending();
-      this.assertNoPendingInstall(kind, name);
+      const repair = selection?.repairPendingFolder === true;
+      this.assertNoPendingInstall(kind, name, repair);
       const key = ledgerKey(kind, name);
       if (!this.entries.has(key)) return false;
       const next = new Map(this.entries);
       next.delete(key);
-      await this.write(next, selection);
+      const pending = repair && this.pendingCandidate()?.[0] === key ? null : this.pendingInstall;
+      await this.write(next, selection, this.settingsRevisions, pending);
       return true;
     });
   }
@@ -888,6 +931,7 @@ export class ContentLedger {
     this.pendingReview = false;
     this.missing = reopened.missing;
     this.pendingInstall = reopened.pendingInstall;
+    this.#verifiedPendingPredecessor = reopened.#verifiedPendingPredecessor;
     this.version = reopened.version;
     this.settingsRevisions = reopened.settingsRevisions;
     this.legacySettings = reopened.legacySettings;
@@ -897,13 +941,15 @@ export class ContentLedger {
   private async write(next: Map<string, LedgerEntry>, selection?: LedgerSelection, revisions = this.settingsRevisions, pending = this.pendingInstall ?? null): Promise<void> {
     const file = ledgerFile(this.version, { packages: [...next.values()], pendingInstall: pending ?? undefined,
       settingsRevisions: revisions.length > 0 ? revisions : undefined, legacySettings: this.legacySettings });
-    if (process.platform === "win32") {
+    const pendingFolder = pending === null && this.#pendingFolderEntry() ? this.pendingCandidate()?.[1] : undefined;
+    const readCurrent = () => {
       // Settings records commit receipts under the same installed-state mutation lock.
       const input = readAveHomeInputSync(this.path, { requireRegularFile: true });
       if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
-      if (input.status === "trusted") {
-        file.legacySettingsSupersessions = parse(input.bytes.toString("utf8"), this.path).legacySettingsSupersessions;
-      }
+      return input.status === "trusted" ? parse(input.bytes.toString("utf8"), this.path) : undefined;
+    };
+    if (process.platform === "win32") {
+      file.legacySettingsSupersessions = readCurrent()?.legacySettingsSupersessions;
     }
 
     const body = `${JSON.stringify(file, null, 2)}\n`;
@@ -913,6 +959,7 @@ export class ContentLedger {
         for (const [key, entry] of next) this.entries.set(key, entry);
       }
       this.pendingInstall = pending ?? undefined;
+      if (!pending) this.#verifiedPendingPredecessor = undefined;
       this.settingsRevisions = revisions;
       this.missing = false;
       this.version = file.version;
@@ -924,7 +971,16 @@ export class ContentLedger {
     }
     try {
       await writeAuthorityFileAtomicAtPath(this.path, body, {
-        validate: () => selection?.validate(),
+        validate: () => {
+          if (pendingFolder) {
+            const current = readCurrent();
+            if (!isDeepStrictEqual(current?.pendingInstall, this.pendingInstall)
+              || !isDeepStrictEqual(current?.entries.find((entry) => entry.origin.installId === pendingFolder.origin.installId), pendingFolder)) {
+              throw new Error("Folder Agent Plugin journal changed during recovery");
+            }
+          }
+          selection?.validate();
+        },
         publish: () => { apply(); selection?.publish(); },
       });
     } catch (error) {

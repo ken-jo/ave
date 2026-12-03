@@ -1,15 +1,18 @@
 import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { promises as fsPromises } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readLocalAgentPlugin } from "../../../studio/package.js";
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
 
 import { ContentStore, stagedConsent, type ContentActivation } from "../../content/store.js";
-import { ContentLedger } from "../../content/ledger.js";
+import { ContentLedger, installPayloadDir } from "../../content/ledger.js";
+import { bindFolderAgentPluginProjection } from "../../content/installed-agent-plugin-projection.js";
+import { EMPTY_MARKETPLACE_POLICY } from "../policy.js";
 import { InstalledContentService } from "../../content/service.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
@@ -19,6 +22,9 @@ import { agentPluginComponentDigests } from "../../../plugins/contribution-appro
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
+
+vi.mock("../../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const MANIFEST = JSON.stringify({
   $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
@@ -923,9 +929,9 @@ it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload
   expect((await (await open()).load()).loaded).toHaveLength(1);
 });
 
-it("retains the previous folder projection while an interrupted install awaits recovery", async () => {
+it("recovers the previous folder projection from an interrupted install journal", async () => {
   const { fs } = recordFixture("portable");
-  const { service, store, packages } = await useInstalledStore(fs);
+  const { service, open, store, packages } = await useInstalledStore(fs);
   const reviewed = await preview();
   const added = await service.addSource({ previewId: reviewed.previewId });
   const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
@@ -935,20 +941,83 @@ it("retains the previous folder projection while an interrupted install awaits r
   const ledgerPath = join(packages, "ledger.json");
   const installId = "aabbccdd-0011-4222-8333-445566778899";
   const origin = { ...previous.origin, installId, payloadDir: previous.origin.payloadDir.replace(previous.origin.installId, installId) };
-  const candidate = { ...previous, origin };
-  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
-  await writeFile(ledgerPath, journal);
+  await writeFile(ledgerPath, JSON.stringify({ version: 2, packages: [{ ...previous, origin }], pendingInstall: { installId, previous } }));
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  let ledger: ContentLedger;
   try {
-    const ledger = await ContentLedger.open(ledgerPath);
-    expect(ledger.list()).toEqual([]);
-    expect(ledger.list(undefined, undefined, "retained")).toEqual([candidate, previous]);
-    await ledger.recoverPendingInstall();
-    expect(ledger.hasPendingInstall).toBe(true);
+    ledger = await ContentLedger.open(ledgerPath);
+    expect(ledger.list()).toEqual([previous]);
   } finally {
     platform.mockRestore();
   }
-  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+  await ledger.recoverPendingInstall();
+  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 2, packages: [previous] });
+  const reopened = await open();
+  expect((await reopened.load()).loaded).toHaveLength(1);
+});
+
+it.each(["reinstall", "uninstall"] as const)("withholds an unprovable folder replacement until explicit %s", async (action) => {
+  const { fs } = recordFixture("portable");
+  const { service, open, store, packages, activation, installers } = await useInstalledStore(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const key = { sourceId: added.id, kind: "agent-plugin" as const, name: "bundle" };
+  await service.executeInstall((await service.planInstall(key)).planId);
+  const [previous] = store.list();
+  const receipt = previous?.origin.agentPluginReceipt;
+  if (!previous || receipt?.provenance !== "folder-record") throw new Error("Expected an installed folder projection");
+  const installId = randomUUID();
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(key.kind, key.name, installId) } };
+  candidate.origin.agentPluginReceipt = bindFolderAgentPluginProjection(candidate, receipt.projection);
+  await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+  await writeFile(join(store.packageDir(previous), "plugin.json"), "Changed after install");
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    const reopened = await open();
+    expect(reopened.list()).toEqual([]);
+    expect(reopened.list("management")).toEqual([previous]);
+    expect(reopened.list("repair")).toEqual([previous]);
+    expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
+    const runtime = new InstalledContentService(reopened, "fixture", () => null);
+    (await runtime.prepareReload()).publish();
+    expect(runtime.installedAgentPlugins()).toEqual([]);
+    expect(activation.activate).toHaveBeenCalledTimes(1);
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+    expect(await reopened.sweep()).toEqual([]);
+    expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).not.toBe("Changed after install");
+
+    installers.content.list = async () => reopened.list("management").map(({ kind, name, version, origin }) => ({
+      kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
+    }));
+    installers.content.install = (staged, options) => reopened.install(staged, options);
+    if (action === "reinstall") {
+      const unattended = await service.planInstall(key);
+      await expect(service.executeInstall(unattended.planId)).rejects.toThrow();
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+      const repair = await service.planInstall(key);
+      await service.executeInstall(repair.planId, [], true);
+      const [installed] = reopened.list();
+      expect(installed?.origin.installId).toBeDefined();
+      expect(installed?.origin.installId).not.toBe(installId);
+      expect(installed?.origin.installId).not.toBe(previous.origin.installId);
+      expect(activation.activate).toHaveBeenCalledTimes(2);
+      expect(activation.activate).toHaveBeenLastCalledWith(expect.anything(), installed, null, false, expect.any(String), [], expect.any(Function), undefined);
+    } else {
+      await expect(reopened.uninstall(key.kind, key.name, EMPTY_MARKETPLACE_POLICY)).resolves.toEqual(previous);
+      expect(activation.deactivate).toHaveBeenCalledWith(previous, null, undefined, expect.any(Function), undefined, undefined);
+      expect(activation.activate).toHaveBeenCalledTimes(1);
+    }
+    const restarted = await open();
+    expect(restarted.list("repair")).toEqual([]);
+    expect((await restarted.load()).loaded).toHaveLength(action === "reinstall" ? 1 : 0);
+    expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
+  } finally {
+    platform.mockRestore();
+  }
 });
 
 it("executes an update from its reviewed projection after the source disconnects", async () => {

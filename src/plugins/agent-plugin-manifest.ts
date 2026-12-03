@@ -8,15 +8,10 @@ import { isRecord } from "../shared/is-record.js";
 import { resolveAddFormats, resolveAjv, type AjvCtor } from "./config-schema.js";
 import { AGENT_PLUGINS_SCHEMA_URL, AVE_EXTENSION_NAMESPACE, foreignManifestTopLevelFields, type AgentPluginPackageManifest } from "./public-contract.js";
 import { hasProcessEntry } from "./process-entry.js";
+import { isPortablePluginName } from "../shared/portable-plugin-name.js";
 
-export const portablePluginNameSchema = portableSchema.properties.name;
-const PORTABLE_NAME = new RegExp(portablePluginNameSchema.pattern, "u");
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/u;
 const STABLE_VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
-
-export function isPortablePluginName(value: unknown): value is string {
-  return typeof value === "string" && value.length <= portablePluginNameSchema.maxLength && PORTABLE_NAME.test(value);
-}
 
 /** Encode one storage segment for both payload and runtime data directories. */
 export function agentPluginStorageName(name: string): string {

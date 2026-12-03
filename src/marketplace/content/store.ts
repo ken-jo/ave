@@ -24,7 +24,7 @@ import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
 import type { AgentPluginComponents } from "../catalog/types.js";
 import type { AgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
-import { bindFolderAgentPluginProjection, readFolderAgentPluginProjection, verifyAgentPluginProjectionFiles, type InstalledAgentPluginProjection } from "./installed-agent-plugin-projection.js";
+import { bindFolderAgentPluginProjection, readFolderAgentPluginProjection, readVerifiedFolderAgentPlugin, verifyAgentPluginProjectionFiles, type InstalledAgentPluginProjection } from "./installed-agent-plugin-projection.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
@@ -308,7 +308,7 @@ export class ContentStore {
     throw unavailable();
   }
 
-  list(purpose: "active" | "management" = "active"): LedgerEntry[] {
+  list(purpose: "active" | "management" | "repair" = "active"): LedgerEntry[] {
     return this.ledger.list(undefined, undefined, purpose);
   }
 
@@ -336,7 +336,7 @@ export class ContentStore {
   /** Check staged consent before writes; a refusal installs nothing. */
   async install(
     staged: StagedContent,
-    options: { switchSource?: boolean; adopt?: boolean; componentConsents?: readonly ComponentConsent[]; assertConsent?: (consent: ConsentFingerprint) => void } = {},
+    options: { switchSource?: boolean; adopt?: boolean; repairPendingFolder?: boolean; componentConsents?: readonly ComponentConsent[]; assertConsent?: (consent: ConsentFingerprint) => void } = {},
   ): Promise<{ action: InstallAction; entry: LedgerEntry }> {
     if ((staged.plan as PackagePlan).kind === "language") {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Language packages are no longer supported");
@@ -345,7 +345,8 @@ export class ContentStore {
     return this.mutate(async () => {
       const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
-      this.ledger.assertNoPendingInstall(plan.kind, plan.name);
+      const repairPendingFolder = options.repairPendingFolder === true && staged.projection !== undefined;
+      this.ledger.assertNoPendingInstall(plan.kind, plan.name, repairPendingFolder);
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
@@ -415,6 +416,7 @@ export class ContentStore {
           const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
             const passive = await this.prepareProjection(entry, { entry, content: verifiedContent, dir });
             await this.ledger.put(entry, {
+              repairPendingFolder,
               validate: () => { passive?.validate(); publication?.validate(); },
               publish: () => { publication?.publish(); passive?.publish(); },
             });
@@ -554,16 +556,19 @@ export class ContentStore {
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name);
       const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
       if (!entry) return null;
-      this.ledger.assertNoPendingInstall(kind, name);
+      const repairPendingFolder = this.ledger.list(kind, undefined, "repair").some((row) => row.name === name);
+      this.ledger.assertNoPendingInstall(kind, name, repairPendingFolder);
       const repairing = this.ledger.get(kind, name) === undefined;
-      // A repair row's source comes from an exact selector. An unbound row preserves any requirement for the package.
-      const sourceId = entry.origin.sourceId ?? (repairing ? requiredByPolicy(policy, kind, name)?.source ?? null : null);
+      // An unresolved folder journal cannot establish a policy binding.
+      const sourceId = repairPendingFolder || (repairing && entry.origin.sourceId === null)
+        ? requiredByPolicy(policy, kind, name)?.source ?? entry.origin.sourceId : entry.origin.sourceId;
       assertNotRequiredByPolicy(policy, kind, name, sourceId, "uninstall");
       const loaded = repairing ? null : await this.loadOne(entry);
       if (process.platform === "win32") {
         const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
           const passive = await this.prepareProjection(entry);
           await this.ledger.remove(kind, name, {
+            repairPendingFolder,
             validate: () => { passive?.validate(); publication?.validate(); },
             publish: () => { publication?.publish(); passive?.publish(); },
           });
@@ -580,7 +585,7 @@ export class ContentStore {
         const activation = await this.options.activation.deactivate(entry, loaded && "content" in loaded ? loaded.content : null,
           repairing ? undefined : this.packageDir(entry), select,
           removal ? () => validateSettingsSelection?.(removal) : validateSettingsSelection, removal);
-        if (this.ledger.get(kind, name)) {
+        if (this.ledger.get(kind, name) || (repairPendingFolder && this.ledger.hasPendingInstall)) {
           if (validateSettingsSelection) throw new Error("Content removal selection missing");
           await select?.();
         }
@@ -670,9 +675,8 @@ export class ContentStore {
     try {
       const dir = this.packageDir(entry);
       if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
-        const projection = readFolderAgentPluginProjection(entry);
-        const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, projection.executablePaths);
-        return { entry, content: projectedContent(projection, files), dir };
+        const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir);
+        return { entry, content: { kind: "agent-plugin", components: projection.components, references: projection.references, files }, dir };
       }
       if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
       const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256);

@@ -10,7 +10,7 @@ import type { SourceSnapshot } from "../sources/snapshot.js";
 import type { ConditionalRevocationsFile } from "./types.js";
 import revocationsSchema from "../../../schemas/marketplace/revocations.schema.json" with { type: "json" };
 import { isFolderRevision } from "../sources/source-tree.js";
-import { isPortablePluginName, portablePluginNameSchema } from "../../plugins/agent-plugin-manifest.js";
+import { isPortablePluginName, portablePluginNameSchema } from "../../shared/portable-plugin-name.js";
 import { RESERVED_ENV_NAMES, RESERVED_HEADERS } from "../../mcp/safe-names.js";
 import { resolveAddFormats, resolveAjv } from "../../plugins/config-schema.js";
 import { ALERT_RESERVED_PACKAGE_ID } from "../../shared/alerts-types.js";

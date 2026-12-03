@@ -66,7 +66,7 @@ const port = {
   servedFile: () => null,
 };
 const runtime = (service: typeof port) => ({
-  store: {} as ContentStore,
+  store: { list: () => [] } as unknown as ContentStore,
   service,
   reload: async () => {},
   removeAgentPluginData: async () => {},
@@ -110,6 +110,22 @@ describe("registerMarketplaceContentHandlers", () => {
       ok: true, content: { routineTemplates: [template] },
     });
     expect(content.routineTemplates).toEqual([]);
+  });
+
+  it("carries a withheld folder package key through the installed-content preload", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const list = vi.fn(() => [{ kind: "agent-plugin", name: "1.local" }]);
+      registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
+        ...runtime(port), store: { list } as unknown as ContentStore,
+      }));
+      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+        ok: true, content: { ...content, marketplaceRecoveryPackages: ["agent-plugin:1.local"] },
+      });
+      expect(list).toHaveBeenCalledWith("repair");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it.runIf(process.platform === "win32").each(["verified", "unavailable"] as const)(
