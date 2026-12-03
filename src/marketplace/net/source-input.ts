@@ -485,7 +485,7 @@ async function shortNameSpelling(entries: readonly string[], name: string, at: s
 
 /** Walk with fenced lstat calls to recover spelling and identity without ungated realpath access.
  * Network link targets are rejected before access; marketplace.json selects its parent directory. */
-export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink: boolean }): Promise<FolderRoot> {
+export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink: boolean; onLink?: (path: string, stat: FolderIdentity, text: string) => void }): Promise<FolderRoot> {
   const fs = fenceFolderFs(unfenced, platform, { consented: networkConsented, address: path });
   const start = splitFolderPath(path, platform);
   let current: SplitPath = { root: start.root, segments: [] };
@@ -548,6 +548,7 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
       } catch (error) {
         throw folderUnreadable(path, error);
       }
+      options?.onLink?.(candidate, entry, text);
       const target = splitLinkTarget(dir, text, platform);
       if ((await isNetworkLinkText(text, platform, fs)) ||
         (target !== null && await linkLeavesForNetwork(dir, joinFolderPath(target, platform), platform, fs))) {

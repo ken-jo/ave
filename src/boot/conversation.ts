@@ -50,7 +50,7 @@ export function createSystemPromptBuilder(opts: {
   memoryManager: PromptMemorySource;
   toolRegistry: ToolRegistry;
   pluginRuntime: PluginRuntime;
-  getAvailableSkills?: () => SkillCatalogEntry[];
+  getAvailableSkills?: (workspace?: string) => SkillCatalogEntry[];
   /** Routine allow-lists make disabled plugins requestable without enabling them globally. */
   getActivatablePluginIds?: () => ReadonlySet<string>;
   /** Main-chat card context only; omitted by routine and side-chat builders. */

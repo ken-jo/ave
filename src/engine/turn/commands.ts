@@ -258,7 +258,7 @@ export async function handleCommand(
       }
       case "tools": {
         // Diagnostics list model-visible tools only; executable app-only tools must not leak their names.
-        const tools = self.deps.toolRegistry.getModelVisibleTools();
+        const tools = self.deps.toolRegistry.getModelVisibleTools(self.getSessionProjectRoot() ?? undefined);
         result = tools.map((tool) => `${tool.name} [${toolProvenanceLabel(tool)}]`).join("\n") || t("be_conversationLoop.cmdToolsEmpty");
         break;
       }

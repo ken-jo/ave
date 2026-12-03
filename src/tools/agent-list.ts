@@ -19,7 +19,7 @@ export function createAgentListTool(deps: AgentListToolDeps): Tool {
     isReadOnly: () => true,
     jsonSchema: { type: "object", properties: {} },
     execute: async (_rawInput, ctx) => {
-      const agents = (await deps.store.list()).map((agent) => ({
+      const agents = (await deps.store.list(ctx.cwd)).map((agent) => ({
         name: agent.name,
         description: agent.description,
         sourceTools: agent.sourceTools,

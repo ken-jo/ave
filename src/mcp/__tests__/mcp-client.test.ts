@@ -3014,3 +3014,36 @@ describe("MCP resources discovery and read", () => {
     await client.disconnect();
   });
 });
+
+it("aborts a pending handshake and waits for transport cleanup", async () => {
+  let entered = () => {};
+  let release = () => {};
+  const handshakeSent = new Promise<void>((resolve) => { entered = resolve; });
+  const cleanup = new Promise<void>((resolve) => { release = resolve; });
+  const transport = {
+    kind: "loopback" as const,
+    open: async () => {},
+    send: async () => { entered(); },
+    close: vi.fn(() => cleanup),
+    isAlive: () => true,
+    onMessage: () => {},
+    onClose: () => {},
+  };
+  const url = "https://mcp.example.test/rpc";
+  const registry = new ToolRegistry();
+  const client = new McpClient({ id: "handshake", transport: "http", url },
+    governanceWithPolicy(buildPolicy([httpApproval("handshake", url)])), registry, stubbedGlobalNetworkFetch,
+    transport);
+  const controller = new AbortController();
+  const outcome = client.connect(controller.signal).then(() => "connected", () => "aborted");
+  try {
+    await handshakeSent;
+    controller.abort(new Error("Handshake cancelled"));
+    expect(transport.close).toHaveBeenCalledOnce();
+    expect(registry.listAll()).toEqual([]);
+  } finally {
+    release();
+    await client.disconnect();
+  }
+  expect(await outcome).toBe("aborted");
+});

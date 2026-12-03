@@ -1,9 +1,32 @@
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
-import { dirname } from "node:path";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { dirname, isAbsolute, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+
+export interface LocalReceiptScope {
+  child: string;
+  physicalPath: string;
+}
+
+export interface LocalContributionReceipt {
+  sourceId: string;
+  pluginId: string;
+  localId: string;
+  digest: string | null;
+  scope?: LocalReceiptScope;
+}
+
+export type LocalReceiptSelector = (receipt: LocalContributionReceipt) => boolean;
 
 export type PluginContributionTrustKind = "hook" | "mcpServer";
+
+export async function contributionTrustPath(kind: PluginContributionTrustKind, local = false): Promise<string> {
+  const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" })
+    .childDir(kind === "hook" ? "hooks" : "mcp");
+  return join(dir, local ? "local-approvals.json" : "approvals.json");
+}
 
 export interface PluginContributionTrustIdentity {
   pluginId: string;
@@ -13,10 +36,24 @@ export interface PluginContributionTrustIdentity {
   fingerprint: string;
 }
 
-/** Approvals bind exact generation identity and coverage digest; carriedFrom identifies the source approval. */
+type LocalContributionOwner = PluginContributionTrustIdentity & {
+  localExecution?: { sourceId: string; receiptScope: LocalReceiptScope };
+};
+
+function localContributionReceiptIdentity(
+  owner: LocalContributionOwner,
+): PluginContributionTrustIdentity {
+  if (!owner.localExecution) return owner;
+  const pluginId = `${owner.localExecution.sourceId}/${owner.pluginId}`;
+  const scope = sha256Hex(pluginId);
+  return { pluginId, pluginVersion: "local", generationId: scope, localId: owner.localId, fingerprint: scope };
+}
+
+/** Approvals bind exact generation identity and coverage digest. */
 export interface PluginContributionTrustRecord extends PluginContributionTrustIdentity {
   approvalDigest: string | null;
   carriedFrom?: string;
+  localScope?: LocalReceiptScope;
 }
 
 interface TrustFileV2 {
@@ -62,9 +99,19 @@ function validIdentity(identity: PluginContributionTrustIdentity | undefined): b
   );
 }
 
+function validLocalScope(scope: LocalReceiptScope): boolean {
+  return !!scope && typeof scope.child === "string" && !/[/\\\0]/u.test(scope.child)
+    && scope.child !== "." && scope.child !== ".."
+    && typeof scope.physicalPath === "string" && isAbsolute(scope.physicalPath) && !scope.physicalPath.includes("\0")
+    && Object.keys(scope).length === 2;
+}
+
 /** Load trust versions strictly; only explicit approval or validated carry-forward authorizes a new generation. */
 export class PluginContributionTrustStore {
   private approvals = new Map<string, Readonly<PluginContributionTrustRecord>>();
+  private readonly inputUntrusted: boolean = false;
+
+  private readonly localGenerations = new Map<string, Readonly<PluginContributionTrustRecord>>();
 
   constructor(
     private readonly kind: PluginContributionTrustKind,
@@ -73,6 +120,7 @@ export class PluginContributionTrustStore {
     if (!path) return;
     // One verified buffer: approvals pending review in the home content trust manifest grant nothing, and a write over them is refused.
     const input = readAveHomeInputSync(path);
+    this.inputUntrusted = input.status === "untrusted";
     if (input.status !== "trusted") return;
     try {
       const parsed = JSON.parse(input.bytes.toString("utf8")) as TrustFileV2 | TrustFileV3;
@@ -86,12 +134,14 @@ export class PluginContributionTrustStore {
           if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field))) throw new Error(`invalid ${kind} plugin contribution trust record`);
           record = { ...identityOf(raw), approvalDigest: null };
         } else {
-          if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field) && field !== "approvalDigest" && field !== "carriedFrom")
+          if (Object.keys(raw).some((field) => !IDENTITY_KEYS.includes(field) && field !== "approvalDigest" && field !== "carriedFrom" && field !== "localScope")
             || !(raw.approvalDigest === null || (typeof raw.approvalDigest === "string" && SHA256.test(raw.approvalDigest)))
+            || (raw.localScope !== undefined && !validLocalScope(raw.localScope))
             || (raw.carriedFrom !== undefined && (typeof raw.carriedFrom !== "string" || !SHA256.test(raw.carriedFrom)))) {
             throw new Error(`invalid ${kind} plugin contribution trust record`);
           }
-          record = { ...identityOf(raw), approvalDigest: raw.approvalDigest!, ...(raw.carriedFrom ? { carriedFrom: raw.carriedFrom } : {}) };
+          record = { ...identityOf(raw), approvalDigest: raw.approvalDigest!, ...(raw.carriedFrom ? { carriedFrom: raw.carriedFrom } : {}),
+            ...(raw.localScope ? { localScope: Object.freeze(raw.localScope) } : {}) };
         }
         this.approvals.set(key(record), Object.freeze(record));
       }
@@ -101,8 +151,12 @@ export class PluginContributionTrustStore {
   }
 
   approve(identity: PluginContributionTrustIdentity, approvalDigest: string | null, carriedFrom?: string): void {
+    this.save({ ...identityOf(identity), approvalDigest, ...(carriedFrom ? { carriedFrom } : {}) });
+  }
+
+  private save(record: PluginContributionTrustRecord): void {
     const next = new Map(this.approvals);
-    next.set(key(identity), Object.freeze({ ...identityOf(identity), approvalDigest, ...(carriedFrom ? { carriedFrom } : {}) }));
+    next.set(key(record), Object.freeze(record));
     this.persist(next);
     this.approvals = next;
   }
@@ -129,6 +183,66 @@ export class PluginContributionTrustStore {
     if (!this.approvals.has(key(identity))) return;
     const next = new Map(this.approvals);
     next.delete(key(identity));
+    this.persist(next);
+    this.approvals = next;
+  }
+
+  approveLocal(owner: LocalContributionOwner, digest: string | null): void {
+    if (digest === null) throw new Error("Local component definition cannot be verified");
+    const scope = owner.localExecution?.receiptScope;
+    if (!scope || !validLocalScope(scope)) throw new Error("Local component admission scope is invalid");
+    this.save({ ...localContributionReceiptIdentity(owner), approvalDigest: digest, localScope: Object.freeze({ ...scope }) });
+    this.bindLocalGeneration(owner, digest);
+  }
+
+  // The package id seals the source, physical child and workspace identities.
+  // Each receipt also binds one component and its verified definition digest.
+  // Live admission can suspend use without erasing consent. Rebinding requires
+  // an admitted capture of the same definition. Unlink, explicit revocation,
+  // workspace removal and a verified definition change delete saved consent.
+  bindLocalGeneration(owner: LocalContributionOwner, digest: string | null): void {
+    const identity = localContributionReceiptIdentity(owner);
+    const receipt = this.record(identity);
+    if (!receipt) return;
+    const scope = owner.localExecution?.receiptScope;
+    if (digest === null || receipt.approvalDigest !== digest || !scope
+      || receipt.localScope?.child !== scope.child || receipt.localScope.physicalPath !== scope.physicalPath) {
+      this.forgetLocalGeneration(owner);
+      return;
+    }
+    this.localGenerations.set(key(owner), Object.freeze({ ...identityOf(owner), approvalDigest: digest }));
+  }
+
+  localRecord(owner: LocalContributionOwner): Readonly<PluginContributionTrustRecord> | undefined {
+    return this.localGenerations.get(key(owner));
+  }
+
+  forgetLocalGeneration(owner: LocalContributionOwner): void {
+    this.localGenerations.delete(key(owner));
+  }
+
+  revokeLocal(owner: LocalContributionOwner): void {
+    const source = owner.localExecution;
+    if (!source) throw new Error("Local component revocation requires a source");
+    this.reconcileLocalReceipts(({ sourceId, pluginId, localId }) =>
+      sourceId !== source.sourceId || pluginId !== owner.pluginId || localId !== owner.localId);
+    this.forgetLocalGeneration(owner);
+  }
+
+  reconcileLocalReceipts(keep: LocalReceiptSelector): void {
+    if (this.inputUntrusted) throw new Error("Local component receipts need Home Trust review");
+    const next = new Map(this.approvals);
+    for (const [id, record] of next) {
+      const separator = record.pluginId.indexOf("/");
+      if (separator <= 0 || !keep({
+        sourceId: record.pluginId.slice(0, separator),
+        pluginId: record.pluginId.slice(separator + 1),
+        localId: record.localId,
+        digest: record.approvalDigest,
+        scope: record.localScope,
+      })) next.delete(id);
+    }
+    if (next.size === this.approvals.size) return;
     this.persist(next);
     this.approvals = next;
   }

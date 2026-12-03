@@ -9,6 +9,7 @@ import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordi
 import { resolveBundledArgv } from "../plugins/resolve-bundled-argv.js";
 import {
   PluginContributionTrustStore,
+  type LocalReceiptSelector,
   type PluginContributionTrustRecord,
   type ProjectionTrust,
 } from "../plugins/plugin-contribution-trust.js";
@@ -31,24 +32,45 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
 
   approve(projection: PreparedPluginHookProjection, carriedFrom?: string): void {
     if (!this.definitionCurrent(projection)) throw new Error("Hook definition changed before approval");
-    this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest);
+    else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
   }
 
   isApproved(projection: PreparedPluginHookProjection): boolean {
-    return this.definitionCurrent(projection) && this.store.isApproved(projection.owner);
+    return this.record(projection) !== undefined;
   }
 
   record(projection: PreparedPluginHookProjection): Readonly<PluginContributionTrustRecord> | undefined {
-    return this.definitionCurrent(projection) ? this.store.record(projection.owner) : undefined;
+    if (!this.definitionCurrent(projection)) return undefined;
+    return this.matchingRecord(projection);
   }
 
   // Give an approval of this exact generation the digest of its running bytes, when it has none (version-2 migration).
   recordDigest(projection: PreparedPluginHookProjection): void {
-    this.store.recordDigest(projection.owner, projection.approvalDigest);
+    if (projection.owner.localExecution) this.store.bindLocalGeneration(projection.owner, projection.approvalDigest);
+    else this.store.recordDigest(projection.owner, projection.approvalDigest);
+  }
+
+  private matchingRecord(projection: Parameters<typeof this.record>[0]): Readonly<PluginContributionTrustRecord> | undefined {
+    return projection.owner.localExecution ? this.store.localRecord(projection.owner) : this.store.record(projection.owner);
+  }
+
+  forgetLocalGeneration(projection: Parameters<typeof this.record>[0]): void {
+    this.store.forgetLocalGeneration(projection.owner);
+  }
+
+  reconcileLocalReceipts(keep: LocalReceiptSelector): void {
+    this.store.reconcileLocalReceipts(keep);
   }
 
   revoke(projection: PreparedPluginHookProjection): void {
-    this.store.revoke(projection.owner);
+    if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
+    else this.store.revoke(projection.owner);
+  }
+
+  rollbackApproval(projection: PreparedPluginHookProjection): void {
+    if (projection.owner.localExecution) this.forgetLocalGeneration(projection);
+    else this.revoke(projection);
   }
 
   private definitionCurrent(projection: PreparedPluginHookProjection): boolean {
@@ -58,7 +80,7 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     } catch {
       // A failed revalidation never preserves a recorded approval.
     }
-    if (!current) this.revoke(projection);
+    if (!current && !projection.owner.localExecution) this.revoke(projection);
     return current;
   }
 }

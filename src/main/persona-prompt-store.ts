@@ -1,3 +1,4 @@
+import type { LocalContentOrigin } from "../marketplace/content/local-content-origin.js";
 // Persona bodies are per-turn prompts; agent profiles and approval-gated skills have separate stores.
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
@@ -14,7 +15,7 @@ import { parseFrontmatterBlock, unquoteFrontmatterValue } from "./skill-store.js
 const log = createLogger("ave");
 
 const LOCAL_PERSONA_PROMPT_ID = /^[a-zA-Z0-9_-]+$/;
-export const PERSONA_PROMPT_ID_ALLOWLIST = /^(?:[a-zA-Z0-9_-]+|(?:agent-plugin|extension):[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62})$/;
+export const PERSONA_PROMPT_ID_ALLOWLIST = /^(?:[a-zA-Z0-9_-]+|(?:agent-plugin|extension|local):[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9-]{0,62})$/;
 const PERSONA_PROMPT_MAX_BODY_BYTES = 8 * 1024;
 const USER_PROMPTS_NAMESPACE = openFeatureNamespace("prompts", undefined, { role: "authority" });
 
@@ -25,6 +26,7 @@ export interface PersonaPromptFrontmatter {
 }
 
 export interface PersonaPrompt {
+  localOrigin?: LocalContentOrigin;
   id: string;
   name: string;
   description: string;
@@ -67,6 +69,8 @@ export function renderPersonaPromptFile(prompt: Pick<PersonaPrompt, "id" | "name
 
 export class PersonaPromptStore {
   private readonly userDir: string;
+  private localPersonas = new Map<string, PersonaPrompt>();
+  private localTemplates = new Map<string, { prompt: AgentPluginTemplatePrompt; origin: LocalContentOrigin }>();
   private agentPluginPersonas = new Map<string, PersonaPrompt>();
   private agentPluginTemplates = new Map<string, AgentPluginTemplatePrompt>();
   private extensionPersonas = new Map<string, PersonaPrompt>();
@@ -81,13 +85,15 @@ export class PersonaPromptStore {
     this.prepareInstalledAgentPlugins(packages)();
   }
 
-  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[]): () => void {
+  prepareInstalledAgentPlugins(packages: readonly InstalledAgentPlugin[], local = false): () => void {
     const next = new Map<string, PersonaPrompt>();
     const nextTemplates = new Map<string, AgentPluginTemplatePrompt>();
-    for (const { name: packageName, version, content } of packages) {
+    const origins = new Map<string, LocalContentOrigin>();
+    for (const { name: packageName, version, content, localOrigin } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
       for (const [index, component] of content.components.prompts.entries()) {
-        const id = `agent-plugin:${packageName}:${component.name}`;
+        const id = localOrigin ? `local:${localOrigin.id}:${component.name}` : `agent-plugin:${packageName}:${component.name}`;
+        if (localOrigin) origins.set(id, localOrigin);
         const path = content.references ? content.references.prompts[index]?.entry : `ai.agent-connector.ave/prompts/${component.name}.md`;
         const bytes = path && files.get(path);
         if (!bytes) throw new Error(`installed agent plugin prompt ${id} is missing`);
@@ -100,16 +106,17 @@ export class PersonaPromptStore {
           if (next.has(id)) throw new Error(`duplicate installed agent plugin persona ${id}`);
           next.set(id, {
             id,
-            name: `${component.name} (${packageName})`,
+            name: `${component.name} (${localOrigin?.label ?? packageName})`,
+            ...(localOrigin ? { localOrigin } : {}),
             description: fields.get("description") ?? "",
             systemPromptAdd: body.trim(),
-            filePath: `agent-plugin://${packageName}/${component.name}.md`,
+            filePath: localOrigin ? `local://${localOrigin.id}/${component.name}.md` : `agent-plugin://${packageName}/${component.name}.md`,
             origin: { kind: "agent-plugin", package: packageName, version },
           });
         } else {
           if (nextTemplates.has(id)) throw new Error(`duplicate installed agent plugin template ${id}`);
           nextTemplates.set(id, {
-            id, packageName, version, name: component.name,
+            id, packageName: localOrigin?.id ?? packageName, version, name: component.name,
             description: fields.get("description") ?? "",
             ...(fields.get("argumentHint") ? { argumentHint: fields.get("argumentHint") } : {}),
             body: body.trim(),
@@ -117,7 +124,16 @@ export class PersonaPromptStore {
         }
       }
     }
+    const localTemplates = new Map([...nextTemplates].flatMap(([id, prompt]) => {
+      const origin = origins.get(id);
+      return origin ? [[id, { prompt, origin }] as const] : [];
+    }));
     return () => {
+      if (local) {
+        this.localPersonas = next;
+        this.localTemplates = localTemplates;
+        return;
+      }
       this.agentPluginPersonas = next;
       this.agentPluginTemplates = nextTemplates;
     };
@@ -175,11 +191,19 @@ export class PersonaPromptStore {
     ]);
   }
 
-  listTemplates(): AgentPluginTemplatePrompt[] {
-    return [...this.agentPluginTemplates.values(), ...this.extensionTemplates.values()];
+  listTemplates(workspace?: string): AgentPluginTemplatePrompt[] {
+    return [...this.agentPluginTemplates.values(), ...this.extensionTemplates.values(),
+      ...[...this.localTemplates.values()].filter(({ origin }) => origin.isCurrent(workspace)).map(({ prompt }) => prompt)];
   }
 
-  async list(): Promise<PersonaPrompt[]> {
+  async getLocalTemplate(id: string, workspace?: string): Promise<AgentPluginTemplatePrompt | null> {
+    const current = this.localTemplates.get(id);
+    if (!current) return null;
+    await current.origin.refreshPolicy();
+    return this.localTemplates.get(id) === current && current.origin.isCurrent(workspace) ? current.prompt : null;
+  }
+
+  async list(workspace?: string): Promise<PersonaPrompt[]> {
     let entries: Dirent[];
     try {
       entries = await readdir(this.userDir, { withFileTypes: true });
@@ -260,13 +284,19 @@ export class PersonaPromptStore {
 
     const byId = new Map<string, PersonaPrompt>();
     for (const prompt of prompts) byId.set(prompt.id, prompt);
-    return [...byId.values(), ...this.agentPluginPersonas.values(), ...this.extensionPersonas.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...byId.values(), ...this.agentPluginPersonas.values(), ...this.extensionPersonas.values(),
+      ...[...this.localPersonas.values()].filter((prompt) => prompt.localOrigin?.isCurrent(workspace))].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  async get(id: string): Promise<PersonaPrompt | null> {
+  async get(id: string, workspace?: string): Promise<PersonaPrompt | null> {
     const trimmed = id.trim();
     if (!PERSONA_PROMPT_ID_ALLOWLIST.test(trimmed) || trimmed === "default") {
       throw new Error("invalid persona prompt id");
+    }
+    if (trimmed.startsWith("local:")) {
+      const prompt = this.localPersonas.get(trimmed);
+      await prompt?.localOrigin?.refreshPolicy();
+      return this.localPersonas.get(trimmed) === prompt && prompt?.localOrigin?.isCurrent(workspace) ? prompt : null;
     }
     if (trimmed.startsWith("agent-plugin:")) return this.agentPluginPersonas.get(trimmed) ?? null;
     if (trimmed.startsWith("extension:")) return this.extensionPersonas.get(trimmed) ?? null;

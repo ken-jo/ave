@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
+import { sha256Hex } from "../../lib/hex-digest-equal.js";
 
 const roots: string[] = [];
 
@@ -92,10 +93,63 @@ describe("PluginContributionTrustStore", () => {
       { version: 3, kind: "hook", approvals: [approved] },
       { version: 3, kind: "hook", approvals: [{ ...approved, approvalDigest: "not-a-digest" }] },
       { version: 3, kind: "hook", approvals: [{ ...approved, approvalDigest: null, carriedFrom: "x" }] },
+      { version: 3, kind: "hook", approvals: [{ ...approved, approvalDigest: null, localScope: { child: "..", physicalPath: tmpdir() } }] },
       { version: 3, kind: "mcpServer", approvals: [] },
       { version: 4, kind: "hook", approvals: [] },
     ]) {
       expect(() => new PluginContributionTrustStore("hook", trustFile(body))).toThrow(/invalid hook plugin contribution trust/u);
     }
+  });
+
+  it("reads local admission scope from saved receipts and requires review for older unscoped receipts", () => {
+    const path = trustFile({ version: 3, kind: "hook", approvals: [] });
+    const digest = "c".repeat(64);
+    const pluginId = "linked/local-agent-plugin/package";
+    const scopeHash = sha256Hex(pluginId);
+    const receipt = { ...approved, pluginId, pluginVersion: "local", generationId: scopeHash, fingerprint: scopeHash };
+    const owner = {
+      ...approved, pluginId: "local-agent-plugin/package",
+      localExecution: { sourceId: "linked", receiptScope: { child: "package", physicalPath: tmpdir() } },
+    };
+    const store = new PluginContributionTrustStore("hook", path);
+    store.approve(receipt, digest);
+    const legacy = new PluginContributionTrustStore("hook", path);
+    legacy.bindLocalGeneration(owner, digest);
+    expect(legacy.localRecord(owner)).toBeUndefined();
+    expect(legacy.record(receipt)?.approvalDigest).toBe(digest);
+
+    legacy.approveLocal(owner, digest);
+    const reopened = new PluginContributionTrustStore("hook", path);
+    const visited: unknown[] = [];
+    reopened.reconcileLocalReceipts((item) => {
+      visited.push(item);
+      return false;
+    });
+    expect(visited).toEqual([{
+      sourceId: "linked", pluginId: owner.pluginId, localId: owner.localId, digest, scope: owner.localExecution.receiptScope,
+    }]);
+    expect(new PluginContributionTrustStore("hook", path).record(receipt)).toBeUndefined();
+  });
+
+  it("reconciles an explicit local revoke even after its generation binding was retired", () => {
+    const path = trustFile({ version: 3, kind: "hook", approvals: [] });
+    const owner = {
+      ...approved, pluginId: "local-agent-plugin/package",
+      localExecution: { sourceId: "linked", receiptScope: { child: "", physicalPath: tmpdir() } },
+    };
+    const sibling = { ...owner, localId: "sibling" };
+    const digest = "c".repeat(64);
+    const store = new PluginContributionTrustStore("hook", path);
+    store.approveLocal(owner, digest);
+    store.approveLocal(sibling, digest);
+    store.forgetLocalGeneration(owner);
+    const reconcile = vi.spyOn(store, "reconcileLocalReceipts");
+    store.revokeLocal(owner);
+    expect(reconcile).toHaveBeenCalledOnce();
+    const reopened = new PluginContributionTrustStore("hook", path);
+    reopened.bindLocalGeneration(owner, digest);
+    reopened.bindLocalGeneration(sibling, digest);
+    expect(reopened.localRecord(owner)).toBeUndefined();
+    expect(reopened.localRecord(sibling)).toBeDefined();
   });
 });

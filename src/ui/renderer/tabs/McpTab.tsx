@@ -713,7 +713,9 @@ export function McpTab({ onNavigate, active = true }: { onNavigate?: (tab: strin
                       <div className="flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-semibold line-clamp-1 min-w-0">{cfg?.bundled
-                            ? `${t(cfg.bundled.kind === "agent-plugin" ? "gitMarketplace.server.plugin" : "gitMarketplace.server.extension")}: ${cfg.bundled.name}/${cfg.bundled.server}`
+                            ? cfg.bundled.kind === "local-agent-plugin"
+                              ? `${t("pluginStudio.localDevelopment")} · ${cfg.bundled.server}`
+                              : `${t(cfg.bundled.kind === "agent-plugin" ? "gitMarketplace.server.plugin" : "gitMarketplace.server.extension")}: ${cfg.bundled.name}/${cfg.bundled.server}`
                             : id}</span>
                           <Badge className={`text-tiny px-1.5 py-0 ${STATUS_BADGE[status]}`}>
                             {getStatusLabel(status)}

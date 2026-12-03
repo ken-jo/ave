@@ -960,11 +960,11 @@ export class ConversationLoop {
       lastTurnScope: this.lastTurnScope,
       lastTurnToolNames: this.lastTurnToolNames,
       sessionActivatedPluginIds: this.sessionActivatedPluginIds,
-    }, turnScopedPluginIds);
+    }, turnScopedPluginIds, this.getSessionProjectRoot() ?? undefined);
   }
 
   shouldDeferToolSchemas(activePluginIds: Set<string>): boolean {
-    return shouldDeferToolSchemas(this.deps, activePluginIds);
+    return shouldDeferToolSchemas(this.deps, activePluginIds, this.getSessionProjectRoot() ?? undefined);
   }
 
   filterAllowedPluginIds(pluginIds: string[]): string[] {

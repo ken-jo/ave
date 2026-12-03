@@ -31,19 +31,20 @@ function normalizePromptPatch(value: unknown): {
 
 export function registerPromptHandlers(deps: IpcDeps): void {
   const { personaPromptStore } = deps;
+  const workspace = () => deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined;
 
   ipcMain.handle(CHANNELS.prompts.list, async (event) => {
     if (!validateHostRendererSender(event)) {
       auditUnauthorized(CHANNELS.prompts.list);
       return UNAUTHORIZED_FRAME;
     }
-    const prompts = (await personaPromptStore?.list() ?? []).map((prompt) => ({
+    const prompts = (await personaPromptStore?.list(workspace()) ?? []).map((prompt) => ({
       id: prompt.id,
       name: prompt.name,
       systemPromptAdd: prompt.systemPromptAdd,
       ...(prompt.origin ? { origin: prompt.origin } : {}),
     }));
-    return { prompts, templates: personaPromptStore?.listTemplates() ?? [] };
+    return { prompts, templates: personaPromptStore?.listTemplates(workspace()) ?? [] };
   });
 
   ipcMain.handle(CHANNELS.prompts.listSummaries, async (event) => {
@@ -51,7 +52,7 @@ export function registerPromptHandlers(deps: IpcDeps): void {
       auditUnauthorized(CHANNELS.prompts.listSummaries);
       return UNAUTHORIZED_FRAME;
     }
-    const prompts = (await personaPromptStore?.list() ?? []).map((prompt) => ({
+    const prompts = (await personaPromptStore?.list(workspace()) ?? []).map((prompt) => ({
       id: prompt.id,
       name: prompt.name,
     }));

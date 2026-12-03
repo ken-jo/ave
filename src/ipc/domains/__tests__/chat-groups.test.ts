@@ -726,6 +726,37 @@ describe("ave:chat:* with chat groups", () => {
     expect(groups.get("group-2")).not.toBe(first);
   });
 
+  it("waits for both secondary tile coordinators at the publication boundary", async () => {
+    const { window } = fakeRenderer();
+    const { invoke } = await registerWithGroups(window);
+    await invoke(CHANNELS.chat.hasProvider, "group-2");
+    await invoke(CHANNELS.chat.hasProvider, "group-3");
+    const [primary, first, second] = runtimes;
+    if (!primary || !first || !second) throw new Error("Expected three conversation runtimes");
+    let endFirst = () => {};
+    let endSecond = () => {};
+    const firstTurn = first.activity.trackTurn(() => new Promise<void>((resolve) => { endFirst = resolve; }));
+    const secondTurn = second.activity.trackTurn(() => new Promise<void>((resolve) => { endSecond = resolve; }));
+    const listener = vi.fn();
+    const stop = primary.publication?.onIdle(listener);
+    await Promise.resolve();
+    try {
+      expect(primary.activity.isBusy()).toBe(false);
+      expect(primary.publication?.isBusy()).toBe(true);
+      endFirst();
+      await firstTurn;
+      expect(listener).not.toHaveBeenCalled();
+      endSecond();
+      await secondTurn;
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      endFirst();
+      endSecond();
+      await Promise.all([firstTurn, secondTurn]);
+      stop?.();
+    }
+  });
+
   it("release lets go of the group's frames, and waits for a turn that is still running", async () => {
     const { window } = fakeRenderer();
     const { invoke, groups, memoryManager, sessionGoalStore } = await registerWithGroups(window, [

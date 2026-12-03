@@ -1,0 +1,417 @@
+import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { captureLocalCandidate, openLocalFolder } from "../local-content-capture.js";
+import { LocalContent } from "../local-content.js";
+import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
+import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
+import { SkillStore } from "../../../main/skill-store.js";
+import { SkillOverlay } from "../../../main/skill-overlay.js";
+import { AgentProfileStore } from "../../../main/agent-profile-store.js";
+import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
+import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
+
+const watched = new Map<string, FSWatcher>();
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return {
+    ...actual,
+    watch(path: string, options: WatchOptions, listener: WatchListener<string>) {
+      const watcher = actual.watch(path, { ...options, encoding: "utf8" }, listener);
+      watched.set(path, watcher);
+      watcher.once("close", () => {
+        if (watched.get(path) === watcher) watched.delete(path);
+      });
+      return watcher;
+    },
+  };
+});
+
+let fixture: string;
+
+withSourceHostResources();
+
+beforeEach(async () => {
+  fixture = await realpath(await mkdtemp(join(tmpdir(), "ave-local-content-")));
+});
+
+afterEach(async () => {
+  watched.clear();
+  await rm(fixture, { recursive: true, force: true });
+});
+
+describe("local content capture", () => {
+  it("binds each plugin reload to one package record and its captured bytes", async () => {
+    const root = join(fixture, "my-package");
+    const skill = join(root, "skills", "review");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(root, "plugin.json"), JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "my-package", version: "1.0.0", description: "Example" }));
+    const entry = join(skill, "SKILL.md");
+    await writeFile(entry, "---\nname: review\ndescription: Review code\n---\nFirst edit");
+    const first = await captureLocalCandidate(await openLocalFolder(root), "mixed");
+    await writeFile(entry, "---\nname: review\ndescription: Review code\n---\nSecond edit");
+    const second = await captureLocalCandidate(await openLocalFolder(root), "mixed");
+    if (first?.kind !== "plugin" || second?.kind !== "plugin") throw new Error("Expected captured plugins");
+    expect(first.record.recordDigest).not.toBe(second.record.recordDigest);
+    expect(first.record.installFiles().find((file) => file.path.endsWith("SKILL.md"))?.data.toString()).toContain("First edit");
+    expect(second.record.installFiles().find((file) => file.path.endsWith("SKILL.md"))?.data.toString()).toContain("Second edit");
+  });
+
+  it("follows contained links and refuses links outside standalone skills", async () => {
+    const root = join(fixture, "review");
+    await mkdir(root);
+    await writeFile(join(root, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nReview changes");
+    const alias = join(fixture, "alias");
+    await symlink(root, alias, "junction");
+    const guide = join(root, "guide");
+    await mkdir(guide);
+    await writeFile(join(guide, "steps.md"), "Inside");
+    await symlink(guide, join(root, "references"), "junction");
+    const captured = await captureLocalCandidate(await openLocalFolder(alias), "skills");
+    expect(captured).toMatchObject({ kind: "skill", body: "Review changes", name: "review",
+      files: expect.arrayContaining([expect.objectContaining({ path: "references/steps.md", data: Buffer.from("Inside") })]),
+    });
+    const outside = join(fixture, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "guide.md"), "Outside");
+    await symlink(outside, join(root, "escape"), "junction");
+    await expect(captureLocalCandidate(await openLocalFolder(alias), "skills")).rejects.toThrow(/outside|symbolic/u);
+  });
+});
+
+describe("local content publication", () => {
+  it("keeps the running turn on its captured text and closes reads at unlink", async () => {
+    const home = join(fixture, "profile");
+    vi.stubEnv("AVE_HOME", home);
+    const root = join(fixture, "review");
+    await mkdir(root);
+    const entry = join(root, "SKILL.md");
+    const save = (body: string) => writeFile(entry, `---\nname: review\ndescription: Review code\n---\n${body}`);
+    await save("First edit");
+    await writeFile(join(root, "guide.md"), "First resource");
+    const activity = createConversationActivityCoordinator();
+    const skills = new SkillStore({ userDir: join(home, "skills") });
+    const runtime = new LocalContent({
+      activity, skills,
+      agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+      prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+      policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    });
+    try {
+      const linked = await runtime.add(root, "mixed");
+      const selector = skills.listCatalogSync()[0]?.name;
+      if (!selector) throw new Error("Linked skill is missing");
+      const first = await skills.load(selector);
+      if (!first?.agentPluginOwner) throw new Error("Linked skill owner is missing");
+      const owner = first.agentPluginOwner;
+      expect(first.body).toBe("First edit");
+      expect(first.localOrigin?.isCurrent()).toBe(true);
+      let finish!: () => void;
+      const turn = activity.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      await save("Second edit");
+      await writeFile(join(root, "guide.md"), "Second resource");
+      await runtime.reload();
+      expect((await skills.load(selector))?.body).toBe("First edit");
+      expect(skills.readAgentPluginResource(selector, owner, "guide.md")?.content).toBe("First resource");
+      finish();
+      await turn;
+      expect((await skills.load(selector))?.body).toBe("Second edit");
+      expect(() => skills.readAgentPluginResource(selector, owner, "guide.md")).toThrow(/changed/u);
+      const detaching = runtime.detach(linked.id);
+      expect(await skills.load(selector)).toBeNull();
+      await detaching;
+    } finally {
+      runtime.close();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+it("watches project skill edits and withholds them from other workspaces", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const root = join(workspace, ".agents", "skills", "review");
+  await mkdir(root, { recursive: true });
+  const entry = join(root, "SKILL.md");
+  const save = (body: string) => writeFile(entry, `---\nname: review\ndescription: Review code\n---\n${body}`);
+  await save("Initial edit");
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  let workspaceAllowed = true;
+  const runtime = new LocalContent({
+    activity: createConversationActivityCoordinator(), skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    workspaceAllowed: (path) => path === workspace && workspaceAllowed,
+  });
+  try {
+    expect(skills.listCatalogSync(workspace)).toEqual([]);
+    const source = await runtime.add(join(workspace, ".agents", "skills"), "skills", { workspace, automatic: true });
+    expect(source.scope).toBe("project");
+    expect(skills.listCatalogSync()).toEqual([]);
+    const selector = skills.listCatalogSync(workspace)[0]?.name;
+    if (!selector) throw new Error("Project skill is missing");
+    expect(await skills.load(selector, fixture)).toBeNull();
+    expect((await skills.load(selector, workspace))?.body).toBe("Initial edit");
+    await save("First change");
+    await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("First change"));
+    await save("Second change");
+    await vi.waitFor(async () => expect((await skills.load(selector, workspace))?.body).toBe("Second change"));
+    workspaceAllowed = false;
+    expect(await skills.load(selector, workspace)).toBeNull();
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("refuses retained project prompt buttons and skill resources on project switch, policy rotation and unlink", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const root = join(workspace, ".agents", "plugins", "review");
+  const skill = join(root, "skills", "review");
+  const promptsDir = join(root, "ai.agent-connector.ave", "prompts");
+  await mkdir(skill, { recursive: true });
+  await mkdir(promptsDir, { recursive: true });
+  await mkdir(join(skill, "references"));
+  await writeFile(join(root, "plugin.json"), JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "review", version: "1.0.0" }));
+  await writeFile(join(skill, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nReview changes");
+  await writeFile(join(skill, "references", "guide.md"), "Project resource");
+  await writeFile(join(promptsDir, "review.md"), "---\nname: review\ndescription: Review code\nkind: template\n---\nReview {args}");
+  const policy = policySource();
+  const activity = createConversationActivityCoordinator();
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const prompts = new PersonaPromptStore({ userDir: join(home, "prompts") });
+  const runtime = new LocalContent({
+    activity, skills, prompts, policy,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    checkFiles: async () => {}, onPublished: () => {},
+    workspaceAllowed: (path) => path === workspace,
+  });
+  try {
+    const linked = await runtime.add(join(workspace, ".agents", "plugins"), "plugins", { workspace, automatic: true });
+    const [prompt] = prompts.listTemplates(workspace);
+    if (!prompt) throw new Error("Expected project prompt");
+    const selector = skills.listCatalogSync(workspace)[0]?.name;
+    if (!selector) throw new Error("Expected project skill selector");
+    const loaded = await skills.load(selector, workspace);
+    if (!loaded?.agentPluginOwner) throw new Error("Expected project skill");
+    const owner = loaded.agentPluginOwner;
+    expect((await prompts.getLocalTemplate(prompt.id, workspace))?.body).toBe("Review {args}");
+    expect(await prompts.getLocalTemplate(prompt.id, fixture)).toBeNull();
+    expect(skills.readAgentPluginResource(selector, owner, "references/guide.md", workspace)?.content).toBe("Project resource");
+    expect(() => skills.readAgentPluginResource(selector, owner, "references/guide.md", fixture)).toThrow(/changed/u);
+
+    policy.change(policyLoad({ allowLocalSources: false }));
+    expect(await prompts.getLocalTemplate(prompt.id, workspace)).toBeNull();
+    expect(await skills.load(selector, workspace)).toBeNull();
+    policy.change(policyLoad());
+    expect(await skills.load(selector, workspace)).not.toBeNull();
+
+    const firstTile = new SkillOverlay(skills);
+    const secondTile = new SkillOverlay(skills);
+    firstTile.register("one", loaded);
+    secondTile.register("two", loaded);
+    const detaching = runtime.detach(linked.id);
+    for (const [overlay, session] of [[firstTile, "one"], [secondTile, "two"]] as const) {
+      const [held] = overlay.list(session);
+      const heldOwner = held?.agentPluginOwner;
+      if (!heldOwner) throw new Error("Expected retained tile overlay");
+      expect(() => skills.readAgentPluginResource(selector, heldOwner, "references/guide.md", workspace)).toThrow(/changed/u);
+    }
+    expect(await prompts.getLocalTemplate(prompt.id, workspace)).toBeNull();
+    await detaching;
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("retains the last valid collection capture when a read fails and removes a deleted candidate", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const collection = join(fixture, "collection");
+  const root = join(collection, "review");
+  await mkdir(root, { recursive: true });
+  const file = join(root, "SKILL.md");
+  const save = (body: string) => writeFile(file, `---\nname: review\ndescription: Review code\n---\n${body}`);
+  await save("Retained");
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  let interrupted = false;
+  const runtime = new LocalContent({
+    activity: createConversationActivityCoordinator(), skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => { if (interrupted) throw new Error("Capture interrupted"); }, onPublished: () => {},
+  });
+  try {
+    await runtime.add(collection, "skills");
+    const selector = skills.listCatalogSync()[0]?.name;
+    if (!selector) throw new Error("Expected linked skill selector");
+    await save("Interrupted");
+    interrupted = true;
+    await runtime.reload();
+    expect(runtime.list()[0]?.warning).toBe("Capture interrupted");
+    expect((await skills.load(selector))?.body).toBe("Retained");
+    await rm(root, { recursive: true });
+    await runtime.reload();
+    expect(await skills.load(selector)).toBeNull();
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+it.each(["secondary idle boundary", "capture count", "project root recreation", "profile root recreation"])("local source lifecycle covers %s", async (variant) => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const scope = variant === "profile root recreation" ? undefined : workspace;
+  const root = join(scope ?? join(fixture, "profile-authoring"), ".agents", "plugins", "review");
+  const skillDir = join(root, "skills", "review");
+  const save = async (body: string) => {
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(join(root, "plugin.json"), JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "review", version: "1.0.0" }));
+    await writeFile(join(skillDir, "SKILL.md"), `---\nname: review\ndescription: Review code\n---\n${body}`);
+  };
+  await save("Old body");
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const main = createConversationSurfaceRuntime();
+  const secondary = createConversationActivityCoordinator();
+  const releaseSecondary = main.publication.add(secondary);
+  let captures = 0;
+  const { FolderTree } = await import("../../sources/folder-tree.js");
+  const original = FolderTree.prototype.readAgentPluginPackage;
+  const spy = vi.spyOn(FolderTree.prototype, "readAgentPluginPackage").mockImplementation(function (this: import("../../sources/folder-tree.js").FolderTree, subdir: string) {
+    captures += 1;
+    return original.call(this, subdir);
+  });
+  const runtime = new LocalContent({
+    activity: main.publication, skills, agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), onPublished: () => {}, checkFiles: async () => {},
+    workspaceAllowed: (path) => path === workspace,
+  });
+  let finish = () => {};
+  let held: Promise<void> | undefined;
+  try {
+    const recreated = variant.endsWith("root recreation");
+    const localRoot = recreated ? join(root, "..") : root;
+    await runtime.add(localRoot, "plugins", { workspace: scope, automatic: recreated });
+    const selector = skills.listCatalogSync(workspace)[0]?.name;
+    if (!selector) throw new Error("Expected local skill");
+    if (variant === "capture count") {
+      captures = 0;
+      await runtime.reload(workspace);
+      expect(captures).toBe(1);
+    } else if (variant === "secondary idle boundary") {
+      held = secondary.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      expect(secondary.isBusy()).toBe(true);
+      await save("New body");
+      await runtime.reload(workspace);
+      expect((await skills.load(selector, workspace))?.body).toBe("Old body");
+      finish();
+      await held;
+      expect((await skills.load(selector, workspace))?.body).toBe("New body");
+    } else {
+      const moved = process.platform === "win32" ? root : localRoot;
+      await rename(moved, `${localRoot}-old`);
+      expect(await skills.load(selector, workspace)).toBeNull();
+      await save("New body");
+      await runtime.reload(workspace);
+      expect((await skills.load(selector, workspace))?.body).toBe("New body");
+    }
+  } finally {
+    finish();
+    await held;
+    runtime.close();
+    releaseSecondary();
+    spy.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("discovers the first skill root created after workspace admission", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const discovery = join(workspace, ".agents");
+  const root = join(discovery, "skills");
+  await mkdir(discovery, { recursive: true });
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const activity = createConversationActivityCoordinator();
+  const runtime = new LocalContent({
+    activity, skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    workspaceAllowed: (path) => path === workspace,
+  });
+  try {
+    const source = await runtime.add(root, "skills", { workspace, automatic: true });
+    expect(source.candidates).toEqual([]);
+    expect(watched.has(discovery)).toBe(process.platform !== "win32");
+    const skill = join(root, "review");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nFirst save");
+    if (process.platform === "win32") await activity.trackTurn(async () => {});
+    await vi.waitFor(() => expect(runtime.list(workspace)[0]?.candidates).toEqual(["review"]), { timeout: 2500 });
+    await vi.waitFor(() => expect(watched.has(discovery)).toBe(false));
+    expect(watched.has(root)).toBe(true);
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("reopens a failed watcher at idle and bounds repeated failures", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const root = join(fixture, "review");
+  await mkdir(root);
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const activity = createConversationActivityCoordinator();
+  const runtime = new LocalContent({
+    activity, skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+  });
+  let finish!: () => void;
+  const turn = activity.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  try {
+    await runtime.add(root, "skills");
+    const first = watched.get(root);
+    if (!first) throw new Error("Expected an open watcher");
+    first.emit("error", new Error("Simulated watcher error"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(watched.has(root)).toBe(false);
+    finish();
+    await turn;
+    const replacement = await vi.waitFor(() => {
+      const watcher = watched.get(root);
+      if (!watcher || watcher === first) throw new Error("Expected a replacement watcher");
+      return watcher;
+    }, { timeout: 2000 });
+    await writeFile(join(root, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nLater save");
+    await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual(["review"]));
+    replacement.emit("error", new Error("Simulated watcher error"));
+    const retry = await vi.waitFor(() => {
+      const watcher = watched.get(root);
+      if (!watcher || watcher === replacement) throw new Error("Expected another replacement after a successful notification");
+      return watcher;
+    }, { timeout: 2000 });
+    retry.emit("error", new Error("Simulated watcher error"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(watched.has(root)).toBe(false);
+  } finally {
+    finish();
+    await turn;
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
