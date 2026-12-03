@@ -1087,6 +1087,12 @@ export class ContentLedger {
     const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
       false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings, storedVersion, metadata.retainedEntries, metadata.settingsRepairs);
     ledger.applyInventoryProof(proveContentAbsence(path, { purpose: "inventory", settings: selections?.() }));
+    if (process.platform === "win32") {
+      // Older mutations kept evidence for any departing generation. Keep
+      // reconciliation withheld while a journal, retained row, or repair intent survives.
+      ledger.#selectionDurable = input.status === "trusted" && !metadata.pendingInstall
+        && !metadata.retainedEntries?.length && Object.keys(metadata.settingsRepairs ?? {}).length === 0;
+    }
     const previous = metadata.pendingInstall?.previous;
     const candidate = ledger.pendingCandidate()?.[1];
     if (candidate && isFolderAgentPlugin(candidate)
@@ -1176,9 +1182,8 @@ export class ContentLedger {
       const journal = this.admitJournalMutation(entry.kind, entry.name, repair);
       const next = new Map(this.entries);
       next.set(ledgerKey(entry.kind, entry.name), entry);
-      const previous = this.entries.get(ledgerKey(entry.kind, entry.name));
       await this.write(next, selection, this.settingsRevisions, journal ? null : this.pendingInstall ?? null,
-        journal ? [...this.retainedEntries, ...journal] : this.retainForRollback(isDeepStrictEqual(previous, entry) ? undefined : previous));
+        journal ? [...this.retainedEntries, ...journal] : this.retainedEntries, this.settingsRepairs, !journal);
     });
   }
 
@@ -1258,7 +1263,7 @@ export class ContentLedger {
       this.assertSettingsSelectionCurrent(entry.kind, entry.name, { status: "missing", settingsPath }, entry);
     };
     await this.write(this.entries, { validate, publish: () => this.#stagedFromAbsence.delete(installId) },
-      this.settingsRevisions.filter((revision) => revision !== entry));
+      this.settingsRevisions.filter((revision) => revision !== entry), undefined, undefined, undefined, true);
     return true;
   }
 
@@ -1355,7 +1360,7 @@ export class ContentLedger {
       const next = new Map(this.entries);
       next.delete(key);
       await this.write(next, selection, this.settingsRevisions, journal ? null : this.pendingInstall ?? null,
-        journal ? [...this.retainedEntries, ...journal] : this.retainForRollback(this.entries.get(key)));
+        journal ? [...this.retainedEntries, ...journal] : this.retainedEntries, this.settingsRepairs, !journal);
       return true;
     });
   }
@@ -1371,6 +1376,7 @@ export class ContentLedger {
     this.missing = reopened.missing;
     this.#lostInventory = reopened.#lostInventory;
     this.#payloadKeys = reopened.#payloadKeys;
+    this.#selectionDurable = reopened.#selectionDurable;
     this.pendingInstall = reopened.pendingInstall;
     this.#verifiedPendingPredecessor = reopened.#verifiedPendingPredecessor;
     this.version = reopened.version;
@@ -1387,7 +1393,7 @@ export class ContentLedger {
   }
 
   /** The guarded rename replaces the active selection and its projections together. */
-  private async write(next: Map<string, LedgerEntry>, selection?: LedgerSelection, revisions = this.settingsRevisions, pending = this.pendingInstall ?? null, retained = this.retainedEntries, repairs = this.settingsRepairs): Promise<void> {
+  private async write(next: Map<string, LedgerEntry>, selection?: LedgerSelection, revisions = this.settingsRevisions, pending = this.pendingInstall ?? null, retained = this.retainedEntries, repairs = this.settingsRepairs, writeThrough = false): Promise<void> {
     const file = ledgerFile(this.version, { packages: [...next.values()], pendingInstall: pending ?? undefined,
       settingsRevisions: revisions.length > 0 ? revisions : undefined, legacySettings: this.legacySettings,
       retainedEntries: retained.length > 0 ? retained : undefined,
@@ -1411,7 +1417,7 @@ export class ContentLedger {
     if (Buffer.byteLength(body) > AVE_HOME_INPUT_MAX_BYTES) throw new Error("Content ledger exceeds the authority size limit");
     const pendingPredecessor = this.pendingInstall?.previous;
     const apply = () => {
-      if (process.platform !== "win32") {
+      if (process.platform !== "win32" || writeThrough) {
         for (const [key, previous] of this.entries) {
           if (!isDeepStrictEqual(previous, next.get(key))) this.#unsyncedEntries.push(previous);
         }
@@ -1438,6 +1444,7 @@ export class ContentLedger {
       const proof = await proveRemoval({
         kind: "replace", path: this.path, body, previous: previousInput.status === "trusted" ? previousInput.bytes : null,
         options: {
+          writeThrough,
           validate: () => {
             if (!currentMatches()) throw new Error("Content ledger changed before selection");
             selection?.validate();
@@ -1447,7 +1454,7 @@ export class ContentLedger {
       }, currentMatches);
       if (!proof) throw new Error("Content ledger changed before selection");
       await removeContent(proof);
-      this.#selectionDurable = process.platform !== "win32";
+      this.#selectionDurable = process.platform !== "win32" || writeThrough;
       this.#unsyncedEntries = [];
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;

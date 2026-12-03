@@ -218,6 +218,7 @@ afterEach(() => {
 });
 
 describe("agent-plugin credential removal on Windows", () => {
+  withSourceHostResources();
   useConfigurationOwner();
 
   it.runIf(process.platform === "win32").each(["none", "grant deletion", "index write"] as const)(

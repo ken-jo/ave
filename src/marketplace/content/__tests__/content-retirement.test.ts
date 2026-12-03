@@ -6,6 +6,7 @@ import {
 } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../../data/settings-store.js";
+import * as windowsRename from "../../../lib/windows-write-through-rename.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
 import { AGENT_NAME, AGENT_ASSET, SOURCE_ID, OAUTH_KEY, ENCRYPTION, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
@@ -79,7 +80,7 @@ describe("retained source and credential evidence", () => {
       const manager = makeManager();
       const live = await recoveryRuntime(settings, packages, manager);
       await manager.reconcileBundledCredentials("agent-plugin");
-      expect(live.content.hasVerifiedInventory()).toBe(process.platform !== "win32");
+      expect(live.content.hasVerifiedInventory()).toBe(true);
       await fs.unlink(ledger);
       await seed();
       await manager.reconcileBundledCredentials("agent-plugin");
@@ -129,6 +130,27 @@ describe("retired payload and receipt preservation", () => {
 describe("immediate retirement", () => {
   withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
+
+  it.runIf(process.platform === "win32")("keeps the selected payload when write-through replacement fails", async () => {
+    await fixture.bootStore();
+    const options = { root: join(fixture.root, "packages"), activation: fixture.activation };
+    const store = await ContentStore.open(options);
+    const { entry } = await store.install(stageAgent());
+    const asset = join(store.packageDir(entry), AGENT_ASSET);
+    const replace = vi.spyOn(windowsRename, "renameWindowsFileThrough")
+      .mockImplementationOnce(() => { throw new Error("Injected write-through replacement failure"); });
+    try {
+      await expect(store.uninstall(entry.kind, entry.name, EMPTY_MARKETPLACE_POLICY))
+        .rejects.toThrow("Injected write-through replacement failure");
+      expect(replace).toHaveBeenCalledOnce();
+      expect(store.list()).toEqual([entry]);
+      expect((await ContentStore.open(options)).list()).toEqual([entry]);
+      await expect(fs.readFile(asset, "utf8")).resolves.toBe("Retained fixture bytes");
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
   it("keeps the departing payload if ledger authority vanishes after selection and before inline cleanup", async () => {
     vi.stubEnv("AVE_HOME", fixture.root);
     try {

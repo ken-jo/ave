@@ -267,7 +267,7 @@ describe("loadInstalledContent", () => {
     await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager } as unknown as IpcDeps, TOKEN, root);
     expect(sources).toHaveLength(1);
     expect(await sources[0]!.installedPackages()).toEqual(
-      process.platform === "win32" || inventory === "missing" ? undefined : new Set(),
+      inventory === "missing" ? undefined : new Set(),
     );
   });
 
@@ -292,9 +292,7 @@ describe("loadInstalledContent", () => {
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([expect.objectContaining({ name: "writer-plugin" })]);
     expect(register).toHaveBeenCalledTimes(1);
     // Credential collection requires durable inventory even when the plugin can be projected.
-    expect(await register.mock.calls[0]![1].installedPackages()).toEqual(
-      process.platform === "win32" ? undefined : new Set(["writer-plugin"]),
-    );
+    expect(await register.mock.calls[0]![1].installedPackages()).toEqual(new Set(["writer-plugin"]));
   });
 
   it("hands installed skills and agents to their stores, and reload applies an install made after load", async () => {

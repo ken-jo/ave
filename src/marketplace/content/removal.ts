@@ -122,6 +122,7 @@ async function proveAsyncRemoval(target: Removal, check: CheckAbsence): Promise<
       case "replace": {
         const previous = effect.previous;
         await writeAuthorityFileAtomicAtPath(effect.path, effect.body, {
+          writeThrough: effect.options?.writeThrough,
           publish: () => effect.options?.publish(),
           validate: () => {
             if (!matchesDocument(effect.path, previous)) throw new Error("Content document changed before publication");

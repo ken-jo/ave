@@ -291,9 +291,8 @@ describe("content package store", () => {
       .rejects.toMatchObject({ code: "PACKAGE_REQUIRED_BY_POLICY" });
     expect(await reopened.uninstall("skill", "harbor", EMPTY_MARKETPLACE_POLICY)).toEqual(entry);
     expect(activated.at(-1)).toMatchObject({ op: "deactivate", key: "skill:harbor@1.0.0", content: staged.content });
-    expect(existsSync(store.packageDir(entry))).toBe(process.platform === "win32");
-    expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual(process.platform === "win32"
-      ? { version: 3, packages: [], retainedEntries: [entry] } : { version: 1, packages: [] });
+    expect(existsSync(store.packageDir(entry))).toBe(false);
+    expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [] });
     expect(await reopened.uninstall("skill", "harbor", EMPTY_MARKETPLACE_POLICY)).toBeNull();
 
     await reopened.install(staged, { adopt: true });
