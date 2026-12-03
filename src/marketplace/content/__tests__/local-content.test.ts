@@ -343,8 +343,9 @@ it("discovers the first skill root created after workspace admission", async () 
   const root = join(discovery, "skills");
   await mkdir(discovery, { recursive: true });
   const skills = new SkillStore({ userDir: join(home, "skills") });
+  const activity = createConversationActivityCoordinator();
   const runtime = new LocalContent({
-    activity: createConversationActivityCoordinator(), skills,
+    activity, skills,
     agents: new AgentProfileStore({ userDir: join(home, "agents") }),
     prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
     policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
@@ -353,9 +354,11 @@ it("discovers the first skill root created after workspace admission", async () 
   try {
     const source = await runtime.add(root, "skills", { workspace, automatic: true });
     expect(source.candidates).toEqual([]);
+    expect(watched.has(discovery)).toBe(process.platform !== "win32");
     const skill = join(root, "review");
     await mkdir(skill, { recursive: true });
     await writeFile(join(skill, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nFirst save");
+    if (process.platform === "win32") await activity.trackTurn(async () => {});
     await vi.waitFor(() => expect(runtime.list(workspace)[0]?.candidates).toEqual(["review"]), { timeout: 2500 });
     await vi.waitFor(() => expect(watched.has(discovery)).toBe(false));
     expect(watched.has(root)).toBe(true);

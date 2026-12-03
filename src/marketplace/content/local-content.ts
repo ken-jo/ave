@@ -8,6 +8,7 @@ import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { isRecord } from "../../shared/is-record.js";
 import { watch, type FSWatcher } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -77,6 +78,7 @@ interface LocalSource {
   workspaceRoot?: FolderTree;
   admitted?: boolean;
   automatic?: boolean;
+  missingRoot?: boolean;
   studioGuard?: () => Promise<() => Promise<void>>;
   warning?: string;
   captureFailed?: boolean;
@@ -149,7 +151,8 @@ function message(error: unknown): string {
 
 export class LocalContent {
   private readonly sources = new Map<string, LocalSource>();
-  private readonly recursiveWatch = process.platform === "win32" || process.platform === "darwin";
+  private readonly windows = process.platform === "win32";
+  private readonly recursiveWatch = this.windows || process.platform === "darwin";
   private readonly watchers = new Map<string, DirectoryWatch>();
   private readonly dirtySources = new Set<string>();
   private readonly revoking = new Set<string>();
@@ -163,7 +166,7 @@ export class LocalContent {
 
   constructor(private readonly options: LocalContentOptions) {
     this.unsubscribe = options.activity.onIdle(() => {
-      this.reloadWhenIdle();
+      this.reloadWhenIdle(this.windows);
       this.publishWhenIdle();
     });
   }
@@ -460,13 +463,33 @@ export class LocalContent {
     }
   }
 
-  private reloadWhenIdle(): void {
-    if (this.closed || this.timer || !this.dirtySources.size || this.options.activity.isBusy()) return;
+  private async shouldRefreshMissingRoot(source: LocalSource): Promise<boolean> {
+    const workspace = source.registration?.workspace;
+    if (!this.policyAllows(source.path) || (workspace && (!this.options.workspaceAllowed?.(workspace.path)
+      || !this.options.workspaceAllowed(workspace.physicalPath)))) return true;
+    // Probe the root entry only. Capture still validates the full path and any links.
+    return lstat(source.path).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
+  }
+
+  private reloadWhenIdle(discoverMissing = false): void {
+    if (this.closed || this.options.activity.isBusy()) return;
+    if (!discoverMissing && (this.timer || !this.dirtySources.size)) return;
     void this.serialize(async () => {
-      if (this.timer || !this.dirtySources.size || this.options.activity.isBusy()) return;
-      const dirty = new Set(this.dirtySources);
-      this.dirtySources.clear();
-      await this.refresh(false, dirty);
+      if (this.options.activity.isBusy()) return;
+      const dirty = new Set<string>();
+      if (!this.timer) {
+        for (const id of this.dirtySources) dirty.add(id);
+        this.dirtySources.clear();
+      }
+      if (discoverMissing) {
+        for (const source of this.sources.values()) {
+          if (this.closed || this.options.activity.isBusy()) break;
+          if (source.missingRoot && !this.revoking.has(source.id) && await this.shouldRefreshMissingRoot(source)) {
+            dirty.add(source.id);
+          }
+        }
+      }
+      if (dirty.size) await this.refresh(false, dirty);
     }).catch((error: unknown) => {
       for (const source of this.sources.values()) source.warning = message(error);
     });
@@ -488,6 +511,7 @@ export class LocalContent {
       }
       const watched = new Set<string>();
       try {
+        if (explicitReload && source.missingRoot && !(await this.shouldRefreshMissingRoot(source))) continue;
         await this.refreshSource(source, watched, explicitReload);
       } finally {
         this.pruneWatches(source.id, watched);
@@ -507,6 +531,7 @@ export class LocalContent {
   }
 
   private async refreshSource(source: LocalSource, watched: Set<string>, explicitReload: boolean): Promise<void> {
+    source.missingRoot = false;
     source.warning = undefined;
     source.captureFailed = false;
     const failedCandidates = new Set<string>();
@@ -545,6 +570,11 @@ export class LocalContent {
       source.admitted = false;
       source.candidates.clear();
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
+        if (this.windows) {
+          // Only admitted roots get handles on Windows, so the discovery parent stays movable.
+          source.missingRoot = true;
+          return;
+        }
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
         if (parent) this.watchDirectory(source, parent.root.path, watched);
         else if (source.workspaceRoot) this.watchDirectory(source, source.workspaceRoot.root.path, watched);

@@ -19,6 +19,7 @@ const WORKSPACE = `${DRIVE}workspace`;
 const FOLDER = `${WORKSPACE}\\review`;
 const ALIAS = `${WORKSPACE}\\alias`;
 const DISCOVERY = `${WORKSPACE}\\.agents`;
+const PROFILE_DISCOVERY = `${DRIVE}profile-home\\.agents`;
 const SUBST_DRIVE = "Y:\\";
 const ENTRY = `${FOLDER}\\SKILL.md`;
 const originalPlatform = process.platform;
@@ -68,7 +69,6 @@ vi.mock("node:fs", async original => {
     watch: (path: string, options: { persistent: boolean; recursive?: boolean }, listener: (event: string, name: string | null) => void) => {
       const watcher = actual.watch(fixturePath(path), { ...options, encoding: "utf8" }, listener);
       if (isFixturePath(path)) {
-        expect(options.recursive).toBe(path !== DISCOVERY);
         const watchers = openWatches.get(path) ?? new Set();
         watchers.add(watcher);
         openWatches.set(path, watchers);
@@ -159,6 +159,7 @@ function createRuntime(activity = createConversationActivityCoordinator(), skill
     agents: new AgentProfileStore({ userDir: join(home, "agents") }),
     prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
     policy: policySource(), onPublished: () => {}, checkFiles: async () => {},
+    workspaceAllowed: (path) => path === WORKSPACE,
   });
 }
 
@@ -239,7 +240,7 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       const selector = skills.listCatalogSync()[0]?.name;
       if (!selector) throw new Error("Expected a discovered skill");
       expect((await skills.load(selector))?.body).toBe("First edit");
-      expect([...openWatches.keys()]).toEqual([root, discovery]);
+      expect([...openWatches.keys()]).toEqual([root]);
 
       const moved = join(root, "moved");
       await fs.rename(nested, moved);
@@ -251,7 +252,7 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       await fs.mkdir(fixturePath(nested));
       await fs.writeFile(fixturePath(join(nested, "SKILL.md")), "---\nname: review\ndescription: Review code\n---\nRecreated");
       await vi.waitFor(async () => expect((await skills.load(selector))?.body).toBe("Recreated"), { timeout: 5_000 });
-      expect([...openWatches.keys()]).toEqual([root, discovery]);
+      expect([...openWatches.keys()]).toEqual([root]);
     } finally {
       runtime.close();
     }
@@ -370,22 +371,46 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
     }
   });
 
-  it("replaces a discovery parent watch when the automatic root is created", async () => {
+  it("keeps the profile discovery parent movable with both roots absent", async () => {
     const runtime = createRuntime();
-    const root = join(DISCOVERY, "skills");
     try {
-      await fs.mkdir(fixturePath(DISCOVERY));
-      await runtime.add(root, "skills", { automatic: true });
-      expect([...openWatches.keys()]).toEqual([DISCOVERY]);
-      const parent = openWatches.get(DISCOVERY)?.values().next().value;
-      if (!parent) throw new Error("Expected an open discovery watch");
-      const skill = join(root, "review");
-      await fs.mkdir(fixturePath(skill), { recursive: true });
-      await fs.writeFile(fixturePath(join(skill, "SKILL.md")), "---\nname: review\ndescription: Review code\n---\nFirst save");
-      parent.emit("change", "rename", "skills");
+      await fs.mkdir(fixturePath(PROFILE_DISCOVERY), { recursive: true });
+      await runtime.restore(PROFILE_DISCOVERY);
+      await fs.rename(PROFILE_DISCOVERY, `${PROFILE_DISCOVERY}-moved`);
+      expect(openWatches.size).toBe(0);
+    } finally {
+      runtime.close();
+    }
+  });
+
+  it.each(["idle", "reload"] as const)("discovers new profile and project roots at %s", async (trigger) => {
+    const activity = createConversationActivityCoordinator();
+    const runtime = createRuntime(activity);
+    const parents = [PROFILE_DISCOVERY, DISCOVERY];
+    const roots = parents.map((parent) => join(parent, "skills"));
+    try {
+      for (const parent of parents) await fs.mkdir(fixturePath(parent), { recursive: true });
+      await runtime.restore(PROFILE_DISCOVERY);
+      for (const kind of ["skills", "plugins"] as const) {
+        await runtime.add(join(DISCOVERY, kind), kind, { workspace: WORKSPACE, automatic: true });
+      }
+      accessed = [];
+      await activity.trackTurn(async () => {});
+      await vi.waitFor(() => expect(accessed).toEqual(parents.flatMap((parent) =>
+        ["skills", "plugins"].map((kind) => join(parent, kind)))));
+      accessed = undefined;
+
+      for (const root of roots) {
+        const skill = join(root, "review");
+        await fs.mkdir(fixturePath(skill), { recursive: true });
+        await fs.writeFile(fixturePath(join(skill, "SKILL.md")), "---\nname: review\ndescription: Review code\n---\nFirst save");
+      }
+      if (trigger === "idle") await activity.trackTurn(async () => {});
+      else await runtime.reload(WORKSPACE);
       await vi.waitFor(() => {
-        expect(runtime.list()[0]?.candidates).toEqual(["review"]);
-        expect([...openWatches.keys()]).toEqual([root]);
+        const sources = runtime.list(WORKSPACE).filter((source) => roots.includes(source.path));
+        expect(sources.map((source) => source.candidates)).toEqual([["review"], ["review"]]);
+        expect([...openWatches.keys()]).toEqual(roots);
       }, { timeout: 2500 });
     } finally {
       runtime.close();
