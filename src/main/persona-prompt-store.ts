@@ -86,9 +86,10 @@ export class PersonaPromptStore {
     const nextTemplates = new Map<string, AgentPluginTemplatePrompt>();
     for (const { name: packageName, version, content } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
-      for (const component of content.components.prompts) {
+      for (const [index, component] of content.components.prompts.entries()) {
         const id = `agent-plugin:${packageName}:${component.name}`;
-        const bytes = files.get(`ai.agent-connector.ave/prompts/${component.name}.md`);
+        const path = content.references ? content.references.prompts[index]?.entry : `ai.agent-connector.ave/prompts/${component.name}.md`;
+        const bytes = path && files.get(path);
         if (!bytes) throw new Error(`installed agent plugin prompt ${id} is missing`);
         const { fields, body } = parseFrontmatterBlock(bytes.toString("utf8"));
         if (fields.get("name") !== component.name || fields.get("kind") !== component.kind || !body.trim()

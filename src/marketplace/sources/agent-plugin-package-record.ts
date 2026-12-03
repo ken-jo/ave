@@ -13,7 +13,7 @@ import type { AgentPluginFolderCapture, FolderFile } from "./folder-tree.js";
 
 type AgentPluginDescriptor = PackageDescriptor & { kind: "agent-plugin" };
 
-interface AgentPluginEntryReferences {
+export interface AgentPluginEntryReferences {
   skills: Array<{ name: string; entry: string; resources: string[] }>;
   agents: Array<{ name: string; entry: string }>;
   prompts: Array<{ name: string; entry: string }>;
@@ -35,6 +35,10 @@ export interface AgentPluginPackageRecord {
   readonly installDigest: string;
   readonly hasAuthoredDescriptor: boolean;
   readonly versionSynthesized: boolean;
+  readonly manifestVersion: string | null;
+  readonly declaredMinimum: string | null;
+  readonly description: string;
+  readonly ignoredManifestFields: readonly { subject: string; message: string }[];
   readonly authoredVersion?: string | null;
   readonly diagnostics: readonly { subject: string; message: string }[];
   readonly skipped: readonly string[];
@@ -51,22 +55,29 @@ const EXTENSION_ROOT = AVE_EXTENSION_NAMESPACE;
 export function buildAgentPluginPackageRecord(
   capture: AgentPluginFolderCapture,
   authored: PackageDescriptor | null,
-  profile: "marketplace" | "strict",
+  profile: "marketplace" | "strict" | "studio",
   recognizedManifest?: AgentPluginPackageManifest,
 ): AgentPluginPackageRecord {
   if (Boolean(capture.descriptor) !== Boolean(authored) || (authored && authored.kind !== "agent-plugin")) {
     throw new Error("Agent Plugin descriptor differs from the captured slot");
   }
   if (authored && recognizedManifest) throw new Error("Authored descriptor identity must be checked against the manifest");
-  checkContentFiles("agent-plugin", capture.files, { localAgentPlugin: true });
+  checkContentFiles("agent-plugin", capture.files, { localAgentPlugin: !(profile === "studio" && authored) });
+  const ignoredManifestFields: Array<{ subject: string; message: string }> = [];
   const { components, diagnostics, skipped, manifest } = discoverAgentPluginComponents(
     capture.files,
-    authored ? { name: authored.name, version: authored.version, minAppVersion: authored.minAppVersion } : {},
+    {
+      ...(authored ? { name: authored.name, version: authored.version, minAppVersion: authored.minAppVersion } : {}),
+      ...(profile === "studio" ? {
+        requirePublishedMetadata: false,
+        onIgnoredField: (subject: string, message: string) => ignoredManifestFields.push(Object.freeze({ subject, message })),
+      } : {}),
+    },
     capture.evidence,
     true,
     recognizedManifest,
   );
-  if (profile === "strict" && diagnostics[0]) {
+  if ((profile === "strict" || (profile === "studio" && authored)) && diagnostics[0]) {
     throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${diagnostics[0].subject}: ${agentPluginDiagnosticMessage(diagnostics[0])}`);
   }
   const isSkipped = (path: string) => [...skipped].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
@@ -140,6 +151,10 @@ export function buildAgentPluginPackageRecord(
     installDigest,
     hasAuthoredDescriptor: authored !== null,
     versionSynthesized,
+    manifestVersion: manifest.version ?? null,
+    declaredMinimum: authored?.minAppVersion ?? own?.requires?.minAppVersion ?? null,
+    description: manifest.description ?? "",
+    ignoredManifestFields: Object.freeze(ignoredManifestFields),
     ...(versionSynthesized ? { authoredVersion: manifest.version ?? null } : {}),
     diagnostics: Object.freeze(diagnostics.map((item) => Object.freeze({ subject: item.subject, message: agentPluginDiagnosticMessage(item) }))),
     skipped: Object.freeze([...skipped].sort()),

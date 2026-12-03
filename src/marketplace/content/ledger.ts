@@ -18,6 +18,7 @@ import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { CONTENT_KINDS, type ContentKind } from "./rules.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
+import type { FolderAgentPluginReceipt } from "./installed-agent-plugin-projection.js";
 
 interface ContentOrigin extends AgentPluginReceiptProvenance {
   sourceId: string | null;
@@ -34,6 +35,7 @@ interface ContentOrigin extends AgentPluginReceiptProvenance {
   payloadDir?: string;
   /** Accepted consent fingerprint; absent on legacy entries. */
   consent?: ConsentFingerprint;
+  agentPluginReceipt?: FolderAgentPluginReceipt | { provenance: "legacy-v1" | "local-package" };
 }
 
 export interface LedgerEntry {
@@ -49,7 +51,7 @@ interface PendingInstall {
 }
 
 interface LedgerFile {
-  version: 1;
+  version: 1 | 2;
   packages: LedgerEntry[];
   pendingInstall?: PendingInstall;
 }
@@ -74,7 +76,12 @@ function ledgerKey(kind: ContentKind, name: string): string {
   return `${kind}:${name}`;
 }
 
-function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPayloadDirs: string[]; retiredCount: number; pendingInstall?: PendingInstall } {
+export function requiresAgentPluginReceipt(entry: LedgerEntry): boolean {
+  return entry.kind === "agent-plugin" && (entry.origin.sourceId === null
+    || (entry.origin.commit !== null && isFolderRevision(entry.origin.commit)));
+}
+
+function parse(text: string, path: string): { version: LedgerFile["version"]; entries: LedgerEntry[]; retiredPayloadDirs: string[]; retiredCount: number; pendingInstall?: PendingInstall } {
   const fail = (why: string): never => {
     throw new Error(`${path}: ${why}`);
   };
@@ -82,7 +89,8 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
   if (!isRecord(value)) return fail("not an object");
   const allowsPendingInstall = process.platform === "win32";
   if (Object.keys(value).some((key) => key !== "version" && key !== "packages" && !(allowsPendingInstall && key === "pendingInstall"))) fail("unknown field");
-  if (value.version !== 1) fail("version must be 1");
+  const version = value.version;
+  if (version !== 1 && version !== 2) return fail("version must be 1 or 2");
   if (!Array.isArray(value.packages)) fail("packages must be a list");
   const seen = new Set<string>();
   const entries: LedgerEntry[] = [];
@@ -96,7 +104,7 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
     if (typeof entry.version !== "string" || entry.version.length === 0) fail(`${at}.version is missing`);
     const origin = entry.origin;
     if (!isRecord(origin)) return fail(`${at}.origin is not an object`);
-    if (Object.keys(origin).some((key) => !ORIGIN_KEYS.has(key))) fail(`${at}.origin has an unknown field`);
+    if (Object.keys(origin).some((key) => !ORIGIN_KEYS.has(key) && !(value.version === 2 && key === "agentPluginReceipt"))) fail(`${at}.origin has an unknown field`);
     if (!(origin.sourceId === null && origin.sourceOrigin === null && origin.commit === null)
       && !(typeof origin.sourceId === "string" && origin.sourceId.length > 0
         && SOURCE_ORIGINS.has(origin.sourceOrigin as SourceOrigin)
@@ -140,9 +148,13 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
         if (!SAFE_LEGACY_VERSION.test(entry.version as string)) fail(`${at}.version is not a safe payload directory`);
         retiredPayloadDirs.push(`theme/${entry.name as string}/${entry.version as string}`);
       }
-    } else entries.push(entry as unknown as LedgerEntry);
+    } else {
+      const row = entry as unknown as LedgerEntry;
+      if (value.version === 1 && requiresAgentPluginReceipt(row)) row.origin.agentPluginReceipt = { provenance: "legacy-v1" };
+      entries.push(row);
+    }
   });
-  if (value.pendingInstall === undefined) return { entries, retiredPayloadDirs, retiredCount };
+  if (value.pendingInstall === undefined) return { version, entries, retiredPayloadDirs, retiredCount };
   const pending = value.pendingInstall;
   if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
     || pending.previous === undefined) return fail("invalid pending install");
@@ -151,7 +163,7 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
   if (!candidate || candidates.length !== 1) return fail("pending install does not identify one replacement");
   let previous: LedgerEntry | null = null;
   if (pending.previous !== null) {
-    const predecessor = parse(JSON.stringify({ version: 1, packages: [pending.previous] }), path).entries[0];
+    const predecessor = parse(JSON.stringify({ version: value.version, packages: [pending.previous] }), path).entries[0];
     if (!predecessor || predecessor.kind !== candidate.kind || predecessor.name !== candidate.name
       || predecessor.origin.installId === candidate.origin.installId
       || (predecessor.origin.installId === undefined && !SAFE_LEGACY_VERSION.test(predecessor.version))) {
@@ -159,7 +171,13 @@ function parse(text: string, path: string): { entries: LedgerEntry[]; retiredPay
     }
     previous = predecessor;
   }
-  return { entries, retiredPayloadDirs, retiredCount, pendingInstall: { installId: pending.installId, previous } };
+  return { version, entries, retiredPayloadDirs, retiredCount, pendingInstall: { installId: pending.installId, previous } };
+}
+
+function ledgerFile(version: LedgerFile["version"], packages: LedgerEntry[], pendingInstall?: PendingInstall): LedgerFile {
+  const hasReceipts = packages.some((entry) => entry.origin.agentPluginReceipt !== undefined)
+    || pendingInstall?.previous?.origin.agentPluginReceipt !== undefined;
+  return { version: hasReceipts ? 2 : version, packages, pendingInstall };
 }
 
 /** A missing directory permits an interrupted cleanup to resume; tampered paths fail with their location. */
@@ -219,6 +237,7 @@ export class ContentLedger {
      */
     public pendingReview = false,
     private pendingInstall?: PendingInstall,
+    private version: LedgerFile["version"] = 1,
   ) {}
 
   static async open(path: string): Promise<ContentLedger> {
@@ -226,15 +245,17 @@ export class ContentLedger {
     // pending review installs nothing.
     const input = await readAveHomeInput(path);
     if (input.status === "untrusted") return new ContentLedger(path, new Map(), true);
-    const parsed: ReturnType<typeof parse> = input.status === "absent" ? { entries: [], retiredPayloadDirs: [], retiredCount: 0 } : parse(input.bytes.toString("utf8"), path);
+    const parsed: ReturnType<typeof parse> = input.status === "absent" ? { version: 1, entries: [], retiredPayloadDirs: [], retiredCount: 0 } : parse(input.bytes.toString("utf8"), path);
     if (parsed.retiredCount > 0) {
       await withInstalledStateMutation(async () => {
         const payloadsRemoved = await removeRetiredPayloads(await realpath(dirname(path)), parsed.retiredPayloadDirs);
-        await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify({ version: 1, packages: parsed.entries, pendingInstall: parsed.pendingInstall }, null, 2)}\n`);
+        const file = ledgerFile(parsed.version, parsed.entries, parsed.pendingInstall);
+        await writeAuthorityFileAtomicAtPath(path, `${JSON.stringify(file, null, 2)}\n`);
+        parsed.version = file.version;
         log.info({ entriesRemoved: parsed.retiredCount, payloadsRemoved }, "Retired content migrated");
       });
     }
-    return new ContentLedger(path, new Map(parsed.entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])), false, parsed.pendingInstall);
+    return new ContentLedger(path, new Map(parsed.entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])), false, parsed.pendingInstall, parsed.version);
   }
 
   get(kind: ContentKind, name: string): LedgerEntry | undefined {
@@ -320,17 +341,19 @@ export class ContentLedger {
     for (const [key, entry] of reopened.entries) this.entries.set(key, entry);
     this.pendingReview = false;
     this.pendingInstall = reopened.pendingInstall;
+    this.version = reopened.version;
   }
 
   /** The file is written first, so a failed write leaves memory and disk agreeing. */
   private async write(next: Map<string, LedgerEntry>, pendingInstall?: PendingInstall): Promise<void> {
-    const file: LedgerFile = { version: 1, packages: [...next.values()], pendingInstall };
+    const file = ledgerFile(this.version, [...next.values()], pendingInstall);
     await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(file, null, 2)}\n`);
     if (next !== this.entries) {
       this.entries.clear();
       for (const [key, entry] of next) this.entries.set(key, entry);
     }
     this.pendingInstall = pendingInstall;
+    this.version = file.version;
   }
 }
 

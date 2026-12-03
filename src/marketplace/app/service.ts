@@ -2,8 +2,8 @@
 import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { createHmac, randomBytes } from "node:crypto";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
@@ -50,10 +50,10 @@ import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { AGENT_PLUGIN_DECLARATION_PATHS, extensionDeclarationPaths, type PayloadFile } from "../../plugins/contribution-approval-digest.js";
 import { packageUpdateSkipKey } from "../../shared/skipped-plugin-updates.js";
 import { aggregateCatalog, findRevocation, versionExclusions, type CatalogRow, type VersionChoiceContext } from "../catalog/aggregate.js";
-import { MARKETPLACE_DESCRIPTOR_FILE, hasVersionTree, PACKAGE_KINDS, type AgentPluginComponents, type CatalogExclusion, type IndexVersion, type PackageKind, type PluginAuthority } from "../catalog/types.js";
+import { hasVersionTree, PACKAGE_KINDS, type AgentPluginComponents, type CatalogExclusion, type IndexVersion, type PackageKind, type PluginAuthority } from "../catalog/types.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { credentialRefusal } from "../catalog/validate.js";
-import { stageContentPackage, stagedConsent, type StagedContent } from "../content/store.js";
+import { stageAgentPluginRecord, stageContentPackage, stagedConsent, type StagedContent } from "../content/store.js";
 import { componentDelta } from "./component-delta.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { holdsCredential } from "../../shared/dlp.js";
@@ -91,7 +91,7 @@ import { SnapshotBuilder, type SourceSnapshot } from "../sources/snapshot.js";
 import { gitAccess, GitTree, rootNameOf, StagedTree, stagedAccess } from "../sources/source-tree.js";
 import { openStoredFolder, shouldSyncSource, type SourceSyncer, type SyncResult } from "../sources/sync.js";
 import type { SyncDiscovery } from "../updates/history.js";
-import { agentPluginConsent, catalogDelta, isCodeFreeChange, mcpConsent, pluginConsent, requireConsentEqual, stagedDelta, withChangedFiles, type ConsentFingerprint } from "../updates/consent.js";
+import { catalogDelta, isCodeFreeChange, mcpConsent, pluginConsent, requireConsentEqual, stagedDelta, withChangedFiles, type ConsentFingerprint } from "../updates/consent.js";
 import { classifyApplyError, type ApplyOutcome } from "../updates/apply.js";
 import { requiresPackage, type UpdateChange, type UpdateFacts } from "../updates/eligibility.js";
 import type { PluginConfigRetention } from "../../plugins/retired-config.js";
@@ -132,7 +132,7 @@ type ContentPlan = PackagePlan & { kind: Exclude<PackageKind, "plugin" | "mcp"> 
 /** A folder plan owns a staged capture, removed when consumed or dropped. */
 type CapturedFolder = { dir: string; notInstalled: string[] } & (
   | { kind: "legacy"; access: RepositoryAccess }
-  | { kind: "agent-plugin"; record: AgentPluginPackageRecord; sourceId: string; path: string; direct: boolean; rootName: string; readAt: string }
+  | { kind: "agent-plugin"; record: AgentPluginPackageRecord; sourceId: string; path: string; readAt: string }
 );
 
 /** A pre-lock decision remains valid only while the installed receipt identity is unchanged. */
@@ -1507,7 +1507,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         return {
           captured: {
             kind: "agent-plugin", dir, record: selected.record, sourceId, path: selected.path,
-            direct: source.origin === "direct", rootName: rootNameOf(source.path), readAt: snapshot.fetchedAt,
+            readAt: snapshot.fetchedAt,
             notInstalled: selected.record.diagnostics.map(({ subject, message }) => `${subject}: ${message}`),
           },
           revision: snapshot.commit,
@@ -1702,25 +1702,13 @@ export class MarketplaceService implements RetirementEntryLookup {
       return { consent: pluginConsent(artifact.manifestDocument, files), files, components: null, declaring: new Set(extensionDeclarationPaths(artifact.manifestDocument)) };
     }
     if (held.kind === "content") {
-      if (held.folder?.kind === "agent-plugin") {
-        const { record } = held.folder;
-        const descriptor = record.descriptor();
-        const files = record.installFiles();
-        const components = descriptor.payload.components as AgentPluginComponents;
-        return {
-          consent: agentPluginConsent({
-            minAppVersion: descriptor.minAppVersion, hostProtocol: descriptor.hostProtocol ?? null, components, files,
-          }),
-          files, components, declaring: new Set(AGENT_PLUGIN_DECLARATION_PATHS),
-        };
-      }
-      if (CATALOG_COMPLETE_KINDS.has(held.plan.kind)) return null;
+      if (held.folder?.kind !== "agent-plugin" && CATALOG_COMPLETE_KINDS.has(held.plan.kind)) return null;
       const staged = await this.stageContent(planId, held, false);
       held.staged = staged;
       const components = staged.content.kind === "agent-plugin" ? staged.content.components : null;
       return {
         consent: stagedConsent(staged),
-        files: staged.files.map((file) => ({ path: file.path, data: file.data })),
+        files: staged.files,
         components,
         declaring: new Set(components ? AGENT_PLUGIN_DECLARATION_PATHS : []),
       };
@@ -1827,21 +1815,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     const folder = held.folder;
     if (!folder) return this.repositoryAccess(plan.sourceId, stage);
     if (folder.kind === "legacy") return stage(folder.access);
-    // The publication adapter consumes private captured bytes until content staging accepts records directly.
-    const files = folder.record.installFiles();
-    if (folder.record.hasAuthoredDescriptor) {
-      files.push({ path: MARKETPLACE_DESCRIPTOR_FILE, data: Buffer.from(JSON.stringify(folder.record.descriptor())), executable: false });
-    }
-    const executable = new Set<string>();
-    for (const file of files) {
-      const relative = folder.path ? `${folder.path}/${file.path}` : file.path;
-      const target = join(folder.dir, ...relative.split("/"));
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, file.data, { mode: file.executable ? 0o755 : 0o644, flag: "wx" });
-      if (file.executable) executable.add(relative);
-    }
-    const tree = new StagedTree(folder.dir, plan.versionCommit, folder.readAt, executable);
-    return stage(stagedAccess(tree, folder.direct, folder.rootName));
+    return stageAgentPluginRecord(folder.record, plan);
   }
 
   private async runInstall(

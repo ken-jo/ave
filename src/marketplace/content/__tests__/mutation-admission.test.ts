@@ -40,7 +40,7 @@ function members(type: { prototype: object }, instance: object): string[] {
 }
 
 const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne"];
-const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "entriesAfterRecovery"];
+const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "entriesAfterRecovery", "version"];
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getSettingsFilePath"];
@@ -267,8 +267,8 @@ describe("installed content mutation admission", () => {
     const ledger = await ContentLedger.open(join(root, "packages", "ledger.json"));
     expect(members(ContentStore, store)).toEqual([...storeReads, ...storeWrites, ...STORE_INTERNALS].sort());
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
-    expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
-    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "contentStorageName", "installPayloadDir"].sort());
+    expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageAgentPluginRecord", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
+    expect(Object.keys(ledgerModule).sort()).toEqual(["ContentLedger", "contentLedgerOrigins", "contentStorageName", "installPayloadDir", "requiresAgentPluginReceipt"].sort());
   });
 
   it("classifies every settings member including installed package writers", async () => {

@@ -399,7 +399,7 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   };
   expect(preview).toMatchObject({ ok: true, value: { components: { skills: [{ name: "z-valid" }] } } });
   expect(preview.value.diagnostics.map((item) => item.path).sort()).toEqual([
-    "mcp.json", "skills/README", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid",
+    "mcp.json", "skills/README", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid/references/refused.md",
   ]);
   expect(JSON.stringify(preview)).not.toContain("outside sentinel");
   expect(vi.mocked(fs.open).mock.calls.map(([file]) => file)).not.toContain(sentinel);
@@ -412,12 +412,13 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   const { loaded, broken } = await reopened.load();
   expect(broken).toEqual([]);
   expect(loaded[0]).toMatchObject({
-    entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
-    content: { components: { skills: [{ name: "z-valid" }] }, files: expect.arrayContaining([
-      expect.objectContaining({ path: "skills/c/SKILL.md", data: Buffer.from(bad) }),
-      expect.objectContaining({ path: "skills/README", data: Buffer.from("inert notes") }),
-    ]) },
+    entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest, agentPluginReceipt: { provenance: "folder-record" } } },
+    content: { components: { skills: [{ name: "z-valid" }] }, references: {
+      skills: [{ name: "z-valid", entry: "skills/z-valid/SKILL.md", resources: [] }],
+    } },
   });
+  expect(loaded[0]?.content.kind === "agent-plugin" && loaded[0].content.files.map(({ path }) => path))
+    .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {
@@ -438,7 +439,7 @@ it.each([false, true])("refuses extra installed directories on reload (legacy la
   const [installed] = (await content.load()).loaded;
   if (!installed) throw new Error("Studio fixture did not install");
   if (legacy) {
-    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, ...origin } = installed.entry.origin;
+    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, agentPluginReceipt: _receipt, ...origin } = installed.entry.origin;
     const entry = { ...installed.entry, origin };
     await fs.rename(installed.dir, content.packageDir(entry));
     await writeFile(join(storeRoot, "ledger.json"), JSON.stringify({ version: 1, packages: [entry] }));
@@ -587,7 +588,7 @@ it.each([
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
 });
 
-it("captures a regular file at skills as inert evidence", async () => {
+it("omits a wrong-kind skills location from the reviewed folder projection", async () => {
   const path = join(root, "wrong-kind");
   await mkdir(path);
   await writeFile(join(path, "skills"), "inert");
@@ -595,7 +596,7 @@ it("captures a regular file at skills as inert evidence", async () => {
   vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({
     ok: true, value: {
-      files: expect.arrayContaining([{ path: "skills", text: "inert" }]),
+      files: [{ path: "plugin.json", text: expect.any(String) }],
       diagnostics: [{ group: "lost", path: "skills" }],
       components: { skills: [] },
     },

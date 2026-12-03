@@ -120,7 +120,8 @@ export class InstalledContentService {
         agentPlugins.push({ name: entry.name, version: entry.version, content });
         agentPluginRuntime.push({ name: entry.name, version: entry.version, content, dir, generationId: entry.origin.contentSha256 });
         if (content.components.routineTemplates.length > 0) {
-          const bytes = content.files.find((file) => file.path === "ai.agent-connector.ave/routines.json")?.data;
+          const path = content.references ? content.references.routines : "ai.agent-connector.ave/routines.json";
+          const bytes = content.files.find((file) => file.path === path)?.data;
           if (!bytes) throw new Error(`installed agent plugin ${entry.name} is missing its routine templates`);
           const parsed = parseAgentPluginRoutineTemplates(bytes);
           if (parsed.length !== content.components.routineTemplates.length) {

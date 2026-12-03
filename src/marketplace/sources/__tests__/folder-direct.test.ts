@@ -120,22 +120,22 @@ describe("a read failure inside a direct bundle keeps its own reason (§18.4.5, 
   }
   const harnessOf = (fs: FakeVolume) => folderService({ root, folders: { fs, platform: "win32", limits: TEST_FOLDER_LIMITS }, home: "C:\\Users\\example" });
 
-  it.each(["broken", "network"] as const)("skips an unproved Windows skill link with a %s target classifier", async (classifier) => {
-    const fs = bundle("Z:\\other", classifier);
+  it("skips a Windows skill link to a different network endpoint without probing it", async () => {
+    const fs = bundle("Z:\\other", "network");
     const harness = await harnessOf(fs);
     try {
       const preview = await harness.service.previewSource({ input: "C:\\m", auth: "none" });
       expect(preview).toMatchObject({
-        type: "package", diagnostics: ["skills/other: Component link was excluded (unproved-link). skill skipped"],
+        type: "package", diagnostics: ["skills/other: Component link was excluded (link-to-network). skill skipped"],
       });
       expect(fs.paths("lstat")).not.toContain("Z:\\other");
-      expect(fs.paths("readlink")).not.toContain("C:\\m\\skills\\other");
+      expect(fs.paths("readlink")).toContain("C:\\m\\skills\\other");
     } finally {
       await harness.service.close();
     }
   });
 
-  it("keeps the last good pin if a required Windows metadata link cannot be proved", async () => {
+  it("keeps the last good pin if a required Windows metadata link cannot be classified", async () => {
     const fs = bundle(null, "broken");
     const harness = await harnessOf(fs);
     try {
@@ -144,7 +144,7 @@ describe("a read failure inside a direct bundle keeps its own reason (§18.4.5, 
       await harness.service.addSource({ previewId: preview.previewId, id: "bundle" });
       fs.remove("C:\\m\\plugin.json").link("C:\\m\\plugin.json", "Z:\\other");
       const result = await harness.syncer.sync("bundle");
-      expect(result).toMatchObject({ status: "failed", pinnedCommit: preview.commit, detail: { reason: "unproved-link", path: "plugin.json" } });
+      expect(result).toMatchObject({ status: "failed", pinnedCommit: preview.commit, detail: { reason: "classifier-unavailable" } });
       expect(fs.paths("lstat")).not.toContain("Z:\\other");
     } finally {
       await harness.service.close();

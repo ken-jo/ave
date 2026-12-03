@@ -1,7 +1,7 @@
 /** Installs use unique directories and roll back failed activation without moving live files.
  * Loading verifies installed bytes; replaced directories survive until their activation retires. */
 import { assertAveHomeAcceptsInstalls, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
-import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginManifest, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
@@ -23,7 +23,11 @@ import { discoverAgentPluginComponents } from "./agent-plugin-components.js";
 import type { AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
-import { ContentLedger, contentStorageName, installPayloadDir, type LedgerEntry } from "./ledger.js";
+import { ContentLedger, contentStorageName, installPayloadDir, requiresAgentPluginReceipt, type LedgerEntry } from "./ledger.js";
+import type { AgentPluginComponents } from "../catalog/types.js";
+import type { AgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
+import { bindFolderAgentPluginProjection, readFolderAgentPluginProjection, verifyAgentPluginProjectionFiles, type InstalledAgentPluginProjection } from "./installed-agent-plugin-projection.js";
+import { isRecord } from "../../shared/is-record.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -53,6 +57,42 @@ export interface StagedContent {
   minAppVersion: string | null;
   hostProtocol: string | null;
   diagnostics?: ReturnType<typeof discoverAgentPluginComponents>["diagnostics"];
+  projection?: InstalledAgentPluginProjection;
+}
+
+type StagedAgentPlugin = StagedContent & { authoredVersion: string | null; content: Extract<ParsedContent, { kind: "agent-plugin" }> };
+
+function projectedContent(projection: InstalledAgentPluginProjection, files: readonly ContentFile[]): StagedAgentPlugin["content"] {
+  verifyAgentPluginProjectionFiles(projection, files);
+  return { kind: "agent-plugin", components: projection.components, references: projection.references, files };
+}
+
+/** Stage only the reviewed regular-file projection of a folder capture. */
+export function stageAgentPluginRecord(record: AgentPluginPackageRecord, reviewedPlan?: PackagePlan): StagedAgentPlugin {
+  const descriptor = record.descriptor();
+  const plan = reviewedPlan ?? {
+    kind: "agent-plugin" as const, name: descriptor.name, version: descriptor.version, sourceId: null,
+    sourceOrigin: null, snapshotCommit: null, packagePath: "",
+    ...(record.authoredVersion !== undefined ? { authoredVersion: record.authoredVersion } : {}),
+  };
+  if (plan.kind !== "agent-plugin" || plan.name !== descriptor.name || plan.version !== descriptor.version
+    || plan.authoredVersion !== record.authoredVersion) {
+    throw new Error("Reviewed plan differs from the Agent Plugin record");
+  }
+  const files = record.installFiles();
+  if (digestOf(files) !== record.installDigest) throw new Error("Agent Plugin record differs from its install digest");
+  const projection: InstalledAgentPluginProjection = {
+    format: 1, recordDigest: record.recordDigest,
+    minAppVersion: reviewedPlan ? descriptor.minAppVersion : record.declaredMinimum, hostProtocol: descriptor.hostProtocol ?? null,
+    components: descriptor.payload.components as AgentPluginComponents, references: record.entryReferences(),
+    executablePaths: files.filter(({ executable }) => executable).map(({ path }) => path),
+    diagnostics: record.diagnostics.map((item) => ({ ...item })), skipped: [...record.skipped],
+  };
+  return {
+    plan: { ...plan, kind: "agent-plugin" }, files, contentSha256: record.installDigest, projection,
+    content: projectedContent(projection, files), minAppVersion: projection.minAppVersion, hostProtocol: projection.hostProtocol,
+    authoredVersion: record.manifestVersion,
+  };
 }
 
 export function stagedConsent(staged: StagedContent): ConsentFingerprint {
@@ -105,6 +145,9 @@ function digestOf(files: readonly ContentFile[]): string {
 /** Descriptor identity, file rules and entry parsing must all pass before staging succeeds. */
 export async function stageContentPackage(plan: PackagePlan, access: RepositoryAccess, options: StageOptions): Promise<StagedContent> {
   const dataPlan = asDataPlan(plan);
+  if (dataPlan.kind === "agent-plugin" && isFolderRevision(dataPlan.versionCommit)) {
+    throw new Error("Folder Agent Plugin staging requires a package record");
+  }
   const descriptor: PackageDescriptor = await readDescriptorAtVersion(dataPlan, access);
   const rule = CONTENT_RULES[dataPlan.kind];
   const scratch = bindAveHomeFiles(options.workRoot);
@@ -123,10 +166,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
     }
     checkContentFiles(dataPlan.kind, files);
     const contentSha256 = digestOf(files);
-    const portableFolder = access.direct && isFolderRevision(dataPlan.versionCommit)
-      && !exported.some((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE);
     const content = parseContent(dataPlan.kind, files, {
-      ...(portableFolder ? { localTreeSha256: contentSha256 } : {}),
       name: dataPlan.name,
       version: descriptor.version,
       minAppVersion: descriptor.minAppVersion,
@@ -233,7 +273,7 @@ async function assertInstalledDirectory(dir: string): Promise<void> {
   }
 }
 
-async function readInstalledFiles(dir: string, expectedDigest: string): Promise<ContentFile[]> {
+async function readInstalledFiles(dir: string, expectedDigest: string, projection?: InstalledAgentPluginProjection): Promise<ContentFile[]> {
   await assertInstalledDirectory(dir);
   const files: ContentFile[] = [];
   const directories = new Set<string>();
@@ -243,14 +283,36 @@ async function readInstalledFiles(dir: string, expectedDigest: string): Promise<
     for (const entry of entries) {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = join(current, entry.name);
-      if (entry.isDirectory()) {
+      const before = await lstat(full, { bigint: true });
+      if (entry.isDirectory() && before.isDirectory()) {
         directories.add(path);
         await walk(full, path);
-      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: installedExecutable((await lstat(full)).mode) });
-      else throw new Error(`${path} is not a regular file`);
+      } else if (entry.isFile() && before.isFile()) {
+        const handle = await openReadOnlyFile(full);
+        try {
+          const opened = await handle.stat({ bigint: true });
+          if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.mode !== before.mode) {
+            throw new Error(`${path} changed before installed content verification`);
+          }
+          files.push({ path, data: await handle.readFile(), executable: installedExecutable(Number(opened.mode)) });
+        } finally {
+          await handle.close();
+        }
+      } else throw new Error(`${path} is not a regular file or directory`);
+      const after = await lstat(full, { bigint: true });
+      if (after.dev !== before.dev || after.ino !== before.ino || after.mode !== before.mode) {
+        throw new Error(`${path} changed during installed content verification`);
+      }
     }
   };
   await walk(dir, "");
+  if (projection) {
+    const executable = new Set(projection.executablePaths);
+    for (const file of files) {
+      if (process.platform === "win32") file.executable = executable.has(file.path);
+      else if (file.executable !== executable.has(file.path)) throw new Error("the installed files changed executable mode");
+    }
+  }
   if (digestOf(files) !== expectedDigest) throw new Error("the installed files changed after install");
   assertInstalledDirectoryLayout(files, directories);
   return files;
@@ -315,7 +377,9 @@ export class ContentStore {
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
-      const consent = stagedConsent(staged);
+      const projection = staged.projection && structuredClone(staged.projection);
+      const content = projection ? projectedContent(projection, files) : staged.content;
+      const consent = stagedConsent({ ...staged, content });
       options.assertConsent?.(consent);
       await this.assertClaimFree(staged);
       if (digestOf(files) !== contentSha256) throw new Error("the staged files do not match the package digest");
@@ -342,19 +406,36 @@ export class ContentStore {
           consent,
         },
       };
+      if (projection) {
+        if (!requiresAgentPluginReceipt(entry)) throw new Error("Folder projection requires a local Agent Plugin receipt");
+        entry.origin.agentPluginReceipt = bindFolderAgentPluginProjection(entry, projection);
+        readFolderAgentPluginProjection(entry);
+        if (content.kind !== "agent-plugin" || projection.minAppVersion !== staged.minAppVersion || projection.hostProtocol !== staged.hostProtocol
+          || projection.executablePaths.length !== files.filter(({ executable }) => executable).length
+          || projection.executablePaths.some((path) => !files.some((file) => file.path === path && file.executable === true))) {
+          throw new Error("Staged Agent Plugin differs from its projection");
+        }
+      } else if (requiresAgentPluginReceipt(entry)) {
+        if (entry.origin.sourceId !== null) throw new Error("Folder Agent Plugin install requires a package record");
+        entry.origin.agentPluginReceipt = { provenance: "local-package" };
+      }
       // A directory no install has used: nothing that runs is moved or overwritten.
       const dir = this.packageDir(entry);
       try {
         for (const file of files) {
           const target = join(dir, ...file.path.split("/"));
           await this.#files.mkdir(dirname(target), { recursive: true });
-          await this.#files.write(target, file.data, { mode: installFileMode(file) });
+          await this.#files.write(target, file.data, { mode: installFileMode(file), flag: "wx" });
         }
-        await readInstalledFiles(dir, readbackDigest);
+        const verified = await readInstalledFiles(dir, readbackDigest);
+        const executable = projection && new Set(projection.executablePaths);
+        const verifiedContent = projection && executable
+          ? projectedContent(projection, verified.map((file) => ({ ...file, executable: executable.has(file.path) })))
+          : content;
         await this.ledger.put(entry, process.platform === "win32" ? previous : undefined);
         let activated: { retired: Promise<void> };
         try {
-          const args = [staged.content, entry, previous, options.adopt === true, dir, options.componentConsents] as const;
+          const args = [verifiedContent, entry, previous, options.adopt === true, dir, options.componentConsents] as const;
           if (process.platform === "win32") {
             assertAveHomeAcceptsInstalls();
             activated = await this.options.activation.activate(...args, () => this.ledger.finishPendingInstall());
@@ -475,6 +556,12 @@ export class ContentStore {
   ): Promise<ConsentFingerprint | null> {
     const entry = this.ledger.get(kind, name);
     if (!entry) return null;
+    if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
+      const loaded = await this.serialize(() => this.loadOne(entry));
+      if (!("content" in loaded) || loaded.content.kind !== "agent-plugin") return unknownConsent(kind);
+      const { minAppVersion, hostProtocol } = readFolderAgentPluginProjection(entry);
+      return agentPluginConsent({ minAppVersion, hostProtocol, components: loaded.content.components, files: loaded.content.files });
+    }
     if (entry.origin.consent) return entry.origin.consent;
     const loaded = await this.serialize(() => this.loadOne(entry));
     if (!("content" in loaded)) return unknownConsent(kind);
@@ -528,6 +615,12 @@ export class ContentStore {
     if (!isDataContentKind(entry.kind)) return { entry, problem: `${entry.kind} packages are not applied by this build` };
     try {
       const dir = this.packageDir(entry);
+      if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
+        const projection = readFolderAgentPluginProjection(entry);
+        const files = await readInstalledFiles(dir, entry.origin.contentSha256, projection);
+        return { entry, content: projectedContent(projection, files), dir };
+      }
+      if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
       const files = await readInstalledFiles(dir, entry.origin.contentSha256);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
@@ -553,4 +646,10 @@ export class ContentStore {
       return { entry, problem: errorMessage(error) };
     }
   }
+}
+
+function legacyAgentPluginReceipt(entry: LedgerEntry): boolean {
+  const receipt: unknown = entry.origin.agentPluginReceipt;
+  return isRecord(receipt) && Object.keys(receipt).length === 1
+    && (receipt.provenance === "legacy-v1" || (receipt.provenance === "local-package" && entry.origin.sourceId === null));
 }

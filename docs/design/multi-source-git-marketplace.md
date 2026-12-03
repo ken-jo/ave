@@ -1476,6 +1476,24 @@ two names equal after NFC or ignoring case are `case-collision`; a device, socke
 the executable bit is kept. No git command ever runs against a folder, and
 git's `file` transport stays `never`.
 
+**Agent Plugin package records.** Marketplace captures the descriptor, manifest,
+payload and component evidence together. Contained links, including junctions
+on the ordinary Windows adapter, resolve within the owning package or source
+root. Network and containment checks precede target access. The adapter checks
+the opened file's identity against the named entry and rechecks the name and
+ancestors after the read. Admitted bytes materialize under their listed logical
+paths as regular files. Source policy slots and the package descriptor stay
+outside the installed payload. The record binds the effective component list,
+omissions, entry and resource paths, and install digest to the source pin.
+Scoped omissions in Marketplace folders leave healthy components available.
+Publisher validation and authored Studio folders use strict admission.
+
+Add retains the reviewed snapshot. Install and update plans stage the held
+record's file projection and can execute while the original folder is
+unavailable. Studio's guarded one-time folder route uses the same record
+builder after its own capture and legacy export filtering. Its archive and
+draft routes keep their existing interpretation.
+
 **Studio folder capture.** The final verification pass checks every
 traversed directory against its original identity and compares the exact
 child names from the walk. It also compares each retained entry's original
@@ -1498,6 +1516,17 @@ files against that verified tree with executable mode as the platform
 persists it. Receipts still identify the staged tree,
 so a Windows receipt with an executable-marked archive member can fail
 digest verification on reload.
+
+A folder-record install stores a format-tagged projection and binding in the
+same ledger write as its receipt. The binding covers the projection, install
+identity, origin and installed content digest. Loading verifies the binding,
+generation layout, regular-file kinds, bytes, and executable semantics before
+using the recorded references. Windows readback verifies the platform layout
+and preserves the reviewed executable flags as receipt metadata. Runtime and
+consent recovery use the verified generation and recorded component decisions.
+Eligible version 1 receipts retain their existing offline validity rules and
+carry explicit legacy provenance on the next ledger write, including pending
+install recovery.
 
 **Revision and sync.** A folder's pin is its revision: `local-` and the
 sha256 over the files the snapshot read and one tree digest (§6.4) per

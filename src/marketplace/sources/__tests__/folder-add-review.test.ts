@@ -1,13 +1,20 @@
 import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { promises as fsPromises } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeVolume, TEST_FOLDER_LIMITS } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
 
-import { stagedConsent } from "../../content/store.js";
+import { ContentStore, stagedConsent, type ContentActivation } from "../../content/store.js";
+import { ContentLedger } from "../../content/ledger.js";
+import { InstalledContentService } from "../../content/service.js";
+import { AgentProfileStore } from "../../../main/agent-profile-store.js";
+import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
+import { SkillStore } from "../../../main/skill-store.js";
+import * as agentPluginManifest from "../../../plugins/agent-plugin-manifest.js";
+import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
 import { FolderTree } from "../folder-tree.js";
 
@@ -33,6 +40,7 @@ let harness: FolderServiceHarness;
 
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "ave-folder-add-review-")); });
 afterEach(async () => {
+  vi.restoreAllMocks();
   try { await harness?.service.close(); }
   finally { await rm(root, { recursive: true, force: true }); }
 });
@@ -638,4 +646,326 @@ it("records an absent sidecar independently inside a contained policy directory 
     ]) }],
     revocations: [], conditionalRevocations: [],
   });
+});
+
+it.each([
+  { kind: "symlink", name: "README.md", target: "server\\docs\\note.md", installed: "README.md" },
+  { kind: "junction", name: "server\\alias", target: "\\\\?\\C:\\bundle\\server\\docs", installed: "server/alias/note.md" },
+])("materializes a contained Windows $kind from one target read", async ({ name, target, installed }) => {
+  const fs = new FakeVolume("win32", { drives: { "C:": "\\Device\\HarddiskVolume3" } })
+    .file("C:\\bundle\\plugin.json", MANIFEST).file("C:\\bundle\\server\\docs\\note.md", "Reviewed")
+    .link(`C:\\bundle\\${name}`, target);
+  const { service, content } = await useVolume(fs);
+  const reviewed = await preview("C:\\bundle");
+  expect(reviewed.diagnostics ?? []).toEqual([]);
+  expect(fs.paths("read").filter((path) => path === "C:\\bundle\\server\\docs\\note.md")).toHaveLength(1);
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  fs.calls.length = 0;
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  expect(fs.paths("read").filter((path) => path === "C:\\bundle\\server\\docs\\note.md")).toHaveLength(1);
+  fs.remove("C:\\bundle");
+  fs.calls.length = 0;
+  await service.executeInstall(plan.planId);
+  expect(fs.calls).toEqual([]);
+  expect(content[0]?.files).toContainEqual({ path: installed, data: Buffer.from("Reviewed"), executable: false });
+});
+
+it.each([
+  { target: "..\\outside.json", denied: "C:\\outside.json", reason: "link-outside-folder" },
+  { target: "\\\\remote.example\\share\\manifest.json", denied: "\\\\remote.example\\share", reason: "link-to-network" },
+])("refuses an uncontained Windows manifest link with $reason before probing the target", async ({ target, denied, reason }) => {
+  const fs = new FakeVolume("win32", { drives: { "C:": "\\Device\\HarddiskVolume3" } })
+    .file("C:\\outside.json", MANIFEST).link("C:\\bundle\\plugin.json", target);
+  await useVolume(fs);
+  await expect(preview("C:\\bundle")).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason } });
+  expect(fs.calls.some(({ path }) => path.startsWith(denied))).toBe(false);
+});
+
+const HEALTHY = "---\nname: healthy\ndescription: Review notes\n---\nUse the captured notes.\n";
+const OMITTED = "---\nname: omitted\ndescription: Unavailable notes\n---\nUnavailable.\n";
+const HOOKS_PATH = "ai.agent-connector.ave/hooks.json";
+const HOOKS = JSON.stringify({ version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/run.js"], timeoutMs: 5000 }] }] } });
+
+function recordFixture(route: "portable" | "authored" | "indexed") {
+  const base = route === "indexed" ? "/market/packages/bundle" : "/bundle";
+  const expected = [
+    { path: "ai.agent-connector.ave/agents/review/AGENTS.md", data: Buffer.from("---\nname: review\ndescription: Review notes\n---\nReview the package.\n"), executable: false },
+    { path: HOOKS_PATH, data: Buffer.from(HOOKS), executable: false },
+    { path: "ai.agent-connector.ave/prompts/review.md", data: Buffer.from("---\nname: review\ndescription: Review notes\nkind: persona\n---\nReview the notes.\n"), executable: false },
+    { path: "ai.agent-connector.ave/routines.json", data: Buffer.from(JSON.stringify({ version: 1, templates: [
+      { id: "daily", title: "Daily review", description: "Review notes", trigger: "schedule", schedule: { repeat: { kind: "cron", expression: "0 9 * * *" } },
+        execution: "llm-session", prePrompt: "Review the notes." },
+    ] })), executable: false },
+    { path: "plugin.json", data: Buffer.from(MANIFEST), executable: false },
+    { path: "server/.note", data: Buffer.from("Hidden"), executable: false },
+    { path: "server/run.js", data: Buffer.from("process.stdout.write('ready');\n"), executable: true },
+    { path: "skills/healthy/SKILL.md", data: Buffer.from(HEALTHY), executable: false },
+    { path: "skills/healthy/references/readme.md", data: Buffer.from("Reviewed resource"), executable: false },
+  ];
+  const fs = new FakeVolume("linux");
+  for (const { path, data, executable } of expected) fs.file(`${base}/${path}`, data, { executable });
+  fs.file(`${base}/skills/omitted/SKILL.md`, "invalid skill")
+    .file(`${base}/skills/omitted/references/ignored.md`, "Excluded resource")
+    .file(`${base}/skills/stray.md`, "Unused")
+    .dir(`${base}/server/empty/nested`);
+  if (route !== "portable") {
+    const descriptor = JSON.parse(DESCRIPTOR);
+    descriptor.payload.components = deriveAgentPluginComponents([
+      ...expected, { path: "skills/omitted/SKILL.md", data: Buffer.from(OMITTED) },
+    ]);
+    fs.file(`${base}/ave-package.json`, JSON.stringify(descriptor));
+  }
+  if (route === "indexed") {
+    fs.file("/market/marketplace.json", JSON.stringify({ schemaVersion: 2, name: "team", displayName: "Team", packages: [
+      { kind: "agent-plugin", name: "bundle", path: "packages/bundle" },
+      { kind: "skill", name: "note", path: "packages/note" },
+    ] })).file("/market/packages/note/ave-package.json", JSON.stringify({
+      schemaVersion: 2, kind: "skill", name: "note", version: "1.0.0", minAppVersion: "0.12.0", payload: { entry: "SKILL.md" },
+    })).file("/market/packages/note/SKILL.md", "---\nname: note\ndescription: Notes\n---\nWrite a note.");
+  }
+  return { fs, expected, base };
+}
+
+async function useInstalledStore(fs: FakeVolume) {
+  const { service, syncer, installers, workRoot } = await useVolume(fs);
+  const activation: ContentActivation = {
+    activate: vi.fn<ContentActivation["activate"]>(async (_content, _entry, _previous, _adopt, _dir, _consents, beforePublish) => {
+      await beforePublish?.();
+      return { retired: Promise.resolve() };
+    }),
+    deactivate: vi.fn(async () => {}),
+    approveComponents: vi.fn(async () => {}),
+  };
+  const packages = join(root, "packages");
+  const open = () => ContentStore.open({ root: packages, activation });
+  const store = await open();
+  installers.content.install = (staged, options) => store.install(staged, options);
+  installers.content.list = async () => store.list().map(({ kind, name, version, origin }) => ({
+    kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
+  }));
+  installers.content.baseline = async (_kind, name) => store.installedConsent("agent-plugin", name, async () => {
+    throw new Error("Record-backed baseline reopened the source descriptor");
+  });
+  installers.content.installedComponents = async () => {
+    const item = (await store.load()).loaded[0];
+    if (item?.content.kind !== "agent-plugin") throw new Error("Missing verified fixture plugin");
+    return item.content.components;
+  };
+  installers.content.installedFiles = async () => {
+    const item = (await store.load()).loaded[0];
+    return item?.content.kind === "agent-plugin" ? [...item.content.files] : null;
+  };
+  return { service, syncer, installers, workRoot, activation, packages, open, store };
+}
+
+it.each(["portable", "authored", "indexed"] as const)("installs and activates the %s folder projection offline after review and restart", async (route) => {
+  const { fs, expected, base } = recordFixture(route);
+  const { service, syncer, activation, open, store, workRoot } = await useInstalledStore(fs);
+  const reviewed = route === "indexed" ? await indexedPreview() : await preview();
+  if (reviewed.type === "marketplace") expect(reviewed.counts).toEqual({ "agent-plugin": 1, skill: 1 });
+  const added = await service.addSource({ previewId: reviewed.previewId, id: "team" });
+  const key = { sourceId: added.id, kind: "agent-plugin" as const, name: "bundle" };
+  await expect(syncer.sync(added.id)).resolves.toMatchObject({ status: "ok", changed: false, pinnedCommit: reviewed.commit });
+  const plan = await service.planInstall(key);
+  const expectedDiagnostics = [
+    "skills/omitted/SKILL.md: invalid SKILL.md encoding or YAML",
+    "skills/stray.md: File is directly under skills/ and was ignored during discovery",
+  ];
+  expect(plan.notInstalled).toEqual(expectedDiagnostics);
+  expect(plan.components?.skills).toEqual([{ name: "healthy", hasScripts: false,
+    digest: sha256Hex([`SKILL.md\0${sha256Hex(HEALTHY)}`, `references/readme.md\0${sha256Hex("Reviewed resource")}`].join("\n")) }]);
+  expect(plan.components?.hooks).toHaveLength(1);
+  fs.file(`${base}/server/run.js`, "Edited after review");
+  fs.remove(route === "indexed" ? "/market" : "/bundle");
+  fs.calls.length = 0;
+  const parseManifest = vi.spyOn(agentPluginManifest, "parseAgentPluginManifest");
+  await service.executeInstall(plan.planId);
+  expect(fs.calls).toEqual([]);
+  expect(await readdir(workRoot)).toEqual([]);
+
+  const [entry] = store.list();
+  const digest = expectedPayloadDigest(expected);
+  expect(entry?.origin).toMatchObject({ contentSha256: digest, commit: reviewed.commit, agentPluginReceipt: {
+    provenance: "folder-record", projection: { format: 1, executablePaths: ["server/run.js"], skipped: ["skills/omitted", "skills/omitted/SKILL.md", "skills/stray.md"] },
+  } });
+  expect(activation.activate).toHaveBeenCalledTimes(1);
+  const reopened = await open();
+  const snapshot = await reopened.load();
+  expect(snapshot.broken).toEqual([]);
+  const [installed] = snapshot.loaded;
+  if (installed?.content.kind !== "agent-plugin") throw new Error("Expected reviewed plugin");
+  expect(installed.content.files.toSorted((a, b) => a.path.localeCompare(b.path)))
+    .toEqual(expected.toSorted((a, b) => a.path.localeCompare(b.path)));
+  expect(await readdir(join(installed.dir, "server"))).toEqual([".note", "run.js"]);
+  expect(await readdir(join(installed.dir, "skills"))).toEqual(["healthy"]);
+  if (process.platform !== "win32") expect((await stat(join(installed.dir, "server", "run.js"))).mode & 0o777).toBe(0o700);
+
+  const runtime = new InstalledContentService(reopened, "fixture", () => null);
+  const prepared = await runtime.prepareReload();
+  prepared.publish();
+  const skills = new SkillStore({ userDir: join(root, "user-skills") });
+  const plugins = runtime.installedAgentPlugins();
+  skills.setInstalledAgentPlugins(plugins);
+  const agents = new AgentProfileStore({ userDir: join(root, "user-agents") });
+  agents.setInstalledAgentPlugins(plugins);
+  expect(await agents.load("agent-plugin:bundle:review")).toMatchObject({ body: "Review the package." });
+  const prompts = new PersonaPromptStore({ userDir: join(root, "user-prompts") });
+  prompts.setInstalledAgentPlugins(plugins);
+  expect(await prompts.get("agent-plugin:bundle:review")).toMatchObject({ systemPromptAdd: "Review the notes." });
+  expect(runtime.installed().routineTemplates).toMatchObject([{ id: "daily", prePrompt: "Review the notes." }]);
+  const active = await skills.load("agent-plugin:bundle:healthy");
+  if (!active?.agentPluginOwner) throw new Error("Expected active package skill owner");
+  expect(active.body).toBe("Use the captured notes.");
+  expect(await skills.load("agent-plugin:bundle:omitted")).toBeNull();
+  expect(skills.readAgentPluginResource(active.name, active.agentPluginOwner, "references/readme.md"))
+    .toEqual({ path: "references/readme.md", content: "Reviewed resource", bytes: 17 });
+
+  const [approvalDigest] = agentPluginComponentDigests(installed.content.components, expected).hooks;
+  const [hook] = installed.content.components.hooks;
+  const { installId } = installed.entry.origin;
+  if (!approvalDigest || !hook || !installId) throw new Error("Expected verified hook approval and install identity");
+  const consent = { kind: "hook" as const, index: 0, digest: hook.digest, approvalDigest };
+  await reopened.approveComponents("bundle", installId, [consent]);
+  expect(activation.approveComponents).toHaveBeenCalledOnce();
+  expect(await reopened.installedConsent("agent-plugin", "bundle", async () => { throw new Error("Unexpected source lookup"); }))
+    .toEqual(installed.entry.origin.consent);
+  expect(parseManifest).not.toHaveBeenCalled();
+  if (process.platform !== "win32") {
+    await chmod(join(installed.dir, "server", "run.js"), 0o600);
+    expect((await reopened.load()).broken).toHaveLength(1);
+    await expect(reopened.approveComponents("bundle", installId, [consent])).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    const invalid = await runtime.prepareReload();
+    invalid.publish();
+    expect(runtime.installedAgentPlugins()).toEqual([]);
+  }
+});
+
+it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wrong-kind"] as const)(
+  "rejects an installed folder generation with $0 drift before activation",
+  async (tamper) => {
+    const { fs } = recordFixture("portable");
+    const { service, open, store, packages } = await useInstalledStore(fs);
+    const reviewed = await preview();
+    const added = await service.addSource({ previewId: reviewed.previewId });
+    const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+    await service.executeInstall(plan.planId);
+    const [item] = (await store.load()).loaded;
+    if (!item) throw new Error("Expected installed projection");
+    const ledger = join(packages, "ledger.json");
+    const envelope = JSON.parse(await readFile(ledger, "utf8"));
+    expect(envelope.version).toBe(2);
+    const origin = envelope.packages[0].origin;
+    const entry = join(item.dir, "skills", "healthy", "SKILL.md");
+    switch (tamper) {
+      case "projection": delete origin.agentPluginReceipt.projection; break;
+      case "reference": origin.agentPluginReceipt.projection.references.skills[0].resources = []; break;
+      case "marker": delete origin.agentPluginReceipt; break;
+      case "directory": await mkdir(join(item.dir, "extra")); break;
+      case "bytes": await writeFile(entry, "Changed after publication"); break;
+      case "link":
+        await rm(join(item.dir, "server"), { recursive: true });
+        await mkdir(join(item.dir, "shadow"));
+        await symlink(join(item.dir, "shadow"), join(item.dir, "server"), process.platform === "win32" ? "junction" : "dir");
+        break;
+      case "wrong-kind": await rm(entry); await mkdir(entry); break;
+    }
+    await writeFile(ledger, JSON.stringify(envelope));
+    const reopened = await open();
+    expect(await reopened.load()).toMatchObject({ loaded: [], broken: [{ entry: { name: "bundle" } }] });
+    const runtime = new InstalledContentService(reopened, "fixture", () => null);
+    const prepared = await runtime.prepareReload();
+    prepared.publish();
+    expect(runtime.installedAgentPlugins()).toEqual([]);
+  },
+);
+
+it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload", async () => {
+  const { fs } = recordFixture("portable");
+  const { service, open, store, packages } = await useInstalledStore(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  await service.executeInstall(plan.planId);
+  const [item] = (await store.load()).loaded;
+  if (!item) throw new Error("Expected installed package");
+  const ledgerPath = join(packages, "ledger.json");
+  const { agentPluginReceipt: _receipt, consent: _consent, ...origin } = item.entry.origin;
+  await writeFile(ledgerPath, JSON.stringify({ version: 1, packages: [{ ...item.entry, origin }] }));
+  fs.remove("/bundle");
+  const reopened = await open();
+  expect((await reopened.load()).loaded).toHaveLength(1);
+  const ledger = await ContentLedger.open(ledgerPath);
+  const [legacy] = reopened.list();
+  if (!legacy) throw new Error("Expected recovered legacy receipt");
+  await ledger.put(legacy);
+  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toMatchObject({ version: 2,
+    packages: [{ origin: { agentPluginReceipt: { provenance: "legacy-v1" } } }] });
+  expect((await (await open()).load()).loaded).toHaveLength(1);
+});
+
+it("recovers the previous folder projection from an interrupted install journal", async () => {
+  const { fs } = recordFixture("portable");
+  const { service, open, store, packages } = await useInstalledStore(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  await service.executeInstall(plan.planId);
+  const [previous] = store.list();
+  if (!previous?.origin.installId || !previous.origin.payloadDir) throw new Error("Expected installed generation");
+  const ledgerPath = join(packages, "ledger.json");
+  const installId = "aabbccdd-0011-4222-8333-445566778899";
+  const origin = { ...previous.origin, installId, payloadDir: previous.origin.payloadDir.replace(previous.origin.installId, installId) };
+  await writeFile(ledgerPath, JSON.stringify({ version: 2, packages: [{ ...previous, origin }], pendingInstall: { installId, previous } }));
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  let ledger: ContentLedger;
+  try {
+    ledger = await ContentLedger.open(ledgerPath);
+    expect(ledger.list()).toEqual([previous]);
+  } finally {
+    platform.mockRestore();
+  }
+  await ledger.recoverPendingInstall();
+  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 2, packages: [previous] });
+  const reopened = await open();
+  expect((await reopened.load()).loaded).toHaveLength(1);
+});
+
+it("executes an update from its reviewed projection after the source disconnects", async () => {
+  const { fs, base } = recordFixture("portable");
+  const { service, store } = await useInstalledStore(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const key = { sourceId: added.id, kind: "agent-plugin" as const, name: "bundle" };
+  await service.executeInstall((await service.planInstall(key)).planId);
+  fs.file(`${base}/plugin.json`, MANIFEST.replace('"version":"1.0.0"', '"version":"2.0.0"'))
+    .file(`${base}/skills/healthy/references/readme.md`, "Updated resource");
+  const plan = await service.planUpdate(key);
+  expect(plan).toMatchObject({ from: "1.0.0", version: "2.0.0", components: { skills: [{ name: "healthy" }] } });
+  expect(plan.versionCommit).not.toBe(reviewed.commit);
+  fs.remove(base);
+  fs.calls.length = 0;
+  await service.executeInstall(plan.planId);
+  expect(fs.calls).toEqual([]);
+  const [updated] = (await store.load()).loaded;
+  expect(updated).toMatchObject({ entry: { version: "2.0.0", origin: { commit: plan.versionCommit } } });
+  if (updated?.content.kind !== "agent-plugin") throw new Error("Expected updated plugin");
+  expect(updated.content.files.find(({ path }) => path === "skills/healthy/references/readme.md")?.data.toString()).toBe("Updated resource");
+});
+
+it("rejects changed staged bytes before recording or activating a folder install", async () => {
+  const { fs } = recordFixture("portable");
+  const { service, installers, activation, store } = await useInstalledStore(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+  const install = installers.content.install;
+  installers.content.install = (staged, options) => {
+    const file = staged.files.find(({ path }) => path === "server/run.js");
+    if (!file) throw new Error("Expected staged server file");
+    file.data.fill(0);
+    return install(staged, options);
+  };
+  await expect(service.executeInstall(plan.planId)).rejects.toThrow("staged files do not match the package digest");
+  expect(store.list()).toEqual([]);
+  expect(activation.activate).not.toHaveBeenCalled();
 });

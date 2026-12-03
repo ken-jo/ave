@@ -259,7 +259,7 @@ export class FolderTree implements SourceTree {
         links += 1;
         const shown = segments.join("/");
         if (this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
-        if (scope && (this.options.platform === "win32" || entry.ino === 0n || entry.dev === 0n)) {
+        if (scope && (entry.ino === 0n || entry.dev === 0n)) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown}: link identity cannot be proved on this filesystem`, {
             detail: { reason: "unproved-link", path: shown },
           });
@@ -447,11 +447,21 @@ export class FolderTree implements SourceTree {
   }
 
   /** Host-selected local packages retain component evidence from this exact walk. */
-  async readLocalAgentPluginFiles(): Promise<{ files: FolderFile[]; evidence: AgentPluginFolderEvidence }> {
+  async readLocalAgentPluginFiles(): Promise<AgentPluginFolderCapture> {
     if (!this.options.rejectLinks) throw new Error("Local package capture requires strict folder link policy");
     const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
     const { files } = await this.walk("", null, this.options.limits, true, evidence);
-    return { files, evidence };
+    const descriptor = files.find(({ path }) => path === MARKETPLACE_DESCRIPTOR_FILE);
+    if (descriptor && descriptor.data.length > DESCRIPTOR_ALLOWANCE_BYTES) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package descriptor exceeds its byte limit");
+    }
+    return {
+      files: files.filter(({ path }) => path !== MARKETPLACE_DESCRIPTOR_FILE),
+      descriptor: descriptor ? { ...descriptor, listedPath: descriptor.path } : null,
+      manifest: files.some(({ path }) => path === "plugin.json") ? { listedPath: "plugin.json" } : null,
+      evidence,
+      directories: evidence.directories,
+    };
   }
 
   private async verifyLinks(scope: CaptureScope): Promise<void> {

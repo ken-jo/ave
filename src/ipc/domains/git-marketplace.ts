@@ -209,6 +209,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
       const { loaded } = await (await runtime()).store.load();
       const found = loaded.find((item) => item.entry.kind === kind && item.entry.name === name);
+      if (found?.content.kind === "agent-plugin" && found.content.references) return [...found.content.files];
       return found ? readPayloadFiles(found.dir) : null;
     },
     installId: async (kind, name) => {

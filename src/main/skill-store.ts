@@ -452,23 +452,27 @@ export class SkillStore {
     for (const { name: packageName, version, content } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
       if (files.size !== content.files.length) throw new Error("Duplicate installed agent plugin file");
-      for (const component of content.components.skills) {
+      for (const [index, component] of content.components.skills.entries()) {
         const selector = `agent-plugin:${packageName}:${component.name}`;
         const root = `skills/${component.name}/`;
-        const entry = files.get(`${root}SKILL.md`);
+        const reference = content.references?.skills[index];
+        if (content.references && !reference) throw new Error("Installed Agent Plugin skill reference is missing");
+        const entry = files.get(reference ? reference.entry : `${root}SKILL.md`);
         if (!entry) throw new Error(`installed agent plugin skill ${selector} is missing SKILL.md`);
         const parsed = parsePortableSkill(entry, component.name);
         if (!parseAgentPluginSkillSelector(selector) || !parsed.ok) {
           throw new Error(`installed agent plugin skill ${selector} is invalid`);
         }
         const { fm, body } = parsed;
-        const refs = selectAgentPluginSkillResources(files, root);
         const resources = new Map<string, Buffer>();
-        for (const { path } of refs) {
-          const data = files.get(`${root}${path}`);
+        const paths = reference ? reference.resources : selectAgentPluginSkillResources(files, root).map(({ path }) => `${root}${path}`);
+        const refs = paths.map((entryPath) => {
+          const data = files.get(entryPath);
           if (!data) throw new Error("Selected skill resource is missing");
+          const path = entryPath.slice(root.length);
           resources.set(path, data);
-        }
+          return Object.freeze({ path, bytes: data.length });
+        });
         const owner = Object.freeze({ packageName, version, digest: component.digest });
         if (next.has(selector)) throw new Error(`duplicate installed agent plugin skill ${selector}`);
         next.set(selector, Object.freeze({

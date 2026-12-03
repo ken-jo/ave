@@ -105,6 +105,7 @@ interface Validators {
   indexPackage: ValidateFunction;
   descriptor: ValidateFunction;
   portableFolderDescriptor: ValidateFunction;
+  agentPluginComponents: ValidateFunction;
   revocations: ValidateFunction;
   conditionalRevocations: ValidateFunction;
   snapshot: ValidateFunction;
@@ -164,6 +165,7 @@ function validators(): Validators {
     indexRoot: get(`${INDEX_ID}#/definitions/indexRoot`),
     indexPackage: get(`${INDEX_ID}#/definitions/indexPackage`),
     descriptor: get(PACKAGE_ID),
+    agentPluginComponents: get(`${PACKAGE_ID}#/definitions/agentPluginComponents`),
     portableFolderDescriptor: ajv.compile({
       ...packageSchema,
       $id: `${PACKAGE_ID}/portable-folder`,
@@ -513,6 +515,10 @@ function validateDescriptorValue(document: unknown, context: DescriptorContext, 
 /** Validate a host-synthesized folder offer without changing the authored descriptor contract. */
 export function validatePortableFolderDescriptor(document: PackageDescriptor): Validation<PackageDescriptor> {
   return validateDescriptorValue(document, { direct: true }, "plugin.json", true);
+}
+
+export function isAgentPluginComponentProjection(value: unknown): value is AgentPluginComponents {
+  return validators().agentPluginComponents(value);
 }
 
 const ROOT_TREE_STAND_IN = "tree";

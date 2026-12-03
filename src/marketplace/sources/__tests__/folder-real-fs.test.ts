@@ -252,7 +252,7 @@ describe("portable manifest folder admission", () => {
       symlinkSync(join(scratch, "outside.json"), link);
       linksMade.push(link);
     }
-    await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: windows ? "unproved-link" : "link-outside-folder" } });
+    await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder" } });
     expect(calls).not.toContain(join(scratch, "outside.json"));
   });
 
