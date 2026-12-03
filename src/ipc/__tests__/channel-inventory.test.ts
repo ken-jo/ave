@@ -225,6 +225,15 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
     expect(CHANNEL_GESTURE[event]).toBeUndefined();
   });
 
+  it("keeps installed content recovery invalidation private and outbound-only", () => {
+    const event = CHANNELS.marketplaceContent.changed;
+    expect(event).toBe("ave:marketplace-content:changed");
+    expect(channels).not.toContain(event);
+    expect(PUBLIC_CHANNELS).not.toContain(event);
+    expect(isPublicChannel(event)).toBe(false);
+    expect(CHANNEL_GESTURE[event]).toBeUndefined();
+  });
+
   it("keeps the browser tab-op and control events internal and outbound-only", () => {
     for (const event of [CHANNELS.browser.tabOp, CHANNELS.browser.control]) {
       expect(channels).not.toContain(event);

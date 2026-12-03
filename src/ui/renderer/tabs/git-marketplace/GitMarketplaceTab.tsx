@@ -221,11 +221,13 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
       void loadCatalogRef.current();
     });
     const offSync = market.onSyncProgress(() => void loadSources());
+    const offRecovery = api.installedContent?.onChanged(() => void loadCatalogRef.current());
     return () => {
       offCatalog();
       offSync();
+      offRecovery?.();
     };
-  }, [market, loadSources]);
+  }, [api.installedContent, market, loadSources]);
 
   // A deep link opens the confirming UI only: the package sheet or the Add dialog.
   useEffect(() => {

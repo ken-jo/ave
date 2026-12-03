@@ -222,6 +222,14 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
     });
   }, [api, lookupInstalled, sheetOpen]);
 
+  useEffect(() => {
+    if (!target) return;
+    return alertsApi?.installedContent?.onChanged(() => {
+      setDetail(null);
+      void load(target.key);
+    });
+  }, [alertsApi?.installedContent, load, target]);
+
   /** The last plan asked for, so a review can be asked again after *Allow…* or an expired plan. */
   const [lastPlan, setLastPlan] = useState<{ key: PackageKeyView; options: PlanOptions } | null>(null);
 
