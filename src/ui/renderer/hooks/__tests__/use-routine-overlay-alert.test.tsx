@@ -2,6 +2,7 @@
 import { renderHook, act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useRoutineOverlay } from "../use-routine-overlay.js";
+import type { ChatGroupSessionHandle } from "../../components/chat-group-session-registry.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../../shared/suggestions-session.js";
 
@@ -61,7 +62,7 @@ function setup(
     },
   };
   const ask = vi.fn();
-  const startNewChat = vi.fn(async () => true);
+  const startNewChat = vi.fn<ChatGroupSessionHandle["startNewChat"]>(async () => true);
   const registry = {
     read: vi.fn((id: string) => (id === TILE ? { ask, startNewChat } : undefined)),
     readTiles: vi.fn(() => tiles),
@@ -262,9 +263,12 @@ describe("useRoutineOverlay — continue a suggestion in a new conversation", ()
       await s.hook.result.current.handleContinueInNewConversation("alert:abc", TILE);
     });
     expect(s.startNewChat).toHaveBeenCalledTimes(1);
-    expect(s.startNewChat.mock.invocationCallOrder[0]!)
-      .toBeLessThan(s.ask.mock.invocationCallOrder[0]!);
-    expect(s.ask).toHaveBeenCalledWith(ALERT.pendingPrompt, "trigger-import");
+    const [, opening] = s.startNewChat.mock.calls[0]!;
+    if (!opening || !("insertion" in opening)) throw new Error("Missing new chat insertion");
+    expect(opening.insertion).toMatchObject({ prompt: ALERT.pendingPrompt, mode: "trigger-import" });
+    expect(s.ask).not.toHaveBeenCalled();
+    expect(s.api.alerts.cardClosed).not.toHaveBeenCalled();
+    opening.insertion.onAccepted();
     expect(s.api.alerts.cardClosed).toHaveBeenCalledWith("abc", "accepted");
   });
 

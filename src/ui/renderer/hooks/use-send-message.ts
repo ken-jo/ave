@@ -147,6 +147,8 @@ export interface ComposerSendOptions {
   queueDelivery?: { accepted: boolean; sendRequestId: string };
   /** The host-chrome template selection behind a plugin-prompt send; main resolves and validates it. */
   pluginPromptId?: string;
+  /** A confirmed suggestion runs independently of the composer. */
+  preserveComposer?: boolean;
   /** Settle queue ownership explicitly; resolving the send promise alone does not prove admission. */
   onAccepted?: () => void;
   /** Includes host refusal and local gates that return before IPC admission. */
@@ -327,7 +329,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // `[Resource #1]` with no attachment behind it: a dangling reference that resends
       // as a marker the model cannot resolve, silently.
       const draftAttachments = attachments;
-      if (opts?.inputOrigin !== "queue-auto") setQuestion("");
+      const clearComposer = opts?.inputOrigin !== "queue-auto" && !opts?.preserveComposer;
+      if (clearComposer) setQuestion("");
       // Staged modes send the enveloped text VERBATIM — composeOutgoing's composer affordances (attachment markers, persona
       // prompt) belong to typed input only.
       const composed = mode === "default"
@@ -380,7 +383,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         if (debugStreamEnabled) debugLog("handleAsk", "chatSend:resolved", { requestId });
         // After successful send, clear attachments — the textarea was already cleared by setQuestion(""). N counter persists
         // across turns so re-attached items get fresh numbers.
-        if (currentSessionIdRef.current === currentSessionId && opts?.inputOrigin !== "queue-auto"
+        if (currentSessionIdRef.current === currentSessionId && clearComposer
           && (outgoingAttachments.length > 0 || attachments.length > 0)) {
           setAttachments([]);
         }

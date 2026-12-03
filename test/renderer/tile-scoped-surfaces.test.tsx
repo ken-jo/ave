@@ -300,7 +300,14 @@ describe("overlay cards with two tiles", () => {
 
   it("continues a suggestion in a new conversation when the user picks that instead", async () => {
     const { container, api, emitOverlayShow } = await renderApp({ hasApiKey: true, currentSession: SUGGESTIONS_SESSION_ID });
-    const [primary] = await splitIntoTwoTiles(container);
+    const [primary, other] = await splitIntoTwoTiles(container);
+    if (!primary || !other) throw new Error("Expected two conversation tiles");
+    const freshSessionId = "fresh-suggestion-session";
+    const freshHistory = deferred<{ sessionId: string; messages: [] }>();
+    api.chatNew.mockImplementationOnce(async () => {
+      api.chatGetHistory.mockImplementation(() => freshHistory.promise);
+      return { ok: true };
+    });
 
     await act(async () => {
       emitOverlayShow({
@@ -327,11 +334,22 @@ describe("overlay cards with two tiles", () => {
       fireEvent.click(secondary);
     });
 
+    await waitFor(() => expect(api.chatNew).toHaveBeenCalledTimes(1));
+    expect(api.chatSend).not.toHaveBeenCalled();
+    await act(async () => {
+      freshHistory.resolve({ sessionId: freshSessionId, messages: [] });
+      // Main and the session-list refresh can finish before React publishes the new owner.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(api.chatSend).not.toHaveBeenCalled();
+    });
+
     // Start a fresh conversation and preserve plugin provenance on its first staged prompt.
-    await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
+    await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
     expect(api.chatNew.mock.invocationCallOrder[0]!).toBeLessThan(api.chatSend.mock.invocationCallOrder[0]!);
     expect(api.chatSend.mock.calls[0]![2]).toBe("plugin-emitted");
+    expect(api.chatSend.mock.calls[0]?.slice(5)).toEqual([{ expectedSessionId: freshSessionId }]);
     await waitFor(() => expect(primary!.element.textContent).toContain("fresh target"));
+    expect(other.element.textContent).not.toContain("fresh target");
     expect(container.querySelectorAll('[data-testid="overlay-card-region"]')).toHaveLength(0);
   });
 

@@ -567,6 +567,26 @@ export function ChatGroupSession({
     [holdAttachmentsDuring, sendMessage],
   );
 
+  const [newChatInsertion, setNewChatInsertion] = useState<{
+    sessionId: string;
+    insertion: Extract<NewChatOpening, { insertion: unknown }>["insertion"];
+  } | null>(null);
+  useEffect(() => {
+    if (!newChatInsertion || sessionChangePending) return;
+    const { sessionId, insertion } = newChatInsertion;
+    setNewChatInsertion(null);
+    if (currentSessionId !== sessionId || streaming) {
+      insertion.onRefused();
+      return;
+    }
+    // The committed render supplies this session's send callback and expected session ID.
+    void handleAsk(insertion.prompt, insertion.mode, undefined, {
+      onAccepted: insertion.onAccepted,
+      onRefused: insertion.onRefused,
+      preserveComposer: true,
+    });
+  }, [newChatInsertion, sessionChangePending, currentSessionId, streaming, handleAsk]);
+
   useChatStatusIndicators({
     t, isCompacting, compactTriggerSource, isRecoveryExhausted,
     statusUpsertPersistent: upsertTilePersistent,
@@ -712,7 +732,7 @@ export function ChatGroupSession({
       if (streaming) { console.warn("new chat blocked during streaming"); return false; }
       if (newChatPendingRef.current) return false;
       newChatPendingRef.current = true;
-      const carryDraft = entries.length === 0 && !isSessionChangePending();
+      const carryDraft = entries.length === 0 && !isSessionChangePending() && !(opening && "insertion" in opening);
       try {
         const started = await runSessionChange(async (isLatest) => {
           const previous = currentSessionIdRef.current;
@@ -736,7 +756,9 @@ export function ChatGroupSession({
           }, (sessionId) => {
             if (sessionId === previous) return;
             if (carry && isLatest()) draftCarryFromRef.current = previous;
-            if (opening) {
+            if (opening && "insertion" in opening) {
+              setNewChatInsertion({ sessionId, insertion: opening.insertion });
+            } else if (opening) {
               newChatDraftRef.current = { sessionId, text: opening.draft, appSource: opening.appSource };
               setMemoryFix(opening.fixMemory ? { sessionId, memory: opening.fixMemory } : null);
             }
