@@ -20,6 +20,7 @@ import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, mcpStdioStartKey, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { isMcpServerWrapped } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
@@ -67,7 +68,11 @@ const runtime = vi.hoisted(() => {
     epoch: 1, state: "absent", platformIncompatibility: "mxc-base-container-unavailable",
   }) };
   return {
-    account, container, ready: false, spawn: vi.fn(), spawnHolder: vi.fn(),
+    account, container, realEvidence: false, helperIdentity: "fixture helper",
+    unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
+    unavailableMxc: { mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
+      accountBackendAbsent: true },
+    ready: false, spawn: vi.fn(), spawnHolder: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
     readiness: "unavailable", releaseRefused: false, releaseRegistered: true, typedPlatformAbsence: true,
@@ -111,14 +116,15 @@ vi.mock("../../main/host-resources.js", async original => {
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
   getExtensionBackendPlan: () => runtime.ready ? runtime.mxcPlan
-    : runtime.extensionPlan ?? { selectedBackend: "none", readiness: runtime.readiness },
-  getWindowsSandboxSubstrate: () => ({ mxc: {
+    : runtime.extensionPlan ?? (runtime.realEvidence ? runtime.unavailablePlan : { selectedBackend: "none", readiness: runtime.readiness }),
+  getWindowsSandboxSubstrate: () => runtime.realEvidence ? runtime.unavailableMxc : ({ mxc: {
     state: "unavailable", reason: "container-unavailable",
     ...(runtime.typedPlatformAbsence ? { containerBackendAbsent: true } : {}),
   } }),
 }));
 vi.mock("../asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../asrt-sandbox.js")>(),
+  checkAsrtDependencies: async () => ({ accountBackendAbsent: true, errors: [], warnings: [] }),
   getUserReadDenies: () => runtime.deniedPaths,
   getUserWriteDenies: () => runtime.deniedWritePaths,
 }));
@@ -127,10 +133,18 @@ vi.mock("../windows-extension-release-gate.js", async (original) => ({
   getMxcExtensionReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" }
     : runtime.releaseRegistered ? { state: "available" } : undefined,
 }));
-vi.mock("../windows-confinement-evidence.js", async original => ({
-  ...await original<typeof import("../windows-confinement-evidence.js")>(),
-  WINDOWS_BACKEND_EVIDENCE: { account: runtime.account, container: runtime.container },
+vi.mock("../mxc-windows.js", async original => ({
+  ...await original<typeof import("../mxc-windows.js")>(),
+  detectHostMxcPrerequisites: async () => ({ ...runtime.unavailableMxc.mxc, baseContainerApiPresent: false,
+    platformIncompatibility: "mxc-base-container-unavailable" }),
+  getHostWxcExecIdentity: () => runtime.helperIdentity,
 }));
+vi.mock("../windows-confinement-evidence.js", async original => {
+  const actual = await original<typeof import("../windows-confinement-evidence.js")>();
+  return { ...actual, get WINDOWS_BACKEND_EVIDENCE() {
+    return runtime.realEvidence ? actual.WINDOWS_BACKEND_EVIDENCE : { account: runtime.account, container: runtime.container };
+  } };
+});
 vi.mock("../admitted-obligation.js", async original => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
@@ -187,6 +201,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => "first policy" });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.realEvidence = false;
+    runtime.helperIdentity = "fixture helper";
     runtime.extensionPlan = undefined;
     runtime.account.refresh.mockReset().mockResolvedValue({ epoch: 1, state: "absent" });
     runtime.readiness = "unavailable";
@@ -400,11 +416,13 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   });
 
   it.each([
-    { route: "trusted", closing: false, verified: true },
-    { route: "mxc", closing: false, verified: true },
-    { route: "mxc", closing: true, verified: true },
-    { route: "mxc", closing: true, verified: false },
-  ] as const)("gates trusted bundled MCP handoff from $route (closing=$closing, verified=$verified)", async ({ route, closing, verified }) => {
+    { route: "trusted", closing: false, verified: true, backendChanged: false },
+    { route: "mxc", closing: false, verified: true, backendChanged: false },
+    { route: "mxc", closing: true, verified: true, backendChanged: false },
+    { route: "mxc", closing: true, verified: false, backendChanged: false },
+    { route: "mxc", closing: false, verified: true, backendChanged: true },
+  ])("gates trusted bundled MCP handoff from $route (closing=$closing, verified=$verified, backendChanged=$backendChanged)", async ({ route, closing, verified, backendChanged }) => {
+    runtime.realEvidence = true;
     const pluginId = `mcp-handoff-${route}-${closing}-${verified}`;
     const project = (activationId: string) => prepareBundledMcpProjection({
       pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId, localId: "notes", fingerprint: "b".repeat(64),
@@ -443,6 +461,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
           calls.push("stop incumbent");
           stopping.resolve();
           await verifyExit.promise;
+          if (backendChanged) runtime.helperIdentity = "replacement helper";
           calls.push(verified ? "verify incumbent exit" : "lose incumbent exit report");
         }
         if (!incumbent || verified) exit.resolve(result);
@@ -473,6 +492,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(initial.degraded).toEqual([]);
     expect(initial.records).toHaveLength(1);
     manager.publishBundledGeneration(initial);
+    expect(isMcpServerWrapped(first.serverId)).toBe(route === "mxc");
     runtime.ready = false;
     const retirement = closing ? manager.disconnectBundledGeneration(pluginId, "first") : undefined;
     await retirement;
@@ -488,7 +508,12 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         prepared = await replacement;
         manager.publishBundledGeneration(prepared);
       }
-      if (verified) {
+      if (verified) expect(isMcpServerWrapped(first.serverId)).toBe(false);
+      if (backendChanged) {
+        expect(prepared.records).toEqual([]);
+        expect(prepared.degraded).toHaveLength(1);
+        expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit"]);
+      } else if (verified) {
         expect(prepared.degraded).toEqual([]);
         expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
         expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);

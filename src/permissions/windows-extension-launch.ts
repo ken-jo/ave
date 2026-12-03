@@ -334,13 +334,15 @@ export async function startTrustedWindowsExtension<T>(
     const proveUnsupported = async () => {
       const { account, container } = WINDOWS_BACKEND_EVIDENCE;
       const accountDisabled = expectedPlan?.selectedBackend === "none" && expectedPlan.readiness === "off";
+      const backendLossEpoch = getWindowsContainerBackendLossEpoch();
       const [mxc, accountEvidence] = await Promise.all([
         container.refresh(), accountDisabled ? undefined : account.refresh(),
       ]);
       if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
         || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
-      return { code: mxc.platformIncompatibility, isCurrent: () => container.isCurrent(mxc)
-        && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence))) };
+      return { code: mxc.platformIncompatibility, isCurrent: () => backendLossEpoch === getWindowsContainerBackendLossEpoch()
+        && container.isCurrent(mxc, retiringMcpIncumbent)
+        && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence, retiringMcpIncumbent))) };
     };
     if (input.limitation !== undefined) {
       cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };

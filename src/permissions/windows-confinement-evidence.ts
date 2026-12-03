@@ -7,7 +7,7 @@ import {
   isWindowsAccountConfinementOperational,
 } from "./asrt-sandbox.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
-import { detectMxcShellCapability, getSandboxGeneration, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
+import { detectMxcShellCapability, getSandboxGeneration, getSandboxGenerationForMcpHandoff, getExtensionBackendPlan, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -42,11 +42,15 @@ export class WindowsBackendEvidenceOwner {
 
   constructor(readonly provider: WindowsBackendEvidenceProvider, private readonly onSuperseded?: () => void) {}
 
+  private route(): readonly unknown[] {
+    return [...this.provider.route(), getSandboxGeneration()];
+  }
+
   /** One probe at a time: callers arriving during a probe share its result. */
   refresh(): Promise<WindowsBackendEvidence | undefined> {
     let route: readonly unknown[];
     try {
-      route = this.provider.route();
+      route = this.route();
     } catch {
       this.invalidate();
       return Promise.resolve(undefined);
@@ -67,7 +71,7 @@ export class WindowsBackendEvidenceOwner {
     let state: WindowsBackendState = "unavailable";
     let platformIncompatibility: WindowsPlatformIncompatibilityCode | undefined;
     try {
-      if (!sameRoute(route, this.provider.route())) return undefined;
+      if (!sameRoute(route, this.route())) return undefined;
       // Only the role the boot record gives a backend is worth a native query.
       const substrate = getWindowsSandboxSubstrate();
       if (substrate !== null && this.provider.isRoutePublished(substrate)) {
@@ -83,7 +87,7 @@ export class WindowsBackendEvidenceOwner {
     // An invalidation or a route change during the probe voids its answer.
     if (epoch !== this.epoch) return undefined;
     try {
-      if (sameRoute(route, this.provider.route())) {
+      if (sameRoute(route, this.route())) {
         this.settled = { epoch, state, route, ...(platformIncompatibility === undefined ? {} : { platformIncompatibility }) };
         return this.settled;
       }
@@ -101,7 +105,7 @@ export class WindowsBackendEvidenceOwner {
   /** The evidence generation and route a failure observer starts measuring against. */
   observe(): { readonly epoch: number; readonly route: readonly unknown[] | undefined } {
     try {
-      return { epoch: this.epoch, route: this.provider.route() };
+      return { epoch: this.epoch, route: this.route() };
     } catch {
       return { epoch: this.epoch, route: undefined };
     }
@@ -111,20 +115,29 @@ export class WindowsBackendEvidenceOwner {
   isObserved(observed: { readonly epoch: number; readonly route: readonly unknown[] | undefined }): boolean {
     if (observed.route === undefined || observed.epoch !== this.epoch) return false;
     try {
-      return sameRoute(observed.route, this.provider.route());
+      return sameRoute(observed.route, this.route());
     } catch {
       return false;
     }
   }
 
-  isCurrent(receipt: WindowsBackendEvidence): boolean {
-    return receipt.epoch === this.epoch && this.current() === receipt;
+  isCurrent(receipt: WindowsBackendEvidence, retiringMcpPredecessor = false): boolean {
+    if (receipt.epoch !== this.epoch) return false;
+    if (!retiringMcpPredecessor) return this.current() === receipt;
+    // Retirement can only change the membership part of the generation. Keep the exact absence
+    // receipt, the backend generation and every other route identity binding.
+    if (receipt.state !== "absent" || this.settled !== receipt) return false;
+    try {
+      return sameRoute(this.settled.route.slice(0, -1), this.provider.route());
+    } catch {
+      return false;
+    }
   }
 
   current(): WindowsBackendEvidence | undefined {
     if (this.settled?.epoch !== this.epoch) return undefined;
     try {
-      if (sameRoute(this.settled.route, this.provider.route())) return this.settled;
+      if (sameRoute(this.settled.route, this.route())) return this.settled;
     } catch { /* Fall through to invalidation. */ }
     this.invalidate();
     return undefined;
@@ -138,7 +151,7 @@ export function isWindowsAccountBackendAbsent(dependencies: Awaited<ReturnType<t
 }
 
 const accountBackend = new WindowsBackendEvidenceOwner({
-  route: () => [getSandboxGeneration(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(), getWindowsAccountConfinementHelperIdentity()],
+  route: () => [getSandboxGenerationForMcpHandoff(), ...getWindowsConfinementRoute(), getWindowsSandboxSubstrate(), getWindowsAccountConfinementHelperIdentity()],
   probeRoute: () => isWindowsAccountConfinementOperational(),
   probeAbsence: async () => isWindowsAccountBackendAbsent(await checkAsrtDependencies()),
   isRoutePublished: (substrate) => substrate.srtWinReady && substrate.accountBackendAbsent !== true,
@@ -164,7 +177,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
     const capability = detectMxcShellCapability();
     const plan = windowsExtensionPlan(getExtensionBackendPlan());
     const substrate = getWindowsSandboxSubstrate();
-    return [getSandboxGeneration(), ...getWindowsConfinementRoute(), substrate, capability, plan,
+    return [getSandboxGenerationForMcpHandoff(), ...getWindowsConfinementRoute(), substrate, capability, plan,
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         || (substrate?.mxc.state === "unavailable" && substrate.mxc.containerBackendAbsent === true)
         ? getHostWxcExecIdentity() : undefined];
