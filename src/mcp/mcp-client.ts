@@ -1,6 +1,6 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
+import { assertTrustedWindowsStdioEligible, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionCredentialBinding, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -1912,6 +1912,7 @@ class StdioTransport implements McpTransport {
       throw new Error("The deferred Windows MCP admission no longer stands");
     }
     if (limitation || platformCandidate) {
+      if (limitation) assertTrustedWindowsStdioEligible(limitation);
       if (this.windowsProject === null) throw new Error("Windows stdio MCP project identity is unavailable");
       assertConfiguredLauncherEnvironment(holderEnv);
       const safeEnvironment = buildSafeChildEnv(holderEnv);

@@ -1485,7 +1485,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     { kind: "backend ineligible" },
   ])("preserves the ranked stdio MCP refusal for $kind", async ({ kind, policy }) => {
     const limitation = setupProtectedNameLimitation();
-    runtime.spawnHolder.mockImplementationOnce(async () => {
+    const env = kind === "headless" || kind === "remote" ? { PATH: "C:\\approved-tools" } : undefined;
+    runtime.spawnHolder.mockImplementationOnce(async (input: { holderEnv: Record<string, string> }) => {
+      if (env) expect(input.holderEnv).toMatchObject(env);
       if (kind === "backend ineligible") runtime.releaseRefused = true;
       throw limitation;
     });
@@ -1496,7 +1498,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     if (kind === "required isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
     const id = "ineligible-protected-name";
     const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
-    const client = new McpClient({ id, transport: "stdio", command, cwd }, governance, new ToolRegistry(), unusedNetworkFetch);
+    const client = new McpClient({ id, transport: "stdio", command, cwd, ...(env ? { env } : {}) }, governance, new ToolRegistry(), unusedNetworkFetch);
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
     const connect = () => policy === undefined ? client.connect()
