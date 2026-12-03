@@ -256,33 +256,38 @@ export interface StudioSelection {
   readZip(maxBytes: number): Promise<Buffer>;
 }
 
-/** Windows capture holds the selected object without delete sharing; `strictZip` adds install preview's metadata-name rule. */
+async function captureStudioFolder<T>(binding: Awaited<ReturnType<typeof bindStudioPath>>, capture: (selection: StudioSelection) => Promise<T>): Promise<T> {
+  const selected = await resolveWindowsStudioSelection(binding.backingName, binding.fs);
+  if (selected.stat.kind !== "directory") throw new Error("Select a package directory or zip file");
+  const tree = studioFolder(binding, selected);
+  const result = await capture({
+    path: selected.path, stat: selected.stat,
+    openFolder: async () => tree,
+    readZip: async () => { throw new Error("Select a ZIP file"); },
+  });
+  await tree.finishStudioCapture();
+  return result;
+}
+
+/** ZIP capture holds the selected object without delete sharing; `strictZip` adds install preview's metadata-name rule. */
 export async function withStudioSelection<T>(entered: string, capture: (selection: StudioSelection) => Promise<T>, { strictZip = false } = {}): Promise<T> {
   const binding = await bindStudioPath(entered);
-  const { fs, path, backingName, windowsBindings, checkBindings, platform, boundQuery } = binding;
+  const { path, windowsBindings, checkBindings, platform, boundQuery } = binding;
   await checkBindings();
-  const selected = await resolveWindowsStudioSelection(backingName, fs);
-  if (selected.stat.kind === "directory") {
-    const tree = studioFolder(binding, selected);
-    const result = await capture({
-      path: selected.path, stat: selected.stat,
-      openFolder: async () => tree,
-      readZip: async () => { throw new Error("Select a ZIP file"); },
-    });
-    await tree.finishStudioCapture();
-    return result;
-  }
-  if (selected.stat.kind !== "file" || !win32.basename(path).toLowerCase().endsWith(".zip")) {
-    throw new Error("Select a package directory or zip file");
-  }
-  const pinned = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, queryDosDevice: boundQuery });
-  // The guarded stat reports kind, identity and size. ZIP capture relies on
-  // the native held-selection checks, which verify the opened file in place.
-  await checkBindings();
+  if (!win32.basename(path).toLowerCase().endsWith(".zip")) return captureStudioFolder(binding, capture);
+
+  // Traversing to an exact ZIP can succeed even when its ancestor cannot be listed.
   const held = await holdWindowsFolderSelection(path, windowsBindings());
+  const pinned = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, queryDosDevice: boundQuery });
   let result: T;
   try {
     const { stat } = held;
+    if (stat.kind === "directory") {
+      await held.finish();
+      await checkBindings();
+      return await captureStudioFolder(binding, capture);
+    }
+    if (stat.kind !== "file") throw new StudioCaptureError("capture-stale-object", "Selected package path contains a reparse point");
     result = await capture({
       path, stat,
       openFolder: async () => { throw new StudioCaptureError("capture-stale-object", "Selected ZIP changed during admission"); },

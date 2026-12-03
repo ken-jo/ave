@@ -754,6 +754,42 @@ it("rejects traversal in archive directory records before considering components
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
 });
 
+it.runIf(process.platform === "win32").each(["previewInstallFromFile", "importPackage"] as const)(
+  "%s reads a Windows ZIP whose parent cannot be listed", async (action) => {
+    const parent = join(root, "unlistable");
+    const path = join(parent, "package.zip");
+    const payload = { path: "skills/notes/SKILL.md", text: "---\nname: notes\ndescription: Notes\n---\nRead from ZIP.\n" };
+    const zip = new AdmZip();
+    zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" })));
+    zip.addFile(payload.path, Buffer.from(payload.text));
+    const archive = zip.toBuffer();
+    await mkdir(parent);
+    await writeFile(path, archive);
+
+    const actual = await vi.importActual<typeof fs>("node:fs/promises");
+    const denied = Object.assign(new Error("Directory listing denied by fixture"), { code: "EACCES" });
+    const readdir = vi.mocked(fs.readdir).mockImplementation((target, options) => {
+      if (target === parent) return Promise.reject(denied);
+      return actual.readdir(target, options);
+    });
+    const hold = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection");
+    const read = vi.spyOn(windowsPathKind, "readWindowsFolderFile");
+    try {
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+      const result = await invoke(CHANNELS.pluginStudio[action], hostFrameEvent());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, value: { files: expect.arrayContaining([payload]) } });
+      expect(hold).toHaveBeenCalledExactlyOnceWith(path, expect.any(Array));
+      expect(read).toHaveBeenCalledExactlyOnceWith(path, expect.objectContaining({ kind: "file" }), expect.any(Number), expect.any(Array));
+      await expect(read.mock.results[0]?.value).resolves.toEqual(archive);
+      expect(readdir.mock.calls.some(([target]) => target === parent)).toBe(false);
+    } finally {
+      readdir.mockReset();
+      hold.mockRestore();
+      read.mockRestore();
+    }
+  },
+);
+
 it.runIf(process.platform === "win32")("previews a ZIP using its held file when its cross-open ID is missing", async () => {
   const path = join(root, "package.zip");
   const zip = new AdmZip();
