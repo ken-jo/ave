@@ -113,7 +113,7 @@ describe("createContentActivation", () => {
       await settingsService.setSecret(key, "private-value");
       expect(existsSync(join(dataDir, "marker"))).toBe(true);
       expect(await settingsService.getSecret(key)).toBe("private-value");
-      await removeAgentPluginData(settingsService, "meeting-kit", ["notes"]);
+      await removeAgentPluginData(settingsService, "meeting-kit", ["notes"], () => true);
       expect(existsSync(dataDir)).toBe(false);
       expect(await settingsService.getSecret(key)).toBeNull();
     } finally {

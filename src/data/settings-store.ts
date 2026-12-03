@@ -1,3 +1,4 @@
+import { proveRemoval, removeContent, replaceContentDocumentIf } from "../marketplace/content/removal.js";
 import { normalizeMemoryEmbeddingConfig, normalizeWindowsMemoryEmbeddingConfig, type WindowsMemoryEmbeddingConfig } from '../shared/memory-embedding-config.js';
 import { isSubAgentMaxRounds } from "../shared/subagent-policy.js";
 import { isTelemetryLevel, telemetryLevel, telemetryLevelFlags, type TelemetryLevel } from "../shared/telemetry-policy.js";
@@ -15,7 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
-import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
@@ -1047,7 +1048,12 @@ export class SettingsService {
   async deleteRetiredLlmVendorApiKeys(): Promise<void> {
     for (const vendor of RETIRED_LLM_VENDOR_IDS) {
       try {
-        await this.deleteSecret(`llm.apiKey.${vendor}`);
+        const proof = await proveRemoval({
+          kind: "record", key: `llm.apiKey.${vendor}`,
+          read: () => this.secretStore.identity(),
+          erase: (key) => this.deleteSecret(key),
+        }, () => RETIRED_LLM_VENDOR_IDS.some((id) => id === vendor));
+        if (proof) await removeContent(proof);
       } catch {
         // A secret-store exception can contain credential material.
         log.warn("retired vendor %s API key delete failed; retrying next boot", vendor);
@@ -1887,7 +1893,19 @@ export class SettingsService {
       .filter((providerId) => !this.enteredForApplied(providerId, appliedSettings))
       .map((id) => this.providerContentCredentialKey(marketplaceProviderPresetSecretKey(id)));
     if (keys.length === 0) return;
-    await this.secretStore.deleteMany(keys);
+    const selected = () => providerIds.every((id) => {
+      const presetIn = (settings: AppSettings) => settings.marketplace.installedProviderPresets.find(({ providerId }) => providerId === id);
+      return isDeepStrictEqual(presetIn(this.saved), presetIn(appliedSettings))
+        && isDeepStrictEqual(presetIn(this.settings), presetIn(appliedSettings))
+        && !this.contentRepair.has(`provider:${id}`);
+    });
+    const proof = await proveRemoval({
+      kind: "record", key: this.secretStore.path,
+      read: () => this.secretStore.identity(),
+      erase: async () => { await this.secretStore.deleteMany(keys); },
+    }, selected);
+    if (!proof) throw new Error("Provider credential retirement evidence changed");
+    await removeContent(proof);
     this.secretStatesChanged(keys);
   }
 
@@ -2659,7 +2677,7 @@ export class SettingsService {
       const source = recovery ?? this.settingsSource;
       const sourceBytes = source?.bytes;
       try {
-        const replaced = replaceAveHomeAuthorityFileIf(this.settingsPath, body,
+        const replaced = replaceContentDocumentIf(this.settingsPath, body,
           () => {
             if (source === undefined || !this.settingsRecoverySourceMatches(sourceBytes)) return false;
             validateContent?.();

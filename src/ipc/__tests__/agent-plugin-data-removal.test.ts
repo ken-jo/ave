@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 // Confined servers may outlive uninstall; rename their data to tombstones for the next boot sweep.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -11,10 +12,12 @@ import { removeAgentPluginData } from "../domains/marketplace-content.js";
 import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-fs.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 
+withSourceHostResources();
+
 describe("removeAgentPluginData", () => {
   let home: string;
   let previousHome: string | undefined;
-  const settings = { deleteSecret: async () => undefined };
+  const settings = { getSecret: async () => null, deleteSecret: async () => undefined };
 
   beforeEach(async () => {
     previousHome = process.env.AVE_HOME;
@@ -34,7 +37,7 @@ describe("removeAgentPluginData", () => {
   it("tombstones the data directory once confined processes may run", async () => {
     noteConfinedProcessesMayRun();
 
-    await removeAgentPluginData(settings as never, "notes", []);
+    await removeAgentPluginData(settings, "notes", [], () => true);
 
     expect(existsSync(join(home, "agent-plugin-data", "notes"))).toBe(false);
     const tombstones = await readdir(join(home, "agent-plugin-data", TOMBSTONE_SUBDIR));
@@ -47,7 +50,7 @@ describe("removeAgentPluginData", () => {
     const dir = join(home, "agent-plugin-data", name);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "marker"), "installed data");
-    await removeAgentPluginData(settings as never, name, []);
+    await removeAgentPluginData(settings, name, [], () => true);
 
     expect(existsSync(dir)).toBe(false);
     expect(existsSync(join(home, "agent-plugin-data", TOMBSTONE_SUBDIR))).toBe(false);

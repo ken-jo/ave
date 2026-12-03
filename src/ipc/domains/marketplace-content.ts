@@ -1,6 +1,5 @@
 // Load installed content lazily during renderer hydration; settings own activation and removal defaults.
 import { ipcMain, protocol } from "electron";
-import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
@@ -27,7 +26,10 @@ import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
 import { agentPluginDataRoot } from "../../marketplace/content/agent-plugin-data.js";
-import { removePluginTreeNowOrAtBoot } from "../../plugins/installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-fs.js";
+import { confinedProcessesMayBeRunning } from "../../lib/confined-process-phase.js";
+import { proveRemoval, removeContent } from "../../marketplace/content/removal.js";
+import { randomBytes } from "node:crypto";
 import { bundledCredentialKey } from "../../mcp/bundled-credential.js";
 
 const log = createLogger("marketplace-content");
@@ -260,13 +262,31 @@ interface AgentPluginComponentApprovals {
   hooks: Array<{ index: number; approvalDigest: string | null; approved: boolean; recordDigest: string | null }>;
 }
 
-export async function removeAgentPluginData(settings: Pick<IpcDeps["settingsService"], "deleteSecret">, name: string, serverNames: readonly string[]): Promise<void> {
+export async function removeAgentPluginData(
+  settings: Pick<IpcDeps["settingsService"], "deleteSecret" | "getSecret">,
+  name: string,
+  serverNames: readonly string[],
+  unreachable: () => boolean,
+): Promise<void> {
   const storageName = agentPluginStorageName(name);
-  const operations = serverNames.map((server) => settings.deleteSecret(
-    bundledCredentialKey({ kind: "agent-plugin", name }, server)));
-  // Servers may outlive uninstall; tombstone their data for the pre-confinement boot sweep.
-  const dataRoot = agentPluginDataRoot();
-  operations.push(removePluginTreeNowOrAtBoot(join(dataRoot, storageName), dataRoot, (path) => bindAveHomeFiles(path).remove(path, { recursive: true, force: true })).then(() => undefined));
+  const operations = serverNames.map(async (server) => {
+    const key = bundledCredentialKey({ kind: "agent-plugin", name }, server);
+    const proof = await proveRemoval({
+      kind: "credential", key, read: (slot) => settings.getSecret(slot), erase: (slot) => settings.deleteSecret(slot),
+    }, unreachable);
+    if (proof) await removeContent(proof);
+  });
+  operations.push((async () => {
+    const dataRoot = agentPluginDataRoot();
+    const path = join(dataRoot, storageName);
+    const live = confinedProcessesMayBeRunning();
+    const parent = join(dataRoot, TOMBSTONE_SUBDIR);
+    const destination = join(parent, `${storageName}-${Date.now()}-${randomBytes(4).toString("hex")}`);
+    if (live && unreachable()) await bindAveHomeFiles(parent).mkdir(parent, { recursive: true });
+    const proof = await proveRemoval(live ? { kind: "move", path, destination } : { kind: "tree", path },
+      () => unreachable() && (live || !confinedProcessesMayBeRunning()));
+    if (proof) await removeContent(proof);
+  })());
   const results = await Promise.allSettled(operations);
   const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length > 0) throw new AggregateError(failures.map((result) => result.reason), "agent plugin data removal failed");
@@ -301,7 +321,7 @@ function prepareAgentPluginProjections(deps: IpcDeps, agentPlugins: readonly Ins
 function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledContentService, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime): void {
   // Publish the installed set even without servers to retire stale sign-ins; failed loads cannot vouch for completeness.
   deps.mcpManager.registerBundledCredentialSource("agent-plugin", {
-    installedPackages: async () => (store.hasVerifiedInventory() && service.installed().broken.length === 0
+    installedPackages: async () => (store.hasCurrentInventory() && service.installed().broken.length === 0
       ? new Set(service.installedAgentPluginRuntime().map((item) => item.name)) : undefined),
     list: () => service.installedAgentPluginRuntime().flatMap((item) => Object.entries(item.content.components.mcpServers).map(([serverName, server]) => ({
       packageName: item.name, serverName, transport: server.transport,
@@ -369,7 +389,8 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     service,
     reload,
     async removeAgentPluginData(name, serverNames) {
-      await removeAgentPluginData(deps.settingsService, name, serverNames);
+      await removeAgentPluginData(deps.settingsService, name, serverNames, () =>
+        store.hasCurrentInventory() && !store.installed("agent-plugin", name));
     },
     async componentApprovals(name) {
       return { mcpServers: await mcpRuntime.approvals(name), hooks: (await hookRuntime?.approvals(name)) ?? [] };
