@@ -351,8 +351,7 @@ export async function verifyInstalledMcpFiles(
     const installDir = join(root, payload ?? record.name);
     const digest = record.origin?.filesTree;
     if (typeof digest !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
-    assertSelectedTreeDigest(serverId, installDir, digest);
-    assertSelectedTreeEntries(serverId, await readdir(installDir));
+    await assertSelectedTree(serverId, installDir, digest);
     const assertCurrent = () => {
       assertSelectedTreeDigest(serverId, installDir, digest);
       assertSelectedTreeEntries(serverId, readdirSync(installDir));
@@ -395,7 +394,13 @@ export async function verifyInstalledMcpFiles(
   if (actual !== expected && actual !== installingTrees.get(serverId)) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
 }
 
-function assertSelectedTreeDigest(serverId: string, installDir: string, expected: string): void {
+async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {
+  assertSelectedTreeDigest(serverId, installDir, expected);
+  assertSelectedTreeEntries(serverId, await readdir(installDir));
+}
+
+function assertSelectedTreeDigest(serverId: string, installDir: string, expected: string | null | undefined): void {
+  if (typeof expected !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
   let actual: string;
   try { actual = readAveHomeTreeDigestSync(join(installDir, SERVER_FILES_DIRECTORY)); }
   catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }

@@ -1439,7 +1439,7 @@ export class McpManager {
   private deferBundledStart(projection: PreparedPluginMcpProjection, start: PendingExtensionStart): void {
     const { owner, serverId } = projection;
     const signal = owner.localExecution?.signal;
-    if (signal?.aborted) return;
+    if (signal?.aborted || (!signal && !start.trustedWindowsTakeover)) return;
     const pending = this.bundledStarts.get(serverId);
     if (!pending || (pending.start !== start && (start.trustedWindowsTakeover || pending.start.trustedWindowsTakeover))) {
       pending?.drop();
@@ -1473,6 +1473,8 @@ export class McpManager {
         this.activeBundledServerIds.has(serverId) && current.pluginId === owner.pluginId
         && (options?.targetServerId === undefined || serverId === options.targetServerId))
       .map(([serverId]) => serverId));
+    const predecessorTools = this.toolRegistry.listAll()
+      .filter(tool => tool.mcpServerId && predecessorSet.has(tool.mcpServerId));
     const records: PreparedBundledMcpRecord[] = [];
     const stagedSessions = new Set<McpOAuthSession>();
     const degraded: BundledMcpDegradedState[] = [];
@@ -1735,7 +1737,7 @@ export class McpManager {
           oauthSession: process.platform === "win32" || local ? oauthSession : undefined, stagedOAuth });
       }
       const predecessorServerIds = [...predecessorSet];
-      const predecessorToolNames = this.toolRegistry.listAll()
+      const predecessorToolNames = predecessorTools
         .filter((tool) => tool.mcpServerId && predecessorSet.has(tool.mcpServerId))
         .map((tool) => tool.name);
       const replacementTools = records.flatMap((record) => [...record.tools]);

@@ -37,7 +37,6 @@ export function isBrowserSiteChoice(value: unknown): value is BrowserSiteChoice 
 export type ExtensionStartChoice = "yes" | "no" | "trust-definition";
 
 export interface TrustedWindowsExtensionDisclosure {
-  readonly runOnceOnly?: true;
   readonly source: string;
   readonly command: string;
   readonly argv: readonly string[];
@@ -70,11 +69,11 @@ export function extensionStartApprovalRows(args: unknown): readonly ExtensionSta
     if (trustedWindows === undefined) rows.push(row);
     else {
       if (kind === "worker" || typeof trustedWindows !== "object" || trustedWindows === null) return undefined;
-      const { source, command, argv, cwd, reason, runOnceOnly } = trustedWindows as Record<string, unknown>;
+      const { source, command, argv, cwd, reason } = trustedWindows as Record<string, unknown>;
       if (typeof source !== "string" || typeof command !== "string" || typeof cwd !== "string"
-        || !Array.isArray(argv) || !argv.every(value => typeof value === "string") || (runOnceOnly !== undefined && runOnceOnly !== true)
+        || !Array.isArray(argv) || !argv.every(value => typeof value === "string")
         || (reason !== "writable-deny-ancestor" && reason !== "mxc-base-container-unavailable")) return undefined;
-      rows.push({ ...row, trustedWindows: { source, command, argv, cwd, reason, ...(runOnceOnly === true ? { runOnceOnly } : {}) } });
+      rows.push({ ...row, trustedWindows: { source, command, argv, cwd, reason } });
     }
   }
   return new Set(rows.map((row) => row.id)).size === rows.length ? rows : undefined;

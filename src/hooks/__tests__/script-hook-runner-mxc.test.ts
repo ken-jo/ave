@@ -32,8 +32,8 @@ vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
   const actual = await original<typeof import("../../permissions/windows-extension-launch.js")>();
   return {
     ...actual,
-    windowsExtensionPlatformCandidate: (options?: Parameters<typeof actual.windowsExtensionPlatformCandidate>[0]) =>
-      state.startTrusted.getMockImplementation() !== undefined || actual.windowsExtensionPlatformCandidate(options),
+    windowsExtensionPlatformCandidate: () =>
+      state.startTrusted.getMockImplementation() !== undefined || actual.windowsExtensionPlatformCandidate(),
     startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
   };
 });

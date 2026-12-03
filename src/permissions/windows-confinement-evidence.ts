@@ -179,7 +179,6 @@ const containerBackend = new WindowsBackendEvidenceOwner({
     const substrate = getWindowsSandboxSubstrate();
     return [getSandboxGenerationForMcpHandoff(), ...getWindowsConfinementRoute(), substrate, capability, plan,
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
-        || (substrate?.mxc.state === "unavailable" && substrate.mxc.containerBackendAbsent === true)
         ? getHostWxcExecIdentity() : undefined];
   },
   probeRoute: async () => (await probeContainerPowerShellStart()).state === "available",

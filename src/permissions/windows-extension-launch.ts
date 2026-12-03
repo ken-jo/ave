@@ -19,7 +19,7 @@ import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.j
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
-import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
+import { getHostWxcExecIdentity, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getSandboxGenerationForMcpHandoff, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
@@ -300,13 +300,15 @@ export async function startTrustedWindowsExtension<T>(
     attempt.assertPrepare("host", input.kind === "mcp-stdio");
     resolveWindowsJobLauncher();
     const proveUnsupported = async () => {
+      const helperIdentity = getHostWxcExecIdentity();
       const { account, container } = WINDOWS_BACKEND_EVIDENCE;
       const [mxc, accountEvidence] = await Promise.all([
         container.refresh(), accountDisabled ? undefined : account.refresh(),
       ]);
       if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
         || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
-      return { code: mxc.platformIncompatibility, isCurrent: (retiring: boolean) => container.isCurrent(mxc, retiring)
+      return { code: mxc.platformIncompatibility, isCurrent: (retiring: boolean) => getHostWxcExecIdentity() === helperIdentity
+        && container.isCurrent(mxc, retiring)
         && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence, retiring))) };
     };
     if (input.limitation !== undefined) {

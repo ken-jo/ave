@@ -1295,7 +1295,6 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
 
     await expect(begin({ ...input(), command: image, args: [...args] })).rejects.toThrow();
     expect(ask).toHaveBeenCalledOnce();
-    expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.runOnceOnly).toBeUndefined();
   });
 
   function setupProtectedNameLimitation() {

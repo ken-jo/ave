@@ -73,7 +73,9 @@ vi.mock("../child-loopback-link.js", async (importOriginal) => ({
 }));
 
 import { windowsSubstrateFor } from "../../../boot/steps/windows-sandbox-plan.js";
-import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
+import { __resetWindowsSandboxSubstrateForTest, setPluginWorkerConfinementRequestedAtBoot, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
+import { ExtensionStartConsentRequiredError } from "../../../permissions/extension-start-consent.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
@@ -336,7 +338,9 @@ describe.runIf(process.platform === "win32")("a stopped Windows child keeps its 
   });
 });
 
-it.runIf(process.platform === "win32")("refuses a plugin entry with typed container absence and missing release evidence", async () => {
+it.runIf(process.platform === "win32")("keeps ordinary plugin entry consent with typed container absence and missing release evidence", async () => {
+  setPluginWorkerConfinementRequestedAtBoot(true);
+  setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: root, sid: "S-1-5-21-1000" });
   setWindowsSandboxSubstrate(windowsSubstrateFor({
     shellRequested: false, workerRequested: true, srtWinReady: false, windowsBuild: null,
     mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
@@ -349,12 +353,15 @@ it.runIf(process.platform === "win32")("refuses a plugin entry with typed contai
     });
     const error = await Promise.resolve(factory(context)).catch((failure: unknown) => failure);
 
-    expect(takeExtensionStart).not.toHaveBeenCalled();
+    expect(takeExtensionStart).toHaveBeenCalledOnce();
     expect(spawnConfinedChild).not.toHaveBeenCalled();
     expect(spawnNativeChild).not.toHaveBeenCalled();
     expect(startTrusted).not.toHaveBeenCalled();
-    expect(error).toMatchObject({ code: "mxc-base-container-unavailable" });
+    expect(error).toBeInstanceOf(ExtensionStartConsentRequiredError);
+    expect(error).toMatchObject({ unconfinedCause: "no-backend" });
   } finally {
+    setPluginWorkerConfinementRequestedAtBoot(false);
+    _resetAveHomePrivacyForTest();
     __resetWindowsSandboxSubstrateForTest();
   }
 });
