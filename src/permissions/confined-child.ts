@@ -146,7 +146,7 @@ export interface ConfinedChildSpec {
   // Overlaid last — the sandbox process HOME, which must win.
   readonly extraEnv?: Record<string, string>;
   // Checked before and after the wrap. Throw to abort. Windows uses this for holder-process liveness: the ACL grant is only real while the holder is alive, so a holder that died between the grant and the spawn would otherwise produce a child believed to be confined by a grant that no longer exists.
-  readonly assertStillValid?: () => void;
+  readonly assertStillValid?: (phase?: "create", confinement?: SpawnConfinement) => void;
   // Refresh asynchronous authority after launch preparation; the synchronous fence below still runs immediately before spawn.
   readonly refreshStillValid?: () => Promise<void>;
   // Called the instant the wrap succeeds, BEFORE the spawn. The wrap increments ASRT per-command state (the Linux active-sandbox count and proxy refcount). From that moment a later failure must decrement it, and only the caller knows how its own cleanup is arranged — so this is where the caller records that the wrap happened.
@@ -649,9 +649,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     if (spec.parent) nativeHolderBindings.get(spec.parent)!.children.add(lifetime);
   } catch (error) { egress.release(); throw error; }
   try {
-    const assertHolder = () => {
+    const assertHolder = (phase?: "create") => {
       signal.throwIfAborted();
-      spec.assertStillValid?.();
+      spec.assertStillValid?.(phase);
       assertParent();
       admitted.assertStillValid();
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
@@ -757,8 +757,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         return { request, admissionInput, admission: createMxcExtensionAdmission(admissionInput) };
       });
       const currentIdentity = () => ({ ...admissionInput, executableIdentity: measureIdentity(spec.command) });
-      const assertPreparation = () => {
-        assertHolder();
+      const assertPreparation = (phase?: "create") => {
+        assertHolder(phase);
         assertManagedChildProcessAdmissionOpen(spec.label);
         if (!cwdHold?.isHeld()) throw cwdRefusal();
         assertCwd();
@@ -793,7 +793,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           }),
           beforeSpawn: () => {
             const assertBeforeSpawn = () => {
-              assertPreparation();
+              assertPreparation("create");
               assertNesting();
               assertHomeOutsideState();
               consumeMxcExtensionAdmission(admission, currentIdentity());
@@ -889,8 +889,8 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
 
   const { executable, args, env, confinement, relayRequest, egress, targetLaunch } = await resolveSpawnLine(spec);
   let child: ChildProcess;
-  const assertStillValid = (): void => {
-    spec.assertStillValid?.();
+  const assertStillValid = (phase?: "create"): void => {
+    spec.assertStillValid?.(phase, confinement);
     assertManagedChildProcessAdmissionOpen(spec.label);
     if (spec.userHookShellPlan !== undefined) assertWindowsUserHookAccountRoute(spec);
     if (spec.requireWrap && !isPluginWorkerConfinementActive()) {
@@ -908,7 +908,7 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
   };
   try {
     if (spec.refreshStillValid) await spec.refreshStillValid();
-    assertStillValid();
+    assertStillValid(process.platform === "win32" ? "create" : undefined);
     if (confinement !== "unconfined") assertSrtWinSpawnIntegrity(executable);
     // An unconfined child is a plain host spawn, so a bare name resolves on PATH only, never in a current directory.
     const program = confinement === "unconfined" ? resolveHostProgram(executable, env) : executable;

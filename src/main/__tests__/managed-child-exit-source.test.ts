@@ -278,7 +278,7 @@ function directHookStopsAndSettles(source: string): boolean {
     && appearsInOrder(finish, "if (settled) return", "settlePreparedResources();", "resolve(hookOutcome(")
     && statements(timeout) === statements(
       'timer = setTimeout(() => { timedOut = true; forceKillManagedChildProcess(child, "hook timeout"); '
-      + "timeoutFallback = setTimeout(() => finish(child.exitCode), 1000); }, timeoutMs);",
+      + "timeoutFallback = setTimeout(() => { attempt?.settle(\"unconfirmed\"); finish(child.exitCode); }, 1000); }, timeoutMs);",
     )
     && close.includes("void outputDrained.then(() => finish(code, signal))")
     && appearsInOrder(error, "if (settled) return", "settlePreparedResources();", "resolve({")
@@ -286,17 +286,17 @@ function directHookStopsAndSettles(source: string): boolean {
 }
 
 function containedHookAwaitsRelease(source: string): boolean {
-  return appearsInOrder(source, "const stop = (): void => { void holder.release().catch",
+  return appearsInOrder(source, "await holder.release();", "const stop = (): void => { void releaseHolder().catch",
     "timedOut = true; stop();", "cancelled = true; stop();", 'input.abortSignal?.addEventListener("abort", onAbort',
     "if (input.abortSignal?.aborted) onAbort()", "writeError = error as Error;\n    stop();",
     "input.timeoutMs + containerHolderStopMs()", "settleTimer = setTimeout(",
-    "await Promise.race([owned.completion, unsettled])", 'if (result === "unsettled") {\n      stop();',
+    "await Promise.race([owned.completion, unsettled])", 'if (result === "unsettled")', 'input.attempt?.settle("unconfirmed")', 'stop();',
     'return deny(t("be_scriptHookRunner.containedSettleDeadline"', "await Promise.race([stdoutEnded,",
-    "await holder.release();", 'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
+    "await releaseHolder();", 'return deny(t("be_scriptHookRunner.containedTerminationUnverified"', "return input.outcome(");
 }
 
 function relayWatchesExitAndStopsOnFailure(source: string): boolean {
-  return appearsInOrder(source, "spec.onSpawn?.(running);", "assertStillValid();", "child = spawn(program, args, options);",
+  return appearsInOrder(source, "spec.onSpawn?.(running);", 'assertStillValid(process.platform === "win32" ? "create" : undefined);', "child = spawn(program, args, options);",
     "noteSpawn(child)", "trackManagedChildProcess(child", "const exited = new Promise", 'child.once("exit", (code, signal) => resolve(',
     'child.once("error", (error) => resolve(error.message))', "relayStdioOverLoopback(", "    exited,",
     "timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS", "onFailure: (error)", "child.kill();", "stdin: relayed.stdin");

@@ -24,6 +24,7 @@ import { getExtensionBackendPlan, getSandboxGeneration, getSandboxGenerationForM
 import { getWindowsContainerBackendLossEpoch, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcExtensionReleaseGateState } from "./windows-extension-release-gate.js";
 import { INTERPRETERS, PACKAGE_RUNNERS, programName, SHELLS, WRAPPERS } from "./rules/shell-prefix-values.js";
+import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
 import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition, type WindowsLaunchPathIdentity } from "./windows-extension-trust.js";
 
@@ -176,7 +177,8 @@ export interface WindowsExtensionProject {
 interface WindowsExtensionStart {
   readonly kind: ExactLaunchDefinition["kind"];
   readonly componentId: string;
-  readonly jobKey: string;
+  readonly jobKey?: string;
+  readonly attempt?: WindowsExtensionAttempt;
   readonly waitingKey?: string;
   readonly source: string;
   readonly generation: string;
@@ -289,8 +291,8 @@ export async function startTrustedWindowsExtension<T>(
   input: WindowsExtensionStart,
   startMxc: () => Promise<T>,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
-  const { jobKey } = input;
-  assertWindowsExtensionStartAvailable(jobKey, input.retireIncumbent !== undefined);
+  const { attempt, jobKey } = input;
+  if (attempt === undefined && jobKey !== undefined) assertWindowsExtensionStartAvailable(jobKey, input.retireIncumbent !== undefined);
   const session = trustedWindowsDesktopOwner.getStore();
   const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
   if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) throw refusal();
@@ -322,7 +324,7 @@ export async function startTrustedWindowsExtension<T>(
   configuredDenies();
   input.assertCurrent();
   const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
-  pendingStarts.add(jobKey);
+  if (attempt === undefined && jobKey !== undefined) pendingStarts.add(jobKey);
   try {
     resolveWindowsJobLauncher();
     const expectedGeneration = getSandboxGeneration();
@@ -331,7 +333,17 @@ export async function startTrustedWindowsExtension<T>(
     let retiringMcpIncumbent = false;
     const expectedPlan = getExtensionBackendPlan();
     let cause: TrustedHostCause;
-    let probeCurrent: () => boolean;
+    let probeCurrent: (retiring: boolean) => boolean;
+    attempt?.enterHost({
+      policyEpoch: services.policyEpoch,
+      backendPlan: getExtensionBackendPlan,
+      sandboxGeneration: getSandboxGeneration,
+      capabilityGeneration: getSandboxGenerationForMcpHandoff,
+      backendLossEpoch: getWindowsContainerBackendLossEpoch,
+      ...(limitation === undefined ? {} : { limitationBackendLossEpoch: limitation.backendLossEpoch }),
+      probeCurrent: retiring => probeCurrent(retiring),
+    });
+    attempt?.assertPrepare("host", input.kind === "mcp-stdio");
     const proveUnsupported = async () => {
       const { account, container } = WINDOWS_BACKEND_EVIDENCE;
       const accountDisabled = expectedPlan?.selectedBackend === "none" && expectedPlan.readiness === "off";
@@ -341,9 +353,9 @@ export async function startTrustedWindowsExtension<T>(
       ]);
       if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
         || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
-      return { code: mxc.platformIncompatibility, isCurrent: () => backendLossEpoch === getWindowsContainerBackendLossEpoch()
-        && container.isCurrent(mxc, retiringMcpIncumbent)
-        && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence, retiringMcpIncumbent))) };
+      return { code: mxc.platformIncompatibility, isCurrent: (retiring: boolean) => (attempt !== undefined || backendLossEpoch === getWindowsContainerBackendLossEpoch())
+        && container.isCurrent(mxc, retiring)
+        && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence, retiring))) };
     };
     if (input.limitation !== undefined) {
       cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };
@@ -360,9 +372,9 @@ export async function startTrustedWindowsExtension<T>(
     const retry = getTrustedWindowsRetry(input.waitingKey);
     if (retry && (retry.generation !== input.generation || canonicalStringify(retry.cause) !== canonicalStringify(cause))) throw refusal();
     const ordinaryCurrent = () => isolationAllowsHost() && windowsExtensionBackendAllowsHost(hasLimitation)
-      && probeCurrent() && (retiringMcpIncumbent
+      && (attempt?.isHostCurrent() ?? (probeCurrent(retiringMcpIncumbent) && (retiringMcpIncumbent
         ? getSandboxGenerationForMcpHandoff() === expectedHandoffGeneration
-        : getSandboxGeneration() === expectedGeneration);
+        : getSandboxGeneration() === expectedGeneration)));
     if (!ordinaryCurrent() || getAveHomePrivacyFailure() !== undefined || signal.aborted) throw refusal();
     if (!session) {
       if (policy !== undefined || input.waitingKey === undefined) throw refusal();
@@ -456,7 +468,10 @@ export async function startTrustedWindowsExtension<T>(
         signal,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
         image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
-        ...(retireIncumbent || input.assertCredentialCurrent ? { beforeCreate: async () => {
+        ...(attempt ? { beforeCreate: async () => {
+          if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
+          if (attempt.needsHandoff("host")) await attempt.handoff("host");
+        } } : retireIncumbent || input.assertCredentialCurrent ? { beforeCreate: async () => {
           if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
           if (retireIncumbent) {
             retiringMcpIncumbent = expectedHandoffGeneration !== undefined;
@@ -464,13 +479,19 @@ export async function startTrustedWindowsExtension<T>(
           }
           if (input.assertCredentialCurrent) await input.assertCredentialCurrent();
         } } : {}),
-        assertCreate: () => { if (ownedStarts.has(jobKey) || quarantinedStarts.has(jobKey) || !ordinaryCurrent() || !permit.spend()) throw refusal(); },
+        assertCreate: () => {
+          attempt?.assertCreate("host");
+          if ((attempt === undefined && jobKey !== undefined && (ownedStarts.has(jobKey) || quarantinedStarts.has(jobKey)))
+            || !ordinaryCurrent() || !permit.spend()) throw refusal();
+        },
       });
-      ownedStarts.add(jobKey);
-      void launched.exit.then(outcome => {
-        if (outcome.kind === "unconfirmed") quarantinedStarts.add(jobKey);
-        ownedStarts.delete(jobKey);
-      });
+      if (attempt === undefined && jobKey !== undefined) {
+        ownedStarts.add(jobKey);
+        void launched.exit.then(outcome => {
+          if (outcome.kind === "unconfirmed") quarantinedStarts.add(jobKey);
+          ownedStarts.delete(jobKey);
+        });
+      }
       logPermissionEvent("windows_extension_launch", {
         componentKind: input.kind, component: auditComponent,
         reasonCode: cause.code, isolation: "unconfined", disposition: "started",
@@ -480,13 +501,15 @@ export async function startTrustedWindowsExtension<T>(
       permit.discard();
     }
   } catch (error) {
-    if (error instanceof MxcProcessCleanupError) quarantinedStarts.add(jobKey);
+    attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
+    if (attempt === undefined && jobKey !== undefined && error instanceof MxcProcessCleanupError) quarantinedStarts.add(jobKey);
     logPermissionEvent("windows_extension_launch", {
       componentKind: input.kind, component: auditComponent, isolation: "unconfined",
       disposition: signal.aborted ? "cancelled" : "refused",
     });
     throw error;
   } finally {
-    pendingStarts.delete(jobKey);
+    attempt?.abandon();
+    if (attempt === undefined && jobKey !== undefined) pendingStarts.delete(jobKey);
   }
 }

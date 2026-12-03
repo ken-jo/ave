@@ -71,12 +71,16 @@ const runtime = vi.hoisted(() => {
   return {
     account, container, realEvidence: false, helperIdentity: "fixture helper",
     unavailablePlan: { selectedBackend: "none", readiness: "unavailable" },
+    offPlan: { selectedBackend: "none", readiness: "off" },
+    checkingPlan: { selectedBackend: "none", readiness: "checking" },
+    rejectedPlan: { selectedBackend: "none", readiness: "rejected" },
     unavailableMxc: { mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
       accountBackendAbsent: true },
     ready: false, spawn: vi.fn(), spawnHolder: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
-    readiness: "unavailable", releaseRefused: false, releaseRegistered: true, typedPlatformAbsence: true,
+    readiness: "unavailable" as "unavailable" | "off" | "checking" | "rejected",
+    releaseRefused: false, releaseRegistered: true, typedPlatformAbsence: true,
     legacyTarget: undefined as string | undefined, legacySpawn: vi.fn(),
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
@@ -117,7 +121,9 @@ vi.mock("../../main/host-resources.js", async original => {
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
   getExtensionBackendPlan: () => runtime.ready ? runtime.mxcPlan
-    : runtime.extensionPlan ?? (runtime.realEvidence ? runtime.unavailablePlan : { selectedBackend: "none", readiness: runtime.readiness }),
+    : runtime.extensionPlan ?? (runtime.realEvidence ? runtime.unavailablePlan : {
+      unavailable: runtime.unavailablePlan, off: runtime.offPlan, checking: runtime.checkingPlan, rejected: runtime.rejectedPlan,
+    }[runtime.readiness]),
   getWindowsSandboxSubstrate: () => runtime.realEvidence ? runtime.unavailableMxc : ({ mxc: {
     state: "unavailable", reason: "container-unavailable",
     ...(runtime.typedPlatformAbsence ? { containerBackendAbsent: true } : {}),
@@ -892,7 +898,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.reason).toBe(disabled ? platformCause.code : undefined);
   });
 
-  it.each(["checking", "rejected", "refused record"])("keeps a separate %s refusal ahead of platform absence", async blocker => {
+  it.each(["checking", "rejected", "refused record"] as const)("keeps a separate %s refusal ahead of platform absence", async blocker => {
     if (blocker === "refused record") runtime.releaseRefused = true;
     else runtime.readiness = blocker;
     const ask = vi.fn(async () => new Map<string, "no">());

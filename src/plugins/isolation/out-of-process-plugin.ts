@@ -1,6 +1,7 @@
 import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
 import { getConfiguredHostResources } from "../../main/host-resources.js";
-import { assertWindowsExtensionStartAvailable, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
+import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
@@ -413,6 +414,7 @@ export interface ConfinedPluginChildSpec {
    * same object rather than at two derivations of it. `envelope.write` is what this spawn GRANTS for writing, not the whole set the child can write: see the spawn's own filesystem note below, and axis 6 of the admission record in the history of `out-of-process-plugins.ts`. */
   readonly envelope: DelegatedWorkerConfinement;
   readonly assertStillValid?: () => void;
+  readonly windowsAttempt?: WindowsExtensionAttempt;
   /**
    * Where this child may bind a Unix-domain socket, as
    * {@link resolvePluginSocketDir} derived it from the plugin's data directory.
@@ -629,12 +631,19 @@ export async function spawnConfinedPluginChild(
         // resolveReviewerSandboxCapability may report the real capability for them. Set ONLY on the wrapped path; an unwrapped spawn never marks.
         markPluginChildConfined(spec.pluginId);
       },
-      assertStillValid: () => {
+      assertStillValid: (phase, confinement) => {
         spec.assertStillValid?.();
         grant?.assertAlive();
         admitStart();
+        if (phase === "create") spec.windowsAttempt?.assertCreate(confinement === "windows-srt" ? "account" : "legacy");
       },
     });
+    const { windowsAttempt } = spec;
+    if (windowsAttempt) {
+      windowsAttempt.live();
+      child.once("close", () => { windowsAttempt.closing(); windowsAttempt.settle("verified"); });
+      child.once("error", () => { if (child.pid === undefined) windowsAttempt.settle("not-created"); });
+    }
     if (processLaunch && confinement !== "macos-sandbox" && confinement !== "linux-bubblewrap") {
       child.kill("SIGKILL");
       throw new ProcessEntryUnconfinedError();
@@ -682,6 +691,7 @@ export async function spawnConfinedPluginChild(
     let terminated = false;
     const processGroup = confinement === "macos-sandbox" || confinement === "linux-bubblewrap";
     const terminateChild = (): void => {
+      spec.windowsAttempt?.closing();
       if (terminated) return;
       terminated = true;
       if (processGroup) {
@@ -865,7 +875,7 @@ export function createOutOfProcessPluginFactory(
 ): RuntimePluginFactory {
   const childEntryPath = spec.childEntryPath ?? resolvePluginChildEntryPath();
   const pluginId = spec.principal ?? spec.manifest.id;
-  const jobKey = windowsExtensionJobKey("plugin-child", pluginId, "entry");
+  const key = windowsExtensionKey("plugin-child", pluginId, "entry");
   // Quarantine, termination tracking and the replacement refusal all live on the registration; without it a
   // native child could outlive an unverified termination unnoticed.
   if (spec.prepareMxcChild && !spec.registerSandboxEnvelope) {
@@ -873,7 +883,14 @@ export function createOutOfProcessPluginFactory(
   }
 
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
-    assertWindowsExtensionStartAvailable(jobKey);
+    const attempt = openWindowsExtensionAttempt(key);
+    try {
+      return await startPluginChild(context, attempt);
+    } finally {
+      attempt.abandon();
+    }
+  };
+  const startPluginChild = async (context: PluginRuntimeContext, attempt: WindowsExtensionAttempt): Promise<RuntimePlugin> => {
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
     const integrity = spec.localCapture?.capture.receipt ?? spec.integrity;
@@ -962,6 +979,7 @@ export function createOutOfProcessPluginFactory(
           ...(processLaunch ? { processEnv: processLaunch.env } : {}) };
         const floorPierces = declaredHostDirectoryFloorPierces(spec.manifest.sandbox);
         const terminating = () => {
+          attempt.closing();
           nativeRevoked = true;
           withdrawConfinement?.();
           registration?.terminating();
@@ -969,15 +987,17 @@ export function createOutOfProcessPluginFactory(
         const startMxc = async () => {
           const prepare = spec.prepareMxcChild ?? (isMxcExtensionBackendSelected() ? prepareMxcPluginChildLaunch : undefined);
           if (!prepare) throw new MxcProcessContractError("Container plugin launch plan is unavailable");
+          attempt.assertPrepare("mxc");
           const launch = await prepare({ ...intent, pluginDataDir: context.pluginDataDir, envelope });
           // Admission can await an incumbent's exit, so recheck its registration before and after spawn.
           return await spawnMxcPluginChild({
             ...launch,
             signal: local ? AbortSignal.any([launch.signal, local.signal]) : launch.signal,
-            assertCurrent: () => {
+            assertCurrent: phase => {
               assertLocalCurrent();
               registration?.assertCurrent();
               launch.assertCurrent();
+              if (phase === "create") attempt.assertCreate("mxc");
             },
           }, {
             ...intent,
@@ -999,7 +1019,7 @@ export function createOutOfProcessPluginFactory(
           if (spec.launch.kind !== "entry") throw new ProcessEntryUnconfinedError();
           const resources = getConfiguredHostResources();
           const start = await startTrustedWindowsExtension({
-            kind: "plugin-child", componentId: pluginId, jobKey, waitingKey: pluginChildStartKey(pluginId),
+            kind: "plugin-child", componentId: pluginId, attempt, waitingKey: pluginChildStartKey(pluginId),
             source: context.pluginRoot,
             generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity }),
             command: intent.command, args: intent.args, scripts: [childEntryPath, entryPath],
@@ -1021,23 +1041,31 @@ export function createOutOfProcessPluginFactory(
               signal: new AbortController().signal, release: () => Promise.resolve(),
             }, pluginId, "unconfined");
             native.onTerminating(terminating);
+            void start.process.exit.then(outcome => attempt.settle(outcome.kind === "unconfirmed" ? "unconfirmed" : "verified"));
           }
         }
         child = native;
+        attempt.live();
         // Named only once the child is admitted and running, so a refused launch records no notice.
         for (const notice of userDenyInsidePierceNotices(floorPierces)) log.warn(notice);
         logUserDeniesInsidePierces(pluginId, floorPierces);
         // Whoever starts termination (teardown, a transport fault, revocation or the child's own exit), the
         // registration learns at once, and an unverified result quarantines it without waiting for onClosed,
         // which a fault-driven termination never reaches.
-        native.waitForExit().catch((cleanupError: unknown) => {
+        void native.waitForExit().then(() => attempt.settle("verified"), (cleanupError: unknown) => {
+          attempt.settle("unconfirmed");
           registration?.quarantine(new PluginChildTerminationUnverifiedError(pluginId, { cause: cleanupError }).message);
         });
       } else child = await spawnConfinedPluginChild({
         pluginId,
         ...(extensionStart ? { extensionStart } : {}),
         envelope,
-        assertStillValid: () => { assertLocalCurrent(); registration?.assertCurrent(); },
+        assertStillValid: () => {
+          assertLocalCurrent();
+          registration?.assertCurrent();
+          attempt.assertPrepare(isPluginWorkerConfinementActive() ? "account" : "legacy");
+        },
+        ...(process.platform === "win32" ? { windowsAttempt: attempt } : {}),
         socketDir: resolvePluginSocketDir(context.pluginDataDir),
         launch: processLaunch ? { kind: "process", ...processLaunch } : { kind: "entry", childEntryPath },
       });
@@ -1046,6 +1074,7 @@ export function createOutOfProcessPluginFactory(
       assertLocalCurrent();
     } catch (error) {
       let failure = error;
+      if (!child) attempt.settle(error instanceof PluginChildTerminationUnverifiedError ? "unconfirmed" : "not-created");
       if (child) {
         child.link.terminate(`refused after spawn: ${errorMessage(error)}`);
         try {

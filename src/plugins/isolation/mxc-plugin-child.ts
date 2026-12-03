@@ -31,7 +31,7 @@ export interface MxcPluginChildLaunch {
    * envelope write root, or row-2 admission refuses the spawn. */
   readonly filesystemOwnership: MxcExtensionFilesystemOwnership;
   readonly signal: AbortSignal;
-  assertCurrent(): void;
+  assertCurrent(phase?: "create"): void;
   /** Release the planner's own state (staging tree, ownership capture) only after verified termination. */
   release(): void | Promise<void>;
 }
@@ -230,8 +230,8 @@ export async function spawnMxcPluginChild(
       baseEnv: intent.baseEnv,
       ...(intent.processEnv ? { holderEnv: intent.processEnv } : {}),
       signal: launch.signal,
-      assertStillValid: () => {
-        launch.assertCurrent();
+      assertStillValid: (phase) => {
+        launch.assertCurrent(phase);
         if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
         admitStart();
       },

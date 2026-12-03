@@ -240,7 +240,7 @@ export async function spawnWindowsBundledProcess(input: {
   readonly allowWrite: readonly string[];
   readonly egressOwner: WorkerEgressOwner;
   /** Recheck caller-owned admission at the queued grant and the actual spawn boundaries. */
-  readonly assertStillValid?: () => void;
+  readonly assertStillValid?: (phase?: "create") => void;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
   readonly userHookShellPlan?: HostShellExecutionPlan;
@@ -291,9 +291,9 @@ export async function spawnWindowsBundledProcess(input: {
       cwd: input.cwd ?? sandboxHome.path,
       ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),
       refreshStillValid: input.refreshStillValid,
-      assertStillValid: () => {
+      assertStillValid: phase => {
         held.assertAlive();
-        input.assertStillValid?.();
+        input.assertStillValid?.(phase);
       },
       onWrapped: () => {
         wrapped = true;
@@ -866,7 +866,7 @@ export interface MxcBundledHolderInput {
   /** Workspace roots beyond the authorized ones this holder writes (a user hook's cwd). */
   readonly workspaceRoots?: readonly string[];
   /** Synchronous caller authority, rechecked by row 2 immediately before native creation. */
-  readonly assertStillValid?: () => void;
+  readonly assertStillValid?: (phase?: "create") => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
   /** A worker's declared control mode; required for the worker role. */

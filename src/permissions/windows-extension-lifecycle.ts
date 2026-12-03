@@ -16,8 +16,8 @@ export interface WindowsExtensionCredentialBinding {
 interface HostBindings {
   readonly policyEpoch: () => string;
   readonly backendPlan: () => object | undefined;
-  readonly sandboxGeneration: () => number;
-  readonly capabilityGeneration: () => number;
+  readonly sandboxGeneration: () => string | number;
+  readonly capabilityGeneration: () => string | number;
   readonly backendLossEpoch: () => number;
   readonly limitationBackendLossEpoch?: number;
   readonly probeCurrent: (releasedPredecessor: boolean) => boolean;
@@ -26,6 +26,7 @@ interface HostBindings {
 export interface WindowsExtensionAttempt {
   enterHost(bindings: HostBindings): void;
   isHostCurrent(): boolean;
+  assertPrepare(route: Route, canHandoff?: boolean): void;
   needsHandoff(route: Route): boolean;
   handoff(route: Route): Promise<void>;
   assertCreate(route: Route): void;
@@ -54,6 +55,7 @@ const credentials = new Map<string, { revision: number; writers: number }>();
 const NOOP_ATTEMPT: WindowsExtensionAttempt = Object.freeze({
   enterHost() {},
   isHostCurrent: () => true,
+  assertPrepare() {},
   needsHandoff: () => false,
   async handoff() {},
   assertCreate() {},
@@ -140,6 +142,12 @@ export function openWindowsExtensionAttempt(
         && bindings.probeCurrent(releasedPredecessor);
     },
     isHostCurrent,
+    assertPrepare(route, canHandoff = false) {
+      assertAvailable();
+      const others = predecessors();
+      if (strict(route, others) && others.some(other => !canHandoff || other.state === "quarantined"
+        || (other.state !== "closing" && !other.retire))) throw refusal();
+    },
     needsHandoff(route) {
       const others = predecessors();
       return others.length > 0 && strict(route, others);

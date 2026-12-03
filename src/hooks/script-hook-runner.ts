@@ -1,8 +1,9 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { assertWindowsExtensionStartAvailable, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
-import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
+import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
@@ -50,7 +51,7 @@ import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
 import { runHttpHook, type HttpHookDefinition, type HttpHookRuntime } from "./http-hook-runner.js";
 import type { HookCommandAuthorizer } from "./hook-command-policy.js";
 import { containerHolderStopMs, MAX_TIMER_DELAY_MS } from "../shared/tool-timeout-policy.js";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
@@ -273,6 +274,7 @@ export async function runOneHookScript(
   let refreshCommandAllowed: (() => Promise<void>) | undefined;
   let assertCommandAllowed: (() => void) | undefined;
   let disposeCommandWorkingDirectory: (() => void) | undefined;
+  let attempt: WindowsExtensionAttempt | undefined;
   try {
   if (!confinement && options.authorizeCommand) {
     try {
@@ -339,9 +341,17 @@ export async function runOneHookScript(
   // The host classifies: the hook registry sets `confinement` and `pluginOwner` on every plugin hook.
   const userHook = !confinement && runnable.pluginOwner === undefined;
   const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
-  const jobKey = extensionPluginId === undefined ? undefined : windowsExtensionJobKey("plugin-hook", extensionPluginId, runnable.id);
   try {
-    if (jobKey !== undefined) assertWindowsExtensionStartAvailable(jobKey);
+    if (process.platform === "win32" && extensionPluginId !== undefined) {
+      const source = runnable.pluginOwner?.localExecution?.sourceId;
+      const owner = source === undefined ? extensionPluginId : JSON.stringify([source, extensionPluginId]);
+      // Projected entry IDs include array positions. Paths inside the generation move as a unit on activation.
+      const root = confinement?.generationRoot ?? cwd;
+      const command = runnable.command.map(arg => isAbsolute(arg) && isPathWithin(caseFoldForMatch(root), caseFoldForMatch(arg))
+        ? { relativePath: relative(root, arg) } : arg);
+      const component = sha256Hex(JSON.stringify([runnable.hookType, command]));
+      attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-hook", owner, component));
+    }
   } catch (error) {
     return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
   }
@@ -435,7 +445,9 @@ export async function runOneHookScript(
     // hook, each beside a private staging HOME/temp. The cwd is a workspace for the executable and concurrency rules.
     try {
       await refreshCommandAllowed?.();
-      const startMxc = () => spawnMxcBundledHolder({
+      const startMxc = async () => {
+        attempt?.assertPrepare("mxc");
+        const holder = await spawnMxcBundledHolder({
         label: `hook:${confinement?.pluginId ?? "user"}`,
         command: spawnCmd,
         args: spawnArgs,
@@ -447,9 +459,15 @@ export async function runOneHookScript(
         ownedReadRoots: confinement ? [confinement.generationRoot] : [],
         egressOwner: hookEgressOwner,
         workspaceRoots: confinement ? [] : [projectDir],
-        assertStillValid: assertHookStillAdmitted,
+        assertStillValid: phase => {
+          assertHookStillAdmitted();
+          if (phase === "create") attempt?.assertCreate("mxc");
+        },
         ...(abortSignal ? { signal: abortSignal } : {}),
       });
+        attempt?.live();
+        return holder;
+      };
       let limitation: MxcProtectedNameLimitationError | undefined;
       if (containedRoute) {
         try {
@@ -459,12 +477,12 @@ export async function runOneHookScript(
           limitation = error;
         }
       }
-      if (!contained && extensionPluginId !== undefined && jobKey !== undefined) {
+      if (!contained && extensionPluginId !== undefined && attempt !== undefined) {
         assertConfiguredLauncherEnvironment(runnable.env ?? {});
         const owner = runnable.pluginOwner;
         if (!owner) throw new Error("Plugin hook owner is unavailable");
         const start = await startTrustedWindowsExtension({
-          kind: "plugin-hook", componentId: pluginHookStartKey(extensionPluginId, runnable.id), jobKey,
+          kind: "plugin-hook", componentId: pluginHookStartKey(extensionPluginId, runnable.id), attempt,
           source: confinement?.generationRoot ?? cwd,
           generation: extensionStartIdentity({ generationId: owner.generationId, version: owner.pluginVersion, fingerprint: owner.fingerprint }),
           project: { id: projectDir, root: projectDir },
@@ -480,9 +498,15 @@ export async function runOneHookScript(
           },
           ...(limitation ? { limitation } : {}),
         }, startMxc);
-        contained = start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process);
+        if (start.route === "mxc") contained = start.process;
+        else {
+          attempt.live();
+          void start.process.exit.then(outcome => attempt?.settle(outcome.kind === "unconfirmed" ? "unconfirmed" : "verified"));
+          contained = windowsExtensionJobHolder(start.process);
+        }
       }
     } catch (error) {
+      attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
       if (abortSignal?.aborted) return deny("Hook execution cancelled");
       return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
     }
@@ -491,6 +515,7 @@ export async function runOneHookScript(
     try {
       assertConfiguredLauncherEnvironment(runnable.env ?? {});
       await refreshCommandAllowed?.();
+      attempt?.assertPrepare("account");
       windowsSpawn = await spawnWindowsBundledProcess({
         label: `hook:${confinement?.pluginId ?? "user"}`,
         command: spawnCmd,
@@ -501,11 +526,16 @@ export async function runOneHookScript(
         allowWrite: confinement ? [confinement.dataDir] : [projectDir],
         egressOwner: hookEgressOwner,
         refreshStillValid: refreshCommandAllowed,
-        assertStillValid: assertHookStillAdmitted,
+        assertStillValid: phase => {
+          assertHookStillAdmitted();
+          if (phase === "create") attempt?.assertCreate("account");
+        },
         ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,
       });
+      trackWindowsChild(windowsSpawn.child);
     } catch (error) {
+      attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
       return deny(`sandbox unavailable: ${(error as Error).message}`);
     }
   } else if (sandboxEnabled && hookResources) {
@@ -533,7 +563,7 @@ export async function runOneHookScript(
   // Before the child exists only the owner's never-spawned path releases; the Windows hold waits for its relay.
   const settlePreparedResources = (): void => {
     if (contained) {
-      stopPreparedHolder(contained, runnable.id);
+      stopPreparedHolder(contained, runnable.id, attempt);
     } else if (windowsSpawn) {
       windowsSpawn.releaseHold();
     } else if (hookResources) {
@@ -569,19 +599,27 @@ export async function runOneHookScript(
 
   if (contained) {
     auditLocalStart("stdio");
-    return await runContainedHook({ holder: contained, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
+    return await runContainedHook({ holder: contained, attempt, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
       outcome: (observed) => hookOutcome(forensics, deny, { ...observed, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start }) });
   }
 
+  function trackWindowsChild(child: ChildProcess): void {
+    if (!attempt) return;
+    attempt.live();
+    child.once("close", () => { attempt?.closing(); attempt?.settle("verified"); });
+    child.once("error", () => { if (child.pid === undefined) attempt?.settle("not-created"); });
+  }
   const startHook = (onSpawn?: (child: ChildProcess) => void): ChildProcess => {
     const executable = sandboxArgv || /[\\/]/u.test(spawnCmd) ? spawnCmd : resolveHostProgram(spawnCmd, spawnEnv);
     admitHook?.();
+    attempt?.assertCreate("legacy");
     const child = spawnManaged(
       executable, spawnArgs,
       { cwd, env: spawnEnv, stdio: targetLaunch?.withStdio(["pipe", "pipe", "pipe"]) ?? ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
       { label: "hook:script" }, onSpawn,
     );
+    trackWindowsChild(child);
     targetLaunch?.sendEnvironment(child);
     auditLocalStart("stdio");
     return child;
@@ -614,6 +652,7 @@ export async function runOneHookScript(
     try {
       child = windowsSpawn?.child ?? startHook();
     } catch (error) {
+      attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
       abortSignal?.removeEventListener("abort", onAbort);
       settlePreparedResources();
       resolve(deny(`hook spawn error: ${(error as Error).message}`));
@@ -685,7 +724,10 @@ export async function runOneHookScript(
     timer = setTimeout(() => {
       timedOut = true;
       forceKillManagedChildProcess(child, "hook timeout");
-      timeoutFallback = setTimeout(() => finish(child.exitCode), 1000);
+      timeoutFallback = setTimeout(() => {
+        attempt?.settle("unconfirmed");
+        finish(child.exitCode);
+      }, 1000);
     }, timeoutMs);
 
     child.on("close", (code: number | null, signal: NodeJS.Signals | null) => {
@@ -733,11 +775,18 @@ export async function runOneHookScript(
       });
     }
   });
-  } finally { disposeCommandWorkingDirectory?.(); }
+  } finally {
+    attempt?.abandon();
+    disposeCommandWorkingDirectory?.();
+  }
 }
 
-function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string): void {
-  void holder.release().catch((error: unknown) => log.warn("hook holder termination unverified: %s (%s)", hookId, (error as Error).message));
+function stopPreparedHolder(holder: MxcBundledHolder | WindowsExtensionJobHolder, hookId: string, attempt?: WindowsExtensionAttempt): void {
+  attempt?.closing();
+  void holder.release().then(() => attempt?.settle("verified"), (error: unknown) => {
+    attempt?.settle("unconfirmed");
+    log.warn("hook holder termination unverified: %s (%s)", hookId, (error as Error).message);
+  });
 }
 
 type HookResultForensics = Pick<ScriptHookInvocationResult, "hookPath" | "hookType" | "source" | "commandIdentity" | "pluginOwner">;
@@ -907,6 +956,7 @@ async function runPosixHook(input: {
  * dispose the container; the verdict waits for verified termination, and an unverified one denies with the lease kept. */
 async function runContainedHook(input: {
   readonly holder: MxcBundledHolder | WindowsExtensionJobHolder;
+  readonly attempt?: WindowsExtensionAttempt | undefined;
   readonly stdinJson: string;
   readonly timeoutMs: number;
   readonly abortSignal?: AbortSignal;
@@ -928,7 +978,17 @@ async function runContainedHook(input: {
   });
   let timedOut = false;
   let cancelled = false;
-  const stop = (): void => { void holder.release().catch(() => {}); };
+  const releaseHolder = async (): Promise<void> => {
+    input.attempt?.closing();
+    try {
+      await holder.release();
+      input.attempt?.settle("verified");
+    } catch (error) {
+      input.attempt?.settle("unconfirmed");
+      throw error;
+    }
+  };
+  const stop = (): void => { void releaseHolder().catch(() => {}); };
   const timer = setTimeout(() => { timedOut = true; stop(); }, input.timeoutMs);
   const onAbort = (): void => { cancelled = true; stop(); };
   input.abortSignal?.addEventListener("abort", onAbort, { once: true });
@@ -953,6 +1013,7 @@ async function runContainedHook(input: {
   try {
     const result = await Promise.race([owned.completion, unsettled]);
     if (result === "unsettled") {
+      input.attempt?.settle("unconfirmed");
       stop();
       return deny(t("be_scriptHookRunner.containedSettleDeadline", { ms: settleBudgetMs, code: "hook-settle-deadline" }),
         { rawStdout: stdout.text(), timedOut: true });
@@ -968,7 +1029,7 @@ async function runContainedHook(input: {
   }
   await Promise.race([stdoutEnded, new Promise<void>((resolveLate) => setTimeout(resolveLate, 1_000).unref())]);
   try {
-    await holder.release();
+    await releaseHolder();
   } catch (error) {
     return deny(t("be_scriptHookRunner.containedTerminationUnverified", { detail: (error as Error).message, code: "hook-termination-unverified" }),
       { rawStdout: stdout.text(), timedOut });
