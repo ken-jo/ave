@@ -4767,6 +4767,7 @@ export const en = {
   "pluginConfigTab.errorUninstall": "Failed to remove",
   "pluginConfigTab.successUninstall": "{displayName} removed",
   "pluginConfigTab.errorSaveSecret": "Failed to save secret value",
+  "pluginConfigTab.errorSourceChanged": "The active extension source changed. Review its current settings and try again.",
   "pluginConfigTab.successSaveSecret": "{key} saved",
   "pluginConfigTab.pageTitle": "Extensions",
   "pluginConfigTab.pageDescription": "Manage individual settings for installed extensions",

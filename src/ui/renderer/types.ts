@@ -35,7 +35,7 @@ import type { McpUiModelContextOutcome } from "../../mcp/mcp-app-model-context.j
 import type { SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
-import type { PluginConfigRecord } from "../../shared/plugin-config.js";
+import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
 import type {
   SubscriptionLoginMethod,
   SubscriptionRuntimeActionResult,
@@ -1603,16 +1603,16 @@ export type AvePolicyApi = {
 
 export type AvePluginConfigApi = {
   get: (pluginId: string) => Promise<
-    | { ok: true; config: PluginConfigRecord }
+    | { ok: true; config: PluginConfigRecord; schema: PluginConfigSchemaSummary | null; sourceToken: PluginConfigSourceToken }
     | { ok: false; error: string; message?: string }
   >;
-  set: (pluginId: string, config: Record<string, unknown>) => Promise<
+  set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
     | { ok: true; config: PluginConfigRecord }
     | { ok: false; error: string; message?: string }
   >;
   /** Fetch the manifest's declarative settings schema. */
   getSchema: (pluginId: string) => Promise<
-    | { ok: true; schema: PluginConfigSchemaSummary | null }
+    | { ok: true; schema: PluginConfigSchemaSummary | null; sourceToken: PluginConfigSourceToken }
     | { ok: false; error: string; message?: string }
   >;
   /**
@@ -1620,13 +1620,13 @@ export type AvePluginConfigApi = {
    * the encrypted keychain (`ave-secrets.json`) and the host strips any
    * stale cleartext mirror from `pluginConfigs`.
    */
-  setSecret: (pluginId: string, key: string, value: string) => Promise<
+  setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) => Promise<
     | { ok: true }
     | { ok: false; error: string; message?: string }
   >;
 
   listSecretKeys: (pluginId: string) => Promise<
-    | { ok: true; keys: string[] }
+    | { ok: true; keys: string[]; sourceToken: PluginConfigSourceToken }
     | { ok: false; error: string; message?: string }
   >;
 };

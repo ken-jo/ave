@@ -86,6 +86,18 @@ describe("preload — plugin webview asset URLs", () => {
     delete process.env.AVE_DEV_CONSOLE;
   });
 
+  it("forwards the Settings source token on config and secret writes", async () => {
+    const ave = await loadAveNamespace();
+    const pluginConfig = ave.pluginConfig as Window["ave"]["pluginConfig"];
+    const token = "local:fixture-source";
+
+    await pluginConfig.set("extension", token, { note: "saved" });
+    await pluginConfig.setSecret("extension", token, "token", "");
+
+    expect(mockInvoke).toHaveBeenCalledWith(CHANNELS.plugins.configSet, "extension", token, { note: "saved" });
+    expect(mockInvoke).toHaveBeenCalledWith(CHANNELS.plugins.configSecretSet, "extension", token, "token", "");
+  });
+
   it("keeps a provisional blank document unprivileged until the app document loads", async () => {
     const location = globalThis.location;
     try {

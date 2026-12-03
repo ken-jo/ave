@@ -11,7 +11,7 @@ import type { PluginCardSummary } from "../types.js";
 const mockCards = vi.fn(async () => [
   makePluginCard({}),
 ]);
-const mockGet = vi.fn(async () => ({ ok: true as const, config: { apiKey: "abc" } }));
+const mockGet = vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: { apiKey: "abc" } }));
 const mockSet = vi.fn(async () => ({
   ok: false as const,
   error: "unauthorized-frame",
@@ -205,6 +205,7 @@ describe("PluginConfigTab", () => {
     await waitFor(() => {
       expect(mockCards).toHaveBeenCalledOnce();
       expect(mockGet).toHaveBeenCalledWith("meeting");
+      expect(screen.getByRole("button", { name: "저장" })).toBeEnabled();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "저장" }));
@@ -912,7 +913,7 @@ describe("PluginConfigTab", () => {
         },
       },
     });
-    const meetingV2 = {
+    const meetingV2: PluginCardSummary = {
       ...meetingV1,
       version: "2.0.0",
       configSchema: {
@@ -924,10 +925,12 @@ describe("PluginConfigTab", () => {
     const cards = vi.fn()
       .mockResolvedValueOnce([meetingV1])
       .mockResolvedValueOnce([meetingV2]);
+    let schema: PluginCardSummary["configSchema"] = meetingV1.configSchema;
+    const get = vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: schema ?? null, config: {} }));
     let installResultHandler: ((payload: { slug: string; success: boolean; error?: string }) => void) | null = null;
     Object.defineProperty(window, "ave", {
       value: {
-        pluginConfig: { get: mockGet, set: mockSet },
+        pluginConfig: { get, set: mockSet },
       },
       writable: true,
       configurable: true,
@@ -954,6 +957,7 @@ describe("PluginConfigTab", () => {
     expect(screen.queryByText("Base URL")).toBeNull();
 
     await act(async () => {
+      schema = meetingV2.configSchema;
       installResultHandler?.({ slug: "meeting", success: true });
     });
 
@@ -1021,7 +1025,7 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
     const value = await screen.findByDisplayValue("abc");
     fireEvent.change(value, { target: { value: "007" } });
     fireEvent.click(screen.getByRole("button", { name: "저장" }));
-    await waitFor(() => expect(mockSet).toHaveBeenCalledWith("meeting", { apiKey: "007" }));
+    await waitFor(() => expect(mockSet).toHaveBeenCalledWith("meeting", "installed", { apiKey: "007" }));
   });
 
   it("preserves the typed secret when the host returns a failed save result", async () => {
@@ -1031,18 +1035,18 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
     const setSecret = vi.fn(async () => ({ ok: false as const, error: "plugin-config-secret-save-failed" }));
     Object.defineProperty(window, "ave", {
       value: { pluginConfig: {
-        get: vi.fn(async () => ({ ok: true as const, config: {} })), set: vi.fn(), setSecret,
-        listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+        get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: card.configSchema ?? null, config: {} })), set: vi.fn(), setSecret,
+        listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
       } }, writable: true, configurable: true,
     });
     stubPluginCards(vi.fn(async () => [card]));
     render(<PluginConfigTab />);
-    const input = await screen.findByTestId("pcfg:secret-extension:token:input");
-    fireEvent.change(input, { target: { value: "typed-secret" } });
+    await waitFor(() => expect(screen.getByTestId("pcfg:secret-extension:token:input")).toBeEnabled());
+    fireEvent.change(screen.getByTestId("pcfg:secret-extension:token:input"), { target: { value: "typed-secret" } });
     fireEvent.click(screen.getByTestId("pcfg:secret-extension:token:save"));
-    await waitFor(() => expect(setSecret).toHaveBeenCalledWith("secret-extension", "token", "typed-secret"));
+    await waitFor(() => expect(setSecret).toHaveBeenCalledWith("secret-extension", "installed", "token", "typed-secret"));
     await waitFor(() => expect(screen.getByTestId("pcfg:secret-extension:token:save")).not.toBeDisabled());
-    expect(input).toHaveValue("typed-secret");
+    expect(screen.getByTestId("pcfg:secret-extension:token:input")).toHaveValue("typed-secret");
   });
 
   it("renders the typed form when manifest declares configSchema and routes secrets through setSecret", async () => {
@@ -1060,7 +1064,7 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
         },
       }),
     ]);
-    const mockGetTyped = vi.fn(async () => ({ ok: true as const, config: {} }));
+    const mockGetTyped = vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: (await mockCardsTyped())[0]?.configSchema ?? null, config: {} }));
     const mockSetTyped = vi.fn(async () => ({ ok: true as const, config: { endpoint: "https://api" } }));
     const mockSetSecret = vi.fn(async () => ({ ok: true as const }));
 
@@ -1071,6 +1075,7 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
           set: mockSetTyped,
           getSchema: vi.fn(),
           setSecret: mockSetSecret,
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1108,9 +1113,10 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
     expect(secretSaveBtn).not.toBeNull();
     fireEvent.click(secretSaveBtn);
     await waitFor(() => {
-      expect(mockSetSecret).toHaveBeenCalledWith("with-schema", "apiKey", "sk-LIVE");
+      expect(mockSetSecret).toHaveBeenCalledWith("with-schema", "installed", "apiKey", "sk-LIVE");
       expect(mockSetTyped).not.toHaveBeenCalledWith(
         "with-schema",
+        "installed",
         expect.objectContaining({ apiKey: "sk-LIVE" }),
       );
     });
@@ -1242,9 +1248,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1311,9 +1317,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1375,9 +1381,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1420,9 +1426,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1468,9 +1474,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1523,9 +1529,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1574,9 +1580,9 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "ave", {
       value: {
         pluginConfig: {
-          get: vi.fn(async () => ({ ok: true as const, config: {} })),
+          get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: null, config: {} })),
           set: vi.fn(async () => ({ ok: true as const, config: {} })),
-          listSecretKeys: vi.fn(async () => ({ ok: true as const, keys: [] })),
+          listSecretKeys: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, keys: [] })),
         },
       },
       writable: true,
@@ -1979,7 +1985,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
         return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: schema save refused" };
       });
       Object.defineProperty(window, "ave", {
-        value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, config: {} })), set, setSecret: vi.fn(), listSecretKeys: vi.fn(async () => ({ ok: true, keys: [] })) } },
+        value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSchema.configSchema, config: {} })), set, setSecret: vi.fn(), listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
         writable: true,
         configurable: true,
       });
@@ -1987,7 +1993,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       render(<PluginConfigTab />);
       await screen.findByTestId("plugin-config-form:meeting");
       fireEvent.change(document.getElementById("pcfg:meeting:mode")!, { target: { value: "slow" } });
-      await waitFor(() => expect(set).toHaveBeenCalledWith("meeting", { mode: "slow" }));
+      await waitFor(() => expect(set).toHaveBeenCalledWith("meeting", "installed", { mode: "slow" }));
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: schema save refused");
     });
 
@@ -1999,15 +2005,16 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
         return { ok: false as const, error: "plugin-config-secret-save-failed", message: "Plugin secret saved but runtime reload refused: secret save refused" };
       });
       Object.defineProperty(window, "ave", {
-        value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, config: {} })), set: vi.fn(), setSecret, listSecretKeys: vi.fn(async () => ({ ok: true, keys: [] })) } },
+        value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSecret.configSchema, config: {} })), set: vi.fn(), setSecret, listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
         writable: true,
         configurable: true,
       });
       stubPluginCards(live.cards);
       render(<PluginConfigTab />);
-      fireEvent.change(await screen.findByTestId("pcfg:meeting:apiKey:input"), { target: { value: "sk-live" } });
+      await waitFor(() => expect(screen.getByTestId("pcfg:meeting:apiKey:input")).toBeEnabled());
+      fireEvent.change(screen.getByTestId("pcfg:meeting:apiKey:input"), { target: { value: "sk-live" } });
       fireEvent.click(screen.getByTestId("pcfg:meeting:apiKey:save"));
-      await waitFor(() => expect(setSecret).toHaveBeenCalledWith("meeting", "apiKey", "sk-live"));
+      await waitFor(() => expect(setSecret).toHaveBeenCalledWith("meeting", "installed", "apiKey", "sk-live"));
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: secret save refused");
     });
 
@@ -2079,4 +2086,89 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       expect((ko as Record<string, string>)[key]!.length, `ko ${key}`).toBeGreaterThan(0);
     }
   });
+});
+
+it("discards local config and credential drafts when the installed build becomes active", async () => {
+  const card = makePluginCard({
+    id: "secret-extension",
+    configSchema: { properties: { note: { type: "string" }, token: { type: "string", format: "secret" } } },
+  });
+  const localSource = "local:fixture-source";
+  let source: "installed" | typeof localSource = localSource;
+  let notifyRuntimeUpdated: () => void = () => { throw new Error("Runtime subscription missing"); };
+  const setSecret = vi.fn(async () => ({ ok: true as const }));
+  const get = vi.fn(async () => ({
+    ok: true as const,
+    sourceToken: source,
+    schema: source === "installed"
+      ? { properties: { note: { type: "string" }, token: { type: "string", format: "secret" }, installedOnly: { type: "string" } } }
+      : card.configSchema,
+    config: { note: source },
+  }));
+  setRendererApi({
+    listPluginCards: async () => [{ ...card, description: source }],
+    onPluginRuntimeUpdated: (callback: () => void) => {
+      notifyRuntimeUpdated = callback;
+      return () => undefined;
+    },
+  });
+  Object.assign(window.ave, {
+    pluginConfig: {
+      get, set: vi.fn(), setSecret,
+      listSecretKeys: async () => ({ ok: true as const, sourceToken: source, keys: source === "installed" ? ["token"] : [] }),
+    },
+  });
+  render(<PluginConfigTab initialPluginId={card.id} />);
+  const inputId = "pcfg:secret-extension:token:input";
+  const saveId = "pcfg:secret-extension:token:save";
+  fireEvent.change(await screen.findByDisplayValue(localSource), { target: { value: "local-note-draft" } });
+  fireEvent.change(screen.getByTestId(inputId), { target: { value: "local-credential-draft" } });
+  expect(screen.getByTestId(saveId)).toBeEnabled();
+  await act(async () => {
+    source = "installed";
+    notifyRuntimeUpdated();
+  });
+  await screen.findByDisplayValue("installed");
+  expect(document.getElementById("pcfg:secret-extension:installedOnly")).toBeEnabled();
+  expect(screen.queryByDisplayValue("local-note-draft")).not.toBeInTheDocument();
+  expect(screen.getByTestId(inputId)).toHaveValue("");
+  expect(screen.getByTestId(saveId)).toBeDisabled();
+  expect(setSecret).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByTestId(inputId), { target: { value: "new-installed-credential" } });
+  fireEvent.click(screen.getByTestId(saveId));
+  await waitFor(() => expect(setSecret).toHaveBeenCalledExactlyOnceWith(
+    card.id, "installed", "token", "new-installed-credential",
+  ));
+});
+
+it("localizes a stale-source refusal when a credential save races the Settings refresh", async () => {
+  const { ko } = await import("../../../i18n/messages/ko.js");
+
+  const card = makePluginCard({
+    id: "secret-extension",
+    configSchema: { properties: { token: { type: "string", format: "secret" } } },
+  });
+  const localSource = "local:fixture-source";
+  let source: "installed" | typeof localSource = localSource;
+  const setSecret = vi.fn(async () => ({
+    ok: false as const, error: "plugin-config-source-changed", message: "Extension source changed before saving settings.",
+  }));
+  stubPluginCards(vi.fn(async () => [card]));
+  Object.assign(window.ave, {
+    pluginConfig: {
+      get: async () => ({ ok: true as const, sourceToken: source, schema: card.configSchema ?? null, config: {} }),
+      listSecretKeys: async () => ({ ok: true as const, sourceToken: source, keys: [] }),
+      setSecret,
+    },
+  });
+  render(<PluginConfigTab />);
+  const inputId = "pcfg:secret-extension:token:input";
+  await waitFor(() => expect(screen.getByTestId(inputId)).toBeEnabled());
+  fireEvent.change(screen.getByTestId(inputId), { target: { value: "local-credential-draft" } });
+  source = "installed";
+  fireEvent.click(screen.getByTestId("pcfg:secret-extension:token:save"));
+  await waitFor(() => expect(screen.getByTestId("plugin-config:banner")).toHaveTextContent(ko["pluginConfigTab.errorSourceChanged"]));
+  expect(setSecret).toHaveBeenCalledExactlyOnceWith(card.id, localSource, "token", "local-credential-draft");
+  await waitFor(() => expect(screen.getByTestId(inputId)).toHaveValue(""));
 });

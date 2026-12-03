@@ -4769,6 +4769,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigTab.errorUninstall": "제거 실패",
   "pluginConfigTab.successUninstall": "{displayName} 제거 완료",
   "pluginConfigTab.errorSaveSecret": "비밀 값 저장 실패",
+  "pluginConfigTab.errorSourceChanged": "활성 확장 소스가 변경되었습니다. 현재 설정을 확인한 후 다시 시도하세요.",
   "pluginConfigTab.successSaveSecret": "{key} 저장 완료",
   "pluginConfigTab.pageTitle": "확장 기능",
   "pluginConfigTab.pageDescription": "설치된 익스텐션의 개별 설정을 관리합니다",

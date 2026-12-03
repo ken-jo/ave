@@ -9,6 +9,9 @@ export type PluginConfigValue =
 
 export type PluginConfigRecord = { [key: string]: PluginConfigValue };
 
+export type PluginConfigSourceToken = "installed" | `local:${string}`;
+export const PLUGIN_CONFIG_SOURCE_CHANGED = "plugin-config-source-changed";
+
 export const PLUGIN_CONFIG_RESERVED_KEYS = new Set([
   "__proto__",
   "constructor",

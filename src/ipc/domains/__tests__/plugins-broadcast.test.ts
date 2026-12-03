@@ -209,6 +209,7 @@ describe("plugins IPC lifecycle broadcast", () => {
     const result = await invoke(
       "ave:plugins:config:secret:set",
       "meeting",
+      "installed",
       "sttApiKey",
       "https://example.openai.azure.com/openai/deployments/gpt-4o-transcribe/audio/transcriptions",
     );
@@ -230,7 +231,7 @@ describe("plugins IPC lifecycle broadcast", () => {
 
     const result = await invoke("ave:plugins:config:secret:list-keys", "meeting");
 
-    expect(result).toEqual({ ok: true, keys: ["apiKey"] });
+    expect(result).toEqual({ ok: true, keys: ["apiKey"], sourceToken: "installed" });
   });
   it("broadcasts uninstall result to every app window", async () => {
     const { deps, appWindows } = await setup();

@@ -185,7 +185,7 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["settings", CHANNELS.shell.openExternal, ["https://example.com/"]],
   // Plugin management — the host settings screen, not the plugin bridge.
   ["plugins", CHANNELS.plugins.uninstall, ["p"]],
-  ["plugins", CHANNELS.plugins.configSecretSet, ["p", "k", "v"]],
+  ["plugins", CHANNELS.plugins.configSecretSet, ["p", "installed", "k", "v"]],
   ["plugins", CHANNELS.runtime.counts, []],
   ["plugins", CHANNELS.mcp.servers, []],
   ["plugins", CHANNELS.mcp.authenticate, ["server-a"]],

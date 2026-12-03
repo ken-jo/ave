@@ -748,7 +748,7 @@ describe("ave:plugins:config:set", () => {
         required: ["name"],
       },
     } as never);
-    expect(await invoke("ave:plugins:config:set", "plugin-config", config)).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", config)).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
     expect(setPluginConfig).not.toHaveBeenCalled();
     expect(restartPlugin).not.toHaveBeenCalled();
   });
@@ -766,7 +766,7 @@ describe("ave:plugins:config:set", () => {
       },
     } as never);
     deps.settingsService.hasStoredSecret.mockResolvedValueOnce(true);
-    expect(await invoke("ave:plugins:config:set", "plugin-config", { token: "must-not-persist" })).toMatchObject({ ok: true });
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { token: "must-not-persist" })).toMatchObject({ ok: true });
     expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith("plugin-config", {});
     expect(deps.settingsService.hasStoredSecret).toHaveBeenCalledExactlyOnceWith("plugin.plugin-config.token");
     expect(deps.settingsService.getSecret).not.toHaveBeenCalled();
@@ -779,7 +779,7 @@ describe("ave:plugins:config:set", () => {
         properties: { token: { type: "string", format: "secret" }, name: { type: "string" } }, required: ["token"],
       },
     } as never);
-    expect(await invoke("ave:plugins:config:set", "plugin-config", { name: "valid", token: "cleartext-does-not-count" }))
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { name: "valid", token: "cleartext-does-not-count" }))
       .toMatchObject({ ok: false, error: "plugin-config-secret-required" });
     expect(deps.settingsService.hasStoredSecret).toHaveBeenCalledExactlyOnceWith("plugin.plugin-config.token");
     expect(deps.settingsService.getSecret).not.toHaveBeenCalled();
@@ -792,14 +792,14 @@ describe("ave:plugins:config:set", () => {
     deps.pluginRuntime.getPluginManifest.mockReturnValue({
       id: "plugin-config", configSchema: { properties: { kept: { type: "invalid-type" } } },
     } as never);
-    expect(await invoke("ave:plugins:config:set", "plugin-config", { kept: "new" })).toMatchObject({ ok: false });
+    expect(await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" })).toMatchObject({ ok: false });
     expect(setPluginConfig).not.toHaveBeenCalled();
     expect(restartPlugin).not.toHaveBeenCalled();
   });
 
   it("deletes a secret instead of storing an empty plaintext value", async () => {
     const { deleteSecret, setSecret } = await setup();
-    expect(await invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", "")).toMatchObject({ ok: true });
+    expect(await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "")).toMatchObject({ ok: true });
     expect(deleteSecret).toHaveBeenCalledExactlyOnceWith("plugin.plugin-config.apiKey");
     expect(setSecret).not.toHaveBeenCalled();
   });
@@ -812,7 +812,7 @@ describe("ave:plugins:config:set", () => {
         required: ["apiKey"],
       },
     } as never);
-    expect(await invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", ""))
+    expect(await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", ""))
       .toMatchObject({ ok: false, error: "plugin-config-secret-required" });
     expect(deleteSecret).not.toHaveBeenCalled();
     expect(setSecret).not.toHaveBeenCalled();
@@ -829,7 +829,7 @@ describe("ave:plugins:config:set", () => {
       (_key, value) => { observed.push(value); },
     );
     try {
-      const result = await invoke("ave:plugins:config:set", "plugin-config", { kept: "new" });
+      const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
       expect(result).toEqual({ ok: true, config: { kept: "new" } });
       expect(observed).toEqual([undefined]);
     } finally {
@@ -850,7 +850,7 @@ describe("ave:plugins:config:set", () => {
     });
     await lockEntered;
 
-    const configSet = invoke("ave:plugins:config:set", "plugin-config", { kept: "new" });
+    const configSet = invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
     await Promise.resolve();
     expect(setPluginConfig).not.toHaveBeenCalled();
     expect(restartPlugin).not.toHaveBeenCalled();
@@ -875,7 +875,7 @@ describe("ave:plugins:config:set", () => {
     });
     await lockEntered;
 
-    const configSet = invoke("ave:plugins:config:set", "plugin-config", { kept: "stale" });
+    const configSet = invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "stale" });
     await Promise.resolve();
     expect(setPluginConfig).not.toHaveBeenCalled();
     deps.pluginRuntime.getPluginManifest.mockReturnValue(null);
@@ -894,7 +894,7 @@ describe("ave:plugins:config:set", () => {
     const { restartPlugin, setPluginConfig } = await setup();
     restartPlugin.mockResolvedValueOnce("failed");
 
-    const result = await invoke("ave:plugins:config:set", "plugin-config", { kept: "new" });
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
     expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
@@ -906,6 +906,7 @@ describe("settings for a selected local build", () => {
   const pluginId = "plugin-config";
   const sourceBinding = "a".repeat(64);
   const slot = `+local-builds+/${sourceBinding}`;
+  const localSource = `local:${slot}`;
 
   async function selectLocalBuild() {
     const harness = await setup();
@@ -938,14 +939,22 @@ describe("settings for a selected local build", () => {
       configs[id] = { ...config };
       return configs[id];
     });
-    expect(await invoke("ave:plugins:config:set", pluginId, { kept: "installed" })).toMatchObject({ ok: false });
+    expect(await invoke("ave:plugins:config:set", pluginId, localSource, { kept: "installed" })).toMatchObject({ ok: false });
     expect(setPluginConfig).not.toHaveBeenCalled();
-    expect(await invoke("ave:plugins:config:set", pluginId, { kept: "local" })).toEqual({ ok: true, config: { kept: "local" } });
+    expect(await invoke("ave:plugins:config:set", pluginId, localSource, { kept: "local" })).toEqual({ ok: true, config: { kept: "local" } });
     expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith(slot, { kept: "local" });
     expect(restartPlugin).not.toHaveBeenCalled();
-    expect(await invoke("ave:plugins:config:get", pluginId)).toEqual({ ok: true, config: { kept: "local" } });
+    expect(await invoke("ave:plugins:config:get", pluginId)).toMatchObject({
+      ok: true, config: { kept: "local" }, schema: { properties: { kept: { enum: ["local"] } } }, sourceToken: localSource,
+    });
+    expect(await invoke("ave:plugins:config:schema:get", pluginId)).toMatchObject({ ok: true, sourceToken: localSource });
     selectInstalled();
-    expect(await invoke("ave:plugins:config:get", pluginId)).toEqual({ ok: true, config: { kept: "installed" } });
+    expect(await invoke("ave:plugins:config:get", pluginId)).toMatchObject({
+      ok: true, config: { kept: "installed" }, sourceToken: "installed",
+    });
+    expect(await invoke("ave:plugins:config:set", pluginId, "installed", { kept: "updated" }))
+      .toEqual({ ok: true, config: { kept: "updated" } });
+    expect(configs).toEqual({ [slot]: { kept: "local" }, [pluginId]: { kept: "updated" } });
   });
 
   it("stores, lists and clears only the selected local credentials", async () => {
@@ -956,16 +965,36 @@ describe("settings for a selected local build", () => {
     setSecret.mockImplementation(async (key, value) => { secrets.set(key, value); });
     deleteSecret.mockImplementation(async (key) => { secrets.delete(key); });
     const list = () => invoke("ave:plugins:config:secret:list-keys", pluginId);
-    const save = (value: string) => invoke("ave:plugins:config:secret:set", pluginId, "apiKey", value);
-    expect(await list()).toEqual({ ok: true, keys: [] });
+    const save = (value: string) => invoke("ave:plugins:config:secret:set", pluginId, localSource, "apiKey", value);
+    expect(await list()).toEqual({ ok: true, keys: [], sourceToken: localSource });
     expect(await save("local-value")).toEqual({ ok: true });
     expect(setSecret).toHaveBeenCalledExactlyOnceWith(`plugin.${slot}.apiKey`, "local-value", { requireEncrypted: true });
-    expect(await list()).toEqual({ ok: true, keys: ["apiKey"] });
+    expect(await list()).toEqual({ ok: true, keys: ["apiKey"], sourceToken: localSource });
     expect(await save("")).toEqual({ ok: true });
     expect(deleteSecret).toHaveBeenCalledExactlyOnceWith(`plugin.${slot}.apiKey`);
     selectInstalled();
-    expect(await list()).toEqual({ ok: true, keys: ["apiKey"] });
+    expect(await list()).toEqual({ ok: true, keys: ["apiKey"], sourceToken: "installed" });
     expect(secrets.get(`plugin.${pluginId}.apiKey`)).toBe("installed-value");
+    expect(await invoke("ave:plugins:config:secret:set", pluginId, "installed", "apiKey", "updated-installed-value"))
+      .toEqual({ ok: true });
+    expect(secrets).toEqual(new Map([[`plugin.${pluginId}.apiKey`, "updated-installed-value"]]));
+  });
+
+  it("refuses writes and deletes with a token read before the source changed or with no token", async () => {
+    const { selectInstalled, setPluginConfig, setSecret, deleteSecret, restartPlugin } = await selectLocalBuild();
+    const snapshot = await invoke("ave:plugins:config:get", pluginId) as { sourceToken: string };
+    expect(snapshot.sourceToken).toBe(localSource);
+    selectInstalled();
+    const refusal = { ok: false, error: "plugin-config-source-changed", message: "Extension source changed before saving settings." };
+    for (const token of [snapshot.sourceToken, undefined]) {
+      expect(await invoke("ave:plugins:config:set", pluginId, token, { kept: "stale" })).toEqual(refusal);
+      expect(await invoke("ave:plugins:config:secret:set", pluginId, token, "apiKey", "stale-value")).toEqual(refusal);
+      expect(await invoke("ave:plugins:config:secret:set", pluginId, token, "apiKey", "")).toEqual(refusal);
+    }
+    expect(setPluginConfig).not.toHaveBeenCalled();
+    expect(setSecret).not.toHaveBeenCalled();
+    expect(deleteSecret).not.toHaveBeenCalled();
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 
   it("rejects queued local Settings writes if the installed build takes over", async () => {
@@ -980,12 +1009,12 @@ describe("settings for a selected local build", () => {
     });
     await entered.promise;
 
-    const config = invoke("ave:plugins:config:set", pluginId, { kept: "local" });
-    const secret = invoke("ave:plugins:config:secret:set", pluginId, "apiKey", "");
+    const config = invoke("ave:plugins:config:set", pluginId, localSource, { kept: "local" });
+    const secret = invoke("ave:plugins:config:secret:set", pluginId, localSource, "apiKey", "");
     release.resolve();
     await switching;
-    await expect(config).resolves.toMatchObject({ ok: false, error: "plugin-config-save-failed" });
-    await expect(secret).resolves.toMatchObject({ ok: false, error: "plugin-config-secret-save-failed" });
+    await expect(config).resolves.toMatchObject({ ok: false, error: "plugin-config-source-changed" });
+    await expect(secret).resolves.toMatchObject({ ok: false, error: "plugin-config-source-changed" });
     expect(setPluginConfig).not.toHaveBeenCalled();
     expect(deleteSecret).not.toHaveBeenCalled();
   });
@@ -996,7 +1025,7 @@ describe("config and secret saves whose restart the child factory refused", () =
     const harness = await setup();
     refuseRestart(harness);
 
-    const result = await invoke("ave:plugins:config:set", "plugin-config", { kept: "new" });
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
       ok: false,
@@ -1011,7 +1040,7 @@ describe("config and secret saves whose restart the child factory refused", () =
     harness.seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
     refuseRestart(harness);
 
-    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", "sk-live-000");
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
     expect(result).toMatchObject({
       ok: false,
@@ -1024,7 +1053,7 @@ describe("config and secret saves whose restart the child factory refused", () =
     const harness = await setup();
     refuseRestart(harness, { attempt: "restart", at: new Date(0).toISOString() });
 
-    const result = await invoke("ave:plugins:config:set", "plugin-config", { kept: "new" });
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({
       ok: false,
@@ -1037,7 +1066,7 @@ describe("config and secret saves whose restart the child factory refused", () =
     const harness = await setup();
     refuseRestart(harness, { attempt: "update" });
 
-    const result = await invoke("ave:plugins:config:set", "plugin-config", { kept: "new" });
+    const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
     expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
   });
@@ -1049,7 +1078,7 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     const { restartPlugin, setPluginConfig, setSecret, seedPluginConfig } = await setup();
     seedPluginConfig({ kept: "old" });
 
-    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", "sk-live-123");
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-123");
 
     expect(result).toEqual({ ok: true });
     expect(setSecret).toHaveBeenCalledWith("plugin.plugin-config.apiKey", "sk-live-123");
@@ -1062,7 +1091,7 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     // An update may reclassify an existing plaintext key as secret, leaving a legacy cleartext copy.
     seedPluginConfig({ kept: "old", apiKey: "sk-OLD-plaintext" });
 
-    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", "sk-live-456");
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-456");
 
     expect(result).toEqual({ ok: true });
     expect(setSecret).toHaveBeenCalledWith("plugin.plugin-config.apiKey", "sk-live-456");
@@ -1086,7 +1115,7 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     });
     await lockEntered;
 
-    const secretSet = invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", "sk-live-789");
+    const secretSet = invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-789");
     await Promise.resolve();
     expect(setPluginConfig).not.toHaveBeenCalled();
     expect(restartPlugin).not.toHaveBeenCalled();
@@ -1102,7 +1131,7 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
     restartPlugin.mockResolvedValueOnce("failed");
 
-    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "apiKey", "sk-live-000");
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
     expect(result).toMatchObject({ ok: false, error: "plugin-config-secret-save-failed" });
     expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
@@ -1113,7 +1142,7 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     const { restartPlugin, setPluginConfig, setSecret, seedPluginConfig } = await setup();
     seedPluginConfig({ kept: "old" });
 
-    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "kept", "not-a-secret");
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "kept", "not-a-secret");
 
     expect(result).toMatchObject({ ok: false, error: "plugin-config-secret-invalid-key" });
     expect(setSecret).not.toHaveBeenCalled();
