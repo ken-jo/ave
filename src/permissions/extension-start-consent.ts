@@ -1,4 +1,5 @@
 /** Per-start human consent for an extension start that nothing confines, and the starts waiting for it. */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
@@ -95,6 +96,7 @@ export interface PendingExtensionStart {
   readonly label: string;
   readonly cause: ExtensionStartUnconfinedCause;
   readonly trustedWindows?: TrustedWindowsExtensionDisclosure;
+  readonly trustedWindowsTakeover?: boolean;
   /** Re-runs the start after a yes; it picks the parked consent up by key. Absent: the owner's next start does. */
   readonly retry?: () => Promise<void>;
   /** Asked again before any card: the backend may have become ready since the start was refused. */
@@ -159,8 +161,13 @@ export const EXTENSION_START_GRANT_TTL_MS = 5 * 60_000;
 
 export interface TrustedWindowsStartAuthorization {
   readonly spend: () => boolean;
+  readonly isCurrent: () => boolean;
   readonly discard: () => void;
 }
+
+export const trustedWindowsDesktopOwner = new AsyncLocalStorage<{ readonly sessionId: string; readonly signal?: AbortSignal }>();
+
+export class TrustedWindowsDesktopRequiredError extends ExtensionStartConsentRequiredError {}
 
 const trustedWindowsAttempts = new Map<string, { readonly deadline: number }>();
 
@@ -171,9 +178,11 @@ export async function authorizeTrustedWindowsStart(input: {
   readonly trust: WindowsExtensionTrust;
   /** The caller checks live deny rules, owner/session, origin, exact identity and current admission in order. */
   readonly isCurrent: () => boolean;
+  readonly isTrustCurrent?: () => boolean;
 }): Promise<TrustedWindowsStartAuthorization | undefined> {
   const { start, session, trust } = input;
-  const current = () => input.isCurrent() && session.abortSignal?.aborted !== true;
+  const trustEpoch = trust.epoch;
+  const current = () => trust.epoch === trustEpoch && input.isCurrent() && session.abortSignal?.aborted !== true;
   if (!session.attended || !current()) return undefined;
   const now = Date.now();
   if ((trustedWindowsAttempts.get(start.key)?.deadline ?? 0) > now) return undefined;
@@ -193,7 +202,9 @@ export async function authorizeTrustedWindowsStart(input: {
       if (answers === undefined || typeof answers === "string" || !active()) return undefined;
       const answer = answers.get(attempt.key);
       if (answer !== "yes" && answer !== "trust-definition") return undefined;
-      if (answer === "trust-definition") revision = trust.remember(start.identity, active);
+      if (answer === "trust-definition" && input.isTrustCurrent?.() !== false) {
+        revision = trust.remember(start.identity, () => active() && input.isTrustCurrent?.() !== false);
+      }
     }
     const permit = mintAuthority(attempt, deadline);
     authority = permit;
@@ -202,6 +213,7 @@ export async function authorizeTrustedWindowsStart(input: {
       burnExtensionStartConsent(permit);
     };
     return {
+      isCurrent: () => Date.now() < deadline && current() && trust.revision(start.identity) === revision,
       spend: () => {
         try {
           if (!active() || trust.revision(start.identity) !== revision) return false;
@@ -469,6 +481,12 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
   // Every waiting start is sorted before anything is awaited, so the ones that need a person all reach the same card.
   for (const waiting of [...entries.values()]) {
     if (asking.has(waiting.key)) continue;
+    if (waiting.trustedWindowsTakeover) {
+      if (!session?.attended || trustedWindowsDesktopOwner.getStore()?.sessionId !== session.sessionId) continue;
+      forget(waiting.key);
+      await retryStart(waiting);
+      continue;
+    }
     let entry = waiting;
     const now = entry.recheck?.();
     if (now === "confined") {

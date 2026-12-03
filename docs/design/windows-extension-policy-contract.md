@@ -280,7 +280,7 @@ deny alongside the name-based deny. No upstream request has been posted.
 
 ### Trusted Windows host launch
 
-Owner decision 2026-12-03, pending implementation. The
+Owner decision 2026-12-03. The
 [permission decision tree](../architecture/permission-decision-tree.md)
 governs this separate launch plan. Prefer MXC when confined admission succeeds.
 Only an independent Windows plugin entry child, local stdio MCP server or

@@ -202,7 +202,7 @@ describe("the shared extension-start approval card", () => {
 
   it("has every card string in both languages", () => {
     const keys = Object.keys(en).filter((key) => key.startsWith("extensionStartCard.") || key === "extensionStart.cardBatch");
-    expect(keys).toHaveLength(20);
+    expect(keys).toHaveLength(26);
     for (const key of keys) {
       expect(ko[key as keyof typeof ko], key).toEqual(expect.any(String));
       expect(ko[key as keyof typeof ko], key).not.toBe("");

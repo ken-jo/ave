@@ -1,6 +1,10 @@
 /** MCP stdio servers as extension container holders (design row 5): initialize over native pipes, calls, cancellation by
  * disconnect, reconnect after verified termination, quarantine after unverified termination, env parity with the legacy
  * route and the 0.0.80 fallback. The holder adapter is mocked; its layout has its own tests. */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { configureHostResources } from "../../main/host-resources.js";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installProgramsOnPath } from "../../__tests__/support/planted-program-posix.js";
@@ -8,10 +12,16 @@ import { t } from "../../i18n/runtime.js";
 
 const state = vi.hoisted(() => ({
   selected: true,
+  startTrusted: vi.fn(),
   gateActive: true,
   holderSpawn: vi.fn(),
   legacySpawn: vi.fn(),
   posixWrap: vi.fn(),
+}));
+
+vi.mock("../../permissions/windows-extension-launch.js", () => ({
+  windowsExtensionPlatformCandidate: () => state.startTrusted.getMockImplementation() !== undefined,
+  startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
 }));
 
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
@@ -93,6 +103,7 @@ beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
   state.gateActive = true;
+  state.startTrusted.mockReset();
   state.holderSpawn.mockReset();
   state.legacySpawn.mockReset();
   state.posixWrap.mockReset();
@@ -102,6 +113,44 @@ beforeEach(() => {
 afterEach(() => {
   setProcessPlatform(REAL_PLATFORM);
   __resetWrappedMcpServersForTest();
+});
+
+describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
+  it.each(["omitted", "configured", "missing", "file"] as const)("uses the exact %s cwd", async (mode) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const sandboxRoot = mkdtempSync(join(tmpdir(), "mcp-own-cwd-"));
+    const configured = mkdtempSync(join(tmpdir(), "mcp-config-cwd-"));
+    const notDirectory = join(configured, "file");
+    writeFileSync(notDirectory, "");
+    const cwd = mode === "omitted" ? undefined : mode === "configured" ? configured : mode === "file" ? notDirectory : join(configured, "missing");
+    const instance = client({ command: process.execPath, sandboxRoot, cwd });
+    const fake = containedServer(LEGACY_HANDSHAKE);
+    const valid = mode === "configured" || mode === "omitted";
+    const { captureWindowsLaunchPath } = await import("../../permissions/windows-exact-image-launch.js");
+    state.selected = false;
+    state.startTrusted.mockImplementation(({ cwd: exact }: { cwd: string }) => {
+      captureWindowsLaunchPath(exact, "dir");
+      const { process: pipes } = fake.holder;
+      return { route: "ordinary-windows", process: { ...pipes, pid: pipes.id,
+        exit: pipes.completion.then(result => ({ kind: "verified", code: result.exitCode })),
+        stop: async () => { await fake.holder.release(); return { kind: "verified", code: 0 }; } } };
+    });
+    try {
+      if (valid) await instance.connect();
+      else await expect(instance.connect()).rejects.toThrow();
+      expect(state.startTrusted).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "mcp-stdio", cwd: cwd ?? sandboxRoot }), expect.any(Function));
+      expect(fake.received.some(message => message.method === "initialize")).toBe(valid);
+      expect(state.holderSpawn).not.toHaveBeenCalled();
+      expect(state.legacySpawn).not.toHaveBeenCalled();
+      expect(isMcpServerWrapped("fs")).toBe(false);
+    } finally {
+      await instance.disconnect();
+      rmSync(notDirectory, { force: true });
+      rmSync(configured, { recursive: true, force: true });
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("contained MCP stdio server", () => {

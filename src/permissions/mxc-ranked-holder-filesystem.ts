@@ -55,6 +55,9 @@ export function inspectMxcProtectedNameLimitation(
   const identity = (entry: AdmittedObligation | undefined) => entry === undefined ? undefined
     : JSON.stringify([entry.kind, entry.identity, entry.anchor, entry.chain]);
   const stagingName = stagingRoot === undefined ? undefined : win32.join(stagingRoot, ".ave");
+  // The private staging incarnation is retired before F. Seal its namespace and relative name.
+  const stablePath = (path: string) => stagingRoot !== undefined && isWindowsPathAtOrUnder(path, stagingRoot)
+    ? win32.join("<holder-staging>", win32.relative(stagingRoot, path)) : path;
   const scope: ProtectedNameScope[number][] = [];
   for (const { denied, grant } of conflicts) {
     const match = ranked.filter(row => row.obligation.polarity.effect === "deny" && samePath(row.path, denied));
@@ -62,10 +65,10 @@ export function inspectMxcProtectedNameLimitation(
     if (match.length === 0 || observed === undefined || match.some(row => row.obligation.polarity.access !== "write"
       || !samePath(row.obligation.target, denied) || identity(row.obligation) !== observed)) throw first;
     if (match.every(row => row.requiredWriteDeny === true)) {
-      scope.push({ denied, grant, kind: "required-protected-name" });
+      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "required-protected-name" });
     } else if (stagingName !== undefined && samePath(denied, stagingName)
       && match.every(row => row.obligation.origin.source === "per-command" && samePath(row.obligation.origin.row, stagingName))) {
-      scope.push({ denied, grant, kind: "staging" });
+      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "staging" });
     } else {
       throw first;
     }

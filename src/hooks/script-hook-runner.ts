@@ -1,5 +1,8 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
+import { exactImageHolder, type WindowsExactImageHolder } from "../permissions/windows-exact-image-launch.js";
+import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
@@ -347,7 +350,8 @@ export async function runOneHookScript(
     }
   }
   const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
-  if (extensionPluginId !== undefined && !containedRoute) {
+  const platformCandidate = extensionPluginId !== undefined && windowsExtensionPlatformCandidate();
+  if (extensionPluginId !== undefined && !containedRoute && !platformCandidate) {
     try {
       try {
         assertExtensionStartAllowed();
@@ -373,7 +377,7 @@ export async function runOneHookScript(
   let targetLaunch: SandboxTargetLaunch | undefined;
   let windowsSpawn: WindowsBundledSpawn | undefined;
   let sandboxArgv = false;
-  let contained: MxcBundledHolder | undefined;
+  let contained: MxcBundledHolder | WindowsExactImageHolder | undefined;
   // Bundled hooks require the worker-confinement gate; user hooks use the host-shell plan under which they were admitted, or its live plan.
   const sandboxEnabled = confinement
     ? isPluginWorkerConfinementActive()
@@ -399,12 +403,12 @@ export async function runOneHookScript(
     }
     admitHook?.();
   };
-  if (containedRoute) {
+  if (containedRoute || platformCandidate) {
     // Its own holder: generation read and data write for a plugin hook, the admitted script read and cwd write for a user
     // hook, each beside a private staging HOME/temp. The cwd is a workspace for the executable and concurrency rules.
     try {
       await refreshCommandAllowed?.();
-      contained = await spawnMxcBundledHolder({
+      const startMxc = () => spawnMxcBundledHolder({
         label: `hook:${confinement?.pluginId ?? "user"}`,
         command: spawnCmd,
         args: spawnArgs,
@@ -419,6 +423,33 @@ export async function runOneHookScript(
         assertStillValid: assertHookStillAdmitted,
         ...(abortSignal ? { signal: abortSignal } : {}),
       });
+      let limitation: MxcProtectedNameLimitationError | undefined;
+      if (containedRoute) {
+        try {
+          contained = await startMxc();
+        } catch (error) {
+          if (process.platform !== "win32" || extensionPluginId === undefined || !(error instanceof MxcProtectedNameLimitationError)) throw error;
+          limitation = error;
+        }
+      }
+      if (!contained && extensionPluginId !== undefined) {
+        assertConfiguredLauncherEnvironment(runnable.env ?? {});
+        const start = await startTrustedWindowsExtension({
+          kind: "plugin-hook", componentId: pluginHookStartKey(extensionPluginId, runnable.id),
+          source: confinement?.generationRoot ?? cwd,
+          generation: extensionStartIdentity({ pluginId: extensionPluginId, id: runnable.id, cwd, owner: runnable.pluginOwner ?? null }),
+          project: { id: projectDir, root: projectDir },
+          command: resolveHostProgram(spawnCmd, spawnEnv), args: spawnArgs,
+          scripts: runnable.fileDependencies?.map(file => resolve(cwd, file)) ?? [],
+          cwd, environment: Object.fromEntries(Object.entries(spawnEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+          isolation: "optional",
+          ...(abortSignal ? { signal: abortSignal } : {}),
+          ...(assertCommandAllowed ? { assertDenyRules: assertCommandAllowed } : {}),
+          assertCurrent: assertHookStillAdmitted,
+          ...(limitation ? { limitation } : {}),
+        }, startMxc);
+        contained = start.route === "mxc" ? start.process : exactImageHolder(start.process);
+      }
     } catch (error) {
       if (abortSignal?.aborted) return deny("Hook execution cancelled");
       return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
@@ -671,7 +702,7 @@ export async function runOneHookScript(
   } finally { disposeCommandWorkingDirectory?.(); }
 }
 
-function stopPreparedHolder(holder: MxcBundledHolder, hookId: string): void {
+function stopPreparedHolder(holder: MxcBundledHolder | WindowsExactImageHolder, hookId: string): void {
   void holder.release().catch((error: unknown) => log.warn("hook holder termination unverified: %s (%s)", hookId, (error as Error).message));
 }
 
@@ -841,7 +872,7 @@ async function runPosixHook(input: {
 /** A contained hook: JSON in on native stdin, bounded stdout/stderr, status from completion. Timeout and cancellation
  * dispose the container; the verdict waits for verified termination, and an unverified one denies with the lease kept. */
 async function runContainedHook(input: {
-  readonly holder: MxcBundledHolder;
+  readonly holder: MxcBundledHolder | WindowsExactImageHolder;
   readonly stdinJson: string;
   readonly timeoutMs: number;
   readonly abortSignal?: AbortSignal;

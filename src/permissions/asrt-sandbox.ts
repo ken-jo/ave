@@ -2087,7 +2087,7 @@ function readGrantsOutsideReadDenies(
 // the package does. A character class has no reading in the shared grammar, so it is read as any run, which can only widen the
 // match: no match means the deny cannot cover the path, and a match means it may (`certain: false`). The floor keeps its own
 // stricter matcher, where a class covers everything: it only withholds, never refuses.
-function userReadDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPath: string) => { readonly rule: string; readonly certain: boolean } | undefined {
+export function userReadDenyCovering(denied: readonly FilesystemPathEntry[]): (canonicalPath: string) => { readonly rule: string; readonly certain: boolean } | undefined {
   const matchers = denied.map((entry) => {
     if (typeof entry !== "string") {
       const literal = canonicalizePathForMatch(entry.path).replace(/\/+$/, "");

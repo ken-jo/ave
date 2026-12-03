@@ -19,11 +19,17 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 const state = vi.hoisted(() => ({
   selected: true as boolean | undefined,
   holderSpawn: vi.fn(),
+  startTrusted: vi.fn(),
   legacySpawn: vi.fn(),
   plainSpawn: vi.fn(),
   shellPlan: undefined as unknown,
   shell: { cmd: "C:\\Program Files\\Git\\bin\\bash.exe", shellArgs: (script: string) => ["-c", script], windowsFlavor: "msys" },
   startAllowed: vi.fn(),
+}));
+
+vi.mock("../../permissions/windows-extension-launch.js", () => ({
+  windowsExtensionPlatformCandidate: () => state.startTrusted.getMockImplementation() !== undefined,
+  startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
 }));
 
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
@@ -148,6 +154,7 @@ beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
   state.holderSpawn.mockReset();
+  state.startTrusted.mockReset();
   state.plainSpawn.mockReset();
   state.plainSpawn.mockImplementation(() => { throw new Error("unexpected plain launch"); });
   state.legacySpawn.mockReset();
@@ -173,6 +180,25 @@ describe("plugin hook under a selected container backend", () => {
     // The legacy guard and srt-win route are not consulted for a contained holder.
     expect(state.startAllowed).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
+  });
+
+  it.runIf(REAL_PLATFORM === "win32")("keeps its config cwd and JSON transport across the ordinary Windows boundary", async () => {
+    const fake = fakeHolder({ stdout: '{"action":"allow","reason":"managed"}' });
+    state.selected = false;
+    state.startTrusted.mockImplementation(() => {
+      const { process: pipes } = fake.holder;
+      return { route: "ordinary-windows", process: { ...pipes, pid: pipes.id,
+        exit: pipes.completion.then(result => ({ kind: "verified", code: result.exitCode })),
+        stop: async () => { await fake.holder.release(); return { kind: "verified", code: 0 }; } } };
+    });
+    await expect(runOneHookScript(pluginHook([process.execPath]), PAYLOAD, { cwd: projectDir }))
+      .resolves.toMatchObject({ decision: "allow", reason: "managed" });
+    expect(state.startTrusted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "plugin-hook", cwd: configDir, project: { id: projectDir, root: projectDir } }), expect.any(Function));
+    expect(JSON.parse(fake.input())).toMatchObject({ tool_name: "fs_write" });
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
+    expect(state.plainSpawn).not.toHaveBeenCalled();
   });
 
   it("gives the container the same host-owned variables the legacy route passes", async () => {

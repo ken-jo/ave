@@ -1554,6 +1554,7 @@ export type AvePermissionApi = {
   /** MUTATING: move one quarantined entry back to its original path. */
   watchedQuarantineRestore: (slot: string, index: number) => Promise<{ ok: true; restored: string } | { ok: false; error: string; message: string } | IpcErrorResult>;
   /** MUTATING: revoke one shell egress grant. */
+  windowsExtensionTrustRevoke: () => Promise<{ ok: boolean; error?: string } | IpcErrorResult>;
   egressGrantRevoke: (grant: RevocableEgressGrant) => Promise<{ ok: boolean; error?: string; message?: string; durabilitySyncFailed?: true } | IpcErrorResult>;
   /**
    * MUTATING: trigger the one-time Windows srt-win install (one self-elevating

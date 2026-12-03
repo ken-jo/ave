@@ -616,6 +616,7 @@ export function PermissionsTab({
   // this run. The stored value still decides the next run without it, so the control stays usable; what was missing was saying so.
   const envForcedPaths = useEnvForcedSettings();
   const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [extensionTrustStatus, setExtensionTrustStatus] = useState<"idle" | "saving" | "revoked" | "error">("idle");
   // Plugin-worker confinement: its own setting, so the shell toggle above never confines workers
   // and this one never confines shells. `AVE_PLUGIN_WORKER_CONFINEMENT=1` is OR-ed with it at boot.
   const [workBoardApprovalSurface, setWorkBoardApprovalSurface] = useState<WorkBoardToolApprovalSurface | "invalid" | null>(null);
@@ -1459,6 +1460,20 @@ export function PermissionsTab({
                 </p>
               ) : null}
               <WindowsExtensionStatus substrate={windowsSubstrate} />
+              <Button type="button" size="sm" variant="outline" disabled={extensionTrustStatus === "saving"}
+                onClick={async () => {
+                  setExtensionTrustStatus("saving");
+                  try {
+                    const result = await window.ave.permission.windowsExtensionTrustRevoke();
+                    setExtensionTrustStatus("ok" in result && result.ok ? "revoked" : "error");
+                  } catch {
+                    setExtensionTrustStatus("error");
+                  }
+                }}>
+                {t("permissionsTab.windowsExtensionTrustRevoke")}
+              </Button>
+              <p role="status">{extensionTrustStatus === "revoked" ? t("permissionsTab.windowsExtensionTrustRevoked")
+                : extensionTrustStatus === "error" ? t("permissionsTab.windowsExtensionTrustRevokeError") : ""}</p>
               {windowsSubstrate.extensionEgressIdentity === "shared" && windowsSubstrate.extensions === "srt-win" ? (
                 <p data-testid="os-sandbox-windows-shared-identity">{t("permissionsTab.osSandboxWindowsSharedIdentity")}</p>
               ) : null}

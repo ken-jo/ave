@@ -41,7 +41,7 @@ export interface MxcPluginChild {
   readonly pid: number;
   /** The container it runs in, reported only after native spawn and transport setup. Not named `confinement`: that
    * key marks the legacy confined child. */
-  readonly containerConfinement: MxcConfinedChildSpawn["confinement"];
+  readonly containerConfinement: MxcConfinedChildSpawn["confinement"] | "unconfined";
   /** Rejecting means termination is unverified; the owner must refuse replacement. */
   waitForExit(): Promise<void>;
   /** Told synchronously, once, when termination begins for any reason; replayed to late listeners. */
@@ -50,7 +50,7 @@ export interface MxcPluginChild {
 
 /** Adapt the owned streams without letting stream payloads or the supervisor PID select the recipient. */
 export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPluginChildLaunch, "signal" | "release">, pluginId: string,
-  confinement: MxcConfinedChildSpawn["confinement"]): MxcPluginChild {
+  confinement: MxcPluginChild["containerConfinement"]): MxcPluginChild {
   // Always take diagnostics, even when protocol construction has not begun.
   capturePluginStderr(owned.stderr, pluginId);
   let cleanup: Promise<void> | undefined;

@@ -63,6 +63,7 @@ try {
   const buildScript = join(buildRoot, 'scripts/build-windows-job.ps1');
   copyFileSync(new URL('./build-windows-job.ps1', import.meta.url), buildScript);
   copyFileSync(new URL('../native/windows-job/launcher.cpp', import.meta.url), join(buildRoot, 'native/windows-job/launcher.cpp'));
+  copyFileSync(new URL('../native/windows-job/exact-image.h', import.meta.url), join(buildRoot, 'native/windows-job/exact-image.h'));
   const build = () => execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', buildScript, '-Arch', process.arch], {
     env: windowsPowerShellEnv({ ...process.env, TEST: 'must-not-expand' }), encoding: 'utf8',
   });

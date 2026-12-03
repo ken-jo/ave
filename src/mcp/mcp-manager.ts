@@ -1,3 +1,4 @@
+import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
@@ -885,6 +886,7 @@ export class McpManager {
       if (isExtensionStartConsentRequired(err) && this.unconfinedStarts.get(config.id) === waitedAtEntry) {
         this.unconfinedStarts.set(config.id, config);
         deferExtensionStart({ key: mcpStdioStartKey(config.id), identity: mcpStdioStartIdentity(config), kind: "mcp-stdio", label: config.id, cause: err.unconfinedCause,
+          trustedWindowsTakeover: err instanceof TrustedWindowsDesktopRequiredError,
           recheck: () => probeExtensionStart(),
           // Only the config that was refused is retried: a removed server is not reconnected from here.
           retry: async () => {

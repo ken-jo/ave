@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { SecretStore } from "../lib/protected-secret-store.js";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, prepareAuthorityFileDirectory } from "../main/storage/feature-namespace.js";
 import { assertAveHomeInputWritable, readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import type { TrustedHostCause } from "./windows-extension-launch.js";
@@ -12,7 +12,7 @@ export interface WindowsLaunchPathIdentity {
   readonly fileId: string;
 }
 
-export interface WindowsLaunchFileIdentity extends WindowsLaunchPathIdentity {
+interface WindowsLaunchFileIdentity extends WindowsLaunchPathIdentity {
   readonly digest: string;
 }
 
@@ -69,6 +69,10 @@ interface TrustStorage {
 
 const namespace = openFeatureNamespace("permissions", undefined, { role: "authority" });
 
+export function prepareWindowsExtensionTrustStorage(): Promise<void> {
+  return prepareAuthorityFileDirectory(join(namespace.dir, WINDOWS_EXTENSION_TRUST_FILE));
+}
+
 const storage: TrustStorage = {
   read() {
     const input = readAveHomeInputSync(join(namespace.dir, WINDOWS_EXTENSION_TRUST_FILE), { requireRegularFile: true });
@@ -85,6 +89,9 @@ const storage: TrustStorage = {
 /** Exact receipts under docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch. */
 export class WindowsExtensionTrust {
   private readonly failedWrites = new Set<string>();
+  private generation = 0;
+
+  get epoch(): number { return this.generation; }
 
   constructor(private readonly store: TrustStorage = storage) {}
 
@@ -120,6 +127,15 @@ export class WindowsExtensionTrust {
     delete receipts[id];
     this.write(id, receipts);
     return true;
+  }
+
+  revokeAll(): void {
+    const ids = Object.keys(this.receipts());
+    this.generation++;
+    if (ids.length === 0) return;
+    for (const id of ids) this.failedWrites.add(id);
+    this.store.write({ version: 1, receipts: {} });
+    this.failedWrites.clear();
   }
 
   private write(id: string, receipts: TrustFile["receipts"]): void {

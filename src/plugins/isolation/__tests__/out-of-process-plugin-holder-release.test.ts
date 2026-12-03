@@ -11,6 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 const events = vi.hoisted(() => [] as string[]);
 
 const spawnConfinedChild = vi.hoisted(() => vi.fn());
+const startTrusted = vi.hoisted(() => vi.fn());
+vi.mock("../../../permissions/windows-extension-launch.js", () => ({
+  windowsExtensionPlatformCandidate: () => false,
+  startTrustedWindowsExtension: (...args: unknown[]) => startTrusted(...args),
+}));
+
 const spawnNativeChild = vi.hoisted(() => vi.fn());
 // The staging parent start-up establishes under the runtime root, as a synthetic path.
 vi.mock("../../../permissions/mxc-runtime-root.js", async (importOriginal) => {
@@ -240,6 +246,7 @@ afterEach(() => {
   loopback.channel = undefined;
   spawnConfinedChild.mockReset();
   spawnNativeChild.mockReset();
+  startTrusted.mockReset();
   if (previousAveHome === undefined) delete process.env.AVE_HOME;
   else process.env.AVE_HOME = previousAveHome;
   rmSync(root, { recursive: true, force: true });
@@ -324,6 +331,40 @@ describe.runIf(process.platform === "win32")("a stopped Windows child keeps its 
     expect(holder.dispose).toHaveBeenCalledOnce();
     expect(holder.quarantine).not.toHaveBeenCalled();
   });
+});
+
+it.runIf(process.platform === "win32")("uses the ordinary boundary and framed protocol for a verified Windows limitation", async () => {
+  const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
+  const denied = join(root, "protected");
+  const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
+    [{ denied, grant: root, kind: "required-protected-name" }]);
+  const prepareMxcChild = vi.fn(async () => { throw limitation; });
+  const { register } = registration();
+  const onChildSpawned = vi.fn();
+  const pipes = childPipes();
+  const exit = deferred<{ kind: "verified"; code: number }>();
+  const stop = vi.fn(async () => {
+    const outcome = { kind: "verified" as const, code: 0 };
+    exit.resolve(outcome);
+    return outcome;
+  });
+  startTrusted.mockResolvedValue({ route: "ordinary-windows", process: {
+    pid: 42, stdin: pipes.hostToChild, stdout: pipes.childToHost, stderr: new PassThrough(), exit: exit.promise, stop,
+  } });
+  const pluginRoot = join(root, "plugin");
+  const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild, registerSandboxEnvelope: register, onChildSpawned }));
+  const instance = await factory(runtimeContext({ pluginRoot, pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets") }));
+  try {
+    expect(startTrusted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "plugin-child", cwd: pluginRoot, limitation }), expect.any(Function));
+    expect(onChildSpawned).toHaveBeenCalledWith("unconfined");
+    expect(spawnConfinedChild).not.toHaveBeenCalled();
+    expect(spawnNativeChild).not.toHaveBeenCalled();
+  } finally {
+    const stopping = track(instance.stop?.());
+    await runOutStopGrace();
+    expect(await stopping.outcome).toBeUndefined();
+  }
 });
 
 describe("a stopped native child whose exit cannot be verified", () => {

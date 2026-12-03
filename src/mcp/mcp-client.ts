@@ -1,3 +1,6 @@
+import { exactImageHolder, type WindowsExactImageHolder } from "../permissions/windows-exact-image-launch.js";
+import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -474,7 +477,9 @@ export class McpClient {
       const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
-          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn)
+          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, () => {
+              if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
+            })
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined));
 
@@ -1749,7 +1754,7 @@ const terminatingContainedMcpServers = new Map<string, Promise<void>>();
 class StdioTransport implements McpTransport {
   readonly kind = "stdio" as const;
   /** The contained incarnation (`spawnMxcBundledHolder`) when the extension container backend is selected. */
-  private native: MxcBundledHolder | null = null;
+  private native: MxcBundledHolder | WindowsExactImageHolder | null = null;
   private nativeEnded = false;
   private process: ChildProcess | null = null;
   private inputBuffer = Buffer.alloc(0);
@@ -1770,7 +1775,8 @@ class StdioTransport implements McpTransport {
   private processStdin: Writable | null = null;
   private processStdout: Readable | null = null;
 
-  constructor(private readonly config: McpStdioServerConfig, private readonly admitStart?: AveHomeAuthorityEffect) {}
+  constructor(private readonly config: McpStdioServerConfig, private readonly admitStart?: AveHomeAuthorityEffect,
+    private readonly assertWindowsLaunchAllowed?: () => void) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1818,10 +1824,36 @@ class StdioTransport implements McpTransport {
 
     // A selected container backend runs the server as its own extension holder through the native entry; the legacy
     // wrap below would be refused by the start guard (`native-entry-required`).
+    const startMxc = () => this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv);
+    let limitation: MxcProtectedNameLimitationError | undefined;
     if (isMxcExtensionBackendSelected()) {
-      // The container gets no inherited environment, so its base is the forwarded runtime set (SystemRoot, COMSPEC,
-      // PATHEXT, …) the request validator requires, with the host-owned variables on top.
-      await this.openContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv);
+      try {
+        this.attachContained(await startMxc());
+        return;
+      } catch (error) {
+        if (process.platform !== "win32" || !(error instanceof MxcProtectedNameLimitationError)) throw error;
+        limitation = error;
+      }
+    }
+    if (limitation || windowsExtensionPlatformCandidate()) {
+      assertConfiguredLauncherEnvironment(holderEnv);
+      const safeEnvironment = buildSafeChildEnv(holderEnv);
+      const cwd = this.config.cwd === undefined ? this.config.sandboxRoot : this.config.cwd;
+      if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
+      const start = await startTrustedWindowsExtension({
+        kind: "mcp-stdio", componentId: this.config.id, waitingKey: mcpStdioStartKey(this.config.id),
+        source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
+        generation: mcpStdioStartIdentity(this.config),
+        command: resolveHostProgram(spawnCommand.command, safeEnvironment), args: spawnCommand.args,
+        cwd, environment: safeEnvironment, isolation: "optional",
+        ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
+        assertCurrent: () => {
+          if (this.closedExternally) throw new Error("MCP transport is closing");
+          this.admitStart?.();
+        },
+        ...(limitation ? { limitation } : {}),
+      }, startMxc);
+      this.attachContained(start.route === "mxc" ? start.process : exactImageHolder(start.process));
       return;
     }
 
@@ -1980,14 +2012,15 @@ class StdioTransport implements McpTransport {
   /** The container form: native pipes carry the MCP framing, and the server keeps its sandbox/data write roots and payload
    * read root. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
    * previous incarnation's verified termination and is refused for good when that termination is unverified. */
-  private async openContained(
+  private async prepareContained(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
     holderEnv: Record<string, string>,
-  ): Promise<void> {
+  ): Promise<MxcBundledHolder> {
     // The per-server sandbox root is persistent and already write-granted, so it is the default working directory; the
     // private staging HOME (removed with every incarnation) is the default only for a server without one.
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
+    if (process.platform === "win32" && this.config.cwd === "") throw new Error("Invalid Windows stdio MCP working directory");
     const id = this.config.id;
     const label = `mcp:${id}`;
     await terminatingContainedMcpServers.get(id);
@@ -1998,7 +2031,7 @@ class StdioTransport implements McpTransport {
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
     const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
     const payload = payloadRoot ? [payloadRoot] : [];
-    const holder = await spawnMxcBundledHolder({
+    return await spawnMxcBundledHolder({
       label,
       command: spawnCommand.command,
       args: spawnCommand.args,
@@ -2011,6 +2044,10 @@ class StdioTransport implements McpTransport {
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
     });
+  }
+
+  private attachContained(holder: MxcBundledHolder | WindowsExactImageHolder): void {
+    const id = this.config.id;
     this.native = holder;
     this.nativeEnded = false;
     this.processStdin = holder.process.stdin;
@@ -2033,7 +2070,7 @@ class StdioTransport implements McpTransport {
     ).catch((error: unknown) => log.error(`${id} contained exit handling failed: %s`, errorMessage(error)));
   }
 
-  private containedEnded(holder: MxcBundledHolder, detail: string): void {
+  private containedEnded(holder: MxcBundledHolder | WindowsExactImageHolder, detail: string): void {
     if (this.native !== holder || this.nativeEnded) return;
     this.nativeEnded = true;
     log.warn(`${this.config.id} contained process exited: ${detail}`);
@@ -2049,7 +2086,7 @@ class StdioTransport implements McpTransport {
     const isResponse = typeof response === "object" && response !== null && response.jsonrpc === "2.0"
       && (typeof response.id === "number" || typeof response.id === "string")
       && (Object.hasOwn(response, "result") || Object.hasOwn(response, "error"));
-    if (isResponse && this.native !== null && !this.nativeEnded && this.wrappedOwner === null) {
+    if (isResponse && this.native !== null && this.native.confinement !== "unconfined" && !this.nativeEnded && this.wrappedOwner === null) {
       this.wrappedOwner = markMcpServerWrapped(this.config.id);
     }
   }
@@ -2060,7 +2097,7 @@ class StdioTransport implements McpTransport {
     this.wrappedOwner = null;
   }
 
-  private releaseContained(holder: MxcBundledHolder): void {
+  private releaseContained(holder: MxcBundledHolder | WindowsExactImageHolder): void {
     const id = this.config.id;
     const pending = holder.release().catch((error: unknown) => {
       quarantinedContainedMcpServers.add(id);
