@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readLocalAgentPlugin } from "../../../studio/package.js";
+import { readLocalAgentPlugin, studioZip } from "../../../studio/package.js";
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
 
-import { ContentStore, stagedConsent, type ContentActivation } from "../../content/store.js";
+import { ContentStore, stageContentPackage, stageLocalAgentPlugin, stagedConsent, type ContentActivation, type StagedContent } from "../../content/store.js";
 import { ContentLedger, installPayloadDir } from "../../content/ledger.js";
 import { bindFolderAgentPluginProjection } from "../../content/installed-agent-plugin-projection.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../policy.js";
@@ -1017,6 +1017,177 @@ it.each(["reinstall", "uninstall"] as const)("withholds an unprovable folder rep
     expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
   } finally {
     platform.mockRestore();
+  }
+});
+
+describe.each([1, 2] as const)("v%i replacement journal", (version) => {
+  describe.each(["folder", "git", "zip"] as const)("%s Agent Plugin source", (source) => {
+    const actions = source === "folder" && version === 2
+      ? ["reinstall", "uninstall", "recover"] as const : ["reinstall", "uninstall"] as const;
+    it.each(actions)("resolves the journal through %s", async (action) => {
+      const { fs } = recordFixture("portable");
+      const { service, open, store, packages, activation, installers, workRoot } = await useInstalledStore(fs);
+      const files = [{ path: "plugin.json", data: Buffer.from(MANIFEST) }];
+      let staged: StagedContent | undefined;
+      let sourceId: string | null = null;
+      if (source === "folder") {
+        sourceId = (await service.addSource({ previewId: (await preview()).previewId })).id;
+        installers.content.install = async (captured) => {
+          staged = captured;
+          return store.install(captured);
+        };
+        await service.executeInstall((await service.planInstall({ sourceId, kind: "agent-plugin", name: "bundle" })).planId);
+      } else if (source === "git") {
+        sourceId = "fixture-git";
+        const commit = "a".repeat(40);
+        const tree = {
+          ensure: async () => {},
+          readFile: async () => Buffer.from(DESCRIPTOR),
+          exportPath: async (_path: string, dest: string) => {
+            await writeFile(join(dest, "plugin.json"), MANIFEST);
+            return [{ path: "plugin.json", size: Buffer.byteLength(MANIFEST), executable: false }];
+          },
+          revisionTime: async () => "2026-01-01T00:00:00Z",
+          synthesizedVersion: async () => "1.0.0",
+        };
+        staged = await stageContentPackage({
+          sourceId, sourceOrigin: "custom", snapshotCommit: commit, versionCommit: commit, packagePath: "packages/bundle",
+          kind: "agent-plugin", name: "bundle", version: "1.0.0", minAppVersion: "0.12.0",
+          components: deriveAgentPluginComponents(files),
+        }, { treeAt: () => tree, direct: false, rootName: "fixture" }, { workRoot });
+        await store.install(staged);
+      } else {
+        const archive = join(root, "bundle.zip");
+        await writeFile(archive, studioZip(files));
+        staged = stageLocalAgentPlugin((await readLocalAgentPlugin(archive)).files);
+        await store.install(staged);
+      }
+
+      const [previous] = store.list();
+      if (!staged || !previous) throw new Error("Expected staged and installed generations");
+      const installId = randomUUID();
+      const { agentPluginReceipt, ...origin } = previous.origin;
+      const candidate: typeof previous = { ...previous, origin: { ...origin, installId, payloadDir: installPayloadDir(previous.kind, previous.name, installId) } };
+      const predecessor: typeof previous = { ...previous, origin: { ...origin } };
+      if (version === 2) {
+        predecessor.origin.agentPluginReceipt = agentPluginReceipt;
+        candidate.origin.agentPluginReceipt = agentPluginReceipt?.provenance === "folder-record"
+          ? bindFolderAgentPluginProjection(candidate, agentPluginReceipt.projection) : agentPluginReceipt;
+      }
+      await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+      if (source === "folder" && version === 2 && action !== "recover") {
+        await writeFile(join(store.packageDir(previous), "plugin.json"), "Changed after install");
+      }
+      const ledgerPath = join(packages, "ledger.json");
+      const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous: predecessor } });
+      await writeFile(ledgerPath, journal);
+
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const reopened = await open();
+      if (action === "recover") {
+        expect(reopened.list()).toEqual([previous]);
+        expect(reopened.list("repair")).toEqual([]);
+        expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual([previous]);
+        expect(activation.activate).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version, packages: [previous] });
+        return;
+      }
+      expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
+      expect(reopened.list()).toEqual([]);
+      expect(reopened.list("management")).toMatchObject([{ kind: "agent-plugin", name: "bundle", origin: { sourceId } }]);
+      expect(reopened.list("repair")).toEqual(reopened.list("management"));
+      expect(await reopened.sweep()).toEqual([]);
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+      expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).toBe(MANIFEST);
+      expect(activation.activate).toHaveBeenCalledTimes(1);
+      if (action === "reinstall") {
+        await expect(reopened.install(staged)).rejects.toThrow();
+        expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+        const { entry } = await reopened.install(staged, { repairPendingInstall: true });
+        expect(entry.origin.installId).not.toBe(installId);
+        expect(entry.origin.installId).not.toBe(previous.origin.installId);
+        expect(activation.activate).toHaveBeenCalledTimes(2);
+        expect(activation.activate).toHaveBeenLastCalledWith(expect.anything(), entry, null, false, expect.any(String), undefined, expect.any(Function), undefined);
+      } else {
+        await expect(reopened.uninstall("agent-plugin", "bundle", EMPTY_MARKETPLACE_POLICY)).resolves.toMatchObject({ name: "bundle" });
+        expect(activation.deactivate).toHaveBeenCalledWith(expect.objectContaining({ name: "bundle" }), null, undefined, expect.any(Function), undefined, undefined);
+        expect(activation.activate).toHaveBeenCalledTimes(1);
+      }
+      const restarted = await open();
+      expect(restarted.list("repair")).toEqual([]);
+      expect((await restarted.load()).loaded).toHaveLength(action === "reinstall" ? 1 : 0);
+      expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
+    });
+  });
+});
+
+it.each(["reinstall", "uninstall", "retry after interruption"] as const)("keeps a settings-owned journal withheld through %s", async (action) => {
+  const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
+  const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
+  const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
+  const packages = join(root, "packages");
+  const profile = join(root, "profile");
+  const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
+  const connection = { connectionId: "fixture-chat", label: "Fixture", summary: "Messaging fixture", pairing: "one-time-code" as const,
+    credentials: [{ key: "token", label: "Token", secret: true }] };
+  const files = [{ path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false }];
+  const staged: StagedContent = {
+    plan: { kind: "messaging-connection", name: connection.connectionId, version: "1.0.0", sourceId: "fixture",
+      sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: "packages/fixture-chat",
+      minAppVersion: "0.12.0" },
+    content: { kind: "messaging-connection", connection }, files, contentSha256: expectedPayloadDigest(files),
+    minAppVersion: "0.12.0", hostProtocol: null,
+  };
+  const store = await ContentStore.open({ root: packages, activation: {
+    activate: async () => ({ retired: Promise.resolve() }), deactivate: async () => {}, approveComponents: async () => {},
+  } });
+  const { entry: previous } = await store.install(staged);
+  const installId = randomUUID();
+  const { kind, name } = previous;
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(kind, name, installId) } };
+  await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+  await mkdir(profile);
+  await writeFile(settingsFilePath(profile), JSON.stringify({ marketplace: { installedMessagingConnections: [connection] } }));
+
+  vi.stubEnv("AVE_HOME", root);
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    const makeSettings = () => new SettingsService(options);
+    const open = (settings: InstanceType<typeof SettingsService>) => ContentStore.open({ root: packages,
+      activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as Parameters<typeof createContentActivation>[0]),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    });
+    const settings = makeSettings();
+    const pending = await open(settings);
+    expect(pending.list()).toEqual([]);
+    expect(pending.list("management")).toEqual([previous]);
+    expect(pending.list("repair")).toEqual([previous]);
+    expect(settings.get("marketplace").installedMessagingConnections).toEqual([]);
+    await expect(pending.install(staged)).rejects.toThrow();
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+    if (action === "retry after interruption") {
+      const refuseSelection = vi.spyOn(settings, "patch").mockRejectedValueOnce(new Error("Settings selection interrupted"));
+      await expect(pending.install(staged, { repairPendingInstall: true })).rejects.toThrow("Settings selection interrupted");
+      refuseSelection.mockRestore();
+      const nextSettings = makeSettings();
+      const retry = await open(nextSettings);
+      expect(retry.list()).toEqual([]);
+      expect(retry.list("management")).toMatchObject([{ kind, name }]);
+      expect(nextSettings.get("marketplace").installedMessagingConnections).toEqual([]);
+      await retry.install(staged, { repairPendingInstall: true, switchSource: true });
+    } else if (action === "reinstall") await pending.install(staged, { repairPendingInstall: true });
+    else await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)).resolves.toEqual(previous);
+
+    const restartedSettings = makeSettings();
+    expect((await open(restartedSettings)).list()).toHaveLength(action === "uninstall" ? 0 : 1);
+    expect(restartedSettings.get("marketplace").installedMessagingConnections).toEqual(action === "uninstall" ? [] : [connection]);
+    expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
+  } finally {
+    platform.mockRestore();
+    vi.unstubAllEnvs();
   }
 });
 

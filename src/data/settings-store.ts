@@ -962,7 +962,7 @@ export class SettingsService {
     for (const key of changed) this.secretGenerations.set(key, (this.secretGenerations.get(key) ?? 0) + 1);
     this.notifyLeaseState();
   }
-  private readonly pendingMarketplaceContent?: MarketplaceContentRecovery;
+  private pendingMarketplaceContent?: MarketplaceContentRecovery;
   private marketplaceSelection: MarketplaceContentSelection["status"];
   private contentRepair = new Map<string, string | null>();
   private recoveryRecord?: ReadonlySet<string>;
@@ -1158,7 +1158,29 @@ export class SettingsService {
     }
   }
 
-  prepareHeldSettingsRepair(key: string): void {
+  async prepareHeldSettingsRepair(key: string, releaseJournal?: (validate: () => void) => Promise<void>): Promise<void> {
+    if (releaseJournal) {
+      const pending = this.pendingMarketplaceContent;
+      const source = this.settingsSource;
+      if (!source) throw new Error("Marketplace content recovery required for selection");
+      const validate = () => {
+        if (!isWindows() || !pending || pending.kind === "unavailable" || key !== `${pending.kind}:${pending.name}`
+          || this.pendingMarketplaceContent !== pending || this.isMarketplaceSelectionUnavailable()
+          || Object.hasOwn(this.saved.marketplace.contentSelections ?? {}, key)
+          || !this.settingsRecoverySourceMatches(source.bytes)) {
+          throw new Error("Marketplace content recovery required for selection");
+        }
+      };
+      validate();
+      await releaseJournal(validate);
+      this.recoveryRecord = updateRecoveryIdentities(marketplaceLedgerPath());
+      this.contentRepair.set(key, null);
+      omitMarketplaceContent(this.settings.marketplace, this.contentRepair);
+      this.settingsRecovery ??= { ...source, needsBackup: false, source: source.bytes ? "readable" : "missing" };
+      this.marketplaceSelection = "verified";
+      this.pendingMarketplaceContent = undefined;
+      return;
+    }
     const recovery = this.settingsRecovery;
     if (!isWindows() || !this.contentRepair.has(key) || !recovery?.source || this.pendingMarketplaceContent) {
       throw new Error("Marketplace content recovery required for selection");
@@ -1180,7 +1202,7 @@ export class SettingsService {
         ? { repair: this.contentRepair } : {}),
     };
     const selections = this.saved.marketplace.contentSelections;
-    if (!selections && this.marketplaceSelection === "missing") return { status: "missing" };
+    if (!pending && !selections && this.marketplaceSelection === "missing") return { status: "missing" };
     return {
       status: "verified",
       selections: structuredClone(selections ?? {}),

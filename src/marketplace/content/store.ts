@@ -29,7 +29,7 @@ import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
-import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
+import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, updateRecoveryIdentities, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -180,7 +180,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
   assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
-  prepareHeldSettingsRepair?(key: string): Promise<void>;
+  prepareHeldSettingsRepair?(key: string, releaseJournal?: (validate: () => void) => Promise<void>): Promise<void>;
   providerCredentialRevision?(preset: MarketplaceInstalledProviderPreset, installId: string): string | null;
   /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
   activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<{ retired: Promise<void> }>;
@@ -268,7 +268,7 @@ export class ContentStore {
     return withInstalledStateMutation(() => this.serialize(work));
   }
 
-  private async assertSettingsSelectionAvailable(kind: ContentKind, name: string): Promise<((prepared?: LedgerEntry) => void) | undefined> {
+  private async assertSettingsSelectionAvailable(kind: ContentKind, name: string, repairPendingInstall = false): Promise<((prepared?: LedgerEntry) => void) | undefined> {
     const { settingsSelections } = this.options;
     if (process.platform !== "win32" || !settingsSelections || !isSettingsOwnedContent(kind)) return;
     let snapshot = settingsSelections();
@@ -278,6 +278,25 @@ export class ContentStore {
       // A first ledger makes boot and sync treat its package inventory as complete.
       if (hasContentPayloadSync(this.options.root, CONTENT_KINDS) || await this.options.hasRetainedInventory?.()) throw unavailable();
     };
+    if (repairPendingInstall && snapshot.status === "verified" && snapshot.withheld === key) {
+      if (!this.options.activation.prepareHeldSettingsRepair) throw unavailable();
+      await this.options.activation.prepareHeldSettingsRepair(key, async (validate) => {
+        // Persist the settings fence before dropping the old ledger selection.
+        const ledgerPath = join(this.options.root, "ledger.json");
+        if (!updateRecoveryIdentities(ledgerPath, { add: [key] })?.has(key)) throw unavailable();
+        const released = await this.ledger.remove(kind, name, {
+          repairPendingInstall,
+          validate: () => {
+            validate();
+            if (!updateRecoveryIdentities(ledgerPath)?.has(key)) throw unavailable();
+          },
+          publish() {},
+        });
+        if (!released) throw unavailable();
+      });
+      snapshot = settingsSelections();
+      if (snapshot.status !== "verified" || !snapshot.repair?.has(key)) throw unavailable();
+    }
     if (snapshot.status === "unavailable" && snapshot.repair?.has(key)) {
       if (this.ledger.missing) await assertNoRetainedInventory();
       if (!this.options.activation.prepareHeldSettingsRepair) throw unavailable();
@@ -336,7 +355,7 @@ export class ContentStore {
   /** Check staged consent before writes; a refusal installs nothing. */
   async install(
     staged: StagedContent,
-    options: { switchSource?: boolean; adopt?: boolean; repairPendingFolder?: boolean; componentConsents?: readonly ComponentConsent[]; assertConsent?: (consent: ConsentFingerprint) => void } = {},
+    options: { switchSource?: boolean; adopt?: boolean; repairPendingInstall?: boolean; componentConsents?: readonly ComponentConsent[]; assertConsent?: (consent: ConsentFingerprint) => void } = {},
   ): Promise<{ action: InstallAction; entry: LedgerEntry }> {
     if ((staged.plan as PackagePlan).kind === "language") {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Language packages are no longer supported");
@@ -345,9 +364,8 @@ export class ContentStore {
     return this.mutate(async () => {
       const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
-      const repairPendingFolder = options.repairPendingFolder === true && staged.projection !== undefined;
-      this.ledger.assertNoPendingInstall(plan.kind, plan.name, repairPendingFolder);
-      const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
+      const repairPendingInstall = options.repairPendingInstall === true;
+      this.ledger.assertNoPendingInstall(plan.kind, plan.name, repairPendingInstall);
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
       const projection = staged.projection && structuredClone(staged.projection);
@@ -391,6 +409,7 @@ export class ContentStore {
         if (entry.origin.sourceId !== null) throw new Error("Folder Agent Plugin install requires a package record");
         entry.origin.agentPluginReceipt = { provenance: "local-package" };
       }
+      const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name, repairPendingInstall);
       if (validateSettingsSelection) {
         const credentialRevision = content.kind === "provider" && "preset" in content
           ? this.options.activation.providerCredentialRevision?.(content.preset, installId) : undefined;
@@ -416,7 +435,7 @@ export class ContentStore {
           const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
             const passive = await this.prepareProjection(entry, { entry, content: verifiedContent, dir });
             await this.ledger.put(entry, {
-              repairPendingFolder,
+              repairPendingInstall,
               validate: () => { passive?.validate(); publication?.validate(); },
               publish: () => { publication?.publish(); passive?.publish(); },
             });
@@ -553,22 +572,25 @@ export class ContentStore {
   /** Policy-locked source bindings cannot be removed; absent packages return null. */
   async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy): Promise<LedgerEntry | null> {
     return this.mutate(async () => {
-      const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name);
       const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
-      if (!entry) return null;
-      const repairPendingFolder = this.ledger.list(kind, undefined, "repair").some((row) => row.name === name);
-      this.ledger.assertNoPendingInstall(kind, name, repairPendingFolder);
+      if (!entry) {
+        await this.assertSettingsSelectionAvailable(kind, name);
+        return null;
+      }
+      const repairPendingInstall = this.ledger.list(kind, undefined, "repair").some((row) => row.name === name);
+      this.ledger.assertNoPendingInstall(kind, name, repairPendingInstall);
       const repairing = this.ledger.get(kind, name) === undefined;
-      // An unresolved folder journal cannot establish a policy binding.
-      const sourceId = repairPendingFolder || (repairing && entry.origin.sourceId === null)
+      // An unresolved install journal cannot establish a policy binding.
+      const sourceId = repairPendingInstall || (repairing && entry.origin.sourceId === null)
         ? requiredByPolicy(policy, kind, name)?.source ?? entry.origin.sourceId : entry.origin.sourceId;
       assertNotRequiredByPolicy(policy, kind, name, sourceId, "uninstall");
+      const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name, repairPendingInstall);
       const loaded = repairing ? null : await this.loadOne(entry);
       if (process.platform === "win32") {
         const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
           const passive = await this.prepareProjection(entry);
           await this.ledger.remove(kind, name, {
-            repairPendingFolder,
+            repairPendingInstall,
             validate: () => { passive?.validate(); publication?.validate(); },
             publish: () => { publication?.publish(); passive?.publish(); },
           });
@@ -585,7 +607,7 @@ export class ContentStore {
         const activation = await this.options.activation.deactivate(entry, loaded && "content" in loaded ? loaded.content : null,
           repairing ? undefined : this.packageDir(entry), select,
           removal ? () => validateSettingsSelection?.(removal) : validateSettingsSelection, removal);
-        if (this.ledger.get(kind, name) || (repairPendingFolder && this.ledger.hasPendingInstall)) {
+        if (this.ledger.get(kind, name) || (repairPendingInstall && this.ledger.hasPendingInstall)) {
           if (validateSettingsSelection) throw new Error("Content removal selection missing");
           await select?.();
         }

@@ -57,7 +57,7 @@ export interface ContentInstallerPort {
   list(): Promise<InstalledRecord[]>;
   installedComponents(name: string): Promise<AgentPluginComponents>;
   /** Adoption records activation already present in settings during migration. */
-  install(staged: StagedContent, options: InstallConsentOptions & { switchSource: boolean; adopt: boolean; repairPendingFolder?: boolean; componentConsents?: readonly ComponentConsent[] }): Promise<{ action: InstallAction }>;
+  install(staged: StagedContent, options: InstallConsentOptions & { switchSource: boolean; adopt: boolean; repairPendingInstall?: boolean; componentConsents?: readonly ComponentConsent[] }): Promise<{ action: InstallAction }>;
   /** Reconstructs missing consent from the originating catalog; null when not installed. */
   baseline(kind: PackageKind, name: string, descriptor: (origin: { sourceId: string | null; commit: string | null; packagePath: string; version: string }) => Promise<{ minAppVersion: string | null; hostProtocol: string | null } | null>): Promise<ConsentFingerprint | null>;
   /** The installed package's files; null when they no longer verify. */

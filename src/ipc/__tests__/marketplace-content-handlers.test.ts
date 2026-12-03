@@ -112,15 +112,15 @@ describe("registerMarketplaceContentHandlers", () => {
     expect(content.routineTemplates).toEqual([]);
   });
 
-  it("carries a withheld folder package key through the installed-content preload", async () => {
+  it("carries withheld journal package keys through the installed-content preload", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
-      const list = vi.fn(() => [{ kind: "agent-plugin", name: "1.local" }]);
+      const list = vi.fn(() => [{ kind: "agent-plugin", name: "1.local" }, { kind: "font", name: "fixture-font" }]);
       registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
         ...runtime(port), store: { list } as unknown as ContentStore,
       }));
       await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-        ok: true, content: { ...content, marketplaceRecoveryPackages: ["agent-plugin:1.local"] },
+        ok: true, content: { ...content, marketplaceRecoveryPackages: ["agent-plugin:1.local", "font:fixture-font"] },
       });
       expect(list).toHaveBeenCalledWith("repair");
     } finally {

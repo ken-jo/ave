@@ -135,8 +135,8 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
   };
 
   const activation: ContentActivation = {
-    async prepareHeldSettingsRepair(key) {
-      settings.prepareHeldSettingsRepair(key);
+    async prepareHeldSettingsRepair(key, releaseJournal) {
+      await settings.prepareHeldSettingsRepair(key, releaseJournal);
     },
     assertSettingsSelectionChange(kind, name) {
       settings.assertMarketplaceContentSelectionChange(kind, name);
@@ -445,8 +445,8 @@ export function registerMarketplaceContentHandlers(
     const repair = selection && selection.status !== "missing" ? selection.repair : undefined;
     const settingsRecovery = repair ? [...repair.keys()].filter(isSettingsContentKey)
       : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
-    const folderRecovery = process.platform === "win32" ? runtime.store.list("repair").map(({ kind, name }) => `${kind}:${name}`) : [];
-    const recovery = folderRecovery.length ? [...settingsRecovery ?? [], ...folderRecovery] : settingsRecovery;
+    const journalRecovery = process.platform === "win32" ? runtime.store.list("repair").map(({ kind, name }) => `${kind}:${name}`) : [];
+    const recovery = journalRecovery.length ? [...new Set([...settingsRecovery ?? [], ...journalRecovery])] : settingsRecovery;
     return { ok: true, content: {
       ...content,
       ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),

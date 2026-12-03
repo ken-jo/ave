@@ -182,7 +182,7 @@ interface StagedReview {
 
 interface InstallReview {
   reviewedAppVersion: string | null;
-  repairPendingFolder?: boolean;
+  repairPendingInstall?: boolean;
   assertConsent?: (consent: ConsentFingerprint) => void;
 }
 
@@ -1725,7 +1725,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   async executeInstall(planId: string, componentConsents: readonly ComponentConsent[] = [], reviewedAuthority = false): Promise<InstallResultView> {
     return this.executeInstallWithReview(planId, componentConsents, {
       reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null,
-      repairPendingFolder: reviewedAuthority,
+      repairPendingInstall: reviewedAuthority,
     });
   }
 
@@ -1866,7 +1866,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         switchSource: held.switchSource,
         adopt: held.adopt,
         componentConsents,
-        ...(review.repairPendingFolder && staged.projection ? { repairPendingFolder: true } : {}),
+        ...(review.repairPendingInstall ? { repairPendingInstall: true } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
       });
       result = { key: { sourceId: plan.sourceId, kind: plan.kind, name: plan.name }, version: plan.version, action: installActionView(outcome.action), rungs: [], connectionWarning: null };
