@@ -854,6 +854,7 @@ export class McpManager {
       undefined,
       marketplacePackage,
       retireIncumbent,
+      retireIncumbent !== undefined && existing?.ownsTrustedWindowsJob === true,
     );
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
@@ -1569,6 +1570,7 @@ export class McpManager {
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
           retireIncumbent,
+          retireIncumbent !== undefined && existing?.ownsTrustedWindowsJob === true,
         );
         try {
           await client.connect(signal);

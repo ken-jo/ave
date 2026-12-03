@@ -867,6 +867,8 @@ export interface MxcBundledHolderInput {
   readonly workspaceRoots?: readonly string[];
   /** Synchronous caller authority, rechecked by row 2 immediately before native creation. */
   readonly assertStillValid?: () => void;
+  /** Windows-only lifecycle barrier after MXC admission and before process creation. */
+  readonly beforeCreate?: () => Promise<void>;
   /** A worker's declared control mode; required for the worker role. */
   readonly workerTransport?: MxcConfinedChildSpec["workerTransport"];
   /** The live holder this one descends from: row 2 refuses the start once it is gone and ends this holder with it. */
@@ -952,6 +954,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       holder: Object.freeze({ label: input.label }),
       ...(input.floorPierces !== undefined ? { floorPierces: [...input.floorPierces] } : {}),
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
+      ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
       ...(input.signal ? { signal: input.signal } : {}),

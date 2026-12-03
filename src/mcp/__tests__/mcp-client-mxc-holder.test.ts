@@ -95,13 +95,14 @@ const LEGACY_HANDSHAKE: Record<string, Handler> = {
   "tools/call": () => ({ result: { content: [{ type: "text", text: "contained ok" }] } }),
 };
 
-function client(overrides: Record<string, unknown> = {}) {
+function client(overrides: Record<string, unknown> = {}, retireIncumbent?: () => Promise<void>, requiresIncumbentExit = false) {
   const config = {
     id: "fs", transport: "stdio" as const, command: "ave-mcp-fs", args: ["--root", "C:\\data"],
     sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox", env: { FS_MODE: "ro" }, apiKey: "k-123", apiKeyEnv: "FS_TOKEN", ...overrides,
   };
   const approval = stdioApproval(config.id, config.command, { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" });
-  return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch);
+  return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
+    undefined, undefined, undefined, undefined, undefined, undefined, retireIncumbent, requiresIncumbentExit);
 }
 
 beforeEach(() => {
@@ -195,23 +196,56 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
   });
 
   it("stages a confined replacement while the incumbent is still running", async () => {
-    state.selected = false;
     const incumbent = containedServer(LEGACY_HANDSHAKE);
     const replacement = containedServer(LEGACY_HANDSHAKE);
     const current = client({ id: "cross-route", command: process.execPath });
     const next = client({ id: "cross-route", command: process.execPath });
-    const { process: pipes } = incumbent.holder;
-    state.startTrusted.mockResolvedValue({ route: "ordinary-windows", process: {
-      ...pipes, pid: pipes.id, exit: pipes.completion.then(result => ({ kind: "verified", code: result.exitCode })),
-      stop: async () => { await incumbent.holder.release(); return { kind: "verified", code: 0 }; },
-    } });
-    state.holderSpawn.mockResolvedValue(replacement.holder);
+    state.holderSpawn.mockResolvedValueOnce(incumbent.holder).mockResolvedValueOnce(replacement.holder);
     try {
       await current.connect();
-      state.selected = true;
       await next.connect();
-      expect(state.holderSpawn).toHaveBeenCalledOnce();
+      expect(state.holderSpawn).toHaveBeenCalledTimes(2);
       expect(current.getState().status).toBe("connected");
+    } finally {
+      await current.disconnect();
+      await next.disconnect();
+    }
+  });
+
+  it.each(["verified", "unconfirmed"] as const)("waits for %s trusted host job exit before MXC creation", async (outcome) => {
+    state.selected = false;
+    const incumbent = containedServer(LEGACY_HANDSHAKE);
+    const replacement = containedServer(LEGACY_HANDSHAKE);
+    const config = { id: `trusted-to-mxc-${outcome}`, command: process.execPath };
+    const current = client(config);
+    const events: string[] = [];
+    const { process: pipes } = incumbent.holder;
+    state.startTrusted.mockResolvedValue({ route: "ordinary-windows", process: {
+      ...pipes, pid: pipes.id, exit: pipes.completion.then(() => ({ kind: outcome, code: 0 })),
+      stop: async () => {
+        await incumbent.holder.release();
+        events.push(outcome);
+        return { kind: outcome, code: 0 };
+      },
+    } });
+    state.holderSpawn.mockImplementation(async ({ beforeCreate }) => {
+      events.push("admitted");
+      await beforeCreate?.();
+      events.push("created");
+      return replacement.holder;
+    });
+    await current.connect();
+    expect(current.ownsTrustedWindowsJob).toBe(true);
+    const next = client(config, () => current.disconnect(true), current.ownsTrustedWindowsJob);
+    try {
+      state.selected = true;
+      if (outcome === "verified") {
+        await next.connect();
+        expect(events).toEqual(["admitted", "verified", "created"]);
+      } else {
+        await expect(next.connect()).rejects.toThrow("MCP holder teardown could not be verified");
+        expect(events).toEqual(["admitted", "unconfirmed"]);
+      }
     } finally {
       await current.disconnect();
       await next.disconnect();

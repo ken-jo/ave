@@ -7,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 
 const mockConnect = vi.fn().mockResolvedValue(undefined);
 const mockDisconnect = vi.fn().mockResolvedValue(undefined);
+let ownsTrustedWindowsJob = false;
 const mockGetState = vi.fn().mockReturnValue({
   id: "test-server",
   status: "connected" as const,
@@ -17,7 +18,15 @@ const mockUnregisterByMcp = vi.fn();
 
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
-    connect = mockConnect;
+    readonly ownsTrustedWindowsJob = ownsTrustedWindowsJob;
+    private readonly beforeCreate?: () => Promise<void>;
+    constructor(...args: ConstructorParameters<typeof import("../mcp-client.js").McpClient>) {
+      if (args[11]) this.beforeCreate = args[10];
+    }
+    async connect() {
+      await this.beforeCreate?.();
+      await mockConnect();
+    }
     disconnect = mockDisconnect;
     getState = mockGetState;
     setPublicationTargets() {}
@@ -108,15 +117,22 @@ describe("teardown paths EMIT onServerDisconnected (exactly once each)", () => {
 });
 
 describe("reconnect/replace paths EMIT ZERO (MINOR-1 regression)", () => {
-  it.runIf(process.platform === "win32")("waits for the incumbent stdio transport before forced reconnect", async () => {
+  it.runIf(process.platform === "win32").each([false, true])("orders forced reconnect for a trusted host incumbent (%s)", async (trustedHost) => {
     const mgr = await makeManager(vi.fn());
     const config: McpServerConfig = { id: "stdio-reconnect", transport: "stdio", command: "node", args: ["server.js"] };
-    await mgr.connectServer(config);
+    ownsTrustedWindowsJob = trustedHost;
+    try {
+      await mgr.connectServer(config);
+    } finally {
+      ownsTrustedWindowsJob = false;
+    }
     const events: string[] = [];
     mockDisconnect.mockImplementationOnce(async () => { events.push("incumbent exited"); });
     mockConnect.mockImplementationOnce(async () => { events.push("replacement started"); });
     await mgr.connectServer(config, { force: true });
-    expect(events).toEqual(["incumbent exited", "replacement started"]);
+    expect(events).toEqual(trustedHost
+      ? ["incumbent exited", "replacement started"]
+      : ["replacement started", "incumbent exited"]);
   });
 
   it("setApiKey does NOT emit (disconnect immediately followed by reconnect)", async () => {

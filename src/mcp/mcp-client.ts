@@ -407,6 +407,8 @@ interface PendingRequest extends PendingJsonRpcRequest<NodeJS.Timeout | null> {
 }
 
 export class McpClient {
+  private trustedWindowsJob = false;
+
   private readonly skills = new Map<string, McpSkill>();
   private nextRequestId = 1;
   private readonly pendingRequests = new Map<number, PendingRequest>();
@@ -454,6 +456,7 @@ export class McpClient {
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly retireIncumbent?: () => Promise<void>,
+    private readonly requiresIncumbentExit = false,
   ) {
     this.state = {
       id: config.id,
@@ -498,7 +501,7 @@ export class McpClient {
         ?? (this.config.transport === "stdio"
           ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject, this.marketplacePackage, this.retireIncumbent)
+            }, this.windowsProject, this.marketplacePackage, this.retireIncumbent, this.requiresIncumbentExit)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
 
@@ -510,6 +513,7 @@ export class McpClient {
       opening = this.transport;
       openPending = true;
       await opening.open();
+      this.trustedWindowsJob = opening instanceof StdioTransport && opening.ownsTrustedWindowsJob;
       openPending = false;
       signal?.throwIfAborted();
 
@@ -1034,6 +1038,10 @@ export class McpClient {
   setPublicationTargets(toolRegistry: ToolRegistry, governance = this.governance): void {
     this.toolRegistry = toolRegistry;
     this.governance = governance;
+  }
+
+  get ownsTrustedWindowsJob(): boolean {
+    return this.trustedWindowsJob;
   }
 
   /** 서버 연결 해제 + 도구 제거 */
@@ -1819,7 +1827,12 @@ class StdioTransport implements McpTransport {
     private readonly windowsProject?: WindowsExtensionProject | null,
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly retireIncumbent?: () => Promise<void>,
+    private readonly requiresIncumbentExit = false,
   ) {}
+
+  get ownsTrustedWindowsJob(): boolean {
+    return this.native?.confinement === "unconfined";
+  }
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -1867,7 +1880,16 @@ class StdioTransport implements McpTransport {
 
     // A selected container backend runs the server as its own extension holder through the native entry; the legacy
     // wrap below would be refused by the start guard (`native-entry-required`).
-    const startMxc = () => this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv);
+    const retireIncumbent = this.retireIncumbent;
+    const waitForIncumbent = retireIncumbent ? async () => {
+      await raceWithTimeout((async () => {
+        await retireIncumbent();
+        await this.assertTrustedStdioAvailable();
+      })(), TOOL_TIMEOUT_POLICY.windowsHoldStopMs,
+      () => new MxcProcessCleanupError("MCP stdio exit was not confirmed"));
+    } : undefined;
+    const beforeCreate = this.requiresIncumbentExit ? waitForIncumbent : undefined;
+    const startMxc = () => this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, beforeCreate);
     let limitation: MxcProtectedNameLimitationError | undefined;
     if (isMxcExtensionBackendSelected()) {
       try {
@@ -1892,7 +1914,6 @@ class StdioTransport implements McpTransport {
       if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
       const command = resolveHostProgram(spawnCommand.command, safeEnvironment);
       const identity = mcpStdioStartIdentity(this.config);
-      const retireIncumbent = this.retireIncumbent;
       const start = await startTrustedWindowsExtension({
         kind: "mcp-stdio", componentId: this.config.id, waitingKey: mcpStdioStartKey(this.config.id),
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
@@ -1908,13 +1929,7 @@ class StdioTransport implements McpTransport {
           this.startSignal?.throwIfAborted();
           this.admitStart?.();
         },
-        ...(retireIncumbent ? { retireIncumbent: async () => {
-          await raceWithTimeout((async () => {
-            await retireIncumbent();
-            await this.assertTrustedStdioAvailable();
-          })(), TOOL_TIMEOUT_POLICY.windowsHoldStopMs,
-            () => new MxcProcessCleanupError("MCP stdio exit was not confirmed"));
-        } } : {}),
+        ...(waitForIncumbent ? { retireIncumbent: waitForIncumbent } : {}),
         ...(limitation ? { limitation } : {}),
       }, startMxc);
       this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));
@@ -1933,7 +1948,7 @@ class StdioTransport implements McpTransport {
     if (retry ? isWindowsExtensionAccountConfinementActive() : isPluginWorkerConfinementActive()) {
       try {
         assertConfiguredLauncherEnvironment(holderEnv);
-        await this.openWrapped(spawnCommand, baseEnv);
+        await this.openWrapped(spawnCommand, baseEnv, beforeCreate);
         return;
       } catch (err) {
         // Wrap setup failed (e.g. ASRT could not produce an argv). FAIL CLOSED: do NOT silently fall back to an unconfined plain spawn; that
@@ -1951,6 +1966,13 @@ class StdioTransport implements McpTransport {
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
     if (retry) throw new MxcProcessContractError("The deferred Windows MCP admission no longer stands");
     const executable = resolveHostProgram(spawnCommand.command, baseEnv);
+    if (beforeCreate) {
+      this.admitStart?.();
+      await beforeCreate();
+      if (this.closedExternally) throw new Error("MCP transport is closing");
+      this.startSignal?.throwIfAborted();
+      assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
+    }
     this.admitStart?.();
     this.process = spawn(executable, spawnCommand.args, {
       stdio: ["pipe", "pipe", "pipe"],
@@ -1971,9 +1993,10 @@ class StdioTransport implements McpTransport {
   private async openWrapped(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
+    beforeCreate?: () => Promise<void>,
   ): Promise<void> {
     if (process.platform === "win32") {
-      await this.openWrappedWindows(spawnCommand, baseEnv);
+      await this.openWrappedWindows(spawnCommand, baseEnv, beforeCreate);
       return;
     }
 
@@ -2053,6 +2076,7 @@ class StdioTransport implements McpTransport {
   private async openWrappedWindows(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
+    beforeCreate?: () => Promise<void>,
   ): Promise<void> {
     const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
@@ -2069,6 +2093,11 @@ class StdioTransport implements McpTransport {
       allowWrite,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
       ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      ...(beforeCreate ? { refreshStillValid: async () => {
+        await beforeCreate();
+        if (this.closedExternally) throw new Error("MCP transport is closing");
+        this.startSignal?.throwIfAborted();
+      } } : {}),
     });
     this.wrappedThroughAsrt = true;
     this.sandboxHomeCleanup = spawned.releaseHold;
@@ -2086,6 +2115,7 @@ class StdioTransport implements McpTransport {
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
     holderEnv: Record<string, string>,
+    beforeCreate?: () => Promise<void>,
   ): Promise<MxcBundledHolder> {
     // The per-server sandbox root is persistent and already write-granted, so it is the default working directory; the
     // private staging HOME (removed with every incarnation) is the default only for a server without one.
@@ -2113,6 +2143,7 @@ class StdioTransport implements McpTransport {
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      ...(beforeCreate ? { beforeCreate } : {}),
     });
   }
 

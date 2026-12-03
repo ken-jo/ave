@@ -199,6 +199,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly parent?: MxcConfinedChildSpawn;
   /** The adapter's own check of the exact request, on a snapshot, before the receipt is minted. A throw refuses the start. */
   readonly assertRequest?: (request: ContainerRequest, admittedCwd: string) => void;
+  /** Windows-only lifecycle barrier after MXC admission and before process creation. */
+  readonly beforeCreate?: () => Promise<void>;
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
   readonly workerTransport?: PluginWorkerControl;
   readonly signal?: AbortSignal;
@@ -768,6 +770,15 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         const hold = await pinShellWorkingDirectory(windowsCwd(), true);
         if (hold === undefined) throw cwdRefusal();
         cwdHold = hold;
+        if (spec.beforeCreate) {
+          withLocalityDecision(() => {
+            recheck("before native creation");
+            assertPreparation();
+            assertMxcExtensionAdmission(admission, currentIdentity());
+          });
+          startSignal.throwIfAborted();
+          await spec.beforeCreate();
+        }
         startSignal.throwIfAborted();
         owned = await spawnMxcExtensionProcess(request, {
           cwdHold: hold,
