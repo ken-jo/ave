@@ -405,8 +405,13 @@ describe("installed content mutation admission", () => {
     expect(readFileSync(settingsPath)).toEqual(original);
     const ledgerPath = join(packageRoot, "ledger.json");
     const stagedLedger = readFileSync(ledgerPath);
-    const revisions = JSON.parse(stagedLedger.toString("utf8")).settingsRevisions as storeModule.LoadedContent["entry"][];
+    const stagedDocument = JSON.parse(stagedLedger.toString("utf8"));
+    const revisions = stagedDocument.settingsRevisions as storeModule.LoadedContent["entry"][];
     expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual([true]);
+    if (process.platform === "win32") expect(stagedDocument).toMatchObject({ version: 3, selectionPublication: "rename" });
+    const sweptLedger = process.platform === "win32"
+      ? Buffer.from(`${JSON.stringify({ ...stagedDocument, selectionPublication: "write-through" }, null, 2)}\n`)
+      : stagedLedger;
 
     for (let restart = 0; restart < 2; restart++) {
       const restarted = bootSettings();
@@ -419,7 +424,7 @@ describe("installed content mutation admission", () => {
       const reopened = await open(restarted);
       expect(await reopened.sweep()).toEqual([]);
       expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual(legacy);
-      expect(readFileSync(ledgerPath)).toEqual(stagedLedger);
+      expect(readFileSync(ledgerPath)).toEqual(sweptLedger);
     }
 
     const altered = JSON.parse(original.toString("utf8")) as AppSettings;
