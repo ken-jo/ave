@@ -1,4 +1,5 @@
 use crate::windows::*;
+use std::cell::Cell;
 use std::ptr::null_mut;
 
 const SEPARATOR: u16 = b'\\' as u16;
@@ -10,6 +11,7 @@ pub struct Facts {
     pub exists: Option<bool>,
     pub canonical: Vec<u16>,
     pub id: FileId,
+    pub legacy_only: bool,
     pub legacy: Legacy,
     pub change: i64,
     pub filesystem: Vec<u16>,
@@ -102,8 +104,20 @@ pub fn child_name<'a>(above: &[u16], component: &'a [u16]) -> &'a [u16] {
 }
 
 pub(crate) fn read_facts(handle: Raw) -> Result<Facts, u32> {
+    read_facts_with(handle, false)
+}
+
+fn read_facts_with(handle: Raw, capture: bool) -> Result<Facts, u32> {
     let tag = tag(handle)?;
-    let id = file_id(handle)?;
+    let identity = file_id(handle);
+    #[cfg(feature = "fixture")]
+    let identity = if capture { capture_identity_fixture::file_id_result(identity) } else { identity };
+    let (id, legacy_only) = match identity {
+        Ok(id) => (id, capture && id.bytes == [0; 16]),
+        // The legacy identity is meaningful here only while this handle is held.
+        Err(1 | 50 | 87 | 120 | 124) if capture => (FileId::default(), true),
+        Err(error) => return Err(error),
+    };
     let change = basic(handle)?.change;
     let legacy = legacy(handle)?;
     let mut filesystem = vec![0; 261];
@@ -125,13 +139,15 @@ pub(crate) fn read_facts(handle: Raw) -> Result<Facts, u32> {
         filesystem.clear();
     }
 
-    let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, 0) };
+    // Use the opened NT name, independent of DOS drive letters and normalization.
+    let name_flags = if capture { 2 | 8 } else { 0 };
+    let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, name_flags) };
     if length == 0 || length > 32768 {
         return Err(last_error());
     }
     let mut canonical = vec![0; length as usize + 1];
     let written = unsafe {
-        GetFinalPathNameByHandleW(handle, canonical.as_mut_ptr(), canonical.len() as u32, 0)
+        GetFinalPathNameByHandleW(handle, canonical.as_mut_ptr(), canonical.len() as u32, name_flags)
     } as usize;
     if written == 0 || written >= canonical.len() {
         return Err(last_error());
@@ -141,6 +157,7 @@ pub(crate) fn read_facts(handle: Raw) -> Result<Facts, u32> {
         exists: Some(true),
         canonical,
         id,
+        legacy_only,
         legacy,
         change,
         filesystem,
@@ -215,17 +232,46 @@ fn reparse_target(handle: Raw, tag: u32) -> Option<Vec<u16>> {
 }
 
 pub fn verify(pinned: &PinnedPath) -> bool {
+    verify_with(pinned, false)
+}
+
+pub fn verify_capture(pinned: &PinnedPath) -> bool {
+    verify_with(pinned, true)
+}
+
+fn verify_with(pinned: &PinnedPath, capture: bool) -> bool {
     pinned
         .handles
         .iter()
         .zip(&pinned.facts)
         .all(|(handle, previous)| {
-            read_facts(handle.raw()).is_ok_and(|current| {
+            read_facts_with(handle.raw(), capture).is_ok_and(|current| {
                 current.id == previous.id
+                    && current.legacy_only == previous.legacy_only
+                    && (!current.legacy_only || (current.legacy.volume == previous.legacy.volume
+                        && current.legacy.index() == previous.legacy.index()))
                     && current.tag == previous.tag
                     && current.canonical == previous.canonical
             })
         })
+}
+
+/// The normalized on-disk name of the final component behind `handle`.
+pub fn final_name(handle: Raw) -> Result<Vec<u16>, u32> {
+    // VOLUME_NAME_NT with FILE_NAME_NORMALIZED expands short names without DOS drive letters.
+    let flags = 2;
+    let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, flags) };
+    if length == 0 || length > 32768 {
+        return Err(last_error());
+    }
+    let mut path = vec![0; length as usize + 1];
+    let written = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, flags) } as usize;
+    if written == 0 || written >= path.len() {
+        return Err(last_error());
+    }
+    path.truncate(written);
+    let start = path.iter().rposition(|unit| *unit == 92).map_or(0, |at| at + 1);
+    Ok(path.split_off(start))
 }
 
 pub fn redirects(tag: Tag) -> bool {
@@ -234,11 +280,136 @@ pub fn redirects(tag: Tag) -> bool {
 
 pub fn pin(input: &[u16], content: bool) -> Option<PinnedPath> {
     let components = components(input)?;
-    pin_components(&components, content, false, open_root)
+    pin_components(&components, content, false, false, open_root)
 }
 
 pub fn pin_local(input: &[u16], content: bool) -> Option<PinnedPath> {
     pin_local_with(input, content, dos_device_mapping, open_volume_root)
+}
+
+const MAX_SUBST_DEPTH: usize = 8;
+
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub enum CaptureRefusal {
+    StaleObject = 3,
+    MappingChanged = 6,
+    VolumeEvidence = 7,
+    RemoteTarget = 8,
+}
+
+pub struct CapturePath {
+    pub pinned: PinnedPath,
+    bindings: Vec<(Vec<u16>, Vec<u16>)>,
+}
+
+impl CapturePath {
+    pub(crate) fn still_bound_with<E>(&self, mapping: impl Fn(&[u16]) -> Result<Vec<u16>, E>) -> bool {
+        self.bindings.iter().fold(true, |bound, (drive, device)| {
+            bound & mapping(drive).is_ok_and(|current| current == *device)
+        })
+    }
+}
+
+pub fn pin_capture(input: &[u16], expected: &[Vec<u16>]) -> Result<CapturePath, CaptureRefusal> {
+    pin_capture_with(input, |drive| {
+        let current = dos_device_mapping(drive).map_err(|_| CaptureRefusal::MappingChanged)?;
+        if expected.is_empty() || expected.iter().any(|entry| entry.starts_with(drive) && entry[2..] == current) {
+            Ok(current)
+        } else {
+            Err(CaptureRefusal::MappingChanged)
+        }
+    })
+}
+
+pub(crate) fn pin_capture_with(
+    input: &[u16],
+    mapping: impl Fn(&[u16]) -> Result<Vec<u16>, CaptureRefusal>,
+) -> Result<CapturePath, CaptureRefusal> {
+    use CaptureRefusal::{MappingChanged, RemoteTarget, StaleObject, VolumeEvidence};
+    let entered = components(input).ok_or(StaleObject)?;
+    let root = entered.first().ok_or(StaleObject)?;
+    if root.starts_with(&[SEPARATOR, SEPARATOR]) {
+        return Err(RemoteTarget);
+    }
+    let mut drive = root.strip_suffix(&[SEPARATOR]).ok_or(StaleObject)?.to_vec();
+    let mut suffix = entered.last().and_then(|part| part.get(3..)).ok_or(StaleObject)?.to_vec();
+    let mut bindings = Vec::<(Vec<u16>, Vec<u16>)>::new();
+    let device = loop {
+        if !matches!(drive.as_slice(), [65..=90 | 97..=122, 58]) {
+            return Err(StaleObject);
+        }
+        drive[0] &= !32;
+        if bindings.iter().any(|(prior, _)| *prior == drive) {
+            return Err(MappingChanged);
+        }
+        let device = mapping(&drive)?;
+        bindings.push((drive, device.clone()));
+        let Some(target) = device.strip_prefix(ascii(r"\??\").as_slice()) else {
+            break device;
+        };
+        if target.get(..4).is_some_and(|prefix| {
+            String::from_utf16_lossy(prefix).eq_ignore_ascii_case("UNC\\")
+        }) {
+            return Err(RemoteTarget);
+        }
+        if bindings.len() > MAX_SUBST_DEPTH || !matches!(target, [65..=90 | 97..=122, 58, ..]) {
+            return Err(StaleObject);
+        }
+        drive = target[..2].to_vec();
+        let prefix = match &target[2..] {
+            [] => &[][..],
+            [SEPARATOR, prefix @ ..] => prefix.strip_suffix(&[SEPARATOR]).unwrap_or(prefix),
+            _ => return Err(StaleObject),
+        };
+        if prefix.split(|unit| *unit == SEPARATOR).any(|name| {
+            (!prefix.is_empty() && name.is_empty())
+                || matches!(name, [46] | [46, 46])
+                || name.iter().any(|unit| matches!(unit, 0..=31 | 47 | 58))
+        }) {
+            return Err(StaleObject);
+        }
+        if !prefix.is_empty() {
+            suffix = if suffix.is_empty() {
+                prefix.to_vec()
+            } else {
+                [prefix, &[SEPARATOR], &suffix].concat()
+            };
+        }
+    };
+    let device_name = String::from_utf16_lossy(&device).to_ascii_lowercase();
+    if [r"\device\mup", r"\device\lanmanredirector", r"\device\webdavredirector"]
+        .iter()
+        .any(|prefix| device_name.strip_prefix(*prefix).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('\\')))
+    {
+        return Err(RemoteTarget);
+    }
+
+    let mut path = bindings.last().ok_or(StaleObject)?.0.clone();
+    path.push(SEPARATOR);
+    path.extend(suffix);
+    let resolved = components(&path).ok_or(StaleObject)?;
+    // A device must belong to the local volume enumeration and the opened root
+    // must name that device. No open traverses the mutable drive letters.
+    let volume = volume_guid(&device).ok_or(VolumeEvidence)?;
+    let refusal = Cell::new(StaleObject);
+    let pinned = pin_components(&resolved, true, false, true, |_, access, share| {
+        let handle = open_volume_root(&volume, access, share).inspect_err(|_| refusal.set(VolumeEvidence))?;
+        if !volume_root_matches(handle.raw(), &device) {
+            refusal.set(VolumeEvidence);
+            return Err(21);
+        }
+        if !bindings.iter().all(|(drive, expected)| mapping(drive).is_ok_and(|now| now == *expected)) {
+            refusal.set(MappingChanged);
+            return Err(21);
+        }
+        Ok(handle)
+    }).ok_or_else(|| refusal.get())?;
+    let held = CapturePath { pinned, bindings };
+    if !held.still_bound_with(mapping) {
+        return Err(MappingChanged);
+    }
+    Ok(held)
 }
 
 fn pin_local_with(
@@ -264,7 +435,7 @@ fn pin_local_with(
         return None;
     }
     let volume = volume_guid(&device)?;
-    let pinned = pin_components(&components, content, false, |_, access, share| {
+    let pinned = pin_components(&components, content, false, false, |_, access, share| {
         let handle = open(&volume, access, share)?;
         // Check for a changed alias before the first relative child open.
         if !volume_root_matches(handle.raw(), &device) || mapping(drive)? != device {
@@ -277,7 +448,7 @@ fn pin_local_with(
 
 pub fn hold(input: &[u16]) -> Option<(PinnedPath, Vec<u16>)> {
     let mut components = components(input)?;
-    let pinned = pin_components(&components, false, true, open_root)?;
+    let pinned = pin_components(&components, false, true, false, open_root)?;
     let leaf = pinned.facts.last()?;
     if pinned.handles.len() != components.len() || leaf.tag.attributes & DIRECTORY == 0 {
         return None;
@@ -302,6 +473,7 @@ fn pin_components(
     components: &[Vec<u16>],
     content: bool,
     hold: bool,
+    capture: bool,
     open: impl Fn(&[u16], u32, u32) -> Result<Handle, u32>,
 ) -> Option<PinnedPath> {
     // Hold permits writes and traversal while denying delete sharing on every component.
@@ -357,16 +529,56 @@ fn pin_components(
             }
             Err(_) => return None,
         };
-        let mut facts = read_facts(handle.raw()).ok()?;
-        facts.target = reparse_target(handle.raw(), facts.tag.reparse)?;
-        blocked = redirects(facts.tag);
+        let mut facts = read_facts_with(handle.raw(), capture).ok()?;
+        if capture {
+            blocked = facts.tag.attributes & REPARSE != 0;
+        } else {
+            facts.target = reparse_target(handle.raw(), facts.tag.reparse)?;
+            blocked = redirects(facts.tag);
+        }
         if !blocked && !last && facts.tag.attributes & DIRECTORY == 0 {
             return None;
         }
         pinned.handles.push(handle);
         pinned.facts.push(facts);
     }
-    verify(&pinned).then_some(pinned)
+    verify_with(&pinned, capture).then_some(pinned)
+}
+
+#[cfg(feature = "fixture")]
+pub(crate) mod capture_identity_fixture {
+    use crate::windows::FileId;
+    use std::sync::OnceLock;
+
+    enum Fault {
+        Unavailable,
+        Zero,
+        HighWord,
+    }
+
+    static FAULT: OnceLock<Fault> = OnceLock::new();
+
+    pub fn configure(name: &str) -> bool {
+        let fault = match name {
+            "capture-file-id-unavailable" => Fault::Unavailable,
+            "capture-file-id-zero" => Fault::Zero,
+            "capture-file-id-high" => Fault::HighWord,
+            _ => return false,
+        };
+        FAULT.set(fault).is_ok()
+    }
+
+    pub fn file_id_result(result: Result<FileId, u32>) -> Result<FileId, u32> {
+        match FAULT.get() {
+            Some(Fault::Unavailable) => Err(50),
+            Some(Fault::Zero) => result.map(|id| FileId { bytes: [0; 16], ..id }),
+            Some(Fault::HighWord) => result.map(|mut id| {
+                id.bytes[15] = 128;
+                id
+            }),
+            None => result,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -416,6 +628,39 @@ mod tests {
             panic!("a remote mapping reached the root open")
         });
         assert!(pinned.is_none());
+    }
+
+    #[test]
+    fn capture_refuses_inner_rebind_after_pinning() {
+        let (path, device) = current_path_and_device();
+        let physical_drive = path[..2].to_vec();
+        let aliases: Vec<_> = (b'A'..=b'Z')
+            .map(|letter| vec![u16::from(letter), 58])
+            .filter(|drive| *drive != physical_drive)
+            .take(2)
+            .collect();
+        let inner = &aliases[0];
+        let outer = &aliases[1];
+        let inner_target = [ascii(r"\??\"), path].concat();
+        let outer_target = [ascii(r"\??\"), inner.clone(), vec![SEPARATOR]].concat();
+        let rebound = std::cell::Cell::new(false);
+        let mapping = |drive: &[u16]| {
+            if drive == physical_drive {
+                Ok(device.clone())
+            } else if drive == outer {
+                Ok(outer_target.clone())
+            } else if drive == inner && !rebound.get() {
+                Ok(inner_target.clone())
+            } else {
+                Err(CaptureRefusal::MappingChanged)
+            }
+        };
+        let input = [outer.clone(), vec![SEPARATOR]].concat();
+        let capture = pin_capture_with(&input, mapping).unwrap();
+        assert!(capture.still_bound_with(mapping));
+        rebound.set(true);
+        assert!(verify_capture(&capture.pinned));
+        assert!(!capture.still_bound_with(mapping));
     }
 
     #[test]

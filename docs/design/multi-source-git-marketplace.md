@@ -1493,14 +1493,31 @@ ancestors after the read. Admitted bytes materialize under their listed logical
 paths as regular files. Source policy slots and the package descriptor stay
 outside the installed payload. The record binds the effective component list,
 omissions, entry and resource paths, and install digest to the source pin.
-Scoped omissions in Marketplace folders leave healthy components available.
-Publisher validation and authored Studio folders use strict admission.
+Scoped omissions in Marketplace and Windows Studio folders leave healthy
+components available. Authored Windows Studio folders compare the surviving
+descriptor claims and still reject malformed metadata and unrelated mismatches.
+If a skill entry is readable and an optional resource is refused, Studio
+reports the resource path and recomputes that skill's digest from the captured
+files. The authored aggregate digest cannot verify individual files in that
+partial skill. Other component claims retain their full comparison.
 
 Add retains the reviewed snapshot. Install and update plans stage the held
 record's file projection and can execute while the original folder is
-unavailable. Studio's guarded one-time folder route uses the same capture and
-record builder. It uses the guarded Windows adapter, filters legacy exports
-from the captured payload, and applies its strict authored validation.
+unavailable. Windows Studio preview and draft import use the ordinary folder
+adapter for every admitted local volume. They screen the complete drive
+binding and selection chain, follow contained links in filesystem order, and
+refuse network targets before lookup. Directory identity establishes
+containment where available. Volumes without IDs use the admitted on-disk path.
+A different spelling for an ordinary entry requires a lookup that proves the
+same identity. Reparse entries require their exact listed spelling.
+Each opened file is checked against its name for kind, size, modification time,
+change time, link count and available identity before and after the read. Files
+with more than one hard link are refused. Aliases reuse verified bytes
+and each emitted path counts against the package limits. Preview stages the
+captured record, install uses those staged bytes, and draft import writes the
+captured or converted buffers. ZIP intake retains the held native reader. The
+native stat response carries kind, identity and size. The held native reader
+verifies the opened archive using its own file checks.
 
 **Package capture verification.** The final verification pass checks every
 traversed directory against its original identity and compares the exact
@@ -3878,9 +3895,10 @@ recording fake.
   replaces an intermediate directory with a link and restores it between
   the walk's checks can redirect a path-based open. The final file and ancestor
   checks discard bytes when they observe a different object. Windows Studio
-  intake lists and reads through native handles held across the operation.
-  The folder-source path uses the path-based reader, where Windows opens can
-  follow reparse points during a concurrent change.
+  folder capture uses the path-based reader, where Windows opens can follow
+  reparse points during a concurrent change. Restored swaps and writes hidden
+  by timestamp granularity can escape sampling. The capture contains checked
+  buffers without an atomic snapshot across files.
   *Show in Finder* has the same kind of boundary between its last
   classification and the shell call (§7.7, reveal boundary).
 - Skipped silently at any depth, never read, digested or installed: `.git/`,

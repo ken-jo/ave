@@ -1,8 +1,8 @@
 /** All folder access uses this interface so reads can be fenced before touching paths. */
 import { constants, type BigIntStats } from "node:fs";
-import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { lstat, open, readdir, readlink, type FileHandle } from "node:fs/promises";
-import { readWindowsFolderFile, listWindowsFolder } from "../../main/windows-path-kind-launcher.js";
+import { readWindowsFolderFile, listWindowsFolder, statWindowsFolderEntry } from "../../main/windows-path-kind-launcher.js";
+import { MarketplaceError } from "../errors.js";
 
 type FolderEntryKind = "file" | "directory" | "link" | "special";
 
@@ -15,6 +15,9 @@ export interface FolderIdentity {
 export interface FolderStat extends FolderIdentity {
   kind: FolderEntryKind;
   size: number;
+  mtimeNs?: bigint;
+  ctimeNs?: bigint;
+  nlink?: bigint;
   /** An execute bit is set (macOS and Linux; never on Windows). */
   executable: boolean;
 }
@@ -24,9 +27,13 @@ export interface FolderFileHandle {
 }
 
 export interface FolderFs {
+  /** The native capture checks the mounted volume behind this DOS device. */
+  proveWindowsVolume?: boolean;
   lstat(path: string): Promise<FolderStat>;
   readlink(path: string): Promise<string>;
   readdir(path: string, expected?: FolderIdentity): Promise<string[]>;
+  /** Directory-entry kinds come from the parent listing, without a lookup through the entry. */
+  readdirKinds?(path: string): Promise<Map<string, FolderEntryKind>>;
   /** Where available, open without following links and read only if the handle matches the expected object. */
   readPinnedFile?(path: string, expected: FolderIdentity, maxBytes: number): Promise<Buffer>;
   /** Open for reading; refuses a final component that is a link where the OS can. */
@@ -60,7 +67,7 @@ function nodeHandle(handle: FolderFileHandle): FileHandle {
 const NO_FOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const READ_CHUNK = 64 * 1024;
 
-export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; queryDosDevice: (drive: string) => Promise<string | null> }): FolderFs {
+export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; studioWindows?: boolean; queryDosDevice: (drive: string) => Promise<string | null>; windowsBindings?: () => readonly string[] }): FolderFs {
   const guardedWindows = options.platform === "win32" && options.proveWindowsKind === true;
   const executable = (mode: bigint) => options.platform !== "win32" && (mode & 0o111n) !== 0n;
   const stat = (info: BigIntStats): FolderStat => ({
@@ -68,36 +75,39 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     dev: info.dev,
     ino: info.ino,
     size: Number(info.size),
+    ...(options.studioWindows && { mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, nlink: info.nlink }),
     executable: executable(info.mode),
   });
+  const bindings = () => options.windowsBindings?.() ?? [];
   return {
+    ...(guardedWindows && { proveWindowsVolume: true }),
     async lstat(path) {
       if (!guardedWindows) return stat(await lstat(path, { bigint: true }));
-      const [facts] = pinWindowsPaths([path]);
-      if (!facts) throw new Error("Windows folder entry has no path evidence");
-      if (facts.exists === false) throw Object.assign(new Error("Folder entry does not exist"), { code: "ENOENT" });
-      if (facts.exists !== true || facts.volumeSerialNumber === null || facts.fileIndex === null
-        || facts.ancestors.some((ancestor) => !admitWindowsReparse({ ...ancestor, ancestors: [] }))) {
-        throw new Error("Windows folder entry cannot be verified without following a reparse point");
-      }
-      const dev = BigInt(facts.volumeSerialNumber);
-      const ino = BigInt(facts.fileIndex);
-      if (!admitWindowsReparse({ ...facts, ancestors: [] })) {
-        return { kind: "link", dev, ino, size: 0, executable: false };
-      }
-      const entry = stat(await lstat(path, { bigint: true }));
-      if (entry.dev !== dev || entry.ino !== ino || entry.kind !== (facts.directory ? "directory" : "file")) {
-        throw new Error("Windows folder entry changed before its kind could be verified");
-      }
-      return entry;
+      return statWindowsFolderEntry(path, bindings());
     },
-    readlink: (path) => readlink(path),
+    async readlink(path) {
+      // Package walks omit an unproved link; other reads refuse it.
+      if (guardedWindows) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path}: Windows folder capture does not follow reparse points`, {
+          detail: { reason: "unproved-link", path },
+        });
+      }
+      return readlink(path);
+    },
     async readdir(path, expected) {
       if (!guardedWindows) return readdir(path);
       if (!expected) throw new Error("Windows directory listing requires a pinned identity");
-      return listWindowsFolder(path, expected);
+      return listWindowsFolder(path, expected, bindings());
     },
-    ...(guardedWindows ? { readPinnedFile: readWindowsFolderFile } : {}),
+    ...(options.studioWindows && {
+      async readdirKinds(path: string) {
+        const entries = await readdir(path, { withFileTypes: true });
+        return new Map(entries.map(entry => [entry.name, kindOf(entry)]));
+      },
+    }),
+    ...(guardedWindows && {
+      readPinnedFile: (path, expected, maxBytes) => readWindowsFolderFile(path, expected, maxBytes, bindings()),
+    }),
     async open(path) {
       if (guardedWindows) throw new Error("Windows file read requires a pinned identity");
       const file = await open(path, constants.O_RDONLY | NO_FOLLOW);

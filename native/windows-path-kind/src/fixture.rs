@@ -216,9 +216,31 @@ fn run(root: &Path) {
 
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Integration tests change and clean their fixtures through this test-only actor.
+    match args.first().and_then(|mode| mode.to_str()) {
+        Some("--actor-rename") if args.len() == 3 => {
+            return u8::from(fs::rename(&args[1], &args[2]).is_err()).into();
+        }
+        Some("--actor-remove") => {
+            let mut failed = false;
+            for path in &args[1..] {
+                failed |= fs::remove_file(path).is_err() && fs::remove_dir(path).is_err();
+            }
+            return u8::from(failed).into();
+        }
+        _ => {}
+    }
     if let [root] = args.as_slice() {
         run(Path::new(root));
         return 0.into();
+    }
+    if let [fault, mode, operands @ ..] = args.as_slice()
+        && matches!(fault.to_str(), Some("capture-file-id-unavailable" | "capture-file-id-zero" | "capture-file-id-high"))
+        && let Some(mode @ ("--dir-capture-stat" | "--dir-capture-list" | "--dir-capture-read" | "--dir-capture-hold")) = mode.to_str()
+        && pin::capture_identity_fixture::configure(fault.to_str().unwrap())
+    {
+        let operands: Vec<_> = operands.iter().map(|value| value.encode_wide().collect()).collect();
+        return directory::run(mode, &operands).into();
     }
     if args.len() >= 7 {
         if let Some(fault) = args[0].to_str() {

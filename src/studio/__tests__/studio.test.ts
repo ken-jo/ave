@@ -215,6 +215,17 @@ describe("Studio drafts and package projections", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("refuses a Windows ZIP install preview of a metadata file name", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const selected = join(root, "._kit.zip");
+    await writeFile(selected, studioZip(studioExportFiles(files, false, [])));
+
+    expect((await importStudioArchive(selected)).files).toEqual(files);
+    await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-metadata-file" });
+  });
+
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {
     const store = new PluginStudioStore();
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });

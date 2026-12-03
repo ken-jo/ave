@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, execFileSync, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
+import { type ChildProcess, execFile, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
 import { accessSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +11,6 @@ import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { windowsPathKindHelperIn } from "../../../main/windows-path-kind-launcher.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
-import * as nativeHost from "../../../shared/windows-native-host.js";
 import { registerPluginStudioHandlers } from "../plugin-studio.js";
 
 vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() }, dialog: { showOpenDialog: vi.fn() } }));
@@ -28,8 +27,8 @@ vi.mock("node:fs", async (original) => {
 
 const originalPlatform = process.platform;
 
-it.runIf(originalPlatform === "darwin" || originalPlatform === "linux")("requires host resources to preview a plugin folder on a Windows drive", async () => {
-  const { accessSync: actualAccessSync, lstatSync, readdirSync, readFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
+it("requires host resources to preview a plugin folder on a Windows drive", async () => {
+  const { accessSync: actualAccessSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
   const actualFs = await vi.importActual<typeof fs>("node:fs/promises");
   const actualProcess = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const root = await actualFs.mkdtemp(join(tmpdir(), "ave-studio-drive-"));
@@ -47,47 +46,34 @@ it.runIf(originalPlatform === "darwin" || originalPlatform === "linux")("require
     const [, preview] = registration;
     vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: ["C:\\selected"] });
 
-    // Map the drive to real fixtures and emulate the native helper's replies.
+    // Exercise the ordinary adapter with zero IDs while retaining the drive classifier.
     const fixturePath = (path: unknown): unknown => typeof path === "string" && path.startsWith("C:\\")
       ? join(root, ...path.slice(3).split(/[\\/]+/u)) : path;
-    vi.mocked(fs.lstat).mockImplementation(((path, ...args) => Reflect.apply(actualFs.lstat, undefined, [fixturePath(path), ...args])) as typeof fs.lstat);
-    vi.spyOn(nativeHost, "runWindowsNative").mockImplementation(operation => operation());
+    const fixtureStat = async (path: Parameters<typeof fs.lstat>[0]) => {
+      const info = await actualFs.lstat(fixturePath(path) as string, { bigint: true });
+      info.ino = 0n;
+      return info;
+    };
+    vi.mocked(fs.lstat).mockImplementation(fixtureStat as typeof fs.lstat);
+    vi.mocked(fs.readdir).mockImplementation(((path, ...args) => Reflect.apply(actualFs.readdir, undefined, [fixturePath(path), ...args])) as typeof fs.readdir);
+    vi.mocked(fs.open).mockImplementation(async (path, ...args) => {
+      const file = await actualFs.open(fixturePath(path) as string, ...args);
+      const stat = file.stat.bind(file);
+      file.stat = (async (...options: Parameters<typeof stat>) => {
+        const info = await stat(...options);
+        info.ino = 0n;
+        return info;
+      }) as typeof file.stat;
+      return file;
+    });
     vi.mocked(accessSync).mockImplementation((path, mode) => {
       if (path !== helper) actualAccessSync(path, mode);
     });
-    const hex = (value: bigint, width = 16) => `0x${value.toString(16).padStart(width, "0")}`;
-    vi.mocked(execFileSync).mockImplementation(((file: string, args: string[], options: unknown) => {
-      if (file !== helper) return Reflect.apply(actualProcess.execFileSync, undefined, [file, args, options]);
-      const [mode, path] = args;
-      expect(mode).toBe("--pin");
-      const stats = lstatSync(String(fixturePath(path)), { bigint: true });
-      return Buffer.from(JSON.stringify([{
-        exists: true, canonical: path, volumeSerial: hex(stats.dev), fileId: hex(stats.ino, 32),
-        volumeSerialNumber: hex(stats.dev), fileIndex: hex(stats.ino), fileSystemName: "NTFS",
-        changeTime: hex(1n), attributes: stats.isDirectory() ? 16 : 0, reparseTag: 0,
-        directory: stats.isDirectory(), reparseTarget: null, ancestors: [],
-      }]));
-    }) as typeof execFileSync);
     launch.mockImplementation(((file: string, args: string[], options: ExecFileOptionsWithBufferEncoding,
-      callback: (error: null, stdout: Buffer, stderr: Buffer) => void) => {
+      callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void) => {
       if (file !== helper) return Reflect.apply(actualProcess.execFile, undefined, [file, args, options, callback]);
-      const [mode, path, volume, index, limit] = args;
-      if (mode === "C:") {
-        expect(args).toEqual(["C:"]);
-        callback(null, Buffer.from("\\Device\\HarddiskVolume1\r\n"), Buffer.alloc(0));
-      } else {
-        const fixture = String(fixturePath(path));
-        const stats = lstatSync(fixture, { bigint: true });
-        expect([volume, index]).toEqual([String(stats.dev), String(stats.ino)]);
-        let bytes: Buffer;
-        if (mode === "--dir-capture-list") {
-          bytes = Buffer.from(readdirSync(fixture).map(name => `${name}\0`).join(""), "utf16le");
-        } else {
-          expect(mode).toBe("--dir-capture-read");
-          bytes = readFileSync(fixture).subarray(0, Number(limit) + 1);
-        }
-        callback(null, bytes, Buffer.alloc(0));
-      }
+      if (args[0] === "C:") callback(null, Buffer.from("\\Device\\HarddiskVolume1\r\n"), Buffer.alloc(0));
+      else queueMicrotask(() => callback(Object.assign(new Error("Native capture returned exit 7"), { code: 7 }), Buffer.alloc(0), Buffer.alloc(0)));
       return {} as ChildProcess;
     }) as typeof execFile);
 
@@ -99,8 +85,9 @@ it.runIf(originalPlatform === "darwin" || originalPlatform === "linux")("require
     const registered = await preview(hostFrameEvent());
     expect(registered, JSON.stringify(registered)).toMatchObject({ ok: true, value: { name: "team-kit" } });
     expect(launch).toHaveBeenCalledWith(helper, ["C:"], expect.any(Object), expect.any(Function));
-    expect(fs.open).not.toHaveBeenCalled();
-    expect(fs.readdir).not.toHaveBeenCalled();
+    expect(launch.mock.calls.filter(([file, args]) => file === helper && Array.isArray(args) && args[0] !== "C:")).toEqual([]);
+    expect(vi.mocked(fs.open).mock.calls.map(([path]) => path)).toEqual(["C:\\selected\\plugin.json"]);
+    expect(fs.readdir).toHaveBeenCalledWith("C:\\", { withFileTypes: true });
   } finally {
     setProcessPlatform(originalPlatform);
     vi.resetAllMocks();
