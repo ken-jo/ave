@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setExtensionStartAsker } from "../extension-start-consent.js";
-import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
+import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
 const platformCause = { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" } as const;
@@ -44,7 +44,10 @@ describe("Windows extension start admission", () => {
 
 const runtime = vi.hoisted(() => {
   const account = { isCurrent: () => true };
-  return { account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn() };
+  return {
+    account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn(),
+    readiness: "unavailable", releaseRefused: false,
+  };
 });
 
 vi.mock("../../shared/windows-path-facts.js", async (original) => ({
@@ -54,7 +57,13 @@ vi.mock("../../shared/windows-path-facts.js", async (original) => ({
 vi.mock("../../main/windows-job-launcher.js", () => ({ resolveWindowsJobLauncher: () => process.execPath }));
 vi.mock("../sandbox-capability.js", async (original) => ({
   ...await original<typeof import("../sandbox-capability.js")>(),
-  getExtensionBackendPlan: () => runtime.ready ? { selectedBackend: "mxc", readiness: "ready" } : undefined,
+  getExtensionBackendPlan: () => runtime.ready ? { selectedBackend: "mxc", readiness: "ready" }
+    : { selectedBackend: "none", readiness: runtime.readiness },
+  getWindowsSandboxSubstrate: () => ({ mxc: { state: "unavailable", containerBackendAbsent: true } }),
+}));
+vi.mock("../windows-extension-release-gate.js", async (original) => ({
+  ...await original<typeof import("../windows-extension-release-gate.js")>(),
+  getMxcReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" } : undefined,
 }));
 vi.mock("../windows-confinement-evidence.js", () => ({
   WINDOWS_BACKEND_EVIDENCE: { account: runtime.account, container: runtime.container },
@@ -95,6 +104,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => "first policy" });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.readiness = "unavailable";
+    runtime.releaseRefused = false;
     runtime.spawn.mockReset();
     startMxc.mockClear();
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
@@ -126,6 +137,23 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     answer("yes", () => { runtime.ready = true; });
     await expect(begin()).resolves.toEqual({ route: "mxc", process: "confined" });
     expect(startMxc).toHaveBeenCalledOnce();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["checking", "rejected", "refused record"])("keeps a separate %s refusal ahead of platform absence", async blocker => {
+    if (blocker === "refused record") runtime.releaseRefused = true;
+    else runtime.readiness = blocker;
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const candidate = windowsExtensionPlatformCandidate();
+    await expect(begin()).rejects.toThrow();
+    expect(ask).not.toHaveBeenCalled();
+    expect(candidate).toBe(false);
+  });
+
+  it("refuses a release record that changes while the desktop card is open", async () => {
+    answer("yes", () => { runtime.releaseRefused = true; });
+    await expect(begin()).rejects.toThrow();
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 

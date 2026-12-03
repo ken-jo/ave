@@ -18,6 +18,7 @@ import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { refreshWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
+import { getMxcReleaseGateState } from "./windows-extension-release-gate.js";
 import { captureWindowsLaunchPath, startWindowsExactImage, type WindowsExactImageProcess } from "./windows-exact-image-launch.js";
 import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition } from "./windows-extension-trust.js";
 
@@ -98,9 +99,17 @@ export function runWithWindowsExtensionDesktopOwner<T>(sessionId: string, signal
 
 export function windowsExtensionPlatformCandidate(): boolean {
   const support = process.platform === "win32" ? getWindowsSandboxSubstrate()?.mxc : undefined;
-  const plan = getExtensionBackendPlan();
   return support?.state === "unavailable" && support.containerBackendAbsent === true
-    && plan?.selectedBackend !== "srt-win" && plan?.selectedBackend !== "mxc";
+    && windowsExtensionBackendAllowsHost(false);
+}
+
+function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
+  const plan = getExtensionBackendPlan();
+  if (!plan || getMxcReleaseGateState()?.state === "unavailable"
+    || plan.readiness === "checking" || plan.readiness === "rejected" || plan.reason === "ancestor-already-admitted") return false;
+  return hasLimitation
+    ? plan.selectedBackend === "mxc" && plan.readiness === "ready"
+    : plan.selectedBackend === "none" && (plan.readiness === "unavailable" || plan.readiness === "off");
 }
 
 function refusal(): MxcProcessContractError {
@@ -169,7 +178,9 @@ export async function startTrustedWindowsExtension<T>(
   const services = desktop;
   const policy = turnExtensionPolicyContext.getStore();
   const startKey = `${input.kind}:${input.componentId}`;
-  if (process.platform !== "win32" || !services || input.isolation === "required" || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1" || input.confinedAncestor
+  const hasLimitation = input.limitation !== undefined;
+  const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
+  if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
     || ownedStarts.has(startKey) || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
     || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) throw refusal();
   if (!session) {
@@ -234,7 +245,8 @@ export async function startTrustedWindowsExtension<T>(
     const liveDefinition = () => {
       configuredDenies();
       if (services.policyEpoch() !== expectedEpoch || desktop !== services || services.surface(session.sessionId) !== surface
-        || currentWindowsOwner(exact.cwd.path) !== owner || sessionAuthorityWithheld(session.sessionId)) return false;
+        || currentWindowsOwner(exact.cwd.path) !== owner || sessionAuthorityWithheld(session.sessionId)
+        || getMxcReleaseGateState()?.state === "unavailable") return false;
       input.assertCurrent();
       assertManagedChildProcessAdmissionOpen(startKey);
       return getAveHomePrivacyFailure() === undefined
@@ -244,13 +256,14 @@ export async function startTrustedWindowsExtension<T>(
       const plan = getExtensionBackendPlan();
       return plan?.selectedBackend === "mxc" && plan.readiness === "ready";
     };
-    const ordinaryCurrent = () => probeCurrent() && getSandboxGeneration() === expectedGeneration;
+    const ordinaryCurrent = () => isolationAllowsHost() && windowsExtensionBackendAllowsHost(hasLimitation)
+      && probeCurrent() && getSandboxGeneration() === expectedGeneration;
     const live = () => liveDefinition() && (ordinaryCurrent() || containerReady());
     const admission = admitWindowsExtensionStart({
       definition: exact, ownerPresent: true, origin: "local-desktop", isolation: input.isolation, component: input.kind,
       confinedAncestor: false, liveDeny: false, backend: cause.kind === "verified-mxc-limitation"
-        ? { kind: "mxc-limitation", cause, current: probeCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined }
-        : { kind: "unsupported", cause, current: probeCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined },
+        ? { kind: "mxc-limitation", cause, current: ordinaryCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined }
+        : { kind: "unsupported", cause, current: ordinaryCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined },
     });
     if (admission.route !== "ordinary-windows") throw refusal();
     const display = (value: string) => maskSensitiveData(value).masked.slice(0, 500);
