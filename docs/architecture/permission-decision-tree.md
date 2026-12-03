@@ -173,6 +173,8 @@ Notes that are part of the contract:
 
   After H, only the known, typed staging or protected-name limitation or a completed probe returning a documented platform incompatibility code with optional isolation qualifies for this branch at F, and only after all other admission checks pass. The reason code is part of the trust receipt key. An indeterminate or changed judgment takes U3. Ineligible starts are refused. An eligible start requires the exact local desktop question or a valid trust receipt for its exact launch definition. General rules, remembered tool approvals, modes and the reviewer supply no authority here. Both answers and receipts pass the launch's LIVE-equivalent recheck of origin, identity, current authority, admission, deny rules, eligibility and cancellation before spawn. If confined admission now succeeds, use MXC. UI and audit identify a trusted host launch as unconfined.
 
+  MCP credential currency is enforced only within trusted host admission, including its MXC fallback.
+
   A replacement involving a trusted host launch requires verified predecessor exit before creation. Known limits follow.
 
   - account/legacy "verified exit" means the direct child closed
