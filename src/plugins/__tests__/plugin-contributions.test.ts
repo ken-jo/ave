@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
-import { link, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, link, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import * as authority from "../../shared/ave-home-authority.js";
+import { recoverLocalCaptureGenerations } from "../plugin-artifact-store.js";
 import type { EntryPluginManifest, PluginManifest } from "../types.js";
 import {
   materializePluginContributions,
@@ -13,6 +17,11 @@ import {
   validatePluginContributionInventory,
 } from "../plugin-contributions.js";
 import { makeTestTreeWritable } from "./test-helpers.js";
+
+vi.mock("../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
+
+withSourceHostResources();
 
 function manifest(overrides: Partial<EntryPluginManifest> = {}): PluginManifest {
   return {
@@ -257,6 +266,78 @@ describe("materializePluginContributions", () => {
 });
 
 // Retained generations are read-only runtime roots; unexpected runtime directories must prevent immediate deletion.
+describe("retained generation cleanup", () => {
+  it.each([
+    ["host", false], ["host", true], ["win32", false], ["win32", true],
+  ] as const)("preserves the materialization outcome on %s when cleanup fails (rename race: %s)", async (platform, race) => {
+    const hostPlatform = process.platform;
+    const root = await mkdtemp(join(tmpdir(), "ave-generation-cleanup-"));
+    const cacheRoot = join(root, "cache");
+    const sourceBinding = "a".repeat(64);
+    const generationId = "b".repeat(64);
+    const localCache = join(cacheRoot, "+local-captures+");
+    const generations = join(localCache, sourceBinding, "generations");
+    const finalRoot = join(generations, generationId);
+    const finalPayload = join(finalRoot, "payload");
+    const body = "{}";
+    const receiptRaw = JSON.stringify({
+      schemaVersion: 2,
+      pluginId: sourceBinding,
+      version: "1.0.0",
+      installSource: "local-dev",
+      artifactSha256: null,
+      signerKeyId: null,
+      installedAt: new Date(0).toISOString(),
+      files: [{ path: "plugin.json", sha256: createHash("sha256").update(body).digest("hex") }],
+    });
+    const busy = Object.assign(new Error("Temporary payload file is busy"), { code: "EBUSY" });
+    const warnings = vi.spyOn(console, "warn");
+    const bindFiles = authority.bindAveHomeFiles;
+    const binding = vi.spyOn(authority, "bindAveHomeFiles").mockImplementation((...args) => {
+      const files = bindFiles(...args);
+      return {
+        ...files,
+        rename: async (from, to, ...options) => {
+          if (to !== finalRoot) return files.rename(from, to, ...options);
+          await cp(from, to, { recursive: true });
+          throw Object.assign(new Error("Concurrent generation published"), { code: "ENOTEMPTY" });
+        },
+        unlink: async (path) => {
+          if (path.startsWith(generations) && path.includes(".tmp")) throw busy;
+          await files.unlink(path);
+        },
+      };
+    });
+    try {
+      if (platform === "win32") setProcessPlatform("win32");
+      await writeFile(join(root, "plugin.json"), race ? body : "wrong bytes");
+      const result = materializePluginGenerationRoot(root, localCache, sourceBinding, generationId, receiptRaw);
+      if (race) {
+        await expect(result).resolves.toBe(finalPayload);
+        await expect(readFile(join(finalPayload, "plugin.json"), "utf8")).resolves.toBe(body);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          name: "AggregateError",
+          message: expect.stringContaining("retained generation verification failed"),
+          errors: [expect.objectContaining({ message: expect.stringContaining("receipt hash mismatch") }), busy],
+        });
+      }
+      expect(warnings.mock.calls.filter(([message]) => String(message).includes("temporary plugin generation cleanup deferred")))
+        .toEqual(race ? [[expect.any(String), { pluginId: sourceBinding, generationId, err: busy }]] : []);
+      expect(await readdir(generations)).toContainEqual(expect.stringMatching(/^\..+\.tmp$/u));
+      binding.mockRestore();
+      await recoverLocalCaptureGenerations(cacheRoot);
+      expect(await readdir(generations)).toEqual([]);
+    } finally {
+      binding.mockRestore();
+      warnings.mockRestore();
+      setProcessPlatform(hostPlatform);
+      await makeTestTreeWritable(root);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("removeRetainedPluginGeneration", () => {
   it("refuses a generation that holds a runtime directory and leaves it", async () => {
     const cacheRoot = await mkdtemp(join(tmpdir(), "retained-generation-"));

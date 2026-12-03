@@ -82,7 +82,10 @@ describe("installed content mutation admission", () => {
           } },
       }] };
     };
-    const load = vi.spyOn(ContentStore.prototype, "load").mockResolvedValueOnce(snapshots("1.0.0", "Old"));
+    const old = snapshots("1.0.0", "Old");
+    const next = snapshots("2.0.0", "New");
+    const list = vi.spyOn(ContentStore.prototype, "list").mockReturnValue(old.loaded.map(({ entry }) => entry));
+    const load = vi.spyOn(ContentStore.prototype, "load").mockResolvedValueOnce(old);
     const runtime = await loadInstalledContent(deps, "fixture-token", join(fixture.root, "packages"));
     const priorAsset = runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2");
     const priorView = runtime.service.installed();
@@ -95,9 +98,10 @@ describe("installed content mutation admission", () => {
     const prepare = mcpManager.prepareBundledGeneration.bind(mcpManager);
     const stagedMcp = vi.spyOn(mcpManager, "prepareBundledGeneration");
     try {
+      list.mockReturnValue(next.loaded.map(({ entry }) => entry));
       load.mockImplementationOnce(async () => {
         if (phase === "after load") restamp();
-        return snapshots("2.0.0", "New");
+        return next;
       });
       if (phase !== "after load") {
         stagedMcp.mockImplementationOnce(async (...args) => {
@@ -124,6 +128,7 @@ describe("installed content mutation admission", () => {
       stagedMcp.mockRestore();
       publishMcp.mockRestore();
       load.mockRestore();
+      list.mockRestore();
       credentials.mockRestore();
     }
   });
@@ -214,7 +219,10 @@ describe("installed content mutation admission", () => {
           } },
       }] };
     };
-    const load = vi.spyOn(ContentStore.prototype, "load").mockResolvedValueOnce(snapshots("1.0.0", "Old"));
+    const old = snapshots("1.0.0", "Old");
+    const next = snapshots("2.0.0", "New");
+    const list = vi.spyOn(ContentStore.prototype, "list").mockReturnValue(old.loaded.map(({ entry }) => entry));
+    const load = vi.spyOn(ContentStore.prototype, "load").mockResolvedValueOnce(old);
     const runtime = await loadInstalledContent(deps, "fixture-token", join(fixture.root, "packages"));
     const priorAsset = runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2");
     const priorView = runtime.service.installed();
@@ -230,7 +238,8 @@ describe("installed content mutation admission", () => {
       return prepared;
     });
     try {
-      load.mockResolvedValueOnce(snapshots("2.0.0", "New"));
+      list.mockReturnValue(next.loaded.map(({ entry }) => entry));
+      load.mockResolvedValueOnce(next);
       await expect(runtime.reload()).rejects.toMatchObject({ reason: "permissions" });
       expect(runtime.service.servedFile("font", "fixture-font", "files/fixture.woff2")).toEqual(priorAsset);
       expect(runtime.service.installed()).toEqual(priorView);
@@ -239,6 +248,7 @@ describe("installed content mutation admission", () => {
     } finally {
       afterPreparation.mockRestore();
       load.mockRestore();
+      list.mockRestore();
       credentials.mockRestore();
     }
   });
@@ -296,7 +306,9 @@ describe("installed content mutation admission", () => {
     aveHome.setAveHomePrivacyAtBoot(aveHome.ensureAveHomePrivate(fixture.root));
     expect((await open()).list()).toEqual([prior]);
     expect(readFileSync(path, "utf8")).not.toContain("pendingInstall");
-    expect(existsSync(candidateDir)).toBe(false);
+    expect(existsSync(candidateDir)).toBe(true);
+    expect((await ledgerModule.ContentLedger.open(path)).list(undefined, undefined, "retained"))
+      .toEqual([prior, candidate]);
   });
 
   it.runIf(process.platform === "win32").each(["permissions", "recovery"] as const)("preserves the selected messaging revision through %s refusal", async (reason) => {
@@ -393,12 +405,17 @@ describe("installed content mutation admission", () => {
     expect(readFileSync(settingsPath)).toEqual(original);
     const ledgerPath = join(packageRoot, "ledger.json");
     const stagedLedger = readFileSync(ledgerPath);
-    const revisions = JSON.parse(stagedLedger.toString("utf8")).settingsRevisions as storeModule.LoadedContent["entry"][];
-    expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual([false]);
+    const stagedDocument = JSON.parse(stagedLedger.toString("utf8"));
+    const revisions = stagedDocument.settingsRevisions as storeModule.LoadedContent["entry"][];
+    expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual([true]);
+    if (process.platform === "win32") expect(stagedDocument).toMatchObject({ version: 3, selectionPublication: "rename" });
+    const sweptLedger = process.platform === "win32"
+      ? Buffer.from(`${JSON.stringify({ ...stagedDocument, selectionPublication: "write-through" }, null, 2)}\n`)
+      : stagedLedger;
 
     for (let restart = 0; restart < 2; restart++) {
       const restarted = bootSettings();
-      expect(restarted.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
+      expect(restarted.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: {} });
       expect(restarted.get("marketplace").installedProviderPresets).toMatchObject([PROVIDER_PRESET, sealedPreset]);
       expect(restarted.get("marketplace").installedMessagingConnections).toEqual([messaging.content.connection]);
       for (const { providerId } of [PROVIDER_PRESET, sealedPreset]) {
@@ -407,7 +424,7 @@ describe("installed content mutation admission", () => {
       const reopened = await open(restarted);
       expect(await reopened.sweep()).toEqual([]);
       expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual(legacy);
-      expect(readFileSync(ledgerPath)).toEqual(stagedLedger);
+      expect(readFileSync(ledgerPath)).toEqual(sweptLedger);
     }
 
     const altered = JSON.parse(original.toString("utf8")) as AppSettings;
@@ -436,7 +453,7 @@ describe("installed content mutation admission", () => {
       if (legacy) await initial.patch({ marketplace: { installedMessagingConnections: [connection] } });
       else await initial.installMarketplaceProviderPreset(PROVIDER_PRESET);
       const settings = bootSettings();
-      expect(settings.getSavedMarketplaceContentSelection()).toEqual({ status: "verified", selections: {} });
+      expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: {} });
       const original = readFileSync(settingsPath);
       const activation = createContentActivation({ settingsService: settings, getMainWindow: () => null } as IpcDeps);
       const retirement = deferred<void>();

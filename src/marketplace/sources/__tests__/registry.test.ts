@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,8 @@ import { OFFICIAL_MARKETPLACE } from "../official.js";
 import { policyLoad as policy, policySource } from "../../__tests__/fixtures/policy.js";
 import type { PolicyLoad } from "../policy.js";
 import { confirmationsFor, SourceRegistry, type GitSource, type NewFolderSource, type NewSource, type ResolvedSource } from "../registry.js";
+
+withSourceHostResources();
 
 let root: string;
 const NOW = new Date("2026-09-23T08:00:00.000Z");
@@ -32,7 +35,7 @@ const CORP_POLICY = policy({
 });
 
 function open(load: PolicyLoad = policy(), platform: NodeJS.Platform = process.platform): Promise<SourceRegistry> {
-  return SourceRegistry.open({ root, policy: policySource(load), now: () => NOW, platform });
+  return SourceRegistry.open({ root, policy: policySource(load), now: () => NOW, platform, retainedCommits: async () => new Set() });
 }
 
 const custom = (overrides: Partial<NewSource> = {}): NewSource => ({
@@ -224,7 +227,7 @@ describe("SourceRegistry load checks", () => {
 
 describe("SourceRegistry sweep of copies Repair moved aside", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("opens even when the marketplaces folder cannot be listed, leaving the sweep for later", async () => {
-    mkdirSync(join(root, ".trash-acme-left"));
+    mkdirSync(join(root, ".trash-acme-0123456789ab"));
     chmodSync(root, 0o300);
     try {
       const registry = await open();
@@ -232,9 +235,9 @@ describe("SourceRegistry sweep of copies Repair moved aside", () => {
     } finally {
       chmodSync(root, 0o700);
     }
-    expect(existsSync(join(root, ".trash-acme-left"))).toBe(true);
+    expect(existsSync(join(root, ".trash-acme-0123456789ab"))).toBe(true);
     await open();
-    expect(existsSync(join(root, ".trash-acme-left"))).toBe(false);
+    expect(existsSync(join(root, ".trash-acme-0123456789ab"))).toBe(false);
   });
 });
 
@@ -247,6 +250,34 @@ describe("SourceRegistry.remove", () => {
     expect(registry.get("acme")).toBeUndefined();
     expect(existsSync(join(root, "acme"))).toBe(false);
     expect(JSON.parse(readFileSync(join(root, "sources.json"), "utf8")).sources).toEqual([]);
+  });
+
+  it("reclaims a detached source on reopen after its last retained pin is cleared", async () => {
+    let retained: ReadonlySet<string> | null = new Set([COMMIT_A]);
+    const retainedCommits = async () => {
+      if (!retained) throw new Error("Inventory unavailable");
+      return retained;
+    };
+    const reopen = () => SourceRegistry.open({ root, policy: policySource(policy()), retainedCommits });
+    const registry = await reopen();
+    await registry.add(custom());
+    const repo = join(root, "acme", "repo.git");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "HEAD"), "ref: refs/heads/main\n");
+
+    await registry.remove("acme");
+    expect(registry.get("acme")).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(root, "sources.json"), "utf8"))).toMatchObject({ sources: [], pendingReclamation: ["acme"] });
+    expect((await reopen()).get("acme")).toBeUndefined();
+    retained = null;
+    await reopen();
+    expect(readFileSync(join(repo, "HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+
+    retained = new Set();
+    const reopened = await reopen();
+    expect(existsSync(join(root, "acme"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(root, "sources.json"), "utf8"))).toEqual({ version: 1, sources: [] });
+    await expect(reopened.add(custom())).resolves.toMatchObject({ id: "acme" });
   });
 
   it("never removes the official or a managed source", async () => {

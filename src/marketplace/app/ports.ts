@@ -14,6 +14,8 @@ export interface InstalledRecord extends InstalledPackage {
   originCommit: string | null;
   /** Management evidence from an unresolved replacement journal. */
   held?: true;
+  repairAllowed?: true;
+  installId?: string;
   /** Installed byte digest; null for MCP or missing receipts.
      * A folder digest change at the same version is a refresh. */
   digest?: string | null;
@@ -24,15 +26,16 @@ export function contentInstallRecord(entry: LedgerEntry): InstalledRecord {
   return {
     kind, name,
     version: origin.sourceId === null && isSettingsOwnedContent(kind) ? null : version,
-    sourceId: origin.sourceId, originCommit: origin.commit, authoredVersion: origin.authoredVersion, digest: origin.contentSha256,
+    sourceId: origin.sourceId, originCommit: origin.commit, authoredVersion: origin.authoredVersion, digest: origin.contentSha256, installId: origin.installId,
   };
 }
 
-export function contentInstallRecords(store: ContentStore, purpose?: "admission"): InstalledRecord[] {
-  const held = purpose === undefined ? store.heldInstall : undefined;
-  return store.list(purpose ?? "management").map((entry) => {
-    const record = contentInstallRecord(entry);
-    return held?.kind === entry.kind && held.name === entry.name ? { ...record, held: true } : record;
+export function contentInstallRecords(store: ContentStore): InstalledRecord[] {
+  return store.lifecycle().flatMap((state): InstalledRecord[] => {
+    if (state.state === "settled") return state.generation ? [contentInstallRecord(state.generation)] : [];
+    if (state.state === "removed") return [];
+    const { kind, name, canRepair } = state.target;
+    return [{ kind, name, version: null, sourceId: null, originCommit: null, held: true, ...(canRepair ? { repairAllowed: true } : {}) }];
   });
 }
 
@@ -74,12 +77,12 @@ export interface PluginInstallerPort {
 }
 
 export interface ContentInstallerPort {
-  /** Mutation admission includes settings recovery identities and excludes withheld journal rows. */
-  list(purpose?: "admission"): Promise<InstalledRecord[]>;
+  /** Includes recovery identities with no selected generation. */
+  list(): Promise<InstalledRecord[]>;
   selected(): Promise<LedgerEntry[]>;
   installedComponents(name: string): Promise<AgentPluginComponents>;
   /** Adoption records activation already present in settings during migration. */
-  install(staged: StagedContent, options: InstallConsentOptions & { switchSource: boolean; adopt: boolean; componentConsents?: readonly ComponentConsent[] }): Promise<{ action: InstallAction }>;
+  install(staged: StagedContent, options: InstallConsentOptions & { switchSource: boolean; adopt: boolean; repair?: boolean; validateCandidate?: () => Promise<() => void>; componentConsents?: readonly ComponentConsent[] }): Promise<{ action: InstallAction }>;
   /** Reconstructs missing consent from the originating catalog; null when not installed. */
   baseline(kind: PackageKind, name: string, descriptor: (origin: { sourceId: string | null; commit: string | null; packagePath: string; version: string }) => Promise<{ minAppVersion: string | null; hostProtocol: string | null } | null>): Promise<ConsentFingerprint | null>;
   /** The installed package's files; null when they no longer verify. */
@@ -89,7 +92,7 @@ export interface ContentInstallerPort {
   componentApprovals(name: string): Promise<ComponentApprovalState[]>;
   callsInFlight(name: string): Promise<boolean>;
   approveComponents(name: string, installId: string, consents: readonly ReviewedComponentConsent[]): Promise<void>;
-  uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry }): Promise<void>;
+  uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry; validateRemoval?: () => void }): Promise<void>;
 }
 
 export interface McpInstallerPort {

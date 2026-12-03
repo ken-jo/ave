@@ -354,7 +354,7 @@ beforeEach(async () => {
   registerDevHandlers(deps);
   registerWindowHandlers(deps);
   registerAlertsHandlers(deps, async () => ({} as never));
-  registerPluginStudioHandlers(deps, async () => null);
+  registerPluginStudioHandlers(deps, async () => null, async () => { throw new Error("Marketplace is unavailable"); });
   // Its other channels build the marketplace on the first request; this table drives only the scheduler's.
   registerGitMarketplaceHandlers(deps, async () => null, async () => {
     throw new Error("the git marketplace is not built in this suite");

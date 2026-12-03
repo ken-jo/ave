@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isMissingPathError, PRIVATE_DIR_MODE } from "../../lib/atomic-file.js";
 import { bindAveHomeFiles, writeAveHomeAuthorityFile } from "../../shared/ave-home-authority.js";
+import { removeMarketplacePath } from "../content/removal.js";
 import { isAdminPolicyFileAbsent, readAdminPolicyFile } from "../../lib/admin-policy-file.js";
 import { createMarketplaceLogger } from "../log.js";
 import { parseStrictJson } from "../../shared/strict-json.js";
@@ -322,7 +323,7 @@ export class ServiceClient {
 
   private async dropMove(): Promise<void> {
     try {
-      await bindAveHomeFiles(this.options.statePath).remove(this.options.statePath, { force: true });
+      await removeMarketplacePath(this.options.statePath, () => true);
     } catch (error) {
       log.warn({ path: this.options.statePath, err: (error as Error).message }, "service move record could not be removed");
     }

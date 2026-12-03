@@ -1,3 +1,4 @@
+import { contentInstallRecords } from "../../app/ports.js";
 import { ipc, rendererEvents } from "../../../__tests__/support/mutation-admission-mocks.js";
 import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stagedProvider, registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { registerSupplementalRecoveryTests } from "../../../__tests__/support/mutation-admission-recovery.js";
@@ -17,6 +18,7 @@ import { SettingsService, settingsFilePath } from "../../../data/settings-store.
 import * as settingsNormalization from "../../../data/settings-normalization.js";
 import { LlmProviderSettingsError } from "../../../shared/custom-provider.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as homeAuthority from "../../../shared/ave-home-authority.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -38,6 +40,28 @@ describe("installed content mutation admission", () => {
   const fixture = registerSupplementalMutationAdmissionFixture();
   const { activation, bootStore: bootFixture, restamp } = fixture;
   registerSupplementalRecoveryTests(fixture);
+
+  describe("retained retired content", () => {
+    withSourceHostResources();
+
+    it.each(["theme", "language"] as const)("publishes a valid global notice through preload for unrecorded %s content", async (kind) => {
+      if (process.platform === "win32") await bootFixture();
+      else vi.stubEnv("AVE_HOME", fixture.root);
+      try {
+        const packages = join(fixture.root, "packages");
+        const payload = join(packages, kind, "fixture", "1.0.0", `${kind}.json`);
+        await fs.mkdir(join(payload, ".."), { recursive: true });
+        await fs.writeFile(payload, "{}");
+        const { view } = await reopenRecovery({ userDataPath: fixture.root, encryption: unavailableSecretEncryption }, packages);
+        expect(view.marketplaceRecoveryPackages).toEqual([]);
+        expect(view.marketplaceRepairPackages).toBeUndefined();
+        expect(readFileSync(payload, "utf8")).toBe("{}");
+      } finally {
+        if (process.platform !== "win32") vi.unstubAllEnvs();
+      }
+    });
+  });
+
 
   it.runIf(process.platform === "win32").each(["committed", "refused"] as const)(
     "refreshes an open renderer after an ordinary settings save discovers a recovery key (%s)", async (outcome) => {
@@ -171,13 +195,17 @@ describe("installed content mutation admission", () => {
     const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
     const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce((...args) => {
       expect(args[0]).toBe(path);
-      const replaced = replace(...args);
-      homeAuthority.writeAveHomeAuthorityFile(join(packages, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
-      return replaced;
+      const publish = args[5];
+      if (!publish) throw new Error("Expected guarded settings publication");
+      args[5] = () => {
+        homeAuthority.writeAveHomeAuthorityFile(join(packages, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
+        publish();
+      };
+      return replace(...args);
     });
     try {
       await settings.patch({ features: { onboardingCompleted: true } });
-      expect(settings.getSavedMarketplaceContentSelection()).toEqual({
+      expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({
         status: "unavailable", retainedPayload: true, repair: new Map([[`provider:${name}`, null]]),
       });
       const next = await reopenRecovery(options, packages);
@@ -267,8 +295,8 @@ describe("installed content mutation admission", () => {
       const keys = layout === "UUID install" ? ["provider:fixture-router"] : [];
       const first = await reopenRecovery(options, packages);
       expect(first.view.marketplaceRecoveryPackages).toEqual(keys);
-      expect(first.content.list("management")).toHaveLength(keys.length);
-      expect(ledgerModule.hasContentPayloadSync(packages)).toBe(true);
+      expect(contentInstallRecords(first.content)).toHaveLength(keys.length);
+      expect(ledgerModule.absentLedgerInventory(join(packages, "ledger.json"))).toBe(true);
       await first.settings.patch({});
       expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired)
         .toEqual(keys.length ? { "provider:fixture-router": null } : true);
@@ -324,10 +352,11 @@ describe("installed content mutation admission", () => {
       expect(readFileSync(path)).toEqual(original);
       expect(homeTrust.readAveHomeInputSync(join(packages, "recovery-identities.json"), { requireRegularFile: true }))
         .toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys: [key] })) });
-      expect(restarted.content.list("management")).toEqual([
-        expect.objectContaining({
-          kind: "provider", name: PROVIDER_PRESET.providerId, origin: expect.objectContaining({ sourceId: null }),
-        }),
+      expect(contentInstallRecords(restarted.content)).toEqual([
+        {
+          kind: "provider", name: PROVIDER_PRESET.providerId, sourceId: null, originCommit: null,
+          version: null, held: true, ...(source === "appeared" && { repairAllowed: true }),
+        },
       ]);
       expect(existsSync(join(packages, "ledger.json"))).toBe(false);
     } finally {
@@ -361,11 +390,10 @@ describe("installed content mutation admission", () => {
     const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(provider)));
     const mutate = (boot: typeof before) => operation === "remove"
       ? boot.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY)
-      : boot.content.install(provider, { switchSource: true, assertConsent: consent });
+      : boot.content.install(provider, { switchSource: true, repair: true, assertConsent: consent });
     const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
     const failure = new Error("Injected commit interruption");
     const publication = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
-      if (args[0] === recordPath && phase === "after settings commit") throw failure;
       if (args[0] !== path || phase === "after settings commit") return replace(...args);
       if (phase === "after rename") {
         expect(replace(...args)).toBe(true);
@@ -382,20 +410,38 @@ describe("installed content mutation admission", () => {
         await mutate(before);
       }
       expect(existsSync(ledgerPath)).toBe(true);
-      expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual(
-        phase === "after rename" ? [unrelated] : [unrelated, target],
-      );
+      expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).settingsRepairs).toHaveProperty([target]);
     } finally {
       publication.mockRestore();
     }
-    const next = await reopenRecovery(options, packages);
+    let next = await reopenRecovery(options, packages);
     if (phase === "before settings commit") {
       expect(next.content.list()).toEqual([]);
       expect(next.view.marketplaceRecoveryPackages?.toSorted()).toEqual([unrelated, target]);
       await mutate(next);
+      next = await reopenRecovery(options, packages);
     } else expect(next.view.marketplaceRecoveryPackages).toEqual([unrelated]);
     expect(next.content.list().map(({ name }) => name)).toEqual(operation === "remove" ? [] : [provider.plan.name]);
     expect(next.settings.getSaved("features")?.onboardingCompleted).toBe(true);
+    expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).not.toHaveProperty("settingsRepairs");
+    expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
+    if (phase === "after settings commit") {
+      const clear = vi.fn(() => { throw failure; });
+      const failedClear = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) =>
+        args[0] === recordPath ? clear() : replace(...args));
+      try {
+        const retry = await reopenRecovery(options, packages);
+        expect(retry.content.list()).toEqual(next.content.list());
+        expect(clear).toHaveBeenCalledOnce();
+        expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
+      } finally {
+        failedClear.mockRestore();
+      }
+    }
+    const cleared = await reopenRecovery(options, packages);
+    expect(cleared.content.list()).toEqual(next.content.list());
+    expect(cleared.view.marketplaceRecoveryPackages).toEqual([unrelated]);
     expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated]);
   });
 
@@ -423,6 +469,12 @@ describe("installed content mutation admission", () => {
     const next = await reopenRecovery(options, packages);
     expect(next.view.marketplaceRecoveryPackages).toEqual([key]);
     await next.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY);
+    expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([key]);
+    const settled = await reopenRecovery(options, packages);
+    expect(settled.view.marketplaceRecoveryPackages).toBeUndefined();
+    expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).not.toHaveProperty("settingsRepairs");
+    const cleared = await reopenRecovery(options, packages);
+    expect(cleared.content.list()).toEqual([]);
     expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([]);
     expect(readFileSync(join(retained, "1.0.0", "provider.json"), "utf8")).toBe("retained evidence");
   });

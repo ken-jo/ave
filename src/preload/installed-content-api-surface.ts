@@ -19,7 +19,6 @@ export function buildInstalledContentApiSurface(): InstalledContentApi {
       }
     },
     onChanged(listener: () => void) {
-      if (process.platform !== "win32") return () => {};
       const channel = CHANNELS.marketplaceContent.changed;
       const handler = () => listener();
       ipcRenderer.on(channel, handler);

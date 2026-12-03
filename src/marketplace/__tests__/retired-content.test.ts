@@ -2,15 +2,18 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ContentLedger, contentLedgerOrigins, readPendingSettingsContent } from "../content/ledger.js";
+import * as installedFiles from "../content/installed-files.js";
+import { ContentLedger, contentLedgerOrigins } from "../content/ledger.js";
 import { AppliedDefaults } from "../boot-installs/applied.js";
 import { updateHistoryStore } from "../updates/history.js";
 import { assertRetiredThemeConsent, parseConsentFingerprint } from "../updates/consent-record.js";
 import { validateCachedSnapshotText, validateIndexText } from "../catalog/validate.js";
 import { treeDigest } from "../resolve/tree-digest.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock("../log.js", () => ({ createMarketplaceLogger: () => log }));
+withSourceHostResources();
 
 const AT = "2026-09-23T00:00:00.000Z";
 const INSTALL_ID = "00000000-0000-4000-8000-000000000001";
@@ -40,12 +43,41 @@ function write(path: string, value: unknown): string {
 }
 
 describe("retired installed content migration", () => {
+  it.each(["EACCES", "EBUSY", "EPERM", "EIO"])("defers a retired payload read refused with %s", async (code) => {
+    const path = join(root, "packages", "ledger.json");
+    const retired = join(dirname(path), retiredEntry.origin.payloadDir);
+    const payload = join(retired, "theme.json");
+    mkdirSync(retired, { recursive: true });
+    writeFileSync(payload, "{}");
+    const surviving = survivingEntries[0];
+    if (!surviving) throw new Error("Missing surviving package fixture");
+    write(join(dirname(path), surviving.origin.payloadDir, "language.json"), {});
+    const original = write(path, { version: 1, packages: [retiredEntry, surviving] });
+    const read = vi.spyOn(installedFiles, "readInstalledFiles")
+      .mockRejectedValueOnce(Object.assign(new Error("Retired payload read refused"), { code }));
+    try {
+      expect((await ContentLedger.open(path)).list()).toEqual([surviving]);
+      expect(read).toHaveBeenCalledWith(retired);
+      expect(readFileSync(path, "utf8")).toBe(original);
+      expect(readFileSync(payload, "utf8")).toBe("{}");
+    } finally {
+      read.mockRestore();
+    }
+    // A later open can finish retirement when the original payload is readable.
+    expect((await ContentLedger.open(path)).list()).toEqual([surviving]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, packages: [surviving] });
+    expect(existsSync(retired)).toBe(false);
+  });
+
   it.runIf(process.platform === "win32")("keeps a retired theme whose bytes do not match the ledger", async () => {
     const path = join(root, "packages", "ledger.json");
     const payload = join(dirname(path), retiredEntry.origin.payloadDir, "theme.json");
     const original = write(path, { version: 1, packages: [retiredEntry] });
     const replacement = write(payload, { unrecorded: true });
-    await expect(ContentLedger.open(path)).rejects.toThrow("does not match its ledger digest");
+    expect((await ContentLedger.open(path)).list()).toEqual([]);
+    expect(log.warn).toHaveBeenCalledWith({
+      err: expect.objectContaining({ message: `Retired payload does not match its ledger digest: ${retiredEntry.origin.payloadDir}` }),
+    }, "Retired theme payloads retained");
     expect(readFileSync(path, "utf8")).toBe(original);
     expect(readFileSync(payload, "utf8")).toBe(replacement);
   });
@@ -64,9 +96,9 @@ describe("retired installed content migration", () => {
 
   it.runIf(process.platform === "win32")("withholds settings content when a payload outlives its missing ledger", async () => {
     const path = join(root, "packages", "ledger.json");
-    expect(readPendingSettingsContent(path)).toBeUndefined();
+    expect(ContentLedger.settingsSnapshot(path, { status: "missing" }, {}).settingsJournal).toBeUndefined();
     write(join(dirname(path), "provider", "harbor", "1.0.0", "provider.json"), { providerId: "harbor" });
-    expect(readPendingSettingsContent(path)).toEqual({ kind: "unavailable", retainedPayload: true });
+    expect(ContentLedger.settingsSnapshot(path, { status: "missing" }, {}).settingsJournal).toEqual({ kind: "unavailable", retainedPayload: true });
   });
 
   it("removes only released theme entries and payloads, preserving all other kinds and origin reads", async () => {

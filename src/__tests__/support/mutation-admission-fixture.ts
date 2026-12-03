@@ -4,6 +4,7 @@ import { useConfigurationOwner as registerConfigurationOwner } from "./configura
 import { mkdtemp, rm } from "node:fs/promises";
 import { promises as fs } from "node:fs";
 import { setFixtureOwner } from "./fixture-owner.js";
+import { withSourceHostResources } from "./source-host-resources.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../shared/ave-home-trust.js";
 import { tmpdir } from "node:os";
@@ -48,6 +49,7 @@ export function stagedMessaging(version = "1.0.0", commit = "a", connectionId = 
 }
 
 export function registerMutationAdmissionFixture() {
+  withSourceHostResources();
   registerConfigurationOwner();
   let root: string;
   let fixtureRoot: string;
@@ -73,6 +75,7 @@ export function registerMutationAdmissionFixture() {
     vi.stubEnv("AVE_HOME", root);
     const privacy = aveHome.ensureAveHomePrivate(root);
     expect(privacy.enforcement, JSON.stringify(privacy)).toBe("win32-dacl");
+    aveHome.requireAveHomeEffectSeal();
     aveHome.setAveHomePrivacyAtBoot(privacy);
     migrateAveHomeConfiguration(root);
     evaluateAveHomeTrustAtBoot(root);
@@ -85,8 +88,10 @@ export async function reopenRecovery(options: ConstructorParameters<typeof Setti
   return recoveryRuntime(new SettingsService({ ...options, sealLegacyMarketplace }), packageRoot);
 }
 
-export async function recoveryRuntime(settings: SettingsService, packageRoot: string) {
-  const deps = { settingsService: settings, mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+export async function recoveryRuntime(
+  settings: SettingsService, packageRoot: string, mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+) {
+  const deps = { settingsService: settings, mcpManager,
     getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
   const token = `t${"a".repeat(32)}`;
   const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
@@ -113,8 +118,8 @@ export function members(type: { prototype: object }, instance: object): string[]
 }
 
 
-export const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "assertSettingsSelectionAvailable"];
-export const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "version"];
+export const STORE_INTERNALS = ["queue", "options", "ledger", "serialize", "mutate", "removeWhenRetired", "assertClaimFree", "loadOne", "prepareProjection", "settingsAdmission", "syncPayloadDirectories", "syncDirectory"];
+export const LEDGER_INTERNALS = ["path", "entries", "write", "pendingReview", "reloadIfPending", "pendingInstall", "pendingCandidate", "assertNoPendingInstall", "assertSettingsSelectionCurrent", "selections", "settingsRevisions", "legacySettings", "missing", "version", "retainedEntries", "settingsRepairs", "admitJournalMutation", "retainForRollback", "readSnapshot", "resolve", "hasRecoveryHold", "refreshMissingInventory", "applyInventoryProof", "hasCurrentInventory", "lostInventory"];
 
 export function registerSupplementalMutationAdmissionFixture() {
   const fixture = registerMutationAdmissionFixture();

@@ -1,3 +1,5 @@
+import { proveRemoval, removeContent } from "../marketplace/content/removal.js";
+import { MCP_OAUTH_INDEX_KEY } from "../data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { publishWithLocalPolicy } from "../marketplace/content/local-content-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -97,7 +99,6 @@ interface McpConfigFile {
   selection?: McpSelection;
 }
 
-const OAUTH_CREDENTIAL_INDEX_KEY = "mcp.oauth.index";
 // The NUL prefix keeps withheld evidence outside the server-ID key space.
 const WITHHELD_OAUTH_PREFIX = "\0withheld:";
 
@@ -331,8 +332,11 @@ export class McpManager {
   }
 
   /** Committed removal revokes grants even if a same-id reinstall already appears in the installed set. */
-  reconcileBundledCredentials(kind: BundledPackageRef["kind"], options: { removed?: string } = {}): Promise<void> {
-    const revoked = options.removed === undefined ? Promise.resolve() : this.revokeRemovedBundledPackage({ kind, name: options.removed });
+  reconcileBundledCredentials(kind: BundledPackageRef["kind"]): Promise<void>;
+  reconcileBundledCredentials(kind: "plugin", options: { removed: string }): Promise<void>;
+  reconcileBundledCredentials(kind: BundledPackageRef["kind"], options?: { removed: string }): Promise<void> {
+    if (options && kind !== "plugin") throw new Error("Agent Plugin credential retirement requires verified inventory");
+    const revoked = options ? this.revokeRemovedBundledPackage({ kind: "plugin", name: options.removed }) : Promise.resolve();
     const source = this.bundledCredentialSources.get(kind);
     return Promise.all([revoked, source ? this.reconcileBundledOAuthCredentials(kind, source) : undefined]).then(() => undefined);
   }
@@ -996,7 +1000,7 @@ export class McpManager {
   private async readOAuthIndex(secrets: McpOAuthSecrets): Promise<Record<string, string> | undefined> {
     let parsed: unknown;
     try {
-      const raw = await secrets.getSecret(OAUTH_CREDENTIAL_INDEX_KEY);
+      const raw = await secrets.getSecret(MCP_OAUTH_INDEX_KEY);
       if (!raw) return {};
       parsed = JSON.parse(raw) as unknown;
     } catch {
@@ -1014,7 +1018,7 @@ export class McpManager {
   }
 
   private async writeOAuthIndex(secrets: McpOAuthSecrets, index: Record<string, string>): Promise<void> {
-    await secrets.setSecret(OAUTH_CREDENTIAL_INDEX_KEY, JSON.stringify(index));
+    await secrets.setSecret(MCP_OAUTH_INDEX_KEY, JSON.stringify(index));
   }
 
   /** Index credential keys because the encrypted store cannot enumerate records after identity changes. */
@@ -1120,8 +1124,18 @@ export class McpManager {
       const inventory = await this.bundledInventory(kind, source);
       if (!inventory) return;
       this.deferredBundledReconciles.delete(kind);
-      for (const stableId of [...this.bundledOAuthSessions.keys()]) {
-        if (this.bundledGrantRetired(stableId, kind, inventory)) this.retireBundledSession(stableId);
+      for (const [stableId, live] of this.bundledOAuthSessions) {
+        if (!this.bundledGrantRetired(stableId, kind, inventory)) continue;
+        const proof = await proveRemoval({
+          kind: "record", key: stableId,
+          read: (id) => this.bundledOAuthSessions.get(id)?.session.credentialKey,
+          erase: (id) => { this.retireBundledSession(id); },
+        }, async () => {
+          const current = await this.bundledInventory(kind, source);
+          return !!current && this.bundledOAuthSessions.get(stableId) === live
+            && this.bundledGrantRetired(stableId, kind, current);
+        });
+        if (proof) await removeContent(proof);
       }
       if (!await secrets.canStoreEncrypted()) return;
       const index = await this.readOAuthIndex(secrets);
@@ -1129,8 +1143,18 @@ export class McpManager {
       let changed = false;
       for (const [serverId, key] of Object.entries(index)) {
         if (!this.bundledGrantRetired(serverId, kind, inventory)) continue;
-        await secrets.deleteSecret(key);
-        delete index[serverId];
+        const proof = await proveRemoval({
+          kind: "credential", key, read: (slot) => secrets.getSecret(slot), erase: async (slot) => {
+            await secrets.deleteSecret(slot);
+            delete index[serverId];
+          },
+        }, async () => {
+          const current = await this.bundledInventory(kind, source);
+          return !!current && this.bundledGrantRetired(serverId, kind, current)
+            && (await this.readOAuthIndex(secrets))?.[serverId] === key;
+        });
+        if (!proof) continue;
+        await removeContent(proof);
         changed = true;
       }
       for (const [serverId, key] of inventory.declared) {

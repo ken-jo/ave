@@ -15,7 +15,7 @@ import { uninstallPluginWithLifecycle } from "../uninstall-lifecycle.js";
 import { readPluginRegistry } from "../registry.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
-import { TOMBSTONE_SUBDIR } from "../installed-entry-fs.js";
+import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
 import { _resetConfinedProcessPhaseForTests, noteConfinedProcessesMayRun } from "../../lib/confined-process-phase.js";
 
 /** Inject one root-swap failure; all other renames use the real filesystem. */

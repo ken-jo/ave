@@ -4,12 +4,11 @@ import type { AgentPluginPackageRecord } from "./agent-plugin-package-record.js"
 import { admitSnapshotPackages, validateCachedSnapshotText } from "../catalog/validate.js";
 import { effectiveRevocations } from "../catalog/effective-revocations.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { forgetAveHomeInputSync, readAveHomeInput } from "../../shared/ave-home-trust.js";
-import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeAuthority, bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { forgetAveHomeInputSync, readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
+import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { MarketplaceError, isMarketplaceError, scrubMarketplaceErrorDetail, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { BareRepo, type ExportLimits } from "../git/repo.js";
 import { LocalRepositoryDamagedError, type GitCommands, type GitRemote } from "../git/run-git.js";
@@ -20,9 +19,10 @@ import type { FolderFs } from "./folder-fs.js";
 import { FolderTree, type FolderCapture } from "./folder-tree.js";
 import { folderIdentityState, fsErrorCode, readSourceState, type FolderSource, type SourceDataUse, type GitSource, type ResolvedSource, type SourceRegistry, type SourceState } from "./registry.js";
 import { pinnedArtifactSha256s, SnapshotBuilder, type SnapshotSubject, type SourceSnapshot } from "./snapshot.js";
-import { GitTree, rootNameOf } from "./source-tree.js";
+import { GitTree, isSourcePin, rootNameOf } from "./source-tree.js";
+import { proveRemoval, removeContent } from "../content/removal.js";
+import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { SOURCE_ID_RE } from "./official.js";
 
 export interface SourceSyncOptions {
   registry: SourceRegistry;
@@ -40,31 +40,10 @@ export interface SourceSyncOptions {
 export type SyncResult =
   | { status: "ok"; pinnedCommit: string; changed: boolean }
   /** Persist details with codes so background failures retain their explanation. */
-  | { status: "failed"; code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail; pinnedCommit: string | null };
+  | { status: "failed"; code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail; pinnedCommit: string | null; retainedArchive?: true };
 
 const SNAPSHOT_FILE = /^(?:[0-9a-f]{40}|local-[0-9a-f]{64})\.json$/u;
 const CANDIDATE_REF = "candidate";
-
-/** Historical snapshots can survive pruning only through independent installed origins. */
-export async function hasUnpinnedSnapshots(root: string): Promise<boolean> {
-  const entries = (dir: string) => {
-    const stat = lstatSync(dir, { throwIfNoEntry: false });
-    return !stat ? [] : stat.isDirectory() ? readdirSync(dir, { withFileTypes: true }) : undefined;
-  };
-  const sources = entries(root);
-  if (!sources) return true;
-  for (const source of sources) {
-    if (!SOURCE_ID_RE.test(source.name.toLowerCase())) continue;
-    if (!source.isDirectory()) return true;
-    const snapshots = entries(join(root, source.name, "snapshots"));
-    if (!snapshots) return true;
-    const files = snapshots.filter(({ name }) => SNAPSHOT_FILE.test(name));
-    if (!files.length) continue;
-    const { pinnedCommit } = await readSourceState(root, source.name);
-    if (files.some(({ name }) => name !== `${pinnedCommit}.json`)) return true;
-  }
-  return false;
-}
 
 /** Reads and reveal share classification, consent and identity checks before folder access.
  * Changed paths or identities are moved and their replacement targets remain unread. */
@@ -169,15 +148,17 @@ export class SourceSyncer {
     source: ResolvedSource,
     failure: { code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail | undefined },
     candidate?: string,
+    retainedArchive?: true,
   ): Promise<SyncResult> {
     const { code, message } = failure;
     // Scrub details before storing or returning them; remote text may quote credentials.
     const detail = failure.detail && scrubMarketplaceErrorDetail(code, failure.detail);
+    const archive = retainedArchive ? { retainedArchive } : {};
     const state = await this.options.registry.updateState(source.id, (current) => ({
       ...current,
-      lastSync: { at: this.now(), result: code, ...(detail ? { detail } : {}), ...(candidate ? { candidate } : {}) },
+      lastSync: { at: this.now(), result: code, ...(detail ? { detail } : {}), ...(candidate ? { candidate } : {}), ...archive },
     }));
-    return { status: "failed", code, message, ...(detail ? { detail } : {}), pinnedCommit: state.pinnedCommit };
+    return { status: "failed", code, message, ...(detail ? { detail } : {}), ...archive, pinnedCommit: state.pinnedCommit };
   }
 
   private async publish(
@@ -197,12 +178,12 @@ export class SourceSyncer {
     };
     const built = await new SnapshotBuilder(new GitTree(repo, remote, commit, signal), subject).build(this.now());
     if (!built.ok) return this.recordFailure(source, built, commit);
-    await writeAuthorityFileAtomicAtPath(this.snapshotPath(source.id, commit), `${JSON.stringify(built.snapshot)}\n`);
+    await this.publishSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { pendingRewrite: _cleared, ...rest } = current;
       return { ...rest, pinnedCommit: commit, lastSync: { at: this.now(), result: "ok" } };
     });
-    await this.prune(source.id, commit, previousPin);
+    await this.pruneAfterPublication(source.id, commit, previousPin);
     if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
     return { status: "ok", pinnedCommit: commit, changed: true };
@@ -239,26 +220,53 @@ export class SourceSyncer {
     const revision = built.snapshot.commit;
     const identity = folderIdentityState(tree.root);
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
-    if (!reusable) await writeAuthorityFileAtomicAtPath(this.snapshotPath(source.id, revision), `${JSON.stringify(built.snapshot)}\n`);
+    if (!reusable) await this.publishSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => ({ ...current, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } }));
     if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot, builder };
-    await this.prune(source.id, revision, pin);
+    await this.pruneAfterPublication(source.id, revision, pin);
     if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
     return { result: { status: "ok", pinnedCommit: revision, changed: true }, tree, snapshot: built.snapshot, builder };
   }
 
-  /** Keep the pin, the previous pin and every commit an installed package still references. */
+  private async pruneAfterPublication(id: string, pin: string, previousPin: string | null): Promise<void> {
+    try { await this.prune(id, pin, previousPin); }
+    catch (error) {
+      createMarketplaceLogger("source-sync").warn({ error: fsErrorCode(error) }, "Source snapshots retained");
+    }
+  }
+
+  /** Preserve the current, previous, and retained pins. */
   private async prune(id: string, pin: string, previousPin: string | null): Promise<void> {
-    const keep = new Set([pin, ...(previousPin ? [previousPin] : []), ...(await this.options.retainedCommits(id))]);
+    const retained = await this.options.retainedCommits(id);
     const dir = join(this.sourceDir(id), "snapshots");
     for (const name of await readdir(dir)) {
-      if (!SNAPSHOT_FILE.test(name) || keep.has(name.slice(0, -".json".length))) continue;
+      const commit = name.slice(0, -".json".length);
+      if (!SNAPSHOT_FILE.test(name) || commit === pin || commit === previousPin || retained.has(commit)) continue;
       const path = join(dir, name);
-      await bindAveHomeFiles(path).remove(path, { force: true });
-      // A pruned snapshot's manifest entry goes with it, so the same bytes restored later are new, not still approved.
+      const proof = await proveRemoval({ kind: "tree", path }, async () => {
+        const state = await readSourceState(this.options.root, id);
+        return state.pinnedCommit === pin && state.pendingRewrite?.candidate !== commit
+          && !(await this.options.retainedCommits(id)).has(commit);
+      });
+      if (!proof) continue;
+      await removeContent(proof);
+      // Restored bytes need renewed approval.
       forgetAveHomeInputSync(path);
     }
+  }
+
+  private async publishSnapshot(id: string, snapshot: SourceSnapshot): Promise<void> {
+    const path = this.snapshotPath(id, snapshot.commit);
+    const input = readAveHomeInputSync(path, { requireRegularFile: true });
+    if (input.status === "trusted" && await this.hasReusableSnapshot(id, snapshot.commit, snapshot)) return;
+    if (input.status === "untrusted") throw new Error("Source snapshot is unavailable for replacement");
+    const proof = await proveRemoval({
+      kind: "replace", path, previous: input.status === "trusted" ? input.bytes : null,
+      body: `${JSON.stringify(snapshot)}\n`,
+    }, async () => input.status === "absent" || !(await this.options.retainedCommits(id)).has(snapshot.commit));
+    if (!proof) throw new Error("Source snapshot is retained by an installed package");
+    await removeContent(proof);
   }
 
   private async hasReusableSnapshot(id: string, commit: string, fresh?: SourceSnapshot): Promise<boolean> {
@@ -294,7 +302,10 @@ export class SourceSyncer {
       fetched = await this.fetchCandidate(repo, source, signal);
     } catch (error) {
       if (!isMarketplaceError(error)) throw error;
-      return this.recordFailure(source, error);
+      const previous = state.lastSync;
+      const awaitingReplacement = !previous || previous.result === "SOURCE_LOCAL_DATA_DAMAGED" || previous.retainedArchive;
+      const retainedArchive = awaitingReplacement && await this.options.registry.hasArchivedRepository(id);
+      return this.recordFailure(source, error, undefined, retainedArchive ? true : undefined);
     }
     const { candidate, remote } = fetched;
 
@@ -455,12 +466,12 @@ export class SourceSyncer {
       } catch (error) {
         if (!isMarketplaceError(error) || error.code !== "SOURCE_LOCAL_DATA_DAMAGED") throw error;
       }
-      await this.options.registry.resetLocalData(id, kept);
+      await this.options.registry.resetLocalData(id, kept, this.options.retainedCommits);
     });
   }
 
   removeSource(id: string): Promise<void> {
-    return this.withSourceLock(id, () => this.options.registry.remove(id));
+    return this.withSourceLock(id, () => this.options.registry.remove(id, this.options.retainedCommits));
   }
 
   /** Serve the pinned snapshot offline under current identifier admission; null before first success. */
@@ -475,6 +486,27 @@ export class SourceSyncer {
     if (input.status !== "trusted") return null;
     const validated = validateCachedSnapshotText(input.bytes.toString("utf8"));
     return validated.ok && validated.value.sourceId === id && validated.value.commit === commit ? validated.value : null;
+  }
+
+  captureRevocationInputs(id: string): () => void {
+    const read = (path: string) => readAveHomeInputSync(path, { requireRegularFile: true });
+    const statePath = join(this.sourceDir(id), "state.json");
+    const state = read(statePath);
+    const document = state.status === "absent" ? null : parseStrictJson(state.bytes.toString("utf8"));
+    const pin = document && typeof document === "object" && "pinnedCommit" in document ? document.pinnedCommit : null;
+    const paths = new Map([[statePath, state]]);
+    if (typeof pin === "string" && isSourcePin(pin)) {
+      const snapshotPath = this.snapshotPath(id, pin);
+      paths.set(snapshotPath, read(snapshotPath));
+    }
+    return () => {
+      for (const [path, before] of paths) {
+        const after = read(path);
+        if (before.status !== after.status || (before.status !== "absent" && after.status !== "absent" && !before.bytes.equals(after.bytes))) {
+          throw new MarketplaceError("PLAN_EXPIRED", "Source revocation evidence changed before package selection");
+        }
+      }
+    };
   }
 
   readRevocations(id: string, appVersion: string): Promise<SourceSnapshot["revocations"]> {

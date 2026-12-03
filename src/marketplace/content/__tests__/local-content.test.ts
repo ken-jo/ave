@@ -166,7 +166,7 @@ describe("local content publication", () => {
     const extensions = new LocalExtensionExecution(store, {
       activateLocalArtifact, retireLocalArtifact,
       getRuntimeGenerationProjection: () => admitted ? { localCapture: admitted } as never : undefined,
-    }, activity, new PluginContributionTrustStore("extensionEntry"), () => undefined);
+    }, activity, new PluginContributionTrustStore("extensionEntry"), () => undefined, (_name, run) => run());
     const content = new LocalContent({
       activity, extensions, skills: new SkillStore({ userDir: join(home, "skills") }),
       prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),

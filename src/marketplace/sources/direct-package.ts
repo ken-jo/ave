@@ -1,8 +1,9 @@
 /** Direct packages prefer descriptors, then manifests, skills, profiles and server specs.
  * Missing versions are synthesized from commit or tree digests so byte changes offer updates. */
+import { discardMarketplaceScratch } from "../content/removal.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { parse as parseYaml } from "yaml";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFrontmatterBlock } from "../../main/skill-store.js";
@@ -155,7 +156,7 @@ async function fromPluginManifest(source: Buffer, input: DirectReadInput): Promi
         payload: { manifest: "plugin.json", components },
       } };
     } finally {
-      await rm(dest, { recursive: true, force: true });
+      await discardMarketplaceScratch(dest);
     }
   }
   if (!manifest.version || !isRecord(ave)) return { ok: false, code: "SOURCE_INDEX_INVALID", error: `plugin.json has no extensions["${AVE_EXTENSION_NAMESPACE}"]` };

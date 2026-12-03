@@ -16,6 +16,7 @@ import {
 import { sleep } from "../../shared/abortable-deadline.js";
 import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
 
 const log = createLogger("feature-namespace");
 const authorityNamespaces = new WeakSet<FeatureNamespaceHandle>();
@@ -188,12 +189,17 @@ export async function writeFileAtomicAtPath(
 }
 
 /** @authorityBoundary */
-export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | Uint8Array, selection?: { validate(): void; publish(): void }): Promise<void> {
+export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | Uint8Array, selection?: {
+  validate(): void;
+  publish(): void;
+  writeThrough?: boolean;
+}): Promise<void> {
   const admit = bindAveHomeAuthority(filePath);
   return withBoundAtomicWrite(filePath, admit, () => selection
     ? guardAtomicWrite(filePath, body, () => writeFileAtomicAtPathUnguarded(filePath, body, (staged) => {
       replaceStagedFile(staged, filePath, {
         platform,
+        ...(process.platform === "win32" && selection.writeThrough && { rename: renameWindowsFileThrough }),
         withRenameAdmission: (rename) => publishAveHomeAuthority(admit, () => {
           selection.validate();
           rename();
@@ -306,6 +312,17 @@ export interface FeatureNamespaceHandle {
   childDir(name: string, options?: { exclusive?: boolean; assertStillValid?: () => void }): Promise<string>;
   /** Create an exclusive 0o600 file below existing non-linked namespace directories. The caller owns streaming, sync and close. */
   createFile(name: string, assertStillValid?: () => void): Promise<FileHandle>;
+}
+
+/** Create and sync a fresh file through the namespace's exclusive parent-checked path. */
+export async function writeNewNamespaceFile(namespace: FeatureNamespaceHandle, name: string, body: Uint8Array): Promise<void> {
+  const handle = await namespace.createFile(name);
+  try {
+    await handle.writeFile(body);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
 }
 
 /**

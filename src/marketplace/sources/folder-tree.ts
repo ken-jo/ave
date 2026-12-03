@@ -1040,7 +1040,7 @@ export class FolderTree implements SourceTree {
     const write = async (relative: string, data: Buffer, exec: boolean) => {
       const target = join(dest, ...relative.split("/"));
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, data, { mode: exec ? 0o755 : 0o644 });
+      await writeFile(target, data, { mode: exec ? 0o755 : 0o644, flag: "wx" });
       if (exec) executable.add(relative);
     };
     const prefix = path === "" ? "" : `${path}/`;

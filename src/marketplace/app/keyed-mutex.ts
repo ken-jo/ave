@@ -41,6 +41,11 @@ export class KeyedMutex {
     return this.queues.size === 0;
   }
 
+  isHeldByCaller(): boolean {
+    const lease = this.context.getStore();
+    return lease !== undefined && !lease.released;
+  }
+
   async run<T>(keys: readonly string[], fn: (lease: MutexLease) => Promise<T>, options: MutexRunOptions = {}): Promise<T> {
     const wanted = [...new Set(keys)].sort();
     if (wanted.length === 0) throw new Error("lock contract: a lock request names no key; work that needs none takes no lock");

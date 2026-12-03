@@ -5,7 +5,7 @@ import {
   lstatSync,
   type BigIntStats,
 } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { isMissingPathError, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { fileIdentityKey, sameFileIdentity } from "../lib/file-identity.js";
@@ -308,6 +308,14 @@ async function enqueueMutation<T>(path: string, callback: () => Promise<T>): Pro
     release();
     if (mutationQueues.get(path) === tail) mutationQueues.delete(path);
   }
+}
+
+export const MCP_OAUTH_INDEX_KEY = "mcp.oauth.index";
+
+/** The synchronous boot verifier can establish key absence without decrypting the index. */
+export function hasStoredMcpOAuthIndex(userDataPath: string): boolean {
+  const bytes = readAveHomeConfigurationFile(join(userDataPath, "ave-secrets.json"));
+  return bytes !== undefined && Object.hasOwn(parseStoredState(bytes.toString("utf8"), true).document.entries, MCP_OAUTH_INDEX_KEY);
 }
 
 export interface SecretDocumentStoreOptions {

@@ -1,3 +1,4 @@
+import { removeMarketplacePath } from "../marketplace/content/removal.js";
 import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import { bindAveHomeFiles, retryAveHomeRename } from "../shared/ave-home-authority.js";
 /** Artifact storage owns atomic extraction, version snapshots and history for separate plugin-kind roots. */
@@ -42,7 +43,7 @@ import {
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { PackageEntryIndex } from "../marketplace/content/package-entry-index.js";
 import { validatePluginManifestShape } from "./agent-plugin-manifest.js";
-import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "./plugin-contributions.js";
+import { materializePluginGenerationRoot, recoverTemporaryPluginGeneration, removeRetainedPluginGeneration } from "./plugin-contributions.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 export { assertSafeArtifactSlug } from "./plugin-id.js";
 
@@ -106,9 +107,14 @@ export async function recoverLocalCaptureGenerations(cacheRoot: string): Promise
   });
   for (const source of await list(localCache)) {
     if (!source.isDirectory() || !/^[a-f0-9]{64}$/u.test(source.name)) continue;
-    for (const generation of await list(resolve(localCache, source.name, "generations"))) {
-      if (!generation.isDirectory() || !/^[a-f0-9]{64}$/u.test(generation.name)) continue;
-      await removeRetainedPluginGeneration(localCache, source.name, generation.name);
+    const generationsRoot = resolve(localCache, source.name, "generations");
+    for (const generation of await list(generationsRoot)) {
+      if (!generation.isDirectory()) continue;
+      if (/^[a-f0-9]{64}$/u.test(generation.name)) {
+        await removeRetainedPluginGeneration(localCache, source.name, generation.name);
+      } else {
+        await recoverTemporaryPluginGeneration(generationsRoot, generation.name);
+      }
     }
   }
 }
@@ -731,7 +737,10 @@ export class PluginArtifactStore {
           receiptRaw,
           verify,
           assertSealed,
-          release,
+          release() {
+            retainedLocalCaptures.delete(capture);
+            return release();
+          },
         });
         retainedLocalCaptures.add(capture);
         return capture;
@@ -863,7 +872,9 @@ export class PluginArtifactStore {
 
   /** Extraction stages are payload-only and granted to no confined process. */
   private async removeAbandonedStage(path: string): Promise<void> {
-    await assertPayloadOnlyPluginTree(path);
-    await bindAveHomeFiles(path).remove(path, { recursive: true, force: true });
+    await removeMarketplacePath(path, async () => {
+      await assertPayloadOnlyPluginTree(path);
+      return true;
+    });
   }
 }

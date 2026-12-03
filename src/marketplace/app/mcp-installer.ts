@@ -1,3 +1,4 @@
+import { removeMarketplacePath } from "../content/removal.js";
 /** Owns recorded servers only; unreadable provenance stops changes.
  * Config and file swaps roll back on failure; updates retain the separate data directory. */
 import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
@@ -150,8 +151,10 @@ function recordsDigest(bytes: Buffer): string {
 
 export async function retireLegacyMcpRecords(home: string, expectedDigest: string): Promise<void> {
   const path = legacyMcpRecordsPath(home);
-  const bytes = await readLegacyMcpRecordBytes(path);
-  if (bytes && recordsDigest(bytes) === expectedDigest) await bindAveHomeFiles(path).remove(path, { force: true });
+  await removeMarketplacePath(path, async () => {
+    const bytes = await readLegacyMcpRecordBytes(path);
+    return !!bytes && recordsDigest(bytes) === expectedDigest;
+  });
 }
 
 const SERVER_FILES_DIRECTORY = "server";
@@ -521,7 +524,7 @@ export class McpInstaller implements McpInstallerPort {
     } catch (error) {
       // Remove data only after a failed first install; pre-existing data belongs to the server.
       if (createdDataDir && !(error instanceof WindowsAveHomeDaclRefusedError)) {
-        await this.files.remove(dataDir, { recursive: true, force: true });
+        await removeMarketplacePath(dataDir, async () => !(await readRecords(this.deps.recordsPath, this.configPath)).some(({ name }) => name === record.name));
       }
       throw error;
     }
@@ -583,7 +586,7 @@ export class McpInstaller implements McpInstallerPort {
     const connectionWarning = await register();
     if (previous?.hasFiles) {
       const oldFiles = this.deps.files.installDirFor(record.name);
-      await this.files.remove(oldFiles, { recursive: true, force: true });
+      await removeMarketplacePath(oldFiles, async () => !(await readRecords(this.deps.recordsPath, this.configPath)).some(({ name, hasFiles }) => name === record.name && hasFiles));
     }
     return connectionWarning;
   }
@@ -651,7 +654,7 @@ export class McpInstaller implements McpInstallerPort {
       if (usesWindowsMcpSelection(this.configPath)) {
         const dataDir = this.dataDir(name);
         if (options.removeData) {
-          await bindAveHomeFiles(dataDir).remove(dataDir, { recursive: true, force: true }).catch(() => undefined);
+          await removeMarketplacePath(dataDir, async () => !(await readRecords(this.deps.recordsPath, this.configPath)).some((record) => record.name === name)).catch(() => undefined);
         }
         return { keptDataDir: await exists(dataDir) ? dataDir : null };
       }
@@ -664,11 +667,11 @@ export class McpInstaller implements McpInstallerPort {
       }
       if (current.hasFiles) {
         const target = this.deps.files.installDirFor(name);
-        await this.files.remove(target, { recursive: true, force: true });
+        await removeMarketplacePath(target, async () => !(await readRecords(this.deps.recordsPath, this.configPath)).some((record) => record.name === name));
       }
       const dataDir = this.dataDir(name);
       if (options.removeData) {
-        await this.files.remove(dataDir, { recursive: true, force: true });
+        await removeMarketplacePath(dataDir, async () => !(await readRecords(this.deps.recordsPath, this.configPath)).some((record) => record.name === name));
         return { keptDataDir: null };
       }
       return { keptDataDir: (await exists(dataDir)) ? dataDir : null };

@@ -10,9 +10,7 @@ import { confinedProcessesMayBeRunning } from "../lib/confined-process-phase.js"
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { bindAveHomeAuthority, bindAveHomeFiles } from "../shared/ave-home-authority.js";
-
-/** The +tombstones+ namespace cannot collide with plugin IDs; only entries inside it may be swept. */
-export const TOMBSTONE_SUBDIR = "+tombstones+";
+import { TOMBSTONE_SUBDIR } from "./installed-entry-layout.js";
 
 // Park unattributed state outside tombstones so no deferred delete or boot sweep can remove it.
 // The + namespace cannot collide with plugin IDs.

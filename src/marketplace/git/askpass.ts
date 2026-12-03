@@ -1,7 +1,8 @@
 /** Askpass tickets bind one git call to a host and source; other hosts never receive its token.
  * Tickets expire with the process, and private helper directories are reclaimed after crashes. */
+import { discardMarketplaceScratch } from "../content/removal.js";
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,7 +158,7 @@ async function sweepLeftBehind(parent: string, prefix: string): Promise<void> {
       const info = await lstat(dir);
       if (!info.isDirectory() || (uid !== undefined && info.uid !== uid)) continue;
       if (!(await leftBehind(dir, info.mtimeMs))) continue;
-      await rm(dir, { recursive: true, force: true });
+      await discardMarketplaceScratch(dir);
       log.info({ dir }, "askpass: removed a directory left by an earlier run");
     } catch (error) {
       log.warn({ dir, error: (error as Error).message }, "askpass: could not remove a directory left by an earlier run");
@@ -190,9 +191,9 @@ export class AskpassBroker {
       await claim(dir);
       const helperPath = join(dir, "askpass-helper.cjs");
       const launcherPath = join(dir, platform === "win32" ? "askpass.cmd" : "askpass.sh");
-      await writeFile(helperPath, HELPER_SOURCE, { mode: 0o600 });
+      await writeFile(helperPath, HELPER_SOURCE, { mode: 0o600, flag: "wx" });
       await writeFile(launcherPath, launcherSource(platform, options.nodeExecPath ?? process.execPath, helperPath), {
-        mode: 0o700,
+        mode: 0o700, flag: "wx",
       });
       const listening = await brokerEndpoint(dir, platform);
       socketDir = listening.socketDir;
@@ -209,8 +210,8 @@ export class AskpassBroker {
       broker = new AskpassBroker(server, dir, socketDir, launcherPath, endpoint, options.getToken);
       return broker;
     } catch (error) {
-      await rm(dir, { recursive: true, force: true });
-      if (socketDir) await rm(socketDir, { recursive: true, force: true });
+      await discardMarketplaceScratch(dir);
+      if (socketDir) await discardMarketplaceScratch(socketDir);
       throw error;
     }
   }
@@ -283,7 +284,7 @@ export class AskpassBroker {
     this.tickets.clear();
     await new Promise<void>((resolve) => this.server.close(() => resolve()));
     for (const dir of this.socketDir ? [this.dir, this.socketDir] : [this.dir]) {
-      await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+      await discardMarketplaceScratch(dir).catch((error: unknown) => {
         log.warn({ error: (error as Error).message }, "askpass: failed to remove broker directory");
       });
     }

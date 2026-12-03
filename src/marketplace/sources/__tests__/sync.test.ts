@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -72,6 +73,8 @@ function fixtureContents(path: string): string {
   if (!stat.isFile()) throw new Error("fixture contains a non-file entry");
   return JSON.stringify([stat.mode, readFileSync(path).toString("base64")]);
 }
+
+withSourceHostResources();
 
 describe("SourceSyncer", () => {
   let serverRoot: string;
@@ -293,7 +296,7 @@ describe("SourceSyncer", () => {
       if (process.platform !== "win32") symlinkSync(join(outside, "canary"), join(root, "acme", "snapshots", "file-link"));
 
       await syncer.resetLocalData("acme");
-      expect(existsSync(join(root, "acme"))).toBe(false);
+      expect(readdirSync(join(root, "acme")).sort()).toEqual(["snapshots", "state.json"]);
       expect(readdirSync(root).filter((entry) => entry.startsWith(".trash-"))).toEqual([]);
       expect(readdirSync(outside)).toEqual(["canary"]);
       expect(readFileSync(join(outside, "canary"), "utf8")).toBe("kept\n");
@@ -388,22 +391,22 @@ describe("SourceSyncer", () => {
 
     await syncer.resetLocalData("acme");
     expect(trashLeft()).toEqual([]);
-    expect(readdirSync(join(root, "acme"))).toEqual(["state.json"]);
+    expect(readdirSync(join(root, "acme")).sort()).toEqual(["snapshots", "state.json"]);
     expect(await registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true });
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pinned });
   });
 
   it("moves a damaged copy aside before walking it, and sweeps what an interrupted walk left on the next open", async () => {
     const { syncer, registry, pinned } = await damagedSnapshot();
-    mkdirSync(join(root, ".trash-acme-left"), { recursive: true });
-    writeFileSync(join(root, ".trash-acme-left", "stale"), "x");
+    mkdirSync(join(root, ".trash-acme-0123456789ab"), { recursive: true });
+    writeFileSync(join(root, ".trash-acme-0123456789ab", "stale"), "x");
     await syncer.resetLocalData("acme");
     expect(trashLeft()).toEqual([]);
-    expect(readdirSync(join(root, "acme"))).toEqual(["state.json"]);
+    expect(readdirSync(join(root, "acme")).sort()).toEqual(["snapshots", "state.json"]);
     expect(await registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true });
 
-    mkdirSync(join(root, ".trash-acme-crashed", "repo.git"), { recursive: true });
-    await SourceRegistry.open({ root, policy: policySource(policyWith({})) });
+    mkdirSync(join(root, ".trash-acme-0123456789ac", "repo.git"), { recursive: true });
+    await SourceRegistry.open({ root, policy: policySource(policyWith({})), retainedCommits: async () => new Set() });
     expect(trashLeft()).toEqual([]);
   });
 
@@ -426,6 +429,53 @@ describe("SourceSyncer", () => {
     expect((await registry.readState("acme")).lastSync).toMatchObject({ result: "SOURCE_LOCAL_DATA_DAMAGED", detail: { reason: "repository-damaged" } });
     await syncer.resetLocalData("acme");
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: (first as { pinnedCommit: string }).pinnedCommit });
+  });
+
+  it.each([
+    { http: 503, code: "SOURCE_UNREACHABLE", state: "unreachable", detail: {} },
+    { http: 403, code: "SOURCE_AUTH_REQUIRED", state: "auth-required", detail: { detail: { reason: "token-unencrypted", host: "127.0.0.1" } } },
+  ])("preserves the retained archive and remote failure after HTTP $http", async ({ http, code, state, detail }) => {
+    const { repo, name } = fixture();
+    const pin = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+    const { registry, syncer } = await setup({ runner: git.runner, retained: [pin] });
+    await registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+    expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pin });
+    const active = join(root, "acme", "repo.git");
+    const snapshot = join(root, "acme", "snapshots", `${pin}.json`);
+    const snapshotBytes = readFileSync(snapshot);
+    await cleanupTmpDir(join(active, "objects"));
+    await cleanupTmpDir(join(active, "refs"));
+    const damaged = fixtureContents(active);
+    expect(await syncer.sync("acme")).toMatchObject({ detail: { reason: "repository-damaged" } });
+
+    await syncer.resetLocalData("acme");
+    expect(existsSync(active)).toBe(false);
+    expect(trashLeft()).toHaveLength(1);
+    const [archive] = trashLeft();
+    if (!archive) throw new Error("Repair did not archive the repository");
+    const archived = join(root, archive, "repo.git");
+    expect(fixtureContents(archived)).toBe(damaged);
+
+    const refs = `/${name}/info/refs`;
+    server.file(refs, Buffer.from("Unavailable"), http);
+    try {
+      expect(await syncer.sync("acme")).toMatchObject({
+        status: "failed", code, pinnedCommit: pin, retainedArchive: true, ...detail,
+      });
+      expect(sourceStatus(await registry.readState("acme"), false, true, true)).toMatchObject({
+        state, retainedArchive: true, ...detail,
+      });
+      expect(await syncer.sync("acme")).toMatchObject({ status: "failed", code, retainedArchive: true, ...detail });
+      expect(fixtureContents(archived)).toBe(damaged);
+      expect(readFileSync(snapshot)).toEqual(snapshotBytes);
+    } finally {
+      server.file(refs, null);
+    }
+
+    expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pin });
+    await syncer.withRepository("acme", async ({ repo }) => expect(await repo.hasCommit(pin)).toBe(true));
+    expect(fixtureContents(archived)).toBe(damaged);
+    expect(readFileSync(snapshot)).toEqual(snapshotBytes);
   });
 
   it("offers Repair, not a dead review, when a held rewrite sits on a half-removed repository", async () => {

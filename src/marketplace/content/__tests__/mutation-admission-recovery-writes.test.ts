@@ -1,4 +1,5 @@
 import "../../../__tests__/support/mutation-admission-mocks.js";
+import { contentInstallRecords } from "../../app/ports.js";
 import { PROVIDER_PRESET, reopenRecovery, recoveryRuntime, retainProvider, stagedProvider, registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { readdir } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
@@ -45,6 +46,7 @@ describe("installed content mutation admission", () => {
     expect(ledgerModule.updateRecoveryIdentities(ledgerPath, { add: [key] })).toEqual(new Set([key]));
     const before = await reopenRecovery(options, packages);
     await before.content.uninstall("provider", name, EMPTY_MARKETPLACE_POLICY);
+    await reopenRecovery(options, packages);
     const original = readFileSync(path);
     const saved = JSON.parse(original.toString());
     const removalId = saved.marketplace.contentSelections[key];
@@ -54,6 +56,7 @@ describe("installed content mutation admission", () => {
       kind: "provider", name, origin: expect.objectContaining({ installId: removalId }),
       settingsBinding: expect.objectContaining({ removed: true }),
     }));
+    expect(JSON.parse(ledger.toString())).not.toHaveProperty("settingsRepairs");
     expect(ledgerModule.updateRecoveryIdentities(ledgerPath, { add: keys })).toEqual(new Set(keys));
     const record = readFileSync(recordPath);
     const winner = JSON.stringify({ ...saved, features: { ...saved.features, onboardingCompleted: true } }, null, 2);
@@ -201,8 +204,8 @@ describe("installed content mutation admission", () => {
     expect(boot.settings.getSaved("marketplace")?.contentSelections?.[key]).toBeUndefined();
     expect(boot.settings.getSaved("marketplace")?.contentProviderKeyRevisions?.["retained-router"]).toBeUndefined();
     expect(boot.content.list()).toEqual([]);
-    expect(boot.content.list("management")).toContainEqual(expect.objectContaining({
-      kind: "provider", name: "retained-router", origin: expect.objectContaining({ sourceId: null }),
+    expect(contentInstallRecords(boot.content)).toContainEqual(expect.objectContaining({
+      kind: "provider", name: "retained-router", held: true, sourceId: null, originCommit: null,
     }));
     if (record === "unreadable") expect(readFileSync(recordPath, "utf8")).toBe("{invalid");
     else expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual(keys);
@@ -356,7 +359,8 @@ describe("installed content mutation admission", () => {
       });
       const probeSource = vi.spyOn(filesystem, "lstatSync").mockImplementation((file, options) => {
         const entry = lstat(file, options);
-        if (!ordinary && checkingSource && file === path && options?.throwIfNoEntry === false && entry === undefined) {
+        if (!ordinary && checkingSource && file === path && options?.throwIfNoEntry === false && entry === undefined
+          && trace.at(-1) !== "settings source absence probed") {
           trace.push("settings source absence probed");
         }
         return entry;
@@ -437,8 +441,8 @@ describe("installed content mutation admission", () => {
       assertRecord();
       expect(next.view.marketplaceRecoveryPackages?.toSorted()).toEqual(keys);
       expect(next.content.list()).toEqual([]);
-      expect(next.content.list("management")).toContainEqual(
-        expect.objectContaining({ kind: "provider", name, origin: expect.objectContaining({ sourceId: null }) }),
+      expect(contentInstallRecords(next.content)).toContainEqual(
+        expect.objectContaining({ kind: "provider", name, held: true, sourceId: null, originCommit: null }),
       );
       if (ordinary) {
         expect(next.settings.getSaved("features")?.onboardingCompleted).toBe(false);

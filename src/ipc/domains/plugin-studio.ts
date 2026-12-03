@@ -1,3 +1,4 @@
+import type { GitMarketplacePort } from "./git-marketplace.js";
 import { pickNativeFiles, pickNativeSavePath, showNativeMessage } from "../../main/desktop-approval-presentation.js";
 import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
@@ -70,7 +71,11 @@ function result<T>(run: () => Promise<T>): Promise<StudioResult<T>> {
   });
 }
 
-export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promise<InstalledContentRuntime | null>) {
+export function registerPluginStudioHandlers(
+  deps: IpcDeps,
+  content: () => Promise<InstalledContentRuntime | null>,
+  marketplace: () => Promise<Pick<GitMarketplacePort, "asOneOperation">>,
+) {
   const store = new PluginStudioStore((serverId) => {
     if (!deps.mcpManager) throw new Error("Connector manager is unavailable");
     return deps.mcpManager.getStudioConnectorSummary(serverId);
@@ -95,7 +100,8 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
         executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.publication, workspace);
       }
       const extensions = deps.pluginRuntime && deps.pluginMarketplace
-        ? await LocalExtensionExecution.open(deps.pluginMarketplace, deps.pluginRuntime, conversationSurfaceRuntime.publication, workspace) : undefined;
+        ? await LocalExtensionExecution.open(deps.pluginMarketplace, deps.pluginRuntime, conversationSurfaceRuntime.publication, workspace,
+          async (name, run) => (await marketplace()).asOneOperation(run, [{ kind: "plugin", name }])) : undefined;
       const runtime = new LocalContent({ execution: executable, extensions, activity: conversationSurfaceRuntime.publication,
         skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
         checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
@@ -387,7 +393,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       seenMcp.add(item.name);
       return { name: item.name, digest: item.digest };
     });
-    await runtime.store.install(staged, { componentConsents });
+    await runtime.store.install(staged, { componentConsents, repair: true });
     await runtime.reload();
     return { name: staged.plan.name, version: staged.plan.version, sourceId: null };
   });
