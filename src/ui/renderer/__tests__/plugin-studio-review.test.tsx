@@ -6,7 +6,7 @@ import type { PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../..
 import { LocalPluginPackageSheet, PluginStudioView } from "../tabs/git-marketplace/PluginStudioView.js";
 
 describe("Studio review page", () => {
-  it("reports an interrupted draft as needing review and blocks install and sharing", async () => {
+  it("reports an interrupted draft as needing review and blocks local activation and sharing", async () => {
     const view: StudioDraftView = {
       draft: { version: 1, name: "team-kit", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
         parts: [], diagnostics: [], pendingHooks: [], reviewed: { treeDigest: "a".repeat(64), at: "2026-01-01T00:00:00Z" }, writeState: "pending" },
@@ -21,7 +21,7 @@ describe("Studio review page", () => {
     expect(screen.getByText(t("pluginStudio.hooksNotComposable"))).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "team-kit" }));
     expect(await screen.findByTestId("plugin-studio:review-status")).toHaveTextContent(t("pluginStudio.needsReview"));
-    expect(screen.getByTestId("plugin-studio:install")).toBeDisabled();
+    expect(screen.getByTestId("plugin-studio:run-local")).toBeDisabled();
     expect(screen.getByTestId("plugin-studio:share")).toBeDisabled();
   });
 

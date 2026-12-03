@@ -609,7 +609,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         : undefined;
       const personaPromptId = personaPromptIdFromUserMessage(lastUser);
       if (!personaPromptId.ok) return { ok: false, error: personaPromptId.error };
-      const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId);
+      const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
       if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
       if (resumeInterrupted) {
         const result = await runStreamTurn(
@@ -1309,7 +1309,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       let replayEntered = false;
       try {
         transport.abortSignal?.throwIfAborted();
-        const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId);
+        const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
         if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
         // Resolve fresh selectors before history mutation under the same cancellable turn admission.
         const expanded = await expandFileMentionContext(conversationLoop, newText, "user-keyboard", [], transport.abortSignal);

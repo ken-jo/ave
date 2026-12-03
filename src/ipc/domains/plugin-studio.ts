@@ -1,7 +1,16 @@
-import { pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
+import { pickNativeFiles, pickNativeSavePath, showNativeMessage } from "../../main/desktop-approval-presentation.js";
+import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { homedir } from "node:os";
+import { LocalContent } from "../../marketplace/content/local-content.js";
+import { FilePolicySource } from "../../marketplace/sources/policy.js";
+import { ConfirmationRequiredError } from "../../marketplace/errors.js";
+import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
+import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
+import { createLogger } from "../../lib/logger.js";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace/content/store.js";
@@ -14,7 +23,7 @@ import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-comman
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
 import type { StudioConnectorConfirmation, StudioLocalPreview, StudioResult, StudioWriteRequest } from "../../shared/plugin-studio.js";
 import { PluginStudioStore } from "../../studio/store.js";
-import { readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
+import { assertNoStoredCredentials, readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
 import { listStudioParts, resolveStudioReferences } from "../../studio/references.js";
 import { previewStudioConnector } from "../../studio/connector.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
@@ -62,6 +71,38 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     if (!deps.mcpManager) throw new Error("Connector manager is unavailable");
     return deps.mcpManager.getStudioStoredCredentialValues();
   };
+  const workspace = () => deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined;
+  let local: Promise<LocalContent> | undefined;
+  const getLocal = () => {
+    const { conversationSurfaceRuntime, skillStore, agentProfileStore, personaPromptStore } = deps;
+    if (!conversationSurfaceRuntime || !skillStore || !agentProfileStore || !personaPromptStore) {
+      throw new Error("Local content runtime is unavailable");
+    }
+    local ??= FilePolicySource.open().then(async (policy) => {
+      const runtime = new LocalContent({ activity: conversationSurfaceRuntime.activity,
+        skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
+        checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
+        onPublished: () => broadcastPromptsUpdated(deps),
+        workspaceAllowed: (path) => isAuthorizedWorkspaceProjectRoot(path) && isHostWorkspaceConsumable(path),
+        studioGuard: (name) => () => store.bindCompletedWrite(name),
+      });
+      try {
+        await runtime.restore();
+        for (const kind of ["skills", "plugins"] as const) {
+          await runtime.add(join(homedir(), ".agents", kind), kind, { automatic: true });
+        }
+        return runtime;
+      } catch (error) {
+        runtime.close();
+        local = undefined;
+        throw error;
+      }
+    });
+    return local;
+  };
+  if (deps.conversationSurfaceRuntime && deps.skillStore && deps.agentProfileStore && deps.personaPromptStore) {
+    void getLocal().catch(() => createLogger("local-content").warn("Local content initialization failed"));
+  }
   const pending = new Map<string, PendingInstall>();
   const channels = CHANNELS.pluginStudio;
   const sources = { skillStore: deps.skillStore, agentProfileStore: deps.agentProfileStore,
@@ -188,7 +229,61 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const local = await readLocalAgentPlugin(selection.filePaths[0]);
     return preview(local.files, local);
   });
-  handle(channels.previewInstallDraft, async (name) => preview(await store.installableFiles(string(name, "name"))));
+  handle(channels.runLocalDraft, async (value) => {
+    const name = string(value, "name");
+    const bind = () => store.bindCompletedWrite(name);
+    await bind();
+    return (await getLocal()).add(store.localPackagePath(name), "plugins", { studioGuard: bind, studioDraft: name });
+  });
+  handle(channels.listLocalContent, async () => (await getLocal()).list(workspace()));
+  handle(channels.reloadLocalContent, async () => {
+    const runtime = await getLocal();
+    await runtime.reload();
+    return runtime.list(workspace());
+  });
+  handle(channels.unlinkLocalFolder, async (id) => {
+    const runtime = await getLocal();
+    const sourceId = string(id, "id");
+    if (!runtime.list(workspace()).some((source) => source.id === sourceId && !source.automatic)) {
+      throw new Error("Local content source is unavailable");
+    }
+    await runtime.detach(sourceId);
+    return runtime.list(workspace());
+  });
+  handle(channels.trustLocalProject, async () => {
+    const project = workspace();
+    if (!project) throw new Error("Open a project before trusting local customizations");
+    const runtime = await getLocal();
+    const answer = await showNativeMessage({ type: "question", message: t("pluginStudio.trustProjectConfirm"),
+      detail: project, buttons: [t("common.cancel"), t("pluginStudio.trustProjectAccept")], defaultId: 0, cancelId: 0 });
+    if (answer?.response === 1 && workspace() === project) {
+      for (const kind of ["skills", "plugins"] as const) {
+        await runtime.add(join(project, ".agents", kind), kind, { workspace: project, automatic: true });
+      }
+    }
+    return runtime.list(workspace());
+  });
+  handle(channels.linkLocalFolder, async (mode = "plugins-and-skills") => {
+    if (mode !== "plugins-and-skills" && mode !== "project-skills" && mode !== "profile-skills") {
+      throw new Error("Local folder scope is invalid");
+    }
+    const project = mode === "project-skills" ? workspace() : undefined;
+    if (mode === "project-skills" && !project) throw new Error("Open a project before registering its skill folder");
+    const kind = mode === "plugins-and-skills" ? "mixed" : "skills";
+    const selection = await pickNativeFiles({ properties: ["openDirectory"] });
+    const path = selection.filePaths[0];
+    if (selection.canceled || !path) return null;
+    if (project && workspace() !== project) throw new Error("Workspace changed while choosing a skill folder");
+    const runtime = await getLocal();
+    try {
+      return await runtime.add(path, kind, { workspace: project });
+    } catch (error) {
+      if (!(error instanceof ConfirmationRequiredError)) throw error;
+      const answer = await showNativeMessage({ type: "warning", message: t("pluginStudio.networkFolderConfirm"),
+        detail: path, buttons: [t("common.cancel"), t("pluginStudio.linkFolder")], defaultId: 0, cancelId: 0 });
+      return answer?.response === 1 ? runtime.add(path, kind, { networkConsented: true, workspace: project }) : null;
+    }
+  });
   handle(channels.installFromFile, async (rawId, rawApprovals) => {
     const previewId = string(rawId, "previewId");
     const selected = pending.get(previewId);

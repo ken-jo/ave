@@ -113,6 +113,7 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
   const [adaptedHooksConfirmed, setAdaptedHooksConfirmed] = useState(false);
   const [failure, setFailure] = useState("");
   const [checkoutSteps, setCheckoutSteps] = useState<string[]>([]);
+  const [localDraft, setLocalDraft] = useState<{ name: string; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = async () => {
@@ -185,10 +186,18 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
     if (result.ok && result.value) setPreview(result.value);
     else if (!result.ok) setFailure(studioErrorText(t, result.code));
   };
-  const installDraft = async () => {
-    if (!view || view.reviewStatus !== "reviewed") return;
-    const result = await api.previewInstallDraft(view.draft.name);
-    if (result.ok) setPreview(result.value); else setFailure(studioErrorText(t, result.code));
+  const runLocal = async () => {
+    if (!view) return;
+    const name = view.draft.name;
+    const result = await api.runLocalDraft(name);
+    if (!result.ok) { setFailure(studioErrorText(t, result.code)); return; }
+    setLocalDraft({ name, id: result.value.id });
+    setFailure(result.value.warning ?? "");
+  };
+  const reloadLocal = async () => {
+    const result = await api.reloadLocalContent();
+    setFailure(result.ok ? result.value.find((source) => source.id === localDraft?.id)?.warning ?? ""
+      : studioErrorText(t, result.code));
   };
   const markReviewed = async () => {
     if (!view || !confirmed) return;
@@ -279,7 +288,9 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
       {view.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2"><h4 className="font-mono text-xs font-semibold">{file.path}</h4>{file.text !== null && (/^skills\/[a-z][a-z0-9-]*\/SKILL\.md$/u.test(file.path) || /^ai\.agent-connector\.ave\/prompts\/[a-z][a-z0-9-]*\.md$/u.test(file.path) || file.path === "ai.agent-connector.ave/routines.json" || file.path === "mcp.json")
         ? <Textarea className="min-h-28 font-mono text-xs" value={fileEdits[file.path] ?? ""} onChange={(event) => setFileEdits((current) => ({ ...current, [file.path]: event.target.value }))} aria-label={file.path} />
         : <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{file.text ?? t("pluginStudio.binaryFile")}</pre>}</section>)}
-      <div className="flex flex-wrap items-center gap-3"><Button disabled={!reviewed} onClick={() => void installDraft()} data-testid="plugin-studio:install">{t("pluginStudio.install")}</Button>
+      <div className="flex flex-wrap items-center gap-3">{localDraft?.name === view.draft.name
+        ? <Button onClick={() => void reloadLocal()} data-testid="plugin-studio:reload-local">{t("pluginStudio.reloadLocalContent")}</Button>
+        : <Button disabled={view.errors.length > 0} onClick={() => void runLocal()} data-testid="plugin-studio:run-local">{t("pluginStudio.runLocal")}</Button>}
         <label className="flex items-center gap-2 text-xs"><Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />{t("pluginStudio.readConfirm")}</label>
         <Button size="sm" variant="outline" disabled={!confirmed || view.errors.length > 0 || reviewed} onClick={() => void markReviewed()} data-testid="plugin-studio:mark-reviewed">{t("pluginStudio.markReviewed")}</Button>
         <label className="flex items-center gap-2 text-xs"><Checkbox checked={projection} onCheckedChange={(value) => setProjection(value === true)} />{t("pluginStudio.legacyProjection")}</label>

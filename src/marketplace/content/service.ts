@@ -1,3 +1,4 @@
+import type { LocalContentOrigin } from "./local-content-origin.js";
 /** Duplicate font families fail installation; corrupt ledgers apply the first claimant deterministically. */
 import { join } from "node:path";
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
@@ -40,6 +41,7 @@ export interface InstalledInstruction {
 }
 
 export interface InstalledAgentPlugin {
+  localOrigin?: LocalContentOrigin;
   name: string;
   version: string;
   content: Extract<ParsedContent, { kind: "agent-plugin" }>;

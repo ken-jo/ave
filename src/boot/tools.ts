@@ -162,7 +162,7 @@ export function registerBuiltinTools(
       createAgentSpawnTool({
         getRunner: workflowDeps.getSubAgentRunner,
         getAgentProfile: agentProfileStore
-          ? async (name) => await agentProfileStore.load(name)
+          ? async (name, workspace) => await agentProfileStore.load(name, workspace)
           : undefined,
         emit: workflowDeps.emitAgentSpawn,
       }),

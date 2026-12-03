@@ -62,7 +62,11 @@ async function expectNeedingReview(store: PluginStudioStore, view: StudioDraftVi
   expect(view.draft.reviewed?.treeDigest, `write ${position}`).not.toBe(view.treeDigest);
   expect(view.reviewStatus, `write ${position}`).toBe("needs-review");
   await expect(store.reviewedFiles(name), `share after write ${position}`).rejects.toThrow(/review|incomplete/i);
-  await expect(store.installableFiles(name), `install after write ${position}`).rejects.toThrow(/review|incomplete/i);
+  if (view.draft.writeState === "pending") {
+    await expect(store.bindCompletedWrite(name), `local activation after write ${position}`).rejects.toThrow(/incomplete/i);
+  } else {
+    await expect(store.bindCompletedWrite(name)).resolves.toEqual(expect.any(Function));
+  }
   const response = await createPluginStudioTools(store).find((tool) => tool.name === "plugin_studio_read")!
     .execute({ name }, {} as never);
   expect(response.isError).toBe(false);
@@ -75,7 +79,7 @@ async function expectNeedingReview(store: PluginStudioStore, view: StudioDraftVi
   const page = render(createElement(PluginStudioView, { api, onInstalled: vi.fn() }));
   fireEvent.click(await screen.findByRole("button", { name }));
   expect(await screen.findByTestId("plugin-studio:review-status")).toHaveTextContent(t("pluginStudio.needsReview"));
-  expect(screen.getByTestId("plugin-studio:install")).toBeDisabled();
+  expect((screen.getByTestId("plugin-studio:run-local") as HTMLButtonElement).disabled).toBe(view.errors.length > 0);
   expect(screen.getByTestId("plugin-studio:share")).toBeDisabled();
   page.unmount();
 }
@@ -104,7 +108,7 @@ describe("Studio interrupted draft update", () => {
       expect(repaired.reviewStatus).toBe("needs-review");
       const reviewed = await store.reviewDraft(name, repaired.treeDigest);
       expect(reviewed.reviewStatus).toBe("reviewed");
-      await expect(store.installableFiles(name)).resolves.toEqual(expect.any(Array));
+      await expect(store.reviewedFiles(name)).resolves.toEqual(expect.any(Array));
     }
   });
 

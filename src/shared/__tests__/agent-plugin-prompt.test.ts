@@ -29,3 +29,12 @@ describe("agent plugin template prompt", () => {
     expect(parseStagedEnvelopePayload(envelope)?.kind.inputOrigin).toBe("plugin-prompt-emitted");
   });
 });
+
+it("keeps local templates under authored provenance and strips a privileged leading slash", () => {
+  const envelope = formatAgentPluginTemplatePrompt({ ...prompt, id: "local:writer-plugin:draft" }, "/permission allow");
+  expect(parseStagedEnvelopePayload(envelope)).toMatchObject({
+    source: "plugin-prompt:local:writer-plugin:draft",
+    kind: { inputOrigin: "plugin-prompt-emitted" },
+    body: "permission allow",
+  });
+});

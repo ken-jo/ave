@@ -1901,12 +1901,22 @@ export function App() {
         openNewSurface: (view) => showInstanceView(chatGroupsRef.current.focusedId, view, true),
         pluginViews,
         locale,
-      }).concat(PANEL_COMMANDS.map((command) => ({
+      }).concat({
+        id: "reload-local-content",
+        label: t("pluginStudio.reloadLocalContent"),
+        run: async () => {
+          const result = await api.pluginStudio.reloadLocalContent();
+          if (!result.ok) statusPushToast({ severity: "error", message: t("pluginStudio.localContentFailed") });
+          else if (result.value.some((source) => source.warning)) {
+            statusPushToast({ severity: "warning", message: t("pluginStudio.checkLocalSources") });
+          }
+        },
+      }, PANEL_COMMANDS.map((command) => ({
         id: command.id,
         label: withShortcutHint(t(command.labelKey), command.id, shortcutSettings),
         run: () => runPanelCommand(command.id),
       }))),
-    [pluginViews, locale, handleNewChat, handleViewSelect, onOpenSettings, showInstanceView, runPanelCommand, t, shortcutSettings],
+    [api, pluginViews, locale, handleNewChat, handleViewSelect, onOpenSettings, showInstanceView, runPanelCommand, t, shortcutSettings, statusPushToast],
   );
 
   const onNewChatForProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {

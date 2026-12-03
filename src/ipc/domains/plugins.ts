@@ -567,7 +567,7 @@ export function registerPluginsHandlers(deps: IpcDeps): void {
       auditUnauthorized(CHANNELS.agents.list);
       return UNAUTHORIZED_FRAME;
     }
-    const agents = (await deps.agentProfileStore?.list() ?? []).map((agent) => ({
+    const agents = (await deps.agentProfileStore?.list(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? []).map((agent) => ({
       name: agent.name,
       description: agent.description,
       sourceTools: agent.sourceTools,
@@ -583,7 +583,7 @@ export function registerPluginsHandlers(deps: IpcDeps): void {
       auditUnauthorized(CHANNELS.skills.list);
       return UNAUTHORIZED_FRAME;
     }
-    const skills = deps.skillStore?.listCatalogSync() ?? [];
+    const skills = deps.skillStore?.listCatalogSync(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? [];
     return { skills };
   });
 

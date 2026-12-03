@@ -705,7 +705,7 @@ export async function bootstrap(
     memoryUsageLog,
     toolRegistry,
     pluginRuntime,
-    getAvailableSkills: () => ctx.skillStore.listCatalogSync(),
+    getAvailableSkills: (workspace) => ctx.skillStore.listCatalogSync(workspace),
     getAppModelContext: (sessionId) =>
       mcpAppModelContext.buildSection(sessionId),
     mcpServerGuidanceProvider: () =>

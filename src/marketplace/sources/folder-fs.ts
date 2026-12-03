@@ -15,6 +15,9 @@ export interface FolderIdentity {
 export interface FolderStat extends FolderIdentity {
   kind: FolderEntryKind;
   size: number;
+  modifiedNs?: bigint;
+  changedNs?: bigint;
+  links?: bigint;
   /** An execute bit is set (macOS and Linux; never on Windows). */
   executable: boolean;
 }
@@ -68,6 +71,9 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     dev: info.dev,
     ino: info.ino,
     size: Number(info.size),
+    modifiedNs: info.mtimeNs,
+    changedNs: info.ctimeNs,
+    links: info.nlink,
     executable: executable(info.mode),
   });
   return {

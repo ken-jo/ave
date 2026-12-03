@@ -378,7 +378,12 @@ export const CHANNELS = {
     exportInstalled: "ave:plugin-studio:installed:export",
     exportToCheckout: "ave:plugin-studio:checkout:write",
     previewInstallFromFile: "ave:plugin-studio:file:preview",
-    previewInstallDraft: "ave:plugin-studio:drafts:install-preview",
+    runLocalDraft: "ave:plugin-studio:drafts:run-local",
+    listLocalContent: "ave:plugin-studio:local-content:list",
+    trustLocalProject: "ave:plugin-studio:local-content:trust-project",
+    linkLocalFolder: "ave:plugin-studio:local-content:link",
+    reloadLocalContent: "ave:plugin-studio:local-content:reload",
+    unlinkLocalFolder: "ave:plugin-studio:local-content:unlink",
     installFromFile: "ave:plugin-studio:file:install",
   },
   // Installed fonts, routine templates and broken packages. Host-renderer only.

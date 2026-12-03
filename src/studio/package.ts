@@ -115,13 +115,13 @@ function projection(files: readonly AgentPluginFile[]): AgentPluginFile[] {
   return projected;
 }
 
-function assertNoStoredCredentials(files: readonly AgentPluginFile[], storedCredentials: readonly string[]): void {
+export function assertNoStoredCredentials(files: readonly AgentPluginFile[], storedCredentials: readonly string[]): void {
   if (!storedCredentials.some(Boolean)) return;
   for (const file of files) {
     const text = file.data.toString("utf8");
     for (const credential of storedCredentials) {
       if (credential && (file.data.includes(Buffer.from(credential)) || containsStoredCredential(text, credential))) {
-        throw new Error(`Studio cannot export a stored credential in ${file.path}`);
+        throw new Error(`Package contains a stored credential in ${file.path}`);
       }
     }
     if (!file.path.endsWith(".json")) continue;

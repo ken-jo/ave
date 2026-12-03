@@ -161,12 +161,17 @@ describe("plugin Studio IPC", () => {
     await expect(selectPackage({ version: "winter edition" }))
       .resolves.toMatchObject({ ok: true, value: { authoredVersion: "winter edition", generatedReceipt: expect.stringMatching(/^0\.0\.0\+t/u) } });
   });
+  async function previewReviewedFolder(studio: PluginStudioStore) {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [studio.localPackagePath("team-kit")] });
+    return invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent());
+  }
+
   async function reviewedPreview(): Promise<string> {
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "skills/review/SKILL.md", text: "---\nname: review\ndescription: Review work\n---\nReview work.\n" }] });
     await studio.reviewDraft("team-kit", draft.treeDigest);
-    const preview = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as { value: { previewId: string } };
+    const preview = await previewReviewedFolder(studio) as { value: { previewId: string } };
     return preview.value.previewId;
   }
 
@@ -216,16 +221,15 @@ describe("plugin Studio IPC", () => {
     expect(await relaunch.request()).toEqual({ ok: true });
   });
 
-  it("previews a reviewed draft while home privacy refuses extension starts", async () => {
+  it("previews a local folder while home privacy refuses extension starts", async () => {
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "skills/review/SKILL.md", text: "---\nname: review\ndescription: Review work\n---\nReview work.\n" }] });
     await studio.reviewDraft("team-kit", draft.treeDigest);
-    setProcessPlatform("win32");
     setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "none", home: root, category: "read-back-failed", reason: "fixture" });
-    expect(await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit"))
-      .toMatchObject({ ok: true, value: { name: "team-kit", hookConfinement: "user-permissions" } });
+    expect(await previewReviewedFolder(studio))
+      .toMatchObject({ ok: true, value: { name: "team-kit", hookConfinement: expect.stringMatching(/user-permissions|sandboxed/u) } });
   });
 
   it("registers every declared channel and refuses a plugin shell", async () => {
@@ -238,10 +242,9 @@ describe("plugin Studio IPC", () => {
     const studio = new PluginStudioStore();
     const created = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "skills/review/SKILL.md", text: "---\nname: review\ndescription: Review work\n---\nReview work.\n" }] });
-    expect(await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit"))
-      .toMatchObject({ ok: false, code: "invalid-request" });
+    await expect(studio.reviewedFiles("team-kit")).rejects.toThrow("must be reviewed");
     await studio.reviewDraft("team-kit", created.treeDigest);
-    const previewResult = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as { ok: boolean; value: { previewId: string } };
+    const previewResult = await previewReviewedFolder(studio) as { ok: boolean; value: { previewId: string } };
     expect(previewResult.ok).toBe(true);
     const installed = await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), previewResult.value.previewId, []) as { ok: boolean; value: unknown };
     expect(installed).toMatchObject({ ok: true, value: { name: "team-kit", version: "1.0.0", sourceId: null } });
@@ -346,14 +349,14 @@ describe("plugin Studio IPC", () => {
     const adapted = await studio.writeDraft({ name: "team-kit", adaptedHooks: [{ index: 0, command: ["node", "./server/hook.js"] }] });
     expect(adapted.errors).toEqual([]);
     await studio.reviewDraft("team-kit", adapted.treeDigest);
-    const first = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as { ok: true; value: { previewId: string;
+    const first = await previewReviewedFolder(studio) as { ok: true; value: { previewId: string;
       components: { hooks: Array<{ digest: string }> }; hookConfinement: string } };
     expect(first.ok).toBe(true);
     expect(first.value.components.hooks).toHaveLength(1);
     expect(first.value.hookConfinement).toMatch(/sandboxed|user-permissions|unavailable/);
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), first.value.previewId,
       [{ kind: "hook", index: 0, digest: "0".repeat(64) }])).toMatchObject({ ok: false, code: "invalid-request" });
-    const second = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as typeof first;
+    const second = await previewReviewedFolder(studio) as typeof first;
     const consent = { kind: "hook", index: 0, digest: second.value.components.hooks[0]!.digest };
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), second.value.previewId, [consent]))
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });

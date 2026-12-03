@@ -1,0 +1,450 @@
+import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
+import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
+import { projectRootEquals } from "../../shared/project-identity.js";
+import { isRecord } from "../../shared/is-record.js";
+import { watch, type FSWatcher } from "node:fs";
+import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { createHash } from "node:crypto";
+import { basename, dirname, join } from "node:path";
+import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
+import type { SkillStore, LocalStandaloneSkill } from "../../main/skill-store.js";
+import type { AgentProfileStore } from "../../main/agent-profile-store.js";
+import type { PersonaPromptStore } from "../../main/persona-prompt-store.js";
+import { aveHome, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
+import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
+import { getAveAppVersion } from "../../shared/app-version.js";
+import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
+import { MarketplaceError } from "../errors.js";
+import { folderPolicyBlock, type PolicySource } from "../sources/policy.js";
+import type { FolderTree } from "../sources/folder-tree.js";
+import { captureLocalCandidate, localFolderIsCurrent, openLocalFolder, type LocalFolderKind } from "./local-content-capture.js";
+import type { LocalContentOrigin } from "./local-content-origin.js";
+import type { InstalledAgentPlugin } from "./service.js";
+import { stageAgentPluginRecord } from "./store.js";
+import type { LocalContentSourceView } from "../../shared/plugin-studio.js";
+
+const WATCH_DELAY_MS = 200;
+const SOURCE_LIMIT = 32;
+const CAPTURED_BYTES_LIMIT = 64 * 1024 * 1024;
+const SOURCE_REGISTRY = openFeatureNamespace("plugins", undefined, { role: "authority" });
+const SOURCE_REGISTRY_FILE = "local-content.json";
+
+interface WorkspaceBinding { path: string; physicalPath: string; identity: string }
+
+interface LocalRegistration {
+  path: string;
+  kind: LocalFolderKind;
+  physicalPath: string | null;
+  identity: string | null;
+  workspace?: WorkspaceBinding;
+  networkConsented: boolean;
+  studioDraft?: string;
+}
+
+function parseRegistrations(bytes: Buffer): LocalRegistration[] {
+  const value: unknown = JSON.parse(bytes.toString("utf8"));
+  if (!Array.isArray(value) || value.length > SOURCE_LIMIT || value.some((row) => !isRecord(row)
+    || typeof row.path !== "string" || (row.physicalPath !== null && typeof row.physicalPath !== "string")
+    || (row.identity !== null && (typeof row.identity !== "string" || !/^[0-9]+:[0-9]+$/u.test(row.identity)))
+    || ((row.physicalPath === null || row.identity === null) && row.workspace === undefined)
+    || (row.workspace !== undefined && (!isRecord(row.workspace) || typeof row.workspace.path !== "string"
+      || typeof row.workspace.physicalPath !== "string" || typeof row.workspace.identity !== "string"
+      || !/^[0-9]+:[0-9]+$/u.test(row.workspace.identity)))
+    || (row.kind !== "mixed" && row.kind !== "skills" && row.kind !== "plugins")
+    || typeof row.networkConsented !== "boolean" || (row.studioDraft !== undefined && typeof row.studioDraft !== "string"))) {
+    throw new Error("Local content registry is invalid");
+  }
+  return value as LocalRegistration[];
+}
+
+function rootIdentity({ root }: FolderTree): string {
+  return `${root.dev}:${root.ino}`;
+}
+
+type Capture = NonNullable<Awaited<ReturnType<typeof captureLocalCandidate>>>;
+
+interface LocalSource {
+  id: string;
+  path: string;
+  kind: LocalFolderKind;
+  networkConsented: boolean;
+  root?: FolderTree;
+  registration?: LocalRegistration;
+  workspaceRoot?: FolderTree;
+  admitted?: boolean;
+  automatic?: boolean;
+  studioGuard?: () => Promise<() => Promise<void>>;
+  warning?: string;
+  candidates: Map<string, { folder: FolderTree; capture: Capture; bytes: number }>;
+}
+
+interface LocalContentOptions {
+  activity: Pick<ConversationActivityCoordinator, "isBusy" | "onIdle">;
+  skills: SkillStore;
+  agents: AgentProfileStore;
+  prompts: PersonaPromptStore;
+  policy: PolicySource;
+  checkFiles(files: readonly { path: string; data: Buffer }[]): Promise<void>;
+  onPublished(): void;
+  workspaceAllowed?(workspace: string): boolean;
+  studioGuard?(name: string): () => Promise<() => Promise<void>>;
+}
+
+function localId(value: string): string {
+  return `local-${createHash("sha256").update(value).digest("hex").slice(0, 32)}`;
+}
+
+function missing(error: unknown): boolean {
+  return error instanceof MarketplaceError && error.code === "SOURCE_LOCAL_UNREADABLE" && error.detail?.reason === "not-found";
+}
+
+function message(error: unknown): string {
+  return scrubDiagnosticSecrets(error instanceof Error ? error.message : "Local content could not be read");
+}
+
+export class LocalContent {
+  private readonly sources = new Map<string, LocalSource>();
+  private readonly watchers = new Map<string, FSWatcher>();
+  private readonly revoking = new Set<string>();
+  private tail = Promise.resolve();
+  private closed = false;
+  private pending: (() => void) | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private readonly unsubscribe: () => void;
+
+  constructor(private readonly options: LocalContentOptions) {
+    this.unsubscribe = options.activity.onIdle(() => this.publishWhenIdle());
+  }
+
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(() => {
+      if (this.closed) throw new Error("Local content runtime has closed");
+      return work();
+    });
+    this.tail = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
+  private policyAllows(path: string): boolean {
+    const { load } = this.options.policy;
+    return !isAveHomeConfigurationRefused(aveHome()) && load.ok && !folderPolicyBlock(load.policy, path);
+  }
+
+  private async checkPolicy(): Promise<void> {
+    const update = await this.options.policy.check();
+    if (update) this.options.policy.apply(update);
+  }
+
+  async restore(): Promise<void> {
+    const stored = readAveHomeInputSync(join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE), { requireRegularFile: true });
+    if (stored.status !== "trusted") {
+      if (stored.status === "absent") return;
+      throw new Error("Local content registry needs Home Trust review");
+    }
+    for (const entry of parseRegistrations(stored.bytes)) {
+      const id = this.sourceId(entry.kind, entry.path, entry.workspace?.path);
+      const studioGuard = entry.studioDraft === undefined ? undefined : this.options.studioGuard?.(entry.studioDraft);
+      if (entry.studioDraft !== undefined && !studioGuard) throw new Error("Studio source has no completed-write guard");
+      this.sources.set(id, { ...entry, id, candidates: new Map(), registration: entry, studioGuard, automatic: entry.physicalPath === null });
+    }
+    await this.reload();
+  }
+
+  private sourceId(kind: LocalFolderKind, path: string, workspace?: string): string {
+    return localId(`${kind}\0${workspace ?? ""}\0${path}`);
+  }
+
+  private async persist(): Promise<void> {
+    const entries = [...this.sources.values()].flatMap(({ registration }) => registration ? [registration] : []);
+    await SOURCE_REGISTRY.writeJson(SOURCE_REGISTRY_FILE, entries);
+  }
+
+  private async open(source: LocalSource, path: string): Promise<FolderTree> {
+    if (!this.policyAllows(path)) throw new Error("Managed policy refused the local folder");
+    const folder = await openLocalFolder(path, { networkConsented: source.networkConsented, studio: !!source.studioGuard });
+    if (!this.policyAllows(folder.root.path)) throw new Error("Managed policy refused the linked folder target");
+    return folder;
+  }
+
+  add(path: string, kind: LocalFolderKind, options?: { networkConsented?: boolean; studioGuard?: LocalSource["studioGuard"]; studioDraft?: string; automatic?: boolean; workspace?: string }): Promise<LocalContentSourceView> {
+    return this.serialize(async () => {
+      const id = this.sourceId(kind, path, options?.workspace);
+      const existing = this.sources.get(id);
+      if (existing) {
+        await this.refresh();
+        return this.view(existing);
+      }
+      if (this.sources.size >= SOURCE_LIMIT) throw new Error("Too many local content roots");
+      const source: LocalSource = {
+        id, path, kind, candidates: new Map(), networkConsented: options?.networkConsented === true,
+        automatic: options?.automatic, studioGuard: options?.studioGuard,
+      };
+      await this.checkPolicy();
+      if (options?.workspace) {
+        source.workspaceRoot = await this.admitWorkspace(options.workspace);
+      }
+      if (!source.automatic || options?.workspace) {
+        if (!source.automatic) source.root = await this.open(source, path);
+        const workspaceRoot = source.workspaceRoot;
+        const workspace = workspaceRoot && options?.workspace ? { path: options.workspace,
+          physicalPath: workspaceRoot.root.path, identity: rootIdentity(workspaceRoot) } : undefined;
+        source.registration = { path, kind, networkConsented: source.networkConsented,
+          physicalPath: source.root?.root.path ?? null, identity: source.root ? rootIdentity(source.root) : null,
+          ...(workspace ? { workspace } : {}),
+          ...(options?.studioDraft ? { studioDraft: options.studioDraft } : {}) };
+      }
+      this.sources.set(id, source);
+      if (source.registration) {
+        try { await this.persist(); }
+        catch (error) { this.sources.delete(id); throw error; }
+      }
+      await this.refresh();
+      logPermissionEvent("local_content_linked", { sourceId: permissionLogId(id), scope: source.registration?.workspace ? "project" : "profile", source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked" });
+      return this.view(source);
+    });
+  }
+
+  detach(id: string): Promise<LocalContentSourceView[]> {
+    const source = this.sources.get(id);
+    if (source) this.revoking.add(id);
+    this.pending = undefined;
+    return this.serialize(async () => {
+      this.sources.delete(id);
+      if (source?.registration) {
+        try { await this.persist(); }
+        catch (error) { this.sources.set(id, source); throw error; }
+      }
+      if (source) logPermissionEvent("local_content_unlinked", { sourceId: permissionLogId(id), scope: source.registration?.workspace ? "project" : "profile" });
+      this.revoking.delete(id);
+      await this.refresh();
+      return this.list();
+    });
+  }
+
+  list(workspace?: string): LocalContentSourceView[] {
+    return [...this.sources.values()].filter((source) => !source.registration?.workspace
+      || projectRootEquals(workspace, source.registration.workspace.path)).map((source) => this.view(source));
+  }
+
+  reload(): Promise<LocalContentSourceView[]> {
+    return this.serialize(async () => {
+      await this.refresh();
+      return this.list();
+    });
+  }
+
+  close(): void {
+    this.closed = true;
+    this.unsubscribe();
+    clearTimeout(this.timer);
+    this.sources.clear();
+    this.pending = undefined;
+    for (const watcher of this.watchers.values()) watcher.close();
+    this.watchers.clear();
+  }
+
+  private view(source: LocalSource): LocalContentSourceView {
+    return {
+      id: source.id, path: source.path, scope: source.registration?.workspace ? "project" : "profile", automatic: source.automatic === true && !source.registration,
+      candidates: [...source.candidates.values()].map(({ capture }) => capture.kind === "plugin" ? capture.record.descriptor().name : capture.name),
+      ...(source.warning ? { warning: source.warning } : {}),
+    };
+  }
+
+  private watchDirectory(path: string, paths: Set<string>): void {
+    if (this.closed) return;
+    paths.add(path);
+    if (this.watchers.has(path)) return;
+    try {
+      const watcher = watch(path, { persistent: false }, () => this.scheduleReload());
+      this.watchers.set(path, watcher);
+      watcher.on("error", () => {
+        watcher.close();
+        this.watchers.delete(path);
+        this.scheduleReload();
+      });
+    } catch {
+      // Manual reload remains available when watchers cannot be opened.
+    }
+  }
+
+  private scheduleReload(): void {
+    if (this.closed) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      void this.reload().catch((error: unknown) => {
+        for (const source of this.sources.values()) source.warning = message(error);
+      });
+    }, WATCH_DELAY_MS);
+    this.timer.unref();
+  }
+
+  private async refresh(): Promise<void> {
+    this.pending = undefined;
+    await this.checkPolicy();
+    const watched = new Set<string>();
+    for (const source of [...this.sources.values()]) {
+      await this.refreshSource(source, watched);
+    }
+    for (const [path, watcher] of this.watchers) {
+      if (watched.has(path)) continue;
+      watcher.close();
+      this.watchers.delete(path);
+    }
+    this.preparePublication();
+    this.publishWhenIdle();
+  }
+
+  private async admitWorkspace(path: string): Promise<FolderTree> {
+    if (!this.options.workspaceAllowed?.(path)) throw new Error("Workspace admission is required before loading project content");
+    const root = await openLocalFolder(path);
+    if (!this.options.workspaceAllowed(root.root.path)) throw new Error("Physical workspace is unavailable");
+    return root;
+  }
+
+  private async refreshSource(source: LocalSource, watched: Set<string>): Promise<void> {
+    source.warning = undefined;
+    let root: FolderTree;
+    try {
+      const binding = source.registration?.workspace;
+      if (binding) {
+        const workspace = await this.admitWorkspace(binding.path);
+        if (workspace.root.path !== binding.physicalPath || rootIdentity(workspace) !== binding.identity) {
+          throw new Error("Workspace identity changed; revoke and trust the current workspace again");
+        }
+        source.workspaceRoot = workspace;
+      }
+      const previous = source.root;
+      root = await this.open(source, source.path);
+      const registration = source.registration;
+      if ((previous && !sameRoot(previous, root)) || (registration?.physicalPath && (registration.physicalPath !== root.root.path || registration.identity !== rootIdentity(root)))) {
+        source.candidates.clear();
+        throw new Error("Local folder identity changed; unlink and link the folder again");
+      }
+      source.root = root;
+      source.admitted = true;
+    } catch (error) {
+      source.admitted = false;
+      source.candidates.clear();
+      if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
+        const parent = await this.open(source, dirname(source.path)).catch(() => null);
+        if (parent) this.watchDirectory(parent.root.path, watched);
+        else if (source.workspaceRoot) this.watchDirectory(source.workspaceRoot.root.path, watched);
+        else {
+          const ancestor = await this.open(source, dirname(dirname(source.path))).catch(() => null);
+          if (ancestor) this.watchDirectory(ancestor.root.path, watched);
+        }
+        return;
+      }
+      source.warning = message(error);
+      return;
+    }
+    this.watchDirectory(root.root.path, watched);
+    if (!source.studioGuard && source.path !== root.root.path) this.watchDirectory(dirname(source.path), watched);
+    if (source.studioGuard) this.watchDirectory(dirname(root.root.path), watched);
+    try {
+      const stillComplete = await source.studioGuard?.();
+      const direct = await captureLocalCandidate(root, source.kind);
+      if (direct || source.studioGuard || source.candidates.has("")) {
+        await this.acceptCandidate(source, "", root, direct, watched, stillComplete);
+        for (const key of source.candidates.keys()) if (key !== "") source.candidates.delete(key);
+        return;
+      }
+      const entries = await root.localEntries();
+      const children = entries.filter(({ kind }) => kind === "directory" || kind === "link");
+      if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
+      if (!children.length && !source.automatic) source.warning = "No Agent Plugins or portable skills found";
+      const present = new Set(children.map(({ name }) => name));
+      for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
+      for (const { name } of children) {
+        try {
+          const folder = await this.open(source, join(source.path, name));
+          const previous = source.candidates.get(name);
+          if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
+          this.watchDirectory(folder.root.path, watched);
+          await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
+        } catch (error) {
+          source.warning = message(error);
+        }
+      }
+    } catch (error) {
+      source.warning = message(error);
+    }
+  }
+
+  private async acceptCandidate(source: LocalSource, key: string, folder: FolderTree, capture: Capture | null, watched: Set<string>, stillComplete?: () => Promise<void>): Promise<void> {
+    if (!capture) {
+      source.candidates.delete(key);
+      return;
+    }
+    const files = capture.kind === "plugin" ? capture.record.installFiles() : capture.files;
+    for (const file of files) {
+      this.watchDirectory(dirname(join(folder.root.path, file.path)), watched);
+    }
+    const bytes = files.reduce((size, { data }) => size + data.length, 0);
+    const retained = [...this.sources.values()].reduce((size, item) =>
+      size + [...item.candidates.values()].reduce((total, candidate) => total + candidate.bytes, 0), 0);
+    if (retained - (source.candidates.get(key)?.bytes ?? 0) + bytes > CAPTURED_BYTES_LIMIT) {
+      throw new Error("Local content exceeds the combined capture limit; unlink a source and reload");
+    }
+    await this.options.checkFiles(files);
+    await stillComplete?.();
+    if (capture.kind === "plugin") {
+      const staged = stageAgentPluginRecord(capture.record);
+      if (staged.minAppVersion && !appVersionSatisfiesMin(getAveAppVersion(), staged.minAppVersion)) {
+        throw new Error(`Local package requires app version ${staged.minAppVersion}`);
+      }
+      const diagnostics = [...capture.record.diagnostics, ...capture.record.ignoredManifestFields];
+      source.warning = diagnostics[0] ? message(new Error(diagnostics[0].message)) : undefined;
+      if (Object.keys(staged.content.components.mcpServers).length || staged.content.components.hooks.length) {
+        source.warning = "Local MCP servers and hooks are unavailable";
+      }
+    }
+    source.candidates.set(key, { folder, capture, bytes });
+  }
+
+  private preparePublication(): void {
+    const plugins: InstalledAgentPlugin[] = [];
+    const skills: LocalStandaloneSkill[] = [];
+    for (const source of this.sources.values()) for (const [key, { folder, capture }] of source.candidates) {
+      const root = source.root;
+      const origin: LocalContentOrigin = {
+        id: localId(`${source.id}\0${key}`),
+        label: capture.kind === "plugin" ? capture.record.descriptor().name : basename(folder.root.path),
+        isCurrent: (workspace) => this.sources.get(source.id) === source && !this.revoking.has(source.id)
+          && (!source.registration?.workspace || (projectRootEquals(workspace, source.registration.workspace.path)
+            && !!source.workspaceRoot && localFolderIsCurrent(source.workspaceRoot)
+            && this.options.workspaceAllowed?.(source.registration.workspace.path) === true))
+          && source.admitted === true && source.root !== undefined && root !== undefined && sameRoot(source.root, root)
+          && this.policyAllows(source.path) && this.policyAllows(folder.root.path) && this.policyAllows(root.root.path)
+          && localFolderIsCurrent(root) && localFolderIsCurrent(folder),
+      };
+      if (capture.kind === "skill") {
+        skills.push({ ...capture, localOrigin: origin });
+      } else {
+        const { plan, content } = stageAgentPluginRecord(capture.record);
+        plugins.push({ name: plan.name, version: plan.version, content, localOrigin: origin });
+      }
+    }
+    const publishSkills = this.options.skills.prepareLocalContent(plugins, skills);
+    const publishAgents = this.options.agents.prepareInstalledAgentPlugins(plugins, true);
+    const publishPrompts = this.options.prompts.prepareInstalledAgentPlugins(plugins, true);
+    this.pending = () => {
+      publishSkills();
+      publishAgents();
+      publishPrompts();
+      this.options.onPublished();
+    };
+  }
+
+  private publishWhenIdle(): void {
+    if (this.closed || this.options.activity.isBusy() || !this.pending) return;
+    const publish = this.pending;
+    this.pending = undefined;
+    publish();
+  }
+}
+
+function sameRoot(left: FolderTree, right: FolderTree): boolean {
+  return left.root.path === right.root.path && left.root.dev === right.root.dev && left.root.ino === right.root.ino;
+}

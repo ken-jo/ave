@@ -1,0 +1,69 @@
+import { useEffect, useId, useState } from "react";
+import type { LocalContentSourceView, PluginStudioApi } from "../../../../shared/plugin-studio.js";
+import { useTranslation } from "../../../../i18n/react.js";
+import { Checkbox } from "../../../../components/ui/checkbox.js";
+import { Button } from "../../../../components/ui/button.js";
+
+export function LocalContentView({ api, subscribe }: { api: PluginStudioApi; subscribe?: (listener: () => void) => () => void }) {
+  const { t } = useTranslation();
+  const [sources, setSources] = useState<LocalContentSourceView[]>([]);
+  const profileScopeLabel = useId();
+  const [profileSkills, setProfileSkills] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    const refresh = () => {
+      void api.listLocalContent().then((result) => {
+        if (!mounted) return;
+        if (result.ok) setSources(result.value);
+        else setFailed(true);
+      });
+    };
+    const unsubscribe = subscribe?.(refresh);
+    refresh();
+    return () => { mounted = false; unsubscribe?.(); };
+  }, [api, subscribe]);
+  const update = async (action: "link" | "skills" | "trust" | "reload" | "unlink", id?: string) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      if (action === "link" || action === "skills") {
+        const linked = await api.linkLocalFolder(action === "link" ? "plugins-and-skills" : profileSkills ? "profile-skills" : "project-skills");
+        if (!linked.ok) { setFailed(true); return; }
+      }
+      const result = action === "trust" ? await api.trustLocalProject()
+        : action === "reload" ? await api.reloadLocalContent()
+        : action === "unlink" && id ? await api.unlinkLocalFolder(id) : await api.listLocalContent();
+      if (result.ok) setSources(result.value);
+      else setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="space-y-3">
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" disabled={busy} onClick={() => void update("link")}>{t("pluginStudio.linkFolder")}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("trust")}>{t("pluginStudio.trustProject")}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("reload")}>{t("pluginStudio.reloadLocalContent")}</Button>
+    </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("skills")}>{t("pluginStudio.registerSkills")}</Button>
+      <div className="flex items-center gap-1 text-sm">
+        <Checkbox aria-labelledby={profileScopeLabel} checked={profileSkills} onCheckedChange={(value) => setProfileSkills(value === true)} />
+        <span id={profileScopeLabel}>{t("pluginStudio.profileScope")}</span>
+      </div>
+    </div>
+    {failed && <p role="alert">{t("pluginStudio.localContentFailed")}</p>}
+    <ul className="space-y-2">
+      {sources.map((source) => <li key={source.id} className="space-y-1 rounded border p-2 text-sm">
+        <div className="flex items-center justify-between gap-2">
+          <span className="break-all">{source.path}</span>
+          {!source.automatic && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update("unlink", source.id)}>{t("pluginStudio.unlinkFolder")}</Button>}
+        </div>
+        <p className="text-muted-foreground">{t(source.scope === "profile" ? "pluginStudio.profileScope" : "pluginStudio.projectScope")}{source.candidates.length ? ` · ${source.candidates.join(", ")}` : ""}</p>
+        {source.warning && <p role="status">{source.warning}</p>}
+      </li>)}
+    </ul>
+  </div>;
+}

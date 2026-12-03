@@ -31,13 +31,14 @@ import { DirectInstallView } from "./DirectInstallView.js";
 import { KIND_ORDER, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, updateStateLabel } from "./labels.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { PackageSheet } from "./PackageSheet.js";
+import { LocalContentView } from "./LocalContentView.js";
 import { LocalPluginPackageSheet, PluginStudioView } from "./PluginStudioView.js";
 import type { StudioLocalPreview } from "../../../../shared/plugin-studio.js";
 import { SourceBadges, SourcesView } from "./SourcesView.js";
 import { UpdatesCard, type AutoUpdateSwitchChange } from "./UpdatesCard.js";
 import { onUpdateReview, takeUpdateReview } from "./update-review-request.js";
 
-type View = "browse" | "sources" | "direct" | "studio";
+type View = "browse" | "sources" | "direct" | "studio" | "local";
 
 const REVOKED_NOTICE_KEYS = {
   uninstalled: "gitMarketplace.boot.revoked.uninstalled",
@@ -405,7 +406,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
 
       <SettingsSection
         data-settings-section="marketplace-inventory"
-        title={view === "sources" ? t("gitMarketplace.sources.title") : view === "direct" ? t("gitMarketplace.direct.title") : view === "studio" ? t("pluginStudio.title") : undefined}
+        title={view === "sources" ? t("gitMarketplace.sources.title") : view === "direct" ? t("gitMarketplace.direct.title") : view === "studio" ? t("pluginStudio.title") : view === "local" ? t("pluginStudio.localDevelopment") : undefined}
       >
         <div className="flex flex-wrap items-center gap-2">
           {view === "browse" ? (
@@ -421,6 +422,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
           <Button size="sm" variant={view === "sources" ? "secondary" : "outline"} onClick={() => setView(view === "sources" ? "browse" : "sources")} data-testid="git-marketplace:open-sources">
             {t("gitMarketplace.sources.title")}
           </Button>
+          <Button size="sm" variant={view === "local" ? "secondary" : "outline"} onClick={() => setView("local")}>{t("pluginStudio.localDevelopment")}</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="sm" data-testid="git-marketplace:add-menu">{t("gitMarketplace.addMenu")}</Button>
@@ -657,6 +659,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
             />
           </div>
         )}
+        {view === "local" && <LocalContentView api={api.pluginStudio} subscribe={api.onPersonaPromptsUpdated} />}
         {view === "studio" && <PluginStudioView api={api.pluginStudio} onInstalled={() => void loadCatalog()} />}
       </SettingsSection>
 

@@ -108,6 +108,15 @@ export function parseStudioResult<T>(value: unknown): StudioResult<T> {
   }
   return { ok: false, code: "unavailable", message: "Studio returned an invalid response" };
 }
+export interface LocalContentSourceView {
+  id: string;
+  scope: "profile" | "project";
+  path: string;
+  automatic: boolean;
+  candidates: string[];
+  warning?: string;
+}
+
 export interface PluginStudioApi {
   availableParts(): Promise<StudioResult<StudioAvailableParts>>;
   listDrafts(): Promise<StudioResult<StudioDraft[]>>;
@@ -122,6 +131,11 @@ export interface PluginStudioApi {
   exportInstalled(name: string, projection: boolean): Promise<StudioResult<string | null>>;
   exportToCheckout(name: string): Promise<StudioResult<{ path: string; steps: string[] } | null>>;
   previewInstallFromFile(): Promise<StudioResult<StudioLocalPreview | null>>;
-  previewInstallDraft(name: string): Promise<StudioResult<StudioLocalPreview>>;
+  runLocalDraft(name: string): Promise<StudioResult<LocalContentSourceView>>;
+  listLocalContent(): Promise<StudioResult<LocalContentSourceView[]>>;
+  trustLocalProject(): Promise<StudioResult<LocalContentSourceView[]>>;
+  linkLocalFolder(mode?: "plugins-and-skills" | "project-skills" | "profile-skills"): Promise<StudioResult<LocalContentSourceView | null>>;
+  reloadLocalContent(): Promise<StudioResult<LocalContentSourceView[]>>;
+  unlinkLocalFolder(id: string): Promise<StudioResult<LocalContentSourceView[]>>;
   installFromFile(previewId: string, componentConsents: ComponentConsent[]): Promise<StudioResult<{ name: string; version: string; sourceId: null }>>;
 }
