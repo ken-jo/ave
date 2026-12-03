@@ -18,6 +18,7 @@ import { capturePluginStderr } from "./plugin-stderr.js";
 import { pacePluginChildInput } from "./plugin-child-credit.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { windowsExtensionCanClassifyProtectedName } from "../../permissions/windows-extension-launch.js";
 
 const log = createLogger("mxc-plugin-child");
 
@@ -244,7 +245,8 @@ export async function spawnMxcPluginChild(
       // Checked on a snapshot of the exact request admission later consumes, so this is the request that runs. A macOS
       // launch is composed from these very command, arguments and directory, so there is no request to compare.
       ...(process.platform === "win32" ? {
-        allowProtectedNameLimitation: intent.processEnv === undefined,
+        allowProtectedNameLimitation: intent.processEnv === undefined
+          && windowsExtensionCanClassifyProtectedName({ kind: "plugin-child" }),
         ...(retainProtectedNameProof ? { onProtectedNamePreflight: (proof: Omit<MxcProtectedNameProof, "release">) => { recheck = proof; } } : {}),
         assertRequest: (request: ContainerRequest, cwd: string) => assertLaunchMatchesIntent(request, { ...intent, cwd }),
       } : {}),

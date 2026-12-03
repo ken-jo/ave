@@ -1,7 +1,7 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { startTrustedWindowsExtension, windowsExtensionCanClassifyProtectedName, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -447,6 +447,7 @@ export async function runOneHookScript(
     // hook, each beside a private staging HOME/temp. The cwd is a workspace for the executable and concurrency rules.
     try {
       await refreshCommandAllowed?.();
+      const hookInvocation = { sessionId: payload.sessionId, environmentConfiguration: buildSafeChildEnv({ ...runnable.env, ...pluginEnv }) };
       const startMxc = async (retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void) => {
         attempt?.assertPrepare("mxc");
         const holder = await spawnMxcBundledHolder({
@@ -460,7 +461,8 @@ export async function runOneHookScript(
         allowWrite: confinement ? [confinement.dataDir] : [projectDir],
         ownedReadRoots: confinement ? [confinement.generationRoot] : [],
         egressOwner: hookEgressOwner,
-        ...(extensionPluginId !== undefined && process.platform === "win32" ? { allowProtectedNameLimitation: true } : {}),
+        ...(extensionPluginId !== undefined && windowsExtensionCanClassifyProtectedName({ kind: "plugin-hook", hookInvocation })
+          ? { allowProtectedNameLimitation: true } : {}),
         ...(retainProtectedNameProof ? { retainProtectedNameProof: (proof: MxcProtectedNameProof) => retainProtectedNameProof({
           ...proof,
           assertCurrent: () => {
@@ -499,7 +501,7 @@ export async function runOneHookScript(
           command: resolveHostProgram(spawnCmd, spawnEnv), args: spawnArgs,
           scripts: runnable.fileDependencies?.map(file => resolve(cwd, file)) ?? [],
           cwd, environment: Object.fromEntries(Object.entries(spawnEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-          hookInvocation: { sessionId: payload.sessionId, environmentConfiguration: buildSafeChildEnv({ ...runnable.env, ...pluginEnv }) },
+          hookInvocation,
           ...(abortSignal ? { signal: abortSignal } : {}),
           ...(assertCommandAllowed ? { assertDenyRules: assertCommandAllowed } : {}),
           assertCurrent: () => {
@@ -547,7 +549,7 @@ export async function runOneHookScript(
         },
         ...(attempt ? { assertRelayCreate: () => {
           assertHookStillAdmitted();
-          attempt.assertCreate("account");
+          attempt?.assertCreate("account");
         } } : {}),
         ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,

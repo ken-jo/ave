@@ -31,6 +31,7 @@ import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.
 import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
+import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 
 const state = vi.hoisted(() => ({
   plan: { selectedBackend: "mxc", readiness: "ready" },
@@ -657,6 +658,71 @@ describe("native confined holder admission", () => {
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
   });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32").each(["hook", "entry child"] as const)(
+    "keeps the ranked refusal for a headless %s with a missing supervisor",
+    async caller => {
+      const input = spec();
+      const denied = win32.join(input.cwd, ".ave", "commands");
+      const launch = nativePluginLaunch();
+      const write = [input.cwd, win32.dirname(launch.home)];
+      state.missing.add(denied);
+      state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+        allowRead: input.allowRead ?? [], allowWrite: write, denyRead: [], denyWrite: [denied],
+        requiredWriteDenies: [denied], protectedFloor: [],
+      }), assertStillValid: state.validate });
+      const { assertMxcExtensionSupervisorPreflight } = await vi.importActual<typeof import("../mxc-extension-process.js")>("../mxc-extension-process.js");
+      const { getConfiguredHostResources } = await import("../../main/host-resources.js");
+      const previousResources = getConfiguredHostResources();
+      configureHostResources({ resourcePath: win32.join(process.cwd(), "absent-supervisor-fixture"), isPackaged: true });
+      state.resolveSupervisor.mockImplementationOnce(assertMxcExtensionSupervisorPreflight);
+      state.spawnBundledHolder.mockImplementationOnce((holder: Parameters<typeof spawnMxcBundledHolder>[0]) =>
+        spawnMxcConfinedChild({
+          ...input, command: holder.command, args: holder.args, egressOwner: holder.egressOwner,
+          filesystemOwnership: { ...input.filesystemOwnership, writeRoots: write },
+          allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
+        }));
+      configureWindowsExtensionDesktop({
+        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({}), policyEpoch: () => caller,
+      });
+      const ask = vi.fn(async () => new Map<string, "no">());
+      setExtensionStartAsker({ ask, notify: () => {} });
+      const run = async () => {
+        const refusal = new MxcWritableDenyAncestorError(denied, input.cwd);
+        if (caller === "entry child") {
+          await expect(spawnMxcPluginChild({
+            ...launch, filesystemOwnership: { ...launch.filesystemOwnership, writeRoots: write },
+          }, {
+            pluginId: "sample", command: input.command, args: input.args, cwd: input.cwd, baseEnv: input.baseEnv,
+            envelope: { read: [], write: [input.cwd] }, floorPierces: [],
+          })).rejects.toMatchObject(refusal);
+        } else {
+          const result = await runOneHookScript({
+            id: "sample:pre", hookType: "pre", hookPath: input.command, source: "config",
+            command: [input.command, ...input.args], configDir: process.cwd(),
+            confinement: { kind: "bundled", pluginId: "sample", dataDir: input.cwd, generationRoot: input.cwd },
+          }, {
+            hookType: "pre", toolName: "fixture", source: "builtin", category: "read", input: {},
+            sessionId: "fixture", trustOrigin: "user-keyboard",
+          });
+          expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining(refusal.message) });
+        }
+      };
+      try {
+        await runWithWindowsExtensionDesktopOwner("fixture", undefined, () =>
+          turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true }, run));
+        expect(state.resolveSupervisor).not.toHaveBeenCalled();
+        expect(state.lease).not.toHaveBeenCalled();
+        expect(state.spawn).not.toHaveBeenCalled();
+        expect(ask).not.toHaveBeenCalled();
+      } finally {
+        configureHostResources(previousResources ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+        state.resolveSupervisor.mockReset();
+        state.spawnBundledHolder.mockReset();
+        setExtensionStartAsker(undefined);
+      }
+    },
+  );
 
   it.each([false, true])("refuses a host limitation when a second write deny overlaps a required protected name (configured: %s)", async configured => {
     const work = "D:\\work";

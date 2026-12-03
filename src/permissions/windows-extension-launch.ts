@@ -237,7 +237,9 @@ export type TrustedWindowsExtensionProcess<T> =
   | { readonly route: "mxc"; readonly process: T }
   | { readonly route: "ordinary-windows"; readonly process: WindowsExtensionJob };
 
-function trustedWindowsEligibility(input: Pick<WindowsExtensionStart, "kind" | "hookInvocation" | "isolation" | "confinedAncestor">, hasLimitation: boolean) {
+type WindowsHostEligibilityInput = Pick<WindowsExtensionStart, "kind" | "hookInvocation" | "isolation" | "confinedAncestor">;
+
+function trustedWindowsEligibility(input: WindowsHostEligibilityInput, hasLimitation: boolean) {
   const session = trustedWindowsDesktopOwner.getStore();
   const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
   if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) return undefined;
@@ -250,11 +252,15 @@ function trustedWindowsEligibility(input: Pick<WindowsExtensionStart, "kind" | "
   return { session, hookInvocation, services, policy, isolationAllowsHost };
 }
 
-export function windowsStdioCanClassifyProtectedName(): boolean {
-  const eligibility = trustedWindowsEligibility({ kind: "mcp-stdio" }, true);
+export function windowsExtensionCanClassifyProtectedName(input: WindowsHostEligibilityInput): boolean {
+  const eligibility = trustedWindowsEligibility(input, true);
   if (eligibility === undefined || getAveHomePrivacyFailure() !== undefined) return false;
   const { session, services, policy } = eligibility;
   return session ? services.surface(session.sessionId) !== undefined : policy === undefined;
+}
+
+export function windowsStdioCanClassifyProtectedName(): boolean {
+  return windowsExtensionCanClassifyProtectedName({ kind: "mcp-stdio" });
 }
 
 export function assertTrustedWindowsStdioEligible(limitation: MxcProtectedNameLimitationError): void {
