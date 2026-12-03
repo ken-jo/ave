@@ -91,6 +91,7 @@ export interface TerminalObservedCommand {
   timedOut?: true;
   signal?: NodeJS.Signals;
   nextCwd?: string;
+  canPrefill?: true;
   outputTail: string;
   outputTruncated: boolean;
   sandbox: { mode: "isolated" | "unconfined" | "disposable"; detail: string };

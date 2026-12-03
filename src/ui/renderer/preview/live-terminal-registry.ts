@@ -7,6 +7,18 @@ interface Disposable {
 }
 
 const liveTerminals = new Map<string, Disposable>();
+const initialCommands = new Map<string, string>();
+
+/** The user's handoff belongs to the new tab's first live view. */
+export function stageTerminalCommand(tabId: string, command: string): void {
+  initialCommands.set(tabId, command);
+}
+
+export function takeTerminalCommand(tabId: string): string | undefined {
+  const command = initialCommands.get(tabId);
+  initialCommands.delete(tabId);
+  return command;
+}
 
 /** The tab's live terminal, created by its first view. */
 export function liveTerminalFor<T extends Disposable>(tabId: string, create: () => T): T {
@@ -20,6 +32,7 @@ export function liveTerminalFor<T extends Disposable>(tabId: string, create: () 
 /** A terminal tab closed: release its xterm. Called beside the `terminal.kill` that ends its shell. */
 export function disposeLiveTerminal(tabId: string): void {
   focusRequests.delete(tabId);
+  initialCommands.delete(tabId);
   const terminal = liveTerminals.get(tabId);
   if (!terminal) return;
   liveTerminals.delete(tabId);
@@ -42,4 +55,5 @@ export function takeTerminalFocusRequest(tabId: string): boolean {
 export function resetLiveTerminalsForTest(): void {
   for (const tabId of [...liveTerminals.keys()]) disposeLiveTerminal(tabId);
   focusRequests.clear();
+  initialCommands.clear();
 }

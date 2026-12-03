@@ -6325,6 +6325,7 @@ export const en = {
   "commandRoute.reason.cancelled-before-start": "Cancelled before start",
   "terminalObservation.timedOut": "Timed out",
   "terminalObservation.signal": "Signal {signal}",
+  "terminalObservation.openInTerminal": "Open in terminal",
   "terminalObservation.nextCwd": "Next working directory {cwd}",
   "terminalObservation.approvedHostLabel": "Agent (approved host command)",
   "terminalObservation.isolatedLabel": "Agent (isolated)",

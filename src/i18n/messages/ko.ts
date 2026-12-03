@@ -6327,6 +6327,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "commandRoute.reason.cancelled-before-start": "실행 전 취소됨",
   "terminalObservation.timedOut": "시간 초과",
   "terminalObservation.signal": "신호 {signal}",
+  "terminalObservation.openInTerminal": "터미널에서 열기",
   "terminalObservation.nextCwd": "다음 작업 디렉터리 {cwd}",
   "terminalObservation.approvedHostLabel": "에이전트 (승인된 호스트 명령)",
   "terminalObservation.isolatedLabel": "에이전트 (격리)",

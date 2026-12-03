@@ -134,6 +134,9 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       sandbox: { mode: input.sandbox.mode, detail: redact(input.sandbox.detail, 256) },
       outputAvailability: input.outputAvailability ?? "streaming", decisions: [],
     };
+    if (command.kind === "shell" && command.route !== undefined && command.command === input.command && command.cwd === input.cwd) {
+      command.canPrefill = true;
+    }
     let closed = false;
     const controller = new AbortController();
     const active = (): boolean => !closed && !this.disposed && this.sessions.get(identity.sessionId) === session

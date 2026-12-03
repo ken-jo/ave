@@ -1,5 +1,6 @@
 import { commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { requestTerminalAt } from "../utils/app-shell-requests.js";
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { EgressDecisionBasis } from "../../../permissions/egress-observation.js";
@@ -221,6 +222,13 @@ export function TerminalObservationCommands({ observation, commands = observatio
               ? commandRouteLabel(command.route, t)
               : t(command.sandbox.mode === "unconfined" ? "terminalObservation.approvedHostLabel" : "terminalObservation.isolatedLabel")}
           </span>
+          {command.canPrefill && command.status !== "running" ? <button
+            type="button"
+            className="ml-2 rounded px-1.5 py-0.5 text-dense text-primary hover:bg-muted"
+            onClick={(event) => {
+              if (event.nativeEvent.isTrusted) requestTerminalAt({ dir: command.cwd, command: command.command });
+            }}
+          >{t("terminalObservation.openInTerminal")}</button> : null}
           <details className="group py-1" data-testid="terminal-observation-command-row" data-command-id={command.id}>
             <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-dense marker:hidden">
               <span aria-hidden="true" className="text-muted-foreground">›</span>
