@@ -5,6 +5,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
+import { explicitMcpScriptArgument } from "../mcp/portable-launcher.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { isCredentialKey, maskSensitiveData, scrubDiagnosticSecrets } from "../shared/dlp.js";
@@ -238,6 +239,8 @@ function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd
       : image === "ruby" ? RUBY_MCP_STARTUP_FLAGS : NODE_MCP_STARTUP_FLAGS;
     const index = args.findIndex(arg => !flags.has(arg));
     if (index >= 0) script = args[index] === "--" ? args[index + 1] : args[index];
+  } else if (image === "bun") {
+    script = explicitMcpScriptArgument(args, "windows-runtime");
   } else if (image === "powershell" || image === "pwsh") {
     const index = args.findIndex(arg => !/^-(?:noprofile|nologo|noninteractive)$/iu.test(arg));
     const option = index < 0 ? undefined : /^-file(?::(.+))?$/iu.exec(args[index] ?? "");

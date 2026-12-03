@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -6,7 +6,8 @@ import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { buildPolicy } from "../../mcp/__tests__/test-helpers.js";
+import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
+import { McpClient } from "../../mcp/mcp-client.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import { userServerFingerprint } from "../../mcp/user-server-trust.js";
@@ -130,7 +131,7 @@ vi.mock("../admitted-obligation.js", async original => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
     path, { target: runtime.imageAlias?.path === path ? runtime.imageAlias.target : path,
-      kind: path.endsWith(".js") && !existsSync(path) ? "missing" : /\.(exe|asar|js)$/iu.test(path) ? "file" : "dir", identity: {
+      kind: /\.[jt]s$/iu.test(path) && !existsSync(path) ? "missing" : /\.(exe|asar|[jt]s)$/iu.test(path) ? "file" : "dir", identity: {
       volumeSerial: "fixture", fileId: runtime.projectIdentity?.root === path ? runtime.projectIdentity.fileId : path,
     } },
   ])),
@@ -309,6 +310,41 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledOnce();
     writeFileSync(script, "replacement script");
     await expect(begin(start)).rejects.toThrow();
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(runtime.spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["relative", "resolved"])("binds Windows MCP trust to the %s direct script", async form => {
+    const image = join(cwd, "bun.exe");
+    const script = join(cwd, "server.ts");
+    writeFileSync(image, "interpreter image");
+    writeFileSync(script, "first script");
+    const config = { id: "direct-script", transport: "stdio" as const, command: image, cwd,
+      args: [form === "relative" ? "./server.ts" : script] };
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(config.id, image)]));
+    const connect = () => runWithWindowsExtensionDesktopOwner("local", signal.signal,
+      () => new McpClient(config, governance, new ToolRegistry(), unusedNetworkFetch).connect());
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "trust-definition"]]))
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "no"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      throw new Error("Fixture completed authorization");
+    });
+
+    await expect(connect()).rejects.toThrow("Fixture completed authorization");
+    expect(ask.mock.calls[0]?.[0][0]?.trustedWindows).toMatchObject({ command: image, argv: config.args });
+    expect(runtime.revisions.size).toBe(1);
+    await expect(connect()).rejects.toThrow("Fixture completed authorization");
+    expect(ask).toHaveBeenCalledOnce();
+
+    writeFileSync(script, "replacement script");
+    await expect(connect()).rejects.toThrow("Trusted Windows extension start was refused");
+    expect(ask).toHaveBeenCalledTimes(2);
+
+    unlinkSync(script);
+    await expect(connect()).rejects.toMatchObject({ code: "mcp-entry-script-unidentified" });
     expect(ask).toHaveBeenCalledTimes(2);
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
   });
