@@ -1991,8 +1991,12 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       });
       stubPluginCards(live.cards);
       render(<PluginConfigTab />);
-      await screen.findByTestId("plugin-config-form:meeting");
-      fireEvent.change(document.getElementById("pcfg:meeting:mode")!, { target: { value: "slow" } });
+      const mode = await waitFor(() => {
+        const field = document.getElementById("pcfg:meeting:mode");
+        expect(field).toBeEnabled();
+        return field!;
+      });
+      fireEvent.change(mode, { target: { value: "slow" } });
       await waitFor(() => expect(set).toHaveBeenCalledWith("meeting", "installed", { mode: "slow" }));
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: schema save refused");
     });
