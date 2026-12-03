@@ -100,6 +100,7 @@ const COVERED_FILES: readonly string[] = Object.freeze([
   "memories/MEMORY.md",
   // Marketplace install records: their digests vouch for installed packages, like a plugin install receipt.
   "packages/ledger.json",
+  ...(process.platform === "win32" ? ["packages/recovery-identities.json"] : []),
   "packages/mcp-installs.json",
 ]);
 

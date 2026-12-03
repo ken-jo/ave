@@ -338,7 +338,9 @@ describe("content package store", () => {
     await expect(store.install(await stage(syncer, (await rows(syncer))[0]!))).rejects.toThrow("settings write failed");
     expect(store.list()).toEqual([]);
     expect(installs("skill", "harbor")).toEqual([]);
-    expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [] });
+    const path = join(root, "packages", "ledger.json");
+    if (process.platform === "win32") expect(existsSync(path)).toBe(false);
+    else expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, packages: [] });
   });
 
   it("puts the live directory back when reinstalling the same version fails to activate", async () => {
@@ -381,9 +383,7 @@ describe("content package store", () => {
     const staged = await stage(syncer, (await rows(syncer))[0]!);
     const put = ContentLedger.prototype.put;
     let calls = 0;
-    if (process.platform === "win32") {
-      vi.spyOn(ContentLedger.prototype, "recoverPendingInstall").mockRejectedValueOnce(new Error("disk full"));
-    } else {
+    if (process.platform !== "win32") {
       vi.spyOn(ContentLedger.prototype, "put").mockImplementation(function (this: ContentLedger, entry: LedgerEntry) {
         calls += 1;
         return calls === 2 ? Promise.reject(new Error("disk full")) : put.call(this, entry);
@@ -396,12 +396,10 @@ describe("content package store", () => {
       vi.restoreAllMocks();
     }
     if (process.platform === "win32") {
-      expect(installs("skill", "harbor")).toHaveLength(2);
-      const ledgerPath = join(root, "packages", "ledger.json");
-      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).pendingInstall).toMatchObject({ previous: first.entry });
+      expect(installs("skill", "harbor")).toHaveLength(1);
       const reopened = await openStore();
       expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([first.entry]);
-      expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).toEqual({ version: 1, packages: [first.entry] });
+      expect(JSON.parse(readFileSync(join(root, "packages", "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [first.entry] });
       await reopened.sweep();
     } else {
       expect(calls).toBe(2);
@@ -528,7 +526,7 @@ describe("content package store", () => {
     expect((await (await openStore()).load()).loaded[0]!.content).toMatchObject({ name: "harbor", description: "Harbor Two instructions." });
   });
 
-  it("a boot sweep removes only the install directories no entry names", async () => {
+  it("preserves unrecorded install directories during Windows boot sweep", async () => {
     const { commit, syncer, store } = await openHarborMarket();
     const first = await store.install(await stage(syncer, (await rows(syncer))[0]!));
     commit({ "skills/harbor/ave-package.json": descriptor("skill", "harbor", "1.1.0", { entry: "SKILL.md" }) });
@@ -540,12 +538,18 @@ describe("content package store", () => {
 
     const reopened = await openStore();
     const removed = await reopened.sweep();
-    expect(removed.sort()).toEqual([
-      reopened.packageDir(first.entry),
-      join(root, "packages", "skill", "harbor", ".installs", "00000000-0000-4000-8000-000000000000"),
-      join(root, "packages", "skill", "harbor", "0.9.0"),
-    ].sort());
-    expect(installs("skill", "harbor")).toEqual([second.entry.origin.installId]);
+    if (process.platform === "win32") {
+      expect(removed).toEqual([]);
+      expect(installs("skill", "harbor")).toHaveLength(3);
+      expect(existsSync(join(root, "packages", "skill", "harbor", "0.9.0"))).toBe(true);
+    } else {
+      expect(removed.sort()).toEqual([
+        reopened.packageDir(first.entry),
+        join(root, "packages", "skill", "harbor", ".installs", "00000000-0000-4000-8000-000000000000"),
+        join(root, "packages", "skill", "harbor", "0.9.0"),
+      ].sort());
+      expect(installs("skill", "harbor")).toEqual([second.entry.origin.installId]);
+    }
     expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([second.entry]);
     expect(await reopened.sweep()).toEqual([]);
   });

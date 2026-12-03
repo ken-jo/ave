@@ -4,7 +4,7 @@ import type { AgentPluginPackageRecord } from "./agent-plugin-package-record.js"
 import { admitSnapshotPackages, validateCachedSnapshotText } from "../catalog/validate.js";
 import { effectiveRevocations } from "../catalog/effective-revocations.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { forgetAveHomeInputSync, readAveHomeInput } from "../../shared/ave-home-trust.js";
@@ -22,6 +22,7 @@ import { folderIdentityState, fsErrorCode, readSourceState, type FolderSource, t
 import { pinnedArtifactSha256s, SnapshotBuilder, type SnapshotSubject, type SourceSnapshot } from "./snapshot.js";
 import { GitTree, rootNameOf } from "./source-tree.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { SOURCE_ID_RE } from "./official.js";
 
 export interface SourceSyncOptions {
   registry: SourceRegistry;
@@ -43,6 +44,27 @@ export type SyncResult =
 
 const SNAPSHOT_FILE = /^(?:[0-9a-f]{40}|local-[0-9a-f]{64})\.json$/u;
 const CANDIDATE_REF = "candidate";
+
+/** Historical snapshots can survive pruning only through independent installed origins. */
+export async function hasUnpinnedSnapshots(root: string): Promise<boolean> {
+  const entries = (dir: string) => {
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    return !stat ? [] : stat.isDirectory() ? readdirSync(dir, { withFileTypes: true }) : undefined;
+  };
+  const sources = entries(root);
+  if (!sources) return true;
+  for (const source of sources) {
+    if (!SOURCE_ID_RE.test(source.name.toLowerCase())) continue;
+    if (!source.isDirectory()) return true;
+    const snapshots = entries(join(root, source.name, "snapshots"));
+    if (!snapshots) return true;
+    const files = snapshots.filter(({ name }) => SNAPSHOT_FILE.test(name));
+    if (!files.length) continue;
+    const { pinnedCommit } = await readSourceState(root, source.name);
+    if (files.some(({ name }) => name !== `${pinnedCommit}.json`)) return true;
+  }
+  return false;
+}
 
 /** Reads and reveal share classification, consent and identity checks before folder access.
  * Changed paths or identities are moved and their replacement targets remain unread. */

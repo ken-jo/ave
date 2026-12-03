@@ -1,5 +1,5 @@
 /** Reject unsafe archive members before extraction; paths must be portable and remain inside the install root. */
-import { isPluginRuntimeDirName } from "./plugin-storage-layout.js";
+import { isPluginRuntimeDirName } from "./plugin-runtime-dir-names.js";
 
 const WINDOWS_INVALID_SEGMENT_CHAR_RE = /[<>:"|?*]/u;
 const WINDOWS_RESERVED_BASENAME_RE =

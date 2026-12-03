@@ -162,6 +162,7 @@ export type MarketplacePackageAssetType = MarketplacePackageAsset["type"];
 
 const MARKETPLACE_PROVIDER_PRESET_SECRET_ID_PREFIX = "marketplace-provider:";
 const MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX = "llm.marketplaceProvider.";
+const MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_SUFFIX = ".apiKey";
 export const MARKETPLACE_PROVIDER_PRESET_ID_MAX_LENGTH = 80;
 export const MARKETPLACE_PROVIDER_PRESET_ID_PATTERN_SOURCE = "[A-Za-z0-9][A-Za-z0-9._-]*";
 const MAX_PROVIDER_LABEL_LENGTH = 80;
@@ -436,7 +437,18 @@ export function marketplaceProviderPresetIdFromSecretId(
 }
 
 export function marketplaceProviderPresetSecretKey(providerId: string): string {
-  return `${MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX}${providerId}.apiKey`;
+  return `${MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX}${providerId}${MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_SUFFIX}`;
+}
+
+export function marketplaceProviderPresetIdFromSecretKey(value: unknown): string | undefined {
+  if (typeof value !== "string"
+    || !value.startsWith(MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX)
+    || !value.endsWith(MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_SUFFIX)) return undefined;
+  const id = value.slice(
+    MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX.length,
+    -MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_SUFFIX.length,
+  );
+  return isMarketplaceProviderPresetId(id) ? id : undefined;
 }
 
 /** `llm.apiKey.<vendor>` — the non-marketplace host-secret key family. */
@@ -450,19 +462,7 @@ export function isAllowedHostSecretKey(value: unknown): value is string {
   if (typeof value !== "string" || value.length > HOST_SECRET_KEY_MAX_LENGTH) {
     return false;
   }
-  if (LLM_API_KEY_PATTERN.test(value)) return true;
-  if (
-    !value.startsWith(MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX) ||
-    !value.endsWith(".apiKey")
-  ) {
-    return false;
-  }
-  return isMarketplaceProviderPresetId(
-    value.slice(
-      MARKETPLACE_PROVIDER_PRESET_SECRET_KEY_PREFIX.length,
-      -".apiKey".length,
-    ),
-  );
+  return LLM_API_KEY_PATTERN.test(value) || marketplaceProviderPresetIdFromSecretKey(value) !== undefined;
 }
 
 /** Mirror the schema’s collection cap without bundling its JSON into renderer code; tests pin equality. */

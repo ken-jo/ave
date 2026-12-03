@@ -14,8 +14,8 @@ import {
   transientFsLockDelayMs,
 } from "../../lib/transient-fs-lock-retry.js";
 import { sleep } from "../../shared/abortable-deadline.js";
-import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
-import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
+import { assertAtomicWritePhase, committedDirectorySyncError, guardAtomicWrite, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFile, replaceUtf8FileAtomicSyncIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
+import { bindAveHomeAuthority, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 
 const log = createLogger("feature-namespace");
 const authorityNamespaces = new WeakSet<FeatureNamespaceHandle>();
@@ -188,11 +188,23 @@ export async function writeFileAtomicAtPath(
 }
 
 /** @authorityBoundary */
-export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | Uint8Array): Promise<void> {
-  return withBoundAtomicWrite(filePath, bindAveHomeAuthority(filePath), () => writeFileAtomicAtPath(filePath, body));
+export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | Uint8Array, selection?: { validate(): void; publish(): void }): Promise<void> {
+  const admit = bindAveHomeAuthority(filePath);
+  return withBoundAtomicWrite(filePath, admit, () => selection
+    ? guardAtomicWrite(filePath, body, () => writeFileAtomicAtPathUnguarded(filePath, body, (staged) => {
+      replaceStagedFile(staged, filePath, {
+        platform,
+        withRenameAdmission: (rename) => publishAveHomeAuthority(admit, () => {
+          selection.validate();
+          rename();
+          selection.publish();
+        }),
+      });
+    }))
+    : writeFileAtomicAtPath(filePath, body));
 }
 
-async function writeFileAtomicAtPathUnguarded(filePath: string, body: string | Uint8Array): Promise<void> {
+async function writeFileAtomicAtPathUnguarded(filePath: string, body: string | Uint8Array, select?: (staged: string) => void): Promise<void> {
   const dir = dirname(filePath);
   await ensureDir(dir, undefined, filePath);
   const tmp = `${filePath}.${randomBytes(16).toString("hex")}.tmp`;
@@ -208,7 +220,8 @@ async function writeFileAtomicAtPathUnguarded(filePath: string, body: string | U
     } finally {
       await handle.close();
     }
-    await renameStagedFile(tmp, filePath);
+    if (select) select(tmp);
+    else await renameStagedFile(tmp, filePath);
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch(() => undefined);
     throw err;

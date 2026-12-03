@@ -36,6 +36,7 @@ interface ParentDirectorySyncRuntime {
   fsync(fd: number): void;
   close(fd: number): void;
   rename?(from: string, to: string): void;
+  withRenameAdmission?(rename: () => void): void;
   wait?(milliseconds: number): void;
 }
 
@@ -53,6 +54,7 @@ export interface AtomicWriteTicket {
 }
 
 export type AtomicFileIdentity = Readonly<Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">>;
+type OnAtomicFileStaged = (identity: AtomicFileIdentity, path: string, beforeDiscard: (discardEvidence: () => void) => void) => void;
 
 /** Sees every whole-file write before it starts. It may refuse the write by throwing, or return a ticket to settle afterwards. */
 export type AtomicWriteGuard = (filePath: string, content: string | Uint8Array) => AtomicWriteTicket | undefined;
@@ -128,10 +130,11 @@ export function guardAtomicWrite<T>(filePath: string, content: string | Uint8Arr
 export function replaceStagedFile(
   from: string,
   to: string,
-  runtime: ParentDirectorySyncRuntime = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
+  runtime: Pick<ParentDirectorySyncRuntime, "platform" | "rename" | "wait" | "withRenameAdmission"> = DEFAULT_PARENT_DIRECTORY_SYNC_RUNTIME,
   beforeRename?: () => void,
 ): void {
   const rename = runtime.rename ?? renameSync;
+  const withRenameAdmission = runtime.withRenameAdmission ?? ((write) => guardAtomicWritePhase(to, write));
   const wait = runtime.wait ?? ((milliseconds: number) => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
   });
@@ -139,12 +142,16 @@ export function replaceStagedFile(
   // disagreed 60ms vs 1750ms. The SYNC budget is the small one on purpose: this blocks the caller, and for the settings/secret/ session writers that caller is the Electron main thread.
   for (let attempt = 1; ; attempt += 1) {
     beforeRename?.();
+    let renameFailed = false;
     try {
-      observeDirectoryMutation(dirname(to), () => guardAtomicWritePhase(to, () => rename(from, to)));
+      observeDirectoryMutation(dirname(to), () => withRenameAdmission(() => {
+        try { rename(from, to); }
+        catch (error) { renameFailed = true; throw error; }
+      }));
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      const retryable = runtime.platform === "win32"
+      const retryable = renameFailed && runtime.platform === "win32"
         && code !== undefined
         && RENAME_FILE_LOCK_CODES.has(code)
         && attempt < SYNC_UI_BLOCKING_ATTEMPTS;
@@ -251,7 +258,7 @@ export function replaceUtf8FileAtomicSyncIf(
   content: string,
   precondition: () => boolean,
   mode = PRIVATE_FILE_MODE,
-  onStaged?: (identity: AtomicFileIdentity) => void,
+  onStaged?: OnAtomicFileStaged,
 ): boolean {
   return guardAtomicWrite(filePath, content, () => writeUtf8FileAtomicSyncInternal(
     filePath,
@@ -269,7 +276,7 @@ function writeUtf8FileAtomicSyncInternal(
   mode: number,
   directorySyncRuntime: ParentDirectorySyncRuntime,
   precondition?: () => boolean,
-  onStaged?: (identity: AtomicFileIdentity) => void,
+  onStaged?: OnAtomicFileStaged,
 ): boolean {
   const parentDir = dirname(filePath);
   guardAtomicWritePhase(filePath, () => mkdirSync(parentDir, { recursive: true, mode: 0o700 }));
@@ -280,6 +287,7 @@ function writeUtf8FileAtomicSyncInternal(
   let fd: number | undefined;
   let committed = false;
   let operationError: unknown;
+  let discardEvidence: (() => void) | undefined;
 
   try {
     fd = observeDirectoryMutation(parentDir, () => guardAtomicWritePhase(filePath, () => openSync(tempPath, "wx", mode)));
@@ -288,7 +296,7 @@ function writeUtf8FileAtomicSyncInternal(
     fsyncSync(fd);
     if (onStaged) {
       const { dev, ino, birthtimeNs } = fstatSync(fd, { bigint: true });
-      onStaged({ dev, ino, birthtimeNs });
+      onStaged({ dev, ino, birthtimeNs }, tempPath, (discard) => { discardEvidence = discard; });
     }
     closeSync(fd);
     fd = undefined;
@@ -315,6 +323,8 @@ function writeUtf8FileAtomicSyncInternal(
     }
     if (!committed) {
       try {
+        // If the evidence cannot be withdrawn, keep the stage so recovery can still recognize it.
+        discardEvidence?.();
         unlinkSync(tempPath);
       } catch (error) {
         if (!isMissingPathError(error)) cleanupErrors.push(error);

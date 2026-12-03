@@ -81,6 +81,7 @@ function makeServices(pm: ReturnType<typeof makeMockPM>, gate = makeMockGate()) 
     } as any,
     pluginMarketplace: { list: vi.fn(), install: vi.fn(), uninstall: vi.fn() } as any,
     settingsService: {
+      onChanged: vi.fn(() => () => {}),
       getAll: vi.fn(),
       patch: vi.fn(),
       get: vi.fn(() => fakeLlmSettings()),

@@ -384,6 +384,7 @@ export const CHANNELS = {
   // Installed fonts, routine templates and broken packages. Host-renderer only.
   marketplaceContent: {
     installed: "ave:marketplace:content:installed",
+    changed: "ave:marketplace-content:changed",
   },
   agents: {
     list: "ave:agents:list",

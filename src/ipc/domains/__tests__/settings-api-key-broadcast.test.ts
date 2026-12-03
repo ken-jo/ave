@@ -1471,6 +1471,41 @@ describe("the server marketplace's theme and language lists", () => {
   );
 });
 
+it.runIf(process.platform === "win32")("keeps the selected marketplace declaration and key when a renderer removes its preset", async () => {
+  const home = await createSettingsHome();
+  const { SettingsService } = await import("../../../data/settings-store.js");
+  const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
+  const { marketplaceProviderPresetSecretKey } = await import("../../../shared/marketplace-package-assets.js");
+  const { setAveHomeConfigurationOwner } = await import("../../../shared/ave-home-configuration-access.js");
+  setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+  const settings = new SettingsService({ userDataPath: home, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+  const preset = {
+    providerId: "fixture-router", label: "Fixture Router", baseUrl: "https://router.example.test/v1",
+    defaultModel: "fixture", modelOptions: ["fixture"], requiresApiKey: true,
+  };
+  const selection = { "provider:fixture-router": "10000000-1000-4000-8000-100000000000" };
+  await settings.installMarketplaceProviderPreset(preset, selection);
+  const credential = marketplaceProviderPresetSecretKey(preset.providerId);
+  await settings.setSecret(credential, "fixture key");
+  const { registerSettingsHandlers } = await import("../settings.js");
+  const unregister = registerSettingsHandlers({ ...makeDeps([]), settingsService: settings } as unknown as IpcDeps);
+  try {
+    const rejected = await invoke("ave:settings:update", { marketplace: { installedProviderPresets: [] } });
+    expect(settings.getSaved("marketplace").contentSelections).toEqual(selection);
+    expect(settings.getSaved("marketplace").installedProviderPresets).toMatchObject([preset]);
+    expect(await settings.getSecret(credential)).toBe("fixture key");
+    expect(rejected).toEqual({ ok: false, error: "legacy-marketplace-lists-main-owned" });
+    for (const list of ["installedProviderIds", "installedMessagingConnections"]) {
+      await expect(invoke("ave:settings:update", { marketplace: { [list]: [] } })).resolves.toEqual(rejected);
+    }
+    await invoke("ave:settings:update", { marketplace: { updateCheckEnabled: false } });
+    expect(settings.getSaved("marketplace").updateCheckEnabled).toBe(false);
+  } finally {
+    unregister();
+    setAveHomeConfigurationOwner(undefined);
+  }
+});
+
 describe("the renderer settings snapshot", () => {
   it.each(["file:///app/index.html", "file:///app/link-window.html", "http://localhost:3000", "http://127.0.0.1:3000"])("accepts a legitimate host settings reader at %s", async (url) => {
     const deps = makeDeps([makeWindow()]);

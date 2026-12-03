@@ -923,9 +923,9 @@ it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload
   expect((await (await open()).load()).loaded).toHaveLength(1);
 });
 
-it("recovers the previous folder projection from an interrupted install journal", async () => {
+it("retains the previous folder projection while an interrupted install awaits recovery", async () => {
   const { fs } = recordFixture("portable");
-  const { service, open, store, packages } = await useInstalledStore(fs);
+  const { service, store, packages } = await useInstalledStore(fs);
   const reviewed = await preview();
   const added = await service.addSource({ previewId: reviewed.previewId });
   const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
@@ -935,19 +935,20 @@ it("recovers the previous folder projection from an interrupted install journal"
   const ledgerPath = join(packages, "ledger.json");
   const installId = "aabbccdd-0011-4222-8333-445566778899";
   const origin = { ...previous.origin, installId, payloadDir: previous.origin.payloadDir.replace(previous.origin.installId, installId) };
-  await writeFile(ledgerPath, JSON.stringify({ version: 2, packages: [{ ...previous, origin }], pendingInstall: { installId, previous } }));
+  const candidate = { ...previous, origin };
+  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  let ledger: ContentLedger;
   try {
-    ledger = await ContentLedger.open(ledgerPath);
-    expect(ledger.list()).toEqual([previous]);
+    const ledger = await ContentLedger.open(ledgerPath);
+    expect(ledger.list()).toEqual([]);
+    expect(ledger.list(undefined, undefined, "retained")).toEqual([candidate, previous]);
+    await ledger.recoverPendingInstall();
+    expect(ledger.hasPendingInstall).toBe(true);
   } finally {
     platform.mockRestore();
   }
-  await ledger.recoverPendingInstall();
-  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 2, packages: [previous] });
-  const reopened = await open();
-  expect((await reopened.load()).loaded).toHaveLength(1);
+  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
 });
 
 it("executes an update from its reviewed projection after the source disconnects", async () => {
