@@ -1,4 +1,4 @@
-interface PreparedContentProjection {
+export interface PreparedContentProjection {
   validate(): void;
   publish(): void;
 }

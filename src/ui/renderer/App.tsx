@@ -97,6 +97,7 @@ import { DocumentEngineInstallContent } from "./components/DocumentEngineInstall
 import { usePluginLifecycleRefresh } from "./hooks/use-plugin-lifecycle-refresh.js";
 import type { NotificationToastMeta } from "./hooks/use-status-bar.js";
 import { useWindowNotices } from "./hooks/use-window-notices.js";
+import { useMarketplaceContentRecoveryRequired } from "./installed-content.js";
 import { NotificationHistoryContext } from "./context/NotificationHistoryContext.js";
 import { useSettings } from "./hooks/use-settings.js";
 import { workBoardApprovalMatchesProject } from "./components/work-board/use-board-approvals.js";
@@ -178,6 +179,12 @@ export function App() {
     pushToast: statusPushToast,
     upsertToast: statusUpsertToast,
   } = useWindowNotices(api);
+  const marketplaceRecoveryRequired = useMarketplaceContentRecoveryRequired();
+  useEffect(() => {
+    if (marketplaceRecoveryRequired) {
+      statusUpsertToast("marketplace-content-recovery", { severity: "warning", message: t("gitMarketplace.contentRecovery") });
+    }
+  }, [marketplaceRecoveryRequired, statusUpsertToast, t]);
 
   // Notification clicks restore and focus the window through notifyClick; other toasts carry no notification.
   const handleStatusToastClick = useCallback(

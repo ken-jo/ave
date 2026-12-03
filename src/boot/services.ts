@@ -113,6 +113,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   // Seed fresh installs from supported OS language preferences; query only after app readiness.
   const settingsService = new SettingsService({
     userDataPath: host.userDataPath,
+    sealLegacyMarketplace: process.platform === "win32",
     systemLocale: host.systemLocale,
     secretPolicy: host.isPackaged ? "packaged" : "development",
     encryption: host.encryption,

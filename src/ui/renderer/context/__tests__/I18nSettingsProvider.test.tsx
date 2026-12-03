@@ -209,7 +209,7 @@ describe("I18nSettingsProvider independent hydration", () => {
   it("applies saved Korean without waiting for installed content", async () => {
     const { api } = installApi("ko");
     const installed = vi.fn(() => new Promise<never>(() => {}));
-    Object.assign(api, { installedContent: { installed } });
+    Object.assign(api, { installedContent: { installed, onChanged: () => () => {} } });
     renderLocaleProbe();
     await waitFor(() => expect(screen.getByTestId("active-locale")).toHaveTextContent("ko"));
     expect(screen.getByTestId("language-title")).toHaveTextContent("언어");

@@ -74,6 +74,9 @@ const INSTALLATION = "3f1c2b8e-6a4d-4e2f-9b1a-0c5d7e8f9a0b";
 const skill = (name: string, body: string) => `---\nname: ${name}\ndescription: ${name} things.\n---\n${body}\n`;
 
 class FakeManager {
+  constructor(private readonly configPath: string) {}
+  getConfigPath() { return this.configPath; }
+
   configs = new Map<string, McpServerConfig>();
   blocked = new Set<string>();
   validateConfig(config: McpServerConfig) {
@@ -179,7 +182,7 @@ describe("MarketplaceService", () => {
   });
 
   async function build(load: PolicyLoad | PolicySource = policyLoad({}), official?: OfficialMarketplace, runner: Pick<GitRunner, "run" | "preflight"> = fixtureGit) {
-    manager = new FakeManager();
+    manager = new FakeManager(join(root, "mcp-servers.json"));
     const policy = "check" in load ? load : policySource(load);
     const gate = new NetworkGate({ policy, allowLoopback: true, transport: createPinnedFetch() });
     const marketplaces = join(root, "marketplaces");

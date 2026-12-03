@@ -184,7 +184,7 @@ describe("replaceStagedFile", () => {
     let attempts = 0;
 
     replaceStagedFile(source, target, {
-      platform: "win32", open: () => 0, fsync: () => undefined, close: () => undefined,
+      platform: "win32",
       rename(from, to) {
         attempts += 1;
         events.push("rename");
@@ -210,7 +210,7 @@ describe("replaceStagedFile", () => {
     const beforeRename = vi.fn(() => { if (!authorized) throw denied; });
 
     expect(() => replaceStagedFile(source, target, {
-      platform: "win32", open: () => 0, fsync: () => undefined, close: () => undefined, rename, wait,
+      platform: "win32", rename, wait,
     }, beforeRename)).toThrow(denied);
     expect(beforeRename).toHaveBeenCalledTimes(2);
     expect(rename).toHaveBeenCalledTimes(1);

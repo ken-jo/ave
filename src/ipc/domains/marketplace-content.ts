@@ -1,29 +1,32 @@
 // Load installed content lazily during renderer hydration; settings own activation and removal defaults.
 import { ipcMain, protocol } from "electron";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { createLogger } from "../../lib/logger.js";
 import { installedContentRevocation, InstalledContentService, type InstalledAgentPlugin } from "../../marketplace/content/service.js";
-import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
-import { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
-import { ContentStore, type ContentActivation } from "../../marketplace/content/store.js";
+import type { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
+import type { AgentPluginHookRuntime } from "../../marketplace/content/agent-plugin-hook-runtime.js";
+import { ContentStore, type ContentActivation, type ContentSelection } from "../../marketplace/content/store.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import type { LedgerEntry } from "../../marketplace/content/ledger.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
+import { hasUnpinnedSnapshots } from "../../marketplace/sources/sync.js";
 import { type LegacyActivations } from "../../marketplace/migration/legacy-content.js";
 import { installContentAssetProtocolHandler } from "../../main/content-asset-protocol.js";
 import { installedFontStack, type InstalledContentResult, type InstalledContentView } from "../../shared/installed-content.js";
+import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { isMarketplaceEligibleLLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
-import { commitContentProjections, type ContentProjectionCommit } from "../../marketplace/content/projection-turn.js";
+import { commitContentProjections, type ContentProjectionCommit, type PreparedContentProjection } from "../../marketplace/content/projection-turn.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
 import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { broadcastToAppWindows } from "../window-fanout.js";
 import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
 import { agentPluginDataRoot } from "../../marketplace/content/agent-plugin-data.js";
 import { removePluginTreeNowOrAtBoot } from "../../plugins/installed-entry-fs.js";
@@ -67,6 +70,10 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
   };
   const connectionsWithout = (connectionId: string) =>
     settings.get("marketplace").installedMessagingConnections.filter((entry) => entry.connectionId !== connectionId);
+  const selectedSettings = (entry: LedgerEntry | undefined) => {
+    if (!entry?.origin.installId) throw new Error("Marketplace content has no install identity");
+    return { [`${entry.kind}:${entry.name}`]: entry.origin.installId };
+  };
   const heldBySettings = (content: ParsedContent): boolean => {
     const marketplace = settings.get("marketplace");
     return content.kind === "provider"
@@ -89,7 +96,7 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
     return { item, mcpRuntime, hookConsents, mcpConsents };
   };
 
-  const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[], beforePublish?: () => Promise<void>) => {
+  const activateAgentPlugin = async (content: ParsedContent & { kind: "agent-plugin" }, entry: LedgerEntry, dir: string | undefined, componentConsents: readonly ComponentConsent[], select?: ContentSelection) => {
     if (process.platform !== "win32") {
       const { item, mcpRuntime, hookConsents, mcpConsents } = prepareAgentPluginActivation(content, entry, dir, componentConsents);
       assertPackageNotRevoked(entry);
@@ -102,83 +109,144 @@ export function createContentActivation(deps: IpcDeps, mcpRuntime?: AgentPluginM
 
     assertPackageNotRevoked(entry);
     const { item, mcpRuntime, hookConsents, mcpConsents } = prepareAgentPluginActivation(content, entry, dir, componentConsents);
-    if (beforePublish) await beforePublish();
     const retired: Promise<void>[] = [];
     const preparations = [async (commit: ContentProjectionCommit) => {
-      retired.push((await mcpRuntime.activate(item, mcpConsents, commit)).retired);
+      retired.push((await mcpRuntime.activate(item, mcpConsents, commit, { deferConnections: select !== undefined })).retired);
     }];
     if (hookRuntime) preparations.unshift(async (commit) => {
       retired.push((await hookRuntime.activate(item, hookConsents, commit)).retired);
     });
     const admitPublication = bindAveHomeAuthority(item.dir);
     await commitContentProjections(preparations, async (projections) => {
-      publishAveHomeAuthority(admitPublication, () => {
-        assertPackageNotRevoked(entry);
-        projections?.validate();
-        projections?.publish();
+      const publication = {
+        validate: () => {
+          assertPackageNotRevoked(entry);
+          projections?.validate();
+        },
+        publish: () => projections?.publish(),
+      };
+      if (select) await select(publication);
+      else publishAveHomeAuthority(admitPublication, () => {
+        publication.validate();
+        publication.publish();
       });
     });
     return { retired: Promise.all(retired).then(() => undefined) };
   };
 
   const activation: ContentActivation = {
+    async prepareHeldSettingsRepair(key) {
+      settings.prepareHeldSettingsRepair(key);
+    },
+    assertSettingsSelectionChange(kind, name) {
+      settings.assertMarketplaceContentSelectionChange(kind, name);
+    },
+    providerCredentialRevision(preset, installId) {
+      return settings.marketplaceProviderCredentialRevision(preset, installId);
+    },
     async approveComponents(entry: LedgerEntry, content: ParsedContent & { kind: "agent-plugin" }, dir: string, consents: readonly ComponentConsent[]) {
       await activation.activate(content, entry, null, false, dir, consents);
     },
-    async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], beforePublish?: () => Promise<void>) {
-      if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, beforePublish);
+    async activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents: readonly ComponentConsent[] = [], select?: ContentSelection | null, validateSettingsSelection?: () => void) {
+      if (content.kind === "agent-plugin") return activateAgentPlugin(content, entry, dir, componentConsents, select ?? undefined);
       assertPackageNotRevoked(entry);
+      const validateMarketplaceContent = () => {
+        validateSettingsSelection?.();
+        assertPackageNotRevoked(entry);
+      };
       if (componentConsents.length > 0) throw new Error("component consent applies only to an agent plugin");
       if (!previous && heldBySettings(content)) {
-        if (!adopt) throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
-        if (beforePublish) await beforePublish();
-        assertPackageNotRevoked(entry);
-        return { retired: Promise.resolve() };
+        if (adopt) {
+          if (select === null) {
+            const marketplace = settings.get("marketplace");
+            if ((content.kind === "provider" && "preset" in content && !marketplace.installedProviderPresets.some((preset) => isDeepStrictEqual(preset, content.preset)))
+              || (content.kind === "messaging-connection" && !marketplace.installedMessagingConnections.some((connection) => isDeepStrictEqual(connection, content.connection)))) {
+              throw new MarketplaceError("PACKAGE_ID_CONFLICT", "The existing declaration does not match the package");
+            }
+            await settings.patch({ marketplace: { contentSelections: selectedSettings(entry) } }, { validateMarketplaceContent });
+          }
+          return { retired: Promise.resolve() };
+        }
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "settings already hold this id from another install; remove it there first");
       }
       if (!previous && (content.kind === "skill" || content.kind === "agent")) {
         const held = content.kind === "skill" ? await deps.skillStore?.userSkillFile(entry.name) : await deps.agentProfileStore?.userProfileFile(entry.name);
         if (held) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${held} already defines ${content.kind} ${entry.name}; rename or remove it first`);
       }
-      if (beforePublish) await beforePublish();
       assertPackageNotRevoked(entry);
       if (content.kind === "provider" && "vendor" in content) {
         // Bundled vendor configuration belongs to Settings, independent of package metadata.
-        return { retired: Promise.resolve() };
+        if (select === null) await settings.patch({ marketplace: { contentSelections: selectedSettings(entry) } }, { validateMarketplaceContent });
       } else if (content.kind === "provider") {
-        const { finishError } = await mutateMarketplaceProviderPresets(deps, () => {
-          assertPackageNotRevoked(entry);
-          return settings.installMarketplaceProviderPreset(content.preset);
-        });
+        const { finishError } = await mutateMarketplaceProviderPresets(deps, () => select === null
+          ? settings.installMarketplaceProviderPreset(content.preset, selectedSettings(entry), validateMarketplaceContent, entry.settingsBinding?.credentialRevision)
+          : settings.installMarketplaceProviderPreset(content.preset));
         await afterPersist(`activating ${entry.name}`, finishError);
       } else if (content.kind === "messaging-connection") {
-        await settings.patch({ marketplace: { installedMessagingConnections: [...connectionsWithout(content.connection.connectionId), content.connection] } });
+        await settings.patch({ marketplace: {
+          installedMessagingConnections: [...connectionsWithout(content.connection.connectionId), content.connection],
+          ...(select === null ? { contentSelections: selectedSettings(entry) } : {}),
+        } }, { validateMarketplaceContent });
         await afterPersist(`activating ${entry.name}`, null, true);
       }
+      await select?.({ validate: () => assertPackageNotRevoked(entry), publish() {} });
       // Reload passive content before retiring the replaced install's files.
       return { retired: Promise.resolve() };
     },
-    async deactivate(entry: LedgerEntry, _content: ParsedContent | null) {
+    async deactivate(entry: LedgerEntry, _content: ParsedContent | null, _dir?: string, select?: ContentSelection | null, validateSettingsSelection?: () => void, removal?: LedgerEntry) {
       if (entry.kind === "agent-plugin") {
         if (!mcpRuntime) throw new Error("agent plugin MCP deactivation requires its runtime");
+        if (select) {
+          const retired: Promise<void>[] = [];
+          const preparations = [async (commit: ContentProjectionCommit) => {
+            const servers = await mcpRuntime.deactivate(entry.name, commit);
+            if (servers) retired.push(servers.retired);
+          }];
+          if (hookRuntime) preparations.unshift(async (commit) => {
+            const hooks = await hookRuntime.deactivate(entry.name, commit);
+            if (hooks) retired.push(hooks.retired);
+          });
+          await commitContentProjections(preparations, select);
+          return { retired: Promise.all(retired).then(() => undefined) };
+        }
         await mcpRuntime.deactivate(entry.name);
         await hookRuntime?.deactivate(entry.name);
         return;
       }
       const appearance = settings.get("appearance");
       const what = `deactivating ${entry.name}`;
+      const validation = { validateMarketplaceContent: validateSettingsSelection };
       if (entry.kind === "provider") {
+        const contentSelections = select === null ? selectedSettings(removal) : undefined;
+        const uninstallVendor = () => {
+          const installedProviderIds = settings.get("marketplace").installedProviderIds.filter((id) => id !== entry.name);
+          return contentSelections
+            ? settings.patch({ marketplace: { installedProviderIds, contentSelections } }, validation)
+            : settings.patch({ marketplace: { installedProviderIds } });
+        };
         const { finishError } = await mutateMarketplaceProviderPresets(deps, () =>
           isMarketplaceEligibleLLMVendor(entry.name)
-            ? settings.patch({ marketplace: { installedProviderIds: settings.get("marketplace").installedProviderIds.filter((id) => id !== entry.name) } })
-            : settings.uninstallMarketplaceProviderPreset(entry.name),
+            ? uninstallVendor()
+            : contentSelections
+              ? settings.uninstallMarketplaceProviderPreset(entry.name, contentSelections, validateSettingsSelection)
+              : settings.uninstallMarketplaceProviderPreset(entry.name),
         );
         await afterPersist(what, finishError);
         return;
       }
       if (entry.kind === "messaging-connection") {
-        await settings.patch({ marketplace: { installedMessagingConnections: connectionsWithout(entry.name) } });
+        const installedMessagingConnections = connectionsWithout(entry.name);
+        if (select === null) {
+          await settings.patch({ marketplace: { installedMessagingConnections, contentSelections: selectedSettings(removal) } }, validation);
+        } else await settings.patch({ marketplace: { installedMessagingConnections } });
       } else if (entry.kind === "font" && appearance.font?.family === installedFontStack(entry.name)) {
-        await settings.patch({ appearance: { ...appearance, font: { ...appearance.font, family: "system" } } });
+        await select?.();
+        if (select) {
+          try { await settings.patch({ appearance: { ...appearance, font: { ...appearance.font, family: "system" } } }); }
+          catch (error) { log.warn({ err: errorMessage(error) }, "Content removed, appearance update failed"); }
+        } else {
+          await settings.patch({ appearance: { ...appearance, font: { ...appearance.font, family: "system" } } });
+        }
       } else {
         return;
       }
@@ -216,6 +284,21 @@ export async function removeAgentPluginData(settings: Pick<IpcDeps["settingsServ
   if (failures.length > 0) throw new AggregateError(failures.map((result) => result.reason), "agent plugin data removal failed");
 }
 
+function preparePassiveContent(deps: IpcDeps, prepared: ReturnType<InstalledContentService["prepare"]>): PreparedContentProjection {
+  const skills = prepared.instructions.filter((item) => item.kind === "skill");
+  const agents = prepared.instructions.filter((item) => item.kind === "agent");
+  const publishAgentPlugins = prepareAgentPluginProjections(deps, prepared.agentPlugins);
+  return {
+    validate: prepared.validate,
+    publish: () => {
+      prepared.publish();
+      deps.skillStore?.setInstalledPackages(skills);
+      deps.agentProfileStore?.setInstalledPackages(agents);
+      publishAgentPlugins();
+    },
+  };
+}
+
 function prepareAgentPluginProjections(deps: IpcDeps, agentPlugins: readonly InstalledAgentPlugin[]): () => void {
   const skills = deps.skillStore?.prepareInstalledAgentPlugins(agentPlugins);
   const profiles = deps.agentProfileStore?.prepareInstalledAgentPlugins(agentPlugins);
@@ -227,7 +310,7 @@ function prepareAgentPluginProjections(deps: IpcDeps, agentPlugins: readonly Ins
   };
 }
 
-async function applyInMain(deps: IpcDeps, service: InstalledContentService, view: InstalledContentView, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
+async function applyInMain(deps: IpcDeps, service: InstalledContentService, view: InstalledContentView, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
   for (const broken of view.broken) log.warn(broken, "installed content package not applied");
   const instructions = service.installedInstructions();
   const agentPlugins = service.installedAgentPlugins();
@@ -236,7 +319,7 @@ async function applyInMain(deps: IpcDeps, service: InstalledContentService, view
   deps.skillStore?.setInstalledAgentPlugins(agentPlugins);
   deps.agentProfileStore?.setInstalledAgentPlugins(agentPlugins);
   deps.personaPromptStore?.setInstalledAgentPlugins(agentPlugins);
-  registerInstalledCredentialSource(deps, service, view, mcpRuntime);
+  registerInstalledCredentialSource(deps, service, store, mcpRuntime);
   await mcpRuntime.sync(service.installedAgentPluginRuntime());
   if (service.installedAgentPluginRuntime().some((item) => item.content.components.hooks.length > 0) && !hookRuntime) {
     throw new Error("installed agent plugin hooks require the hook runner");
@@ -245,10 +328,10 @@ async function applyInMain(deps: IpcDeps, service: InstalledContentService, view
   broadcastPromptsUpdated(deps);
 }
 
-function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledContentService, view: InstalledContentView, mcpRuntime: AgentPluginMcpRuntime): void {
+function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledContentService, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime): void {
   // Publish the installed set even without servers to retire stale sign-ins; failed loads cannot vouch for completeness.
   deps.mcpManager.registerBundledCredentialSource("agent-plugin", {
-    installedPackages: async () => (view.broken.length === 0
+    installedPackages: async () => (store.hasVerifiedInventory() && service.installed().broken.length === 0
       ? new Set(service.installedAgentPluginRuntime().map((item) => item.name)) : undefined),
     list: () => service.installedAgentPluginRuntime().flatMap((item) => Object.entries(item.content.components.mcpServers).map(([serverName, server]) => ({
       packageName: item.name, serverName, transport: server.transport,
@@ -264,16 +347,14 @@ function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledCont
   });
 }
 
-async function reloadWindowsContent(deps: IpcDeps, root: string, service: InstalledContentService, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
+async function reloadWindowsContent(deps: IpcDeps, root: string, service: InstalledContentService, store: ContentStore, mcpRuntime: AgentPluginMcpRuntime, hookRuntime?: AgentPluginHookRuntime): Promise<void> {
   const prepared = await service.prepareReload();
   for (const broken of prepared.view.broken) log.warn(broken, "installed content package not applied");
   const agentPlugins = prepared.agentPluginRuntime;
   if (agentPlugins.some((item) => item.content.components.hooks.length > 0) && !hookRuntime) {
     throw new Error("installed agent plugin hooks require the hook runner");
   }
-  const publishAgentPlugins = prepareAgentPluginProjections(deps, prepared.agentPlugins);
-  const skills = prepared.instructions.filter((item) => item.kind === "skill");
-  const agents = prepared.instructions.filter((item) => item.kind === "agent");
+  const passive = preparePassiveContent(deps, prepared);
   const runtime: Array<(commit: ContentProjectionCommit) => Promise<unknown>> = [
     (commit) => mcpRuntime.sync(agentPlugins, commit),
   ];
@@ -281,14 +362,11 @@ async function reloadWindowsContent(deps: IpcDeps, root: string, service: Instal
   const admitPublication = bindAveHomeAuthority(root);
   await commitContentProjections(runtime, async (projections) => {
     publishAveHomeAuthority(admitPublication, () => {
-      prepared.validate();
+      passive.validate();
       projections?.validate();
       projections?.publish();
-      prepared.publish();
-      deps.skillStore?.setInstalledPackages(skills);
-      deps.agentProfileStore?.setInstalledPackages(agents);
-      publishAgentPlugins();
-      registerInstalledCredentialSource(deps, service, prepared.view, mcpRuntime);
+      passive.publish();
+      registerInstalledCredentialSource(deps, service, store, mcpRuntime);
     });
   });
   broadcastPromptsUpdated(deps);
@@ -296,18 +374,27 @@ async function reloadWindowsContent(deps: IpcDeps, root: string, service: Instal
 
 // An unreadable ledger leaves packages unapplied and logs the failure without stopping the app.
 export async function loadInstalledContent(deps: IpcDeps, assetToken: string, root: string = contentPackagesRoot()): Promise<InstalledContentRuntime> {
+  const [{ AgentPluginMcpRuntime }, hooks] = await Promise.all([
+    import("../../marketplace/content/agent-plugin-mcp-runtime.js"),
+    deps.scriptHookManager ? import("../../marketplace/content/agent-plugin-hook-runtime.js") : undefined,
+  ]);
   const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager);
-  const hookRuntime = deps.scriptHookManager ? new AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
+  const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
+  let service: InstalledContentService;
   const store = await ContentStore.open({
     root,
     activation: createContentActivation(deps, mcpRuntime, hookRuntime),
+    prepareProjection: process.platform === "win32" ? (content) => preparePassiveContent(deps, service.prepare(content)) : undefined,
+    settingsSelections: process.platform === "win32" ? () => deps.settingsService.getSavedMarketplaceContentSelection() : undefined,
+    hasRetainedInventory: async () => await deps.mcpManager.hasRetainedAgentPluginOAuth()
+      || await hasUnpinnedSnapshots(join(dirname(root), "marketplaces")).catch(() => true),
   });
   const swept = await store.sweep();
   if (swept.length > 0) log.info({ count: swept.length }, "removed install directories no installed package names");
-  const service = new InstalledContentService(store, assetToken);
+  service = new InstalledContentService(store, assetToken);
   const reload = async () => {
-    if (process.platform === "win32") await reloadWindowsContent(deps, root, service, mcpRuntime, hookRuntime);
-    else await applyInMain(deps, service, await service.reload(), mcpRuntime, hookRuntime);
+    if (process.platform === "win32") await reloadWindowsContent(deps, root, service, store, mcpRuntime, hookRuntime);
+    else await applyInMain(deps, service, await service.reload(), store, mcpRuntime, hookRuntime);
   };
   await reload();
   return {
@@ -339,6 +426,11 @@ export function registerMarketplaceContentHandlers(
       return null;
     }));
   installContentAssetProtocolHandler(protocol, assetToken, async (kind, name, path) => (await loaded())?.service.servedFile(kind, name, path) ?? null);
+  if (process.platform === "win32") {
+    deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => {
+      broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
+    });
+  }
 
   ipcMain.handle(CHANNELS.marketplaceContent.installed, async (event): Promise<InstalledContentResult | typeof UNAUTHORIZED_FRAME> => {
     if (!validateHostRendererSender(event)) {
@@ -349,11 +441,17 @@ export function registerMarketplaceContentHandlers(
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
+    const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
+    const repair = selection && selection.status !== "missing" ? selection.repair : undefined;
+    const recovery = repair ? [...repair.keys()].filter(isSettingsContentKey)
+      : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
     return { ok: true, content: {
       ...content,
+      ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });
 
   return loaded;
 }
+import { isDeepStrictEqual } from "node:util";

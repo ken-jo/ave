@@ -1,10 +1,10 @@
 import "../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, configure, render, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, render, renderHook, waitFor } from "@testing-library/react";
 import { DEFAULT_APPEARANCE } from "../../../shared/appearance-settings.js";
 import { ThemeProvider } from "../theme/ThemeProvider.js";
 import { AppearanceTab } from "../tabs/AppearanceTab.js";
-import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests } from "../installed-content.js";
+import { ensureInstalledContent, fontFaceCss, resetInstalledContentForTests, useMarketplaceContentRecoveryRequired } from "../installed-content.js";
 import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
 import { isLocale, setLocale } from "../../../i18n/index.js";
 import type { InstalledContentApi, InstalledContentView } from "../../../shared/installed-content.js";
@@ -16,6 +16,7 @@ const view = (patch: Partial<InstalledContentView> = {}): InstalledContentView =
 function bridge(content: InstalledContentView): InstalledContentApi {
   return {
     installed: vi.fn(async () => ({ ok: true as const, content })),
+    onChanged: () => () => {},
   };
 }
 
@@ -35,6 +36,15 @@ afterEach(() => {
 });
 
 describe("marketplace changes", () => {
+  it("signals marketplace recovery when the notice has no package names", async () => {
+    const { result } = renderHook(useMarketplaceContentRecoveryRequired);
+    expect(result.current).toBe(false);
+    await act(async () => {
+      await ensureInstalledContent({ installedContent: bridge(view({ marketplaceRecoveryPackages: [] })) });
+    });
+    expect(result.current).toBe(true);
+  });
+
   it("reads the installed content again when the marketplace catalog changes", async () => {
     const api = bridge(view());
     let changed: () => void = () => undefined;

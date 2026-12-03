@@ -124,6 +124,7 @@ import type {
   WebSearchSettings,
 } from "./settings-store.js";
 import { isRecord } from "../shared/is-record.js";
+import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isAddressSearchEngine } from "../shared/browser-address.js";
 import { compactionModelSelection, isCompactionModelSelection } from "../shared/compaction-model.js";
 
@@ -680,6 +681,16 @@ export function normalizeMarketplace(input: unknown): MarketplaceSettings {
   merged.installedMessagingConnections = uniqueValidMessagingConnections(
     raw.installedMessagingConnections,
   );
+  if (process.platform === "win32") {
+    if (isRecord(raw.contentSelections)) {
+      merged.contentSelections = Object.fromEntries(Object.entries(raw.contentSelections).filter(([key, value]) =>
+        isSettingsContentKey(key) && (value === null || typeof value === "string" && CONTENT_INSTALL_ID.test(value))));
+    } else delete merged.contentSelections;
+    if (isRecord(raw.contentProviderKeyRevisions)) {
+      merged.contentProviderKeyRevisions = Object.fromEntries(Object.entries(raw.contentProviderKeyRevisions).filter(([key, value]) =>
+        isMarketplaceProviderPresetId(key) && typeof value === "string" && CONTENT_INSTALL_ID.test(value)));
+    } else delete merged.contentProviderKeyRevisions;
+  }
   merged.installedLanguagePacks = uniqueValidList(
     raw.installedLanguagePacks,
     isOfficialPackageLocale,

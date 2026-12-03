@@ -1,6 +1,6 @@
 /** Verifies server ownership, atomic replacement, data retention and rollback. */
 import AdmZip from "adm-zip";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,9 @@ vi.mock("../../../main/storage/feature-namespace.js", async (importOriginal) => 
 });
 
 class FakeManager {
+  constructor(private readonly configPath: string) {}
+  getConfigPath() { return this.configPath; }
+
   configs = new Map<string, McpServerConfig>();
   failNextAdd = false;
   disconnectedNextAdd: string | null = null;
@@ -91,7 +94,7 @@ describe("McpInstaller", () => {
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "ave-mcp-installer-"));
-    manager = new FakeManager();
+    manager = new FakeManager(join(home, "mcp-servers.json"));
     const files = new PluginArtifactStore({
       installRoot: join(home, "mcp"),
       cacheRoot: join(home, "mcp", ".cache"),
@@ -109,6 +112,18 @@ describe("McpInstaller", () => {
   afterEach(async () => {
     setAppRelaunchRequested(false);
     await rm(home, { recursive: true, force: true });
+  });
+
+  it("requires the manager's configuration selector before an install can run", () => {
+    const files = new PluginArtifactStore({ installRoot: join(home, "mcp"), cacheRoot: join(home, "mcp", ".cache") });
+    const incomplete = { getConfigs: manager.getConfigs.bind(manager), addConfig: manager.addConfig.bind(manager),
+      removeConfig: manager.removeConfig.bind(manager), validateConfig: manager.validateConfig.bind(manager) };
+    expect(() => new McpInstaller({
+      recordsPath: recordsPath(), dataRoot: join(home, "mcp-data"), files,
+      manager: incomplete as never, nodePath: process.execPath,
+    })).toThrow();
+    expect(existsSync(recordsPath())).toBe(false);
+    expect(manager.configs.size).toBe(0);
   });
 
   it("classifies every installer member and refuses every record mutator during relaunch", async () => {

@@ -5,6 +5,7 @@ import { Button } from "../../../../components/ui/button.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { useTranslation } from "../../../../i18n/react.js";
+import { useInstalledContent } from "../../installed-content.js";
 import { cn } from "../../../../lib/utils.js";
 import { scrubDiagnosticSecrets } from "../../../../shared/dlp.js";
 import type {
@@ -335,6 +336,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
   const entry = detail?.entry ?? null;
   const state = entry?.state ?? null;
   const installedHere = state?.state === "installed" || state?.state === "update";
+  const { marketplaceRecoveryPackages } = useInstalledContent();
+  const reinstall = target !== null && installedHere && detail?.versions.some((version) => version.candidate)
+    && marketplaceRecoveryPackages?.includes(`${target.key.kind}:${target.key.name}`);
   // What is installed from this key when its detail is refused: removable by that key beside the refusal's reason, unless required.
   const installedWithoutDetail = detail === null && loadFailure !== null && target !== null && installedRow !== null && sameKey(installedRow.key, target.key)
     ? installedRow.entry
@@ -699,14 +703,14 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
             </div>
           )}
           {required && <span className="mr-auto text-xs text-muted-foreground" data-testid="git-marketplace:sheet:required">{t("gitMarketplace.state.required")}</span>}
-          {stage.stage === "detail" && target && state && (state.state === "install" || state.state === "update" || state.state === "installed-elsewhere") && (
+          {stage.stage === "detail" && target && state && (reinstall || state.state === "install" || state.state === "update" || state.state === "installed-elsewhere") && (
             <Button
               size="sm"
               disabled={busy}
               data-testid="git-marketplace:plan"
-              onClick={() => void plan(target.key, { update: state.state === "update", switchSource: state.state === "installed-elsewhere" })}
+              onClick={() => void plan(target.key, { update: !reinstall && state.state === "update", switchSource: state.state === "installed-elsewhere" })}
             >
-              {state.state === "update" ? t("gitMarketplace.review.reviewUpdate") : state.state === "installed-elsewhere" ? t("gitMarketplace.review.reviewSwitch") : stateLabel(t, state)}
+              {reinstall ? t("gitMarketplace.action.reinstall") : state.state === "update" ? t("gitMarketplace.review.reviewUpdate") : state.state === "installed-elsewhere" ? t("gitMarketplace.review.reviewSwitch") : stateLabel(t, state)}
             </Button>
           )}
           {reviewPlan && (

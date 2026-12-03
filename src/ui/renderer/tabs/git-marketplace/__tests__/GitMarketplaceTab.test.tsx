@@ -7,6 +7,7 @@ import { deferred } from "../../../../../../test/renderer/helpers.js";
 import type { AveApi } from "../../../types.js";
 import { GitMarketplaceTab } from "../GitMarketplaceTab.js";
 import { PackageSheet } from "../PackageSheet.js";
+import { applyInstalledContent, resetInstalledContentForTests } from "../../../installed-content.js";
 import type { GitMarketplaceApi } from "../../../../../shared/git-marketplace.js";
 import { requestUpdateReview } from "../update-review-request.js";
 import { COMMIT_A, COMMIT_B, detail, entry, fakeMarketplace, folderSource, installPlan, marketplacePreview, source, updateStatus } from "./fixtures.js";
@@ -30,6 +31,24 @@ async function renderPackageSheet(fake: ReturnType<typeof fakeMarketplace>, card
 }
 
 describe("GitMarketplaceTab browse", () => {
+  it("offers a reviewed reinstall and removal for a withheld provider", async () => {
+    const item = entry("team", "provider", "fixture-router", { state: { state: "installed", version: "1.0.0" } });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item) });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: ["provider:fixture-router"] });
+    try {
+      const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:provider:fixture-router");
+      expect(await within(sheet).findByTestId("git-marketplace:uninstall")).toBeEnabled();
+      fireEvent.click(within(sheet).getByTestId("git-marketplace:plan"));
+      await waitFor(() => expect(fake.market.planInstall).toHaveBeenCalledWith(item.key));
+      expect(fake.market.planUpdate).not.toHaveBeenCalled();
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
+
   it("shows the authored folder version and labels the generated receipt in the package sheet", async () => {
     const receipt = `0.0.0+t${"a".repeat(64)}`;
     const item = entry("team", "agent-plugin", "notes", { state: { state: "install", version: receipt } });
@@ -151,6 +170,17 @@ describe("GitMarketplaceTab browse", () => {
     fireEvent.click(within(card).getByRole("button", { name: "제거" }));
 
     await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith({ sourceId: null, kind: "mcp", name: "weather", removeData: false }));
+  });
+
+  it("shows unverified provider provenance and offers removal from Installed", async () => {
+    const item = entry(null, "provider", "fixture-router", { state: { state: "unbound", version: null }, sourceOrigin: null, sourceLabel: null });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:provider:fixture-router");
+    expect(within(card).getByText("출처를 확인할 수 없음")).toBeVisible();
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith(item.key));
   });
 
   it("offers both installed plugin export projections", async () => {

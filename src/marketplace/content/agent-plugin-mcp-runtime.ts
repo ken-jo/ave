@@ -162,7 +162,7 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publication resolves first; retired resolves after the predecessor drains and disconnects. */
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined): Promise<{ retired: Promise<void> }> {
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined, deferConnections = false): Promise<{ retired: Promise<void> }> {
     const pluginId = `${OWNER_PREFIX}${item.name}`;
     const previous = this.active.get(item.name);
     const nextCredentials = credentialDeclarations(item);
@@ -229,7 +229,7 @@ export class AgentPluginMcpRuntime {
       const carried = carryApprovals(trust, previous?.projections ?? [], projections);
       for (const { to } of carried) newApprovals.push(to);
       const prepared = await this.manager.prepareBundledGeneration(
-        { pluginId, generationId: activationId }, projections, trust,
+        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust,
       );
       try {
         // Revalidate carried approval before changing the active generation.
@@ -275,6 +275,13 @@ export class AgentPluginMcpRuntime {
       }
       throw error;
     }
+    if (deferConnections) {
+      void this.serialize(async () => {
+        if (this.active.get(item.name)?.activationId === activationId) {
+          await this.publishOne(item, [], true, undefined, false);
+        }
+      }).catch((error: unknown) => log.warn({ err: errorMessage(error) }, "Selected agent plugin MCP servers are waiting for reconnect"));
+    }
     if (!commit) {
       this.active.set(item.name, { version: item.version, generationId: item.generationId, dir: item.dir, activationId, credentialDeclarations: nextCredentials, projections });
     }
@@ -282,8 +289,8 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publish inside the store transaction so refusal rolls back the ledger; retirement waits for draining. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
-    return this.serialize(() => this.publishOne(item, consents, false, commit, true));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections: boolean }): Promise<{ retired: Promise<void> }> {
+    return this.serialize(() => this.publishOne(item, consents, false, commit, commit === undefined, options?.deferConnections));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
@@ -312,8 +319,8 @@ export class AgentPluginMcpRuntime {
     return { retired: this.retire(name, previous.activationId) };
   }
 
-  async deactivate(name: string): Promise<void> {
-    await this.serialize(() => this.removeOne(name));
+  async deactivate(name: string, commit?: ContentProjectionCommit): Promise<void | { retired: Promise<void> }> {
+    return this.serialize(async () => commit ? this.prepareRemoval(name, commit) : this.removeOne(name));
   }
 
   async reconnect(item: InstalledAgentPluginRuntime): Promise<void> {
