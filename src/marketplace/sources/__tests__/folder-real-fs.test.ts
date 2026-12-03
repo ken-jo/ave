@@ -19,10 +19,12 @@ const windows = process.platform === "win32";
 
 let scratch: string;
 let calls: string[];
+let nonStatCalls: string[];
 beforeEach(() => {
   // Use canonical long paths to avoid platform aliases changing the expected walk.
   scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-folder-real-")));
   calls = [];
+  nonStatCalls = [];
 });
 afterEach(() => {
   // Remove links before their targets without traversing them; Windows junctions need directory removal.
@@ -44,9 +46,9 @@ function recorded(): { fs: FolderFs; platform: NodeJS.Platform; limits: ReturnTy
   const real = nodeFolders();
   const fs: FolderFs = {
     lstat: (path) => (calls.push(path), real.fs.lstat(path)),
-    readlink: (path) => (calls.push(path), real.fs.readlink(path)),
-    readdir: (path) => (calls.push(path), real.fs.readdir(path)),
-    open: (path) => (calls.push(path), real.fs.open(path)),
+    readlink: (path) => (calls.push(path), nonStatCalls.push(path), real.fs.readlink(path)),
+    readdir: (path) => (calls.push(path), nonStatCalls.push(path), real.fs.readdir(path)),
+    open: (path) => (calls.push(path), nonStatCalls.push(path), real.fs.open(path)),
     fstat: (handle) => real.fs.fstat(handle),
     read: (handle, maxBytes) => real.fs.read(handle, maxBytes),
     close: (handle) => real.fs.close(handle),
@@ -73,7 +75,7 @@ describe(`folders on this machine (${process.platform})`, () => {
     expect(calls).toEqual([]);
   });
 
-  it("reads a link that stays in the folder, and refuses one that leaves it without touching the target", async () => {
+  it("reads a link that stays in the folder, and refuses one that leaves it without opening or listing the target", async () => {
     const market = join(scratch, "market");
     const outside = join(scratch, "outside");
     writeFolderFiles(market, { "ave-package.json": PLUGIN_DESCRIPTOR, "plugin.json": PLUGIN_JSON, "build/index.js": "export default {};\n" });
@@ -86,7 +88,7 @@ describe(`folders on this machine (${process.platform})`, () => {
     calls = [];
     const error = await marketplaceRefusal(previewOf(market));
     expect(error).toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder", path: "leak" } });
-    expect(calls.some((path) => path.startsWith(outside))).toBe(false);
+    expect(nonStatCalls.some((path) => path.startsWith(outside))).toBe(false);
   });
 
   it("fails a link to a directory the walk also reaches by itself, as a loop (§18.4.5 rule 4)", async () => {
@@ -253,7 +255,7 @@ describe("portable manifest folder admission", () => {
       linksMade.push(link);
     }
     await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder" } });
-    expect(calls).not.toContain(join(scratch, "outside.json"));
+    expect(nonStatCalls).not.toContain(join(scratch, "outside.json"));
   });
 
   it("enforces the published descriptor name grammar for an authored folder descriptor", async () => {

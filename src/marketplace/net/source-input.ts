@@ -159,6 +159,7 @@ export function joinFolderPath(split: SplitPath, platform: NodeJS.Platform): str
 
 /** Unresolved subst chains count as network folders rather than guessing local. */
 const MAX_SUBST_DEPTH = 8;
+const LOCAL_VOLUME_DEVICE = /^\\Device\\(?:HarddiskVolume|CdRom|Floppy)\d+$/iu;
 
 /** Query only drive mappings on Windows; unknown devices count as network.
  * Unix root counts as network because it contains automount roots. */
@@ -205,7 +206,7 @@ async function classifyDrive(drive: string, fs: FolderFs, depth: number, subject
 
 /** Only known local devices and subst chains ending at one count as local. */
 export async function classifyDosDeviceMapping(mapping: string, fs: FolderFs, depth: number, subject: string): Promise<FolderNetwork> {
-  if (/^\\Device\\(?:HarddiskVolume|CdRom|Floppy)\d+$/iu.test(mapping)) return { network: false };
+  if (LOCAL_VOLUME_DEVICE.test(mapping)) return { network: false };
   const subst = /^\\\?\?\\([A-Za-z]:)(?:\\.*)?$/su.exec(mapping);
   if (subst) return depth >= MAX_SUBST_DEPTH ? { network: true, server: null } : classifyDrive(subst[1]!.toUpperCase(), fs, depth + 1, subject);
   return { network: true, server: serverOfMapping(mapping) };
@@ -236,7 +237,7 @@ function automountLocation(path: string, platform: NodeJS.Platform): NetworkLoca
 
 /** Reject network link text before dereferencing it, including device and automount forms. */
 export async function isNetworkLinkText(text: string, platform: NodeJS.Platform, fs: FolderFs): Promise<boolean> {
-  const extendedDrive = /^(?:[\\/]{2}\?|\\\?\?)[\\/]([A-Za-z]:)(?:[\\/]|$)/u.exec(text);
+  const extendedDrive = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]([A-Za-z]:)(?:[\\/]|$)/u.exec(text);
   if (extendedDrive) return platform === "win32" ? (await classifyDrive(extendedDrive[1]!.toUpperCase(), fs, 0, text)).network : true;
   if (/^[\\/]{2}/u.test(text) || /^\\\?\?\\/u.test(text)) return true;
   if (platform === "win32") return DRIVE_ANY.test(text) ? (await classifyDrive(text.slice(0, 2).toUpperCase(), fs, 0, text)).network : false;
@@ -293,20 +294,29 @@ export function fenceFolderFs(fs: FolderFs, platform: NodeJS.Platform, consent: 
   };
 }
 
+/** Only distinct direct volume mappings prove that a different drive is unrelated. */
+export async function linkUsesAnotherVolume(from: string, to: string, platform: NodeJS.Platform, fs: FolderFs): Promise<boolean> {
+  if (platform !== "win32" || from === to || !DRIVE_ABSOLUTE.test(from) || !DRIVE_ABSOLUTE.test(to)) return false;
+  const source = await fs.queryDosDevice(from.slice(0, 2));
+  const target = await fs.queryDosDevice(to.slice(0, 2));
+  return source !== null && target !== null && LOCAL_VOLUME_DEVICE.test(source) && LOCAL_VOLUME_DEVICE.test(target)
+    && source.toLowerCase() !== target.toLowerCase();
+}
+
 /** Parse a link target without consuming parent segments before the filesystem walk. */
-export function splitLinkTarget(linkDir: string, text: string, platform: NodeJS.Platform): SplitPath | null {
+export function splitLinkTarget(linkDir: string, text: string, platform: NodeJS.Platform): (SplitPath & { relative: boolean }) | null {
   const base = splitFolderPath(linkDir, platform);
   if (platform === "win32") {
-    const stripped = text.replace(/^(?:[\\/]{2}\?|\\\?\?)[\\/](?=[A-Za-z]:)/u, "");
+    const stripped = text.replace(/^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?=[A-Za-z]:)/u, "");
     if (DRIVE_ABSOLUTE.test(stripped)) {
-      return { root: `${stripped.charAt(0).toUpperCase()}:\\`, segments: linkSegments(stripped.slice(3), /[\\/]+/u) };
+      return { root: `${stripped.charAt(0).toUpperCase()}:\\`, segments: linkSegments(stripped.slice(3), /[\\/]+/u), relative: false };
     }
     if (DRIVE_ANY.test(stripped)) return null;
-    const prefix = /^[\\/]/u.test(stripped) ? [] : base.segments;
-    return { root: base.root, segments: [...prefix, ...linkSegments(stripped, /[\\/]+/u)] };
+    const relative = !/^[\\/]/u.test(stripped);
+    return { root: base.root, segments: [...(relative ? base.segments : []), ...linkSegments(stripped, /[\\/]+/u)], relative };
   }
-  const prefix = text.startsWith("/") ? [] : base.segments;
-  return { root: base.root, segments: [...prefix, ...linkSegments(text, /\/+/u)] };
+  const relative = !text.startsWith("/");
+  return { root: base.root, segments: [...(relative ? base.segments : []), ...linkSegments(text, /\/+/u)], relative };
 }
 
 function linkSegments(text: string, separator: RegExp): string[] {

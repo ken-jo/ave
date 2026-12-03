@@ -25,7 +25,7 @@ describe("links inside a folder (§18.4.5)", () => {
     expect(volume.paths("open")).toContain("/m/shared/notes.md");
   });
 
-  it("refuses a link outside the folder as link-outside-folder without any call on its target", async () => {
+  it("refuses a link outside the folder as link-outside-folder using only metadata on its target", async () => {
     const volume = new FakeVolume("linux")
       .file("/m/skills/note/SKILL.md", "skill\n")
       .file("/home/example/.ssh/id_ed25519", "PRIVATE KEY\n")
@@ -33,7 +33,7 @@ describe("links inside a folder (§18.4.5)", () => {
     const tree = await treeOf(volume, "/m");
     const error = await failure(tree.packageAt("skills/note", "skill"));
     expect(error).toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder", path: "skills/note/key.md", target: "/home/example/.ssh/id_ed25519" } });
-    expect(volume.calls.some((call) => call.path.startsWith("/home/example"))).toBe(false);
+    expect(volume.calls.filter(({ op, path }) => path.startsWith("/home/example") && op !== "lstat")).toEqual([]);
   });
 
   it("stops a chain root/a → root/b → \\\\attacker\\share at b's text, with no call on any \\\\attacker path (Windows)", async () => {
@@ -274,7 +274,7 @@ describe("Agent Plugin package capture", () => {
         { path: "skills/z/references/no.md", kind: "link", reason: "unproved-link" },
       ],
     });
-    expect(volume.paths().some((path) => path.startsWith("/outside"))).toBe(false);
+    expect(volume.calls.filter(({ op, path }) => path.startsWith("/outside") && op !== "lstat")).toEqual([]);
     expect(volume.paths("open").sort()).toEqual(["/m/plugin.json", "/m/skills/z/SKILL.md"]);
   });
 
@@ -365,7 +365,7 @@ describe("Agent Plugin package capture", () => {
       .dir("C:\\m\\mcp.json");
     const { evidence } = await (await packageTree(volume, "C:\\m")).readAgentPluginPackage("");
     expect(evidence).toEqual({ directories: ["mcp.json"], omissions: [{ path: "skills", kind: "link", reason: "link-outside-folder" }] });
-    expect(volume.paths().some((path) => path.includes("elsewhere"))).toBe(false);
+    expect(volume.calls.filter(({ op, path }) => path.includes("elsewhere") && op !== "lstat")).toEqual([]);
     expect(volume.paths("open")).toEqual(["C:\\m\\plugin.json"]);
   });
 
@@ -379,10 +379,10 @@ describe("Agent Plugin package capture", () => {
   it("refuses an escaping manifest link", async () => {
     const volume = new FakeVolume("linux").link("/m/plugin.json", "/outside");
     await expect((await packageTree(volume, "/m")).readAgentPluginPackage("")).rejects.toMatchObject({ detail: { reason: "link-outside-folder" } });
-    expect(volume.paths().some((path) => path.startsWith("/outside"))).toBe(false);
+    expect(volume.calls.filter(({ op, path }) => path.startsWith("/outside") && op !== "lstat")).toEqual([]);
   });
 
-  it.each([false, true])("proves the source and indexed package prefixes on the volume (case sensitive: %s)", async (caseSensitive) => {
+  it.each([false, true])("proves the indexed package directory identity (case sensitive: %s)", async (caseSensitive) => {
     const volume = new FakeVolume("win32", { caseSensitive, drives: { "C:": "\\Device\\HarddiskVolume3" } })
       .file("C:\\Market\\Bundle\\plugin.json", "{}")
       .file("C:\\Market\\Bundle\\server\\payload\\note.md", "contained")
@@ -412,5 +412,81 @@ describe("Agent Plugin package capture", () => {
     });
     expect(text(capture.files)["server/leaf.md"]).toBeUndefined();
     expect(volume.paths().some((path) => path.startsWith("/m/sibling"))).toBe(false);
+  });
+
+  it("refuses a relative link that replaces the indexed package directory", async () => {
+    const volume = new FakeVolume("linux")
+      .file("/m/bundle/plugin.json", "{}")
+      .file("/m/sibling/ave-package.json", "{}");
+    const tree = await packageTree(volume, "/m");
+    await tree.packageKey("bundle");
+    volume.remove("/m/bundle").link("/m/bundle", "sibling");
+
+    await expect(tree.readAgentPluginPackage("bundle")).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" },
+    });
+    expect(volume.paths().some((path) => path.startsWith("/m/sibling"))).toBe(false);
+  });
+});
+
+describe("link fence directory identities", () => {
+  const source = "C:\\Market Place";
+  const pkg = `${source}\\Bundle Package`;
+  const policy = "policy/revocations.json";
+  const volumeOf = () => new FakeVolume("win32", {
+    drives: {
+      "C:": "\\Device\\HarddiskVolume3",
+      "D:": "\\Device\\HarddiskVolume4",
+      "E:": "\\Device\\HarddiskVolume3",
+      "Z:": "\\Device\\Mup\\files\\share",
+    },
+  })
+    .file(`${pkg}\\plugin.json`, "{}")
+    .file(`${pkg}\\server\\payload\\note.md`, "package bytes")
+    .file(`${source}\\rules.json`, "source bytes")
+    .shortName("C:\\MARKET~1", source)
+    .shortName(`${source}\\BUNDLE~1`, pkg)
+    .shortName("C:\\Market Place.", source)
+    .shortName(`${source}\\Bundle Package. `, pkg)
+    .alias("E:\\Market Place", source);
+
+  it.each([
+    ["8.3 aliases", "C:\\MARKET~1", "BUNDLE~1"],
+    ["alternate case", "C:\\MARKET PLACE", "BUNDLE PACKAGE"],
+    ["extended prefix and drive case", "\\\\?\\c:\\Market Place", "Bundle Package"],
+    ["device drive prefix", "\\\\.\\C:\\Market Place", "Bundle Package"],
+    ["another drive letter for the same volume", "E:\\Market Place", "Bundle Package"],
+    ["trailing dots and spaces", "C:\\Market Place.", "Bundle Package. "],
+    ["mixed separators", "c:/Market Place", "Bundle Package/."],
+  ])("admits %s in package and source fences", async (_label, targetSource, targetPackage) => {
+    const volume = volumeOf()
+      .link(`${pkg}\\server\\alias`, `${targetSource}\\${targetPackage}/server\\payload`)
+      .link(`${source}\\policy\\revocations.json`, `${targetSource}/rules.json`);
+    const tree = await treeOf(volume, source);
+    const capture = await tree.readAgentPluginPackage("Bundle Package");
+    expect(capture.evidence.omissions).toEqual([]);
+    expect(text(capture.files)["server/alias/note.md"]).toBe("package bytes");
+    expect((await tree.readPolicySlot(policy))?.toString()).toBe("source bytes");
+  });
+
+  it.each([
+    ["similar sibling", "C:\\Market Place Extra", "C:\\Market Place\\Bundle Package Extra", "link-outside-folder", false],
+    ["other volume", "D:\\Market Place", "D:\\Market Place\\Bundle Package", "link-outside-folder", true],
+    ["UNC", "\\\\remote.example\\share", "\\\\remote.example\\share", "link-to-network", true],
+    ["mapped drive", "Z:\\Market Place", "Z:\\Market Place\\Bundle Package", "link-to-network", true],
+    ["remote device", "\\\\.\\Z:\\Market Place", "\\??\\UNC\\remote.example\\share", "link-to-network", true],
+  ])("refuses %s in package and source fences", async (_label, targetSource, targetPackage, reason, noProbe) => {
+    const volume = volumeOf()
+      .file("C:\\Market Place Extra\\rules.json", "outside")
+      .file(`${pkg} Extra\\note.md`, "outside")
+      .link(`${pkg}\\server\\alias`, targetPackage)
+      .link(`${source}\\policy\\revocations.json`, `${targetSource}\\rules.json`);
+    const tree = await treeOf(volume, source, true);
+    const capture = await tree.readAgentPluginPackage("Bundle Package");
+    expect(capture.evidence.omissions).toEqual([{ path: "server/alias", kind: "link", reason }]);
+    expect(text(capture.files)["server/alias/note.md"]).toBeUndefined();
+    await expect(tree.readPolicySlot(policy)).rejects.toMatchObject({ detail: { reason } });
+    const outside = volume.calls.filter(({ path }) => / Extra|[DZ]:|remote\.example/iu.test(path));
+    expect(outside.filter(({ op }) => op !== "queryDosDevice" && (noProbe || op !== "lstat"))).toEqual([]);
   });
 });
