@@ -285,10 +285,11 @@ describe("loadInstalledContent", () => {
     saved.packages.push(legacy);
     await writeFile(path, JSON.stringify(saved));
     const register = vi.fn();
-    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [],
+    const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
+    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), skillStore, getAppWindows: () => [],
       mcpManager: { ...LEASE_ONLY_MCP, registerBundledCredentialSource: register } } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
-    expect(service.installedAgentPluginRuntime().map(({ name }) => name)).toEqual(["writer-plugin"]);
+    expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([expect.objectContaining({ name: "writer-plugin" })]);
     expect(register).toHaveBeenCalledTimes(1);
     // Credential collection requires durable inventory even when the plugin can be projected.
     expect(await register.mock.calls[0]![1].installedPackages()).toEqual(
