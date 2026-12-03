@@ -4711,7 +4711,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
           if (mode === "switch" && !entry) {
             throw new Error("Installed extension is unavailable for restoration");
           }
-          if (entry?.enabled === false) this.inactivePluginIds.add(pluginId);
+          if (installed.retained[0]?.enabled === false) this.inactivePluginIds.add(pluginId);
           if (entry && entry.enabled !== false) {
             const manifestPath = resolve(dirname(this.registryPath), entry.manifestPath);
             const pluginRoot = dirname(manifestPath);
