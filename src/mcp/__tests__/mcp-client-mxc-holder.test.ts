@@ -552,6 +552,37 @@ describe("contained MCP stdio server", () => {
     await mcp.disconnect();
   });
 
+  it("allows a pure MXC retry under the same runtime ID after unverified startup cleanup", async () => {
+    const id = "fs-startup-cleanup";
+    const mcp = client({ id, command: process.execPath });
+    const next = containedServer(LEGACY_HANDSHAKE);
+    state.holderSpawn.mockImplementationOnce(async (spec: { assertStillValid(phase: "create"): void }) => {
+      spec.assertStillValid("create");
+      throw new MxcProcessCleanupError("Startup cleanup unverified");
+    }).mockImplementationOnce(async (spec: { assertStillValid(phase: "create"): void }) => {
+      spec.assertStillValid("create");
+      return next.holder;
+    });
+
+    try {
+      await expect(mcp.connect()).rejects.toBeInstanceOf(MxcProcessCleanupError);
+      await mcp.connect();
+      expect(state.holderSpawn).toHaveBeenCalledTimes(2);
+      expect(isMcpServerWrapped(id)).toBe(true);
+      await mcp.disconnect();
+
+      state.selected = false;
+      state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+        enterMockHost(attempt);
+        attempt.assertPrepare("host", true);
+        throw new Error("Unexpected host create");
+      });
+      await expect(mcp.connect()).rejects.toThrow("Trusted Windows extension start was refused");
+    } finally {
+      await mcp.disconnect();
+    }
+  });
+
   it("refuses reconnect after an unverified termination and keeps it quarantined", async () => {
     const server = containedServer(LEGACY_HANDSHAKE);
     server.holder.release.mockRejectedValue(new MxcProcessCleanupError("death unverified"));

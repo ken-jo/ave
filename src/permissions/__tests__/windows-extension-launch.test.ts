@@ -555,13 +555,14 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.ready = route === "mxc";
     runtime.spawnHolder.mockImplementation(async ({ assertStillValid }: { assertStillValid(phase: "create"): void }) => {
       assertStillValid("create");
-      const target = create(true);
+      const incumbent = calls.length === 0;
+      const target = create(incumbent);
       return {
         confinement: "windows-mxc",
         process: { ...target, completion: target.exit.then(({ code }) => ({ exitCode: code, timedOut: false })) },
         release: async () => {
           await target.stop();
-          if (!verified) throw new MxcProcessCleanupError("Fixture exit was not confirmed");
+          if (incumbent && !verified) throw new MxcProcessCleanupError("Fixture exit was not confirmed");
         },
       };
     });
@@ -609,6 +610,27 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         expect(retry.records).toEqual([]);
         await manager.discardBundledGeneration(retry);
         expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report"]);
+
+        runtime.ready = true;
+        const sameRuntime = await prepare(first);
+        try {
+          expect(sameRuntime.records).toEqual([]);
+          expect(sameRuntime.degraded[0]?.message).toContain("holder-quarantined");
+          expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+        } finally {
+          await manager.discardBundledGeneration(sameRuntime);
+        }
+
+        const fresh = project("fourth");
+        expect(fresh.serverId).not.toBe(first.serverId);
+        const freshRuntime = await prepare(fresh);
+        try {
+          expect(freshRuntime.degraded).toEqual([]);
+          expect(freshRuntime.records.map(record => record.projection.serverId)).toEqual([fresh.serverId]);
+          expect(calls).toEqual(["create incumbent", "stop incumbent", "lose incumbent exit report", "create replacement"]);
+        } finally {
+          await manager.discardBundledGeneration(freshRuntime);
+        }
       }
     } finally {
       verifyExit.resolve();

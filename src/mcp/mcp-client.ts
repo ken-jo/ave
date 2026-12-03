@@ -2156,9 +2156,6 @@ class StdioTransport implements McpTransport {
         },
         ...(this.attempt.needsHandoff("mxc") ? { beforeCreate: () => this.attempt.handoff("mxc") } : {}),
       } : this.admitStart ? { assertStillValid: this.admitStart } : {}),
-    }).catch((error: unknown) => {
-      if (process.platform === "win32" && error instanceof MxcProcessCleanupError) this.quarantineContained(error);
-      throw error;
     });
   }
 
