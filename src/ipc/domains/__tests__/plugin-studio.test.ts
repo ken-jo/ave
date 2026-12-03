@@ -16,6 +16,7 @@ import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-h
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
 import { installPayloadDir } from "../../../marketplace/content/ledger.js";
 import { PluginStudioStore } from "../../../studio/store.js";
+import { studioExportFiles } from "../../../studio/package.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -397,6 +398,72 @@ describe("plugin Studio IPC", () => {
     expect(zip.getEntry("hooks/PROTOCOL.md")!.getData().toString("utf8")).toContain("Stdin payload");
   });
 });
+
+it.runIf(process.platform === "win32").each([false, true])(
+  "previews and installs an authored skill with an unreadable reference (independent change: %s)",
+  async (changed) => {
+    const path = join(root, "authored");
+    const optional = "skills/partial/references/denied.md";
+    const healthy = "skills/partial/references/healthy.md";
+    const independent = "skills/independent/SKILL.md";
+    const skill = (name: string) => `---\nname: ${name}\ndescription: Notes\n---\nBody\n`;
+    const files = studioExportFiles([
+      { path: "plugin.json", data: Buffer.from(JSON.stringify({
+        $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0", description: "Notes",
+      })) },
+      { path: "skills/partial/SKILL.md", data: Buffer.from(skill("partial")) },
+      { path: independent, data: Buffer.from(skill("independent")) },
+      { path: optional, data: Buffer.from("denied fixture bytes") },
+      { path: healthy, data: Buffer.from("healthy fixture bytes") },
+    ], false, []);
+    for (const file of files) {
+      const parts = file.path.split("/");
+      await mkdir(join(path, ...parts.slice(0, -1)), { recursive: true });
+      await writeFile(join(path, ...parts), file.data);
+    }
+    if (changed) await writeFile(join(path, ...independent.split("/")), `${skill("independent")}Changed body\n`);
+    const openFile = fs.open;
+    const actualFs = await vi.importActual<typeof fs>("node:fs/promises");
+    const denied = join(path, ...optional.split("/"));
+    vi.mocked(openFile).mockImplementation(async (file, ...args) => {
+      if (file === denied) throw Object.assign(new Error("Fixture file is unreadable"), { code: "EACCES" });
+      return actualFs.open(file, ...args);
+    });
+    try {
+      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+      const channels = CHANNELS.pluginStudio;
+      const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as
+        { ok: true; value: { previewId: string } } | { ok: false; message: string };
+      expect(openFile).toHaveBeenCalledWith(denied, expect.anything());
+      if (changed) {
+        expect(preview).toMatchObject({ ok: false, message: expect.stringContaining("descriptor components differ") });
+        return;
+      }
+      const skills = [{ name: "independent" }, { name: "partial" }].map(item => expect.objectContaining(item));
+      expect(preview).toMatchObject({ ok: true, value: {
+        components: { skills },
+        diagnostics: [expect.objectContaining({ path: optional })],
+      } });
+      if (!preview.ok) throw new Error(preview.message);
+      expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+      const { loaded, broken } = await content.load();
+      expect(broken).toEqual([]);
+      expect(loaded[0]?.content).toMatchObject({
+        kind: "agent-plugin", components: { skills },
+        references: { skills: [
+          { name: "independent", entry: independent, resources: [] },
+          { name: "partial", entry: "skills/partial/SKILL.md", resources: [healthy] },
+        ] },
+      });
+      const installed = loaded[0]?.content;
+      if (installed?.kind !== "agent-plugin") throw new Error("Installed package was not loaded");
+      expect(installed.files.map(file => file.path)).not.toContain(optional);
+      expect(installed.files.find(file => file.path === healthy)?.data.toString()).toBe("healthy fixture bytes");
+    } finally {
+      vi.mocked(openFile).mockRestore();
+    }
+  },
+);
 
 it("installs and reloads the healthy skill from a folder with refused entries", async () => {
   const path = join(root, "mixed");

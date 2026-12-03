@@ -1494,6 +1494,10 @@ omissions, entry and resource paths, and install digest to the source pin.
 Scoped omissions in Marketplace and Windows Studio folders leave healthy
 components available. Authored Windows Studio folders compare the surviving
 descriptor claims and still reject malformed metadata and unrelated mismatches.
+If a skill entry is readable and an optional resource is refused, Studio
+reports the resource path and recomputes that skill's digest from the captured
+files. The authored aggregate digest cannot verify individual files in that
+partial skill. Other component claims retain their full comparison.
 
 Add retains the reviewed snapshot. Install and update plans stage the held
 record's file projection and can execute while the original folder is

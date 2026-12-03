@@ -89,10 +89,29 @@ export function buildAgentPluginPackageRecord(
   const isSkipped = (path: string) => [...skipped].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
   if (authored) {
     const claimed = authored.payload.components as AgentPluginComponents;
+    const partialSkills = new Set<string>();
+    const omittedSkillScripts = new Set<string>();
+    for (const path of scoped ?? []) {
+      const [, name, relative] = /^skills\/([^/]+)\/(.+)$/u.exec(path) ?? [];
+      if (!name || !relative || relative === "SKILL.md") continue;
+      partialSkills.add(name);
+      if (relative === "scripts" || relative.startsWith("scripts/")) omittedSkillScripts.add(name);
+    }
+    const capturedSkills = new Map(components.skills.map(skill => [skill.name, skill]));
     const effectiveClaims = {
       ...claimed,
       skills: claimed.skills.filter(({ name }) => !projection?.isSkillDenied(name) &&
-        (!isSkipped(`skills/${name}/SKILL.md`) || capture.files.some(({ path }) => path === `skills/${name}`))),
+        (!isSkipped(`skills/${name}/SKILL.md`) || capture.files.some(({ path }) => path === `skills/${name}`)))
+        .map(skill => {
+          const captured = capturedSkills.get(skill.name);
+          if (!partialSkills.has(skill.name) || !captured) return skill;
+          // The authored digest aggregates all skill files. A denied resource prevents verifying that aggregate.
+          return {
+            ...skill,
+            digest: captured.digest,
+            hasScripts: skill.hasScripts && omittedSkillScripts.has(skill.name) ? captured.hasScripts : skill.hasScripts,
+          };
+        }),
       mcpServers: isSkipped("mcp.json") ? {} : projection
         ? Object.fromEntries(Object.entries(claimed.mcpServers).filter(([name]) => !projection.removedServers.has(name)))
         : claimed.mcpServers,
