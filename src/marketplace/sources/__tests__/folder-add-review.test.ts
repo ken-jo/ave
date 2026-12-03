@@ -1121,16 +1121,20 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
   });
 });
 
-it.each(["reinstall", "uninstall", "retry after interruption"] as const)("keeps a settings-owned journal withheld through %s", async (action) => {
+it.each(([1, 2] as const).flatMap((version) =>
+  (["reinstall", "uninstall", "settings admission failure", "settings write failure"] as const).map((action) => ({ version, action })),
+))("keeps a v$version settings-owned journal withheld through $action", async ({ version, action }) => {
   const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
   const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
   const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
+  const homeAuthority = await import("../../../shared/ave-home-authority.js");
   const packages = join(root, "packages");
   const profile = join(root, "profile");
   const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
   const connection = { connectionId: "fixture-chat", label: "Fixture", summary: "Messaging fixture", pairing: "one-time-code" as const,
     credentials: [{ key: "token", label: "Token", secret: true }] };
-  const files = [{ path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false }];
+  const connectionFile = { path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false };
+  const files = [connectionFile];
   const staged: StagedContent = {
     plan: { kind: "messaging-connection", name: connection.connectionId, version: "1.0.0", sourceId: "fixture",
       sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: "packages/fixture-chat",
@@ -1147,10 +1151,25 @@ it.each(["reinstall", "uninstall", "retry after interruption"] as const)("keeps 
   const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(kind, name, installId) } };
   await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
   const ledgerPath = join(packages, "ledger.json");
-  const journal = JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId, previous } });
+  const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
   await writeFile(ledgerPath, journal);
   await mkdir(profile);
-  await writeFile(settingsFilePath(profile), JSON.stringify({ marketplace: { installedMessagingConnections: [connection] } }));
+  const path = settingsFilePath(profile);
+  const original = JSON.stringify({
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    marketplace: { installedMessagingConnections: [connection] },
+  });
+  await writeFile(path, original);
+  const replacement = { ...connection, label: "Replacement" };
+  const replacementFiles = [{ ...connectionFile, data: Buffer.from(JSON.stringify(replacement)) }];
+  const update: StagedContent = {
+    ...staged,
+    plan: { ...staged.plan, version: "2.0.0" },
+    content: { kind: "messaging-connection", connection: replacement },
+    files: replacementFiles,
+    contentSha256: expectedPayloadDigest(replacementFiles),
+  };
+  const key = `${kind}:${name}`;
 
   vi.stubEnv("AVE_HOME", root);
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
@@ -1160,30 +1179,80 @@ it.each(["reinstall", "uninstall", "retry after interruption"] as const)("keeps 
       activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as Parameters<typeof createContentActivation>[0]),
       settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
     });
+    const expectWithheld = (settings: InstanceType<typeof SettingsService>, store: ContentStore) => {
+      for (const marketplace of [settings.get("marketplace"), settings.getSaved("marketplace"), settings.getAll().marketplace]) {
+        expect.soft(marketplace.installedMessagingConnections).toEqual([]);
+        expect(marketplace.contentSelections?.[key]).toBeUndefined();
+      }
+      expect(store.list()).toEqual([]);
+      expect(store.list("management")).toMatchObject([{ kind, name }]);
+      const selection = settings.getSavedMarketplaceContentSelection();
+      expect(selection.status).toBe("verified");
+      if (selection.status !== "verified") throw new Error("Expected a verified settings selection view");
+      expect(selection.selections[key]).toBeUndefined();
+      expect(selection.withheld === key || selection.repair?.has(key)).toBe(true);
+    };
+    const expectSelected = (settings: InstanceType<typeof SettingsService>, store: ContentStore, entry: typeof previous) => {
+      const installId = entry.origin.installId;
+      expect(installId).toBeDefined();
+      expect(installId).not.toBe(previous.origin.installId);
+      const view = { installedMessagingConnections: [replacement], contentSelections: { [key]: installId } };
+      expect(settings.get("marketplace")).toMatchObject(view);
+      expect(settings.getSaved("marketplace")).toMatchObject(view);
+      expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [key]: installId } });
+      expect(store.list()).toEqual([entry]);
+      expect(store.list("repair")).toEqual([]);
+    };
+
     const settings = makeSettings();
     const pending = await open(settings);
-    expect(pending.list()).toEqual([]);
-    expect(pending.list("management")).toEqual([previous]);
+    expectWithheld(settings, pending);
     expect(pending.list("repair")).toEqual([previous]);
-    expect(settings.get("marketplace").installedMessagingConnections).toEqual([]);
-    await expect(pending.install(staged)).rejects.toThrow();
+    await expect(pending.install(update)).rejects.toThrow();
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-    if (action === "retry after interruption") {
-      const refuseSelection = vi.spyOn(settings, "patch").mockRejectedValueOnce(new Error("Settings selection interrupted"));
-      await expect(pending.install(staged, { repairPendingInstall: true })).rejects.toThrow("Settings selection interrupted");
-      refuseSelection.mockRestore();
+    let selected: typeof previous | undefined;
+    if (action === "settings admission failure" || action === "settings write failure") {
+      const failure = new Error("Injected settings selection failure");
+      const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
+      const patch = settings.patch.bind(settings);
+      const observeHandoff = vi.spyOn(settings, "patch").mockImplementationOnce((...args) => {
+        expectWithheld(settings, pending);
+        if (action === "settings admission failure") return Promise.reject(failure);
+        return patch(...args);
+      });
+      const refuseWrite = action === "settings write failure"
+        ? vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
+          if (args[0] === path) throw failure;
+          return replace(...args);
+        }) : undefined;
+      await expect(pending.install(update, { repairPendingInstall: true })).rejects.toThrow(failure);
+      refuseWrite?.mockRestore();
+      observeHandoff.mockRestore();
+      expectWithheld(settings, pending);
+      const persisted = JSON.parse(await readFile(path, "utf8")).marketplace;
+      expect(persisted.installedMessagingConnections).toEqual([connection]);
+      expect(persisted.contentSelections?.[key]).toBeUndefined();
+
       const nextSettings = makeSettings();
       const retry = await open(nextSettings);
-      expect(retry.list()).toEqual([]);
-      expect(retry.list("management")).toMatchObject([{ kind, name }]);
-      expect(nextSettings.get("marketplace").installedMessagingConnections).toEqual([]);
-      await retry.install(staged, { repairPendingInstall: true, switchSource: true });
-    } else if (action === "reinstall") await pending.install(staged, { repairPendingInstall: true });
-    else await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)).resolves.toEqual(previous);
+      expectWithheld(nextSettings, retry);
+      selected = (await retry.install(update, { repairPendingInstall: true, switchSource: true })).entry;
+      expectSelected(nextSettings, retry, selected);
+    } else if (action === "reinstall") {
+      selected = (await pending.install(update, { repairPendingInstall: true })).entry;
+      expectSelected(settings, pending, selected);
+    } else {
+      await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)).resolves.toEqual(previous);
+    }
 
     const restartedSettings = makeSettings();
-    expect((await open(restartedSettings)).list()).toHaveLength(action === "uninstall" ? 0 : 1);
-    expect(restartedSettings.get("marketplace").installedMessagingConnections).toEqual(action === "uninstall" ? [] : [connection]);
+    const restarted = await open(restartedSettings);
+    if (selected) expectSelected(restartedSettings, restarted, selected);
+    else {
+      expect(restarted.list()).toEqual([]);
+      expect(restartedSettings.get("marketplace").installedMessagingConnections).toEqual([]);
+      expect(restartedSettings.getSaved("marketplace").installedMessagingConnections).toEqual([]);
+    }
     expect(JSON.parse(await readFile(ledgerPath, "utf8"))).not.toHaveProperty("pendingInstall");
   } finally {
     platform.mockRestore();
