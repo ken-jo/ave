@@ -21,7 +21,7 @@ import { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from ".
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import type { WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
-import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
+import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
 const platformCause = { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" } as const;
@@ -65,7 +65,7 @@ const runtime = vi.hoisted(() => {
     epoch: 1, state: "absent", platformIncompatibility: "mxc-base-container-unavailable",
   }) };
   return {
-    account, container, ready: false, spawn: vi.fn(),
+    account, container, ready: false, spawn: vi.fn(), spawnHolder: vi.fn(),
     mxcPlan: { selectedBackend: "mxc", readiness: "ready" },
     extensionPlan: undefined as ReturnType<typeof planWindowsExtensionHolder> | undefined,
     readiness: "unavailable", releaseRefused: false, releaseRegistered: true, typedPlatformAbsence: true,
@@ -136,7 +136,13 @@ vi.mock("../admitted-obligation.js", async original => ({
     } },
   ])),
 }));
-vi.mock("../windows-extension-job.js", () => ({
+vi.mock("../../sandbox/wrap-bundled-command.js", async original => ({
+  ...await original<typeof import("../../sandbox/wrap-bundled-command.js")>(),
+  isMxcExtensionBackendSelected: () => runtime.ready,
+  spawnMxcBundledHolder: (...args: unknown[]) => runtime.spawnHolder(...args),
+}));
+vi.mock("../windows-extension-job.js", async original => ({
+  ...await original<typeof import("../windows-extension-job.js")>(),
   startWindowsExtensionJob: (...args: unknown[]) => runtime.spawn(...args),
 }));
 vi.mock("../windows-extension-trust.js", async (original) => ({
@@ -161,7 +167,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   const owner = {};
   const startMxc = vi.fn(async () => "confined");
   const input = () => ({
-    kind: "mcp-stdio" as const, componentId: cwd, source: "fixture", generation: "fixture",
+    kind: "mcp-stdio" as const, componentId: cwd, jobKey: windowsExtensionJobKey("mcp-stdio", null, cwd), source: "fixture", generation: "fixture",
     command, args: [], cwd, environment: {}, isolation: "optional" as const,
     assertCurrent: () => {}, signal: signal.signal,
   });
@@ -187,6 +193,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.resourcePath = undefined;
     runtime.revisions.clear();
     runtime.spawn.mockReset();
+    runtime.spawnHolder.mockReset();
     startMxc.mockReset();
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
   });
@@ -349,16 +356,16 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawn).toHaveBeenCalledTimes(2);
   });
 
-  function pluginHookFixture() {
+  function pluginHookFixture(pluginId = "fixture") {
     const manager = new ScriptHookManager();
     const trust = new PluginHookTrustStore();
     vi.spyOn(trust, "isApproved").mockReturnValue(true);
-    manager.registerGenerationLeaseSource("fixture", async () => ({ release: () => {} }));
+    manager.registerGenerationLeaseSource(pluginId, async () => ({ release: () => {} }));
     const publish = (activationId: string, generationId = "installed", level = "strict") => {
       manager.publishPluginGeneration([{
-        owner: { pluginId: "fixture", pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
+        owner: { pluginId, pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
         entries: [{ id: "pre", event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config" }],
-        confinement: { kind: "bundled", pluginId: "fixture", dataDir: cwd, generationRoot: cwd },
+        confinement: { kind: "bundled", pluginId, dataDir: cwd, generationRoot: cwd },
         approvalDigest: "fixture",
       }], trust);
     };
@@ -367,6 +374,25 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     publish("first activation");
     return { manager, publish, run };
   }
+
+  it("blocks MXC for a plugin hook after its trusted job loses the termination report", async () => {
+    const { run } = pluginHookFixture("lost-hook-exit");
+    answer("yes");
+    const stop = vi.fn(async () => ({ kind: "unconfirmed" as const }));
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      return { pid: 5, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        exit: stop(), stop };
+    });
+
+    await expect(run("first session")).resolves.toMatchObject({ decision: "deny", reason: expect.stringContaining("unverified") });
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+
+    runtime.ready = true;
+    runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC hook start"));
+    await expect(run("second session")).resolves.toMatchObject({ decision: "deny" });
+    expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
+  });
 
   it("reuses hook trust for a new session and activation of the same installed generation", async () => {
     const { publish, run } = pluginHookFixture();

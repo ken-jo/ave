@@ -38,7 +38,8 @@ vi.mock("../../main/windows-job-launcher.js", async (original) => ({
   resolveWindowsJobLauncher: () => "ave-job.exe",
 }));
 
-vi.mock("../../permissions/windows-extension-launch.js", () => ({
+vi.mock("../../permissions/windows-extension-launch.js", async original => ({
+  ...await original<typeof import("../../permissions/windows-extension-launch.js")>(),
   windowsExtensionPlatformCandidate: () => state.startTrusted.getMockImplementation() !== undefined,
   startTrustedWindowsExtension: async (...args: unknown[]) => state.startTrusted(...args),
 }));

@@ -1,6 +1,6 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
+import { assertWindowsExtensionStartAvailable, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -1853,7 +1853,11 @@ class StdioTransport implements McpTransport {
         `[mcp-client] stdio MCP server '${this.config.id}' cannot start before the OS sandbox gate has decided this boot's confinement`,
       );
     }
-    if (process.platform === "win32") this.assertContainedNotQuarantined();
+    const jobKey = windowsExtensionJobKey("mcp-stdio", null, this.config.id);
+    if (process.platform === "win32") {
+      this.assertContainedNotQuarantined();
+      assertWindowsExtensionStartAvailable(jobKey, this.requiresIncumbentExit && this.retireIncumbent !== undefined);
+    }
     const spawnCommand = resolveStdioSpawnCommand(this.config.command, this.config.args ?? []);
     if (isRelativeHostProgram(spawnCommand.command)) {
       throw new Error(`${MCP_COMMAND_RELATIVE_PATH}: ${HOST_PROGRAM_PATH_GUIDANCE}`);
@@ -1916,7 +1920,7 @@ class StdioTransport implements McpTransport {
       const command = resolveHostProgram(spawnCommand.command, safeEnvironment);
       const identity = mcpStdioStartIdentity(this.config);
       const start = await startTrustedWindowsExtension({
-        kind: "mcp-stdio", componentId: this.config.id, waitingKey: mcpStdioStartKey(this.config.id),
+        kind: "mcp-stdio", componentId: this.config.id, jobKey, waitingKey: mcpStdioStartKey(this.config.id),
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
         generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
         ...(this.marketplacePackage ? { assertPackageCurrent: this.marketplacePackage.assertCurrent } : {}),

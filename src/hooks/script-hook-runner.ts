@@ -1,7 +1,7 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { assertWindowsExtensionStartAvailable, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
 import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -338,6 +338,13 @@ export async function runOneHookScript(
   // A plugin hook follows the extension backend. A user hook follows its admitted host-shell plan.
   // The host classifies: the hook registry sets `confinement` and `pluginOwner` on every plugin hook.
   const userHook = !confinement && runnable.pluginOwner === undefined;
+  const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
+  const jobKey = extensionPluginId === undefined ? undefined : windowsExtensionJobKey("plugin-hook", extensionPluginId, runnable.id);
+  try {
+    if (jobKey !== undefined) assertWindowsExtensionStartAvailable(jobKey);
+  } catch (error) {
+    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
+  }
   // On macOS and Linux a user hook admitted under a container shell plan is a holder of its own, whatever the extension setting:
   // a user hook follows the shell setting. It never takes the wrap: if the holder route is not proven the holder start
   // refuses and the hook is denied. A plan that confines nothing was already put to the shell card's floor.
@@ -363,7 +370,6 @@ export async function runOneHookScript(
       return deny(`sandbox unavailable: ${error.message}`);
     }
   }
-  const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
   let platformCandidate: boolean;
   try {
     platformCandidate = !containedRoute && extensionPluginId !== undefined
@@ -453,12 +459,12 @@ export async function runOneHookScript(
           limitation = error;
         }
       }
-      if (!contained && extensionPluginId !== undefined) {
+      if (!contained && extensionPluginId !== undefined && jobKey !== undefined) {
         assertConfiguredLauncherEnvironment(runnable.env ?? {});
         const owner = runnable.pluginOwner;
         if (!owner) throw new Error("Plugin hook owner is unavailable");
         const start = await startTrustedWindowsExtension({
-          kind: "plugin-hook", componentId: pluginHookStartKey(extensionPluginId, runnable.id),
+          kind: "plugin-hook", componentId: pluginHookStartKey(extensionPluginId, runnable.id), jobKey,
           source: confinement?.generationRoot ?? cwd,
           generation: extensionStartIdentity({ generationId: owner.generationId, version: owner.pluginVersion, fingerprint: owner.fingerprint }),
           project: { id: projectDir, root: projectDir },

@@ -1,6 +1,6 @@
 import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
 import { getConfiguredHostResources } from "../../main/host-resources.js";
-import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
+import { assertWindowsExtensionStartAvailable, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
@@ -856,6 +856,7 @@ export function createOutOfProcessPluginFactory(
 ): RuntimePluginFactory {
   const childEntryPath = spec.childEntryPath ?? resolvePluginChildEntryPath();
   const pluginId = spec.manifest.id;
+  const jobKey = windowsExtensionJobKey("plugin-child", pluginId, "entry");
   // Quarantine, termination tracking and the replacement refusal all live on the registration; without it a
   // native child could outlive an unverified termination unnoticed.
   if (spec.prepareMxcChild && !spec.registerSandboxEnvelope) {
@@ -863,6 +864,7 @@ export function createOutOfProcessPluginFactory(
   }
 
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
+    assertWindowsExtensionStartAvailable(jobKey);
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
     const retry = getTrustedWindowsRetry(pluginChildStartKey(pluginId));
@@ -953,7 +955,7 @@ export function createOutOfProcessPluginFactory(
         if (native === undefined) {
           const resources = getConfiguredHostResources();
           const start = await startTrustedWindowsExtension({
-            kind: "plugin-child", componentId: pluginId, waitingKey: pluginChildStartKey(pluginId),
+            kind: "plugin-child", componentId: pluginId, jobKey, waitingKey: pluginChildStartKey(pluginId),
             source: context.pluginRoot,
             generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity: spec.integrity }),
             command: intent.command, args: intent.args, scripts: [childEntryPath, entryPath],
