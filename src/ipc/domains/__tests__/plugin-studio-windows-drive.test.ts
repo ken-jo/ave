@@ -1,8 +1,9 @@
-import { type ChildProcess, execFile, execFileSync, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
+import { type ChildProcess, execFile, type ExecFileOptionsWithBufferEncoding } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { accessSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { dialog, ipcMain } from "electron";
 import { expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
@@ -55,39 +56,51 @@ it.runIf(originalPlatform === "darwin" || originalPlatform === "linux")("require
     vi.mocked(accessSync).mockImplementation((path, mode) => {
       if (path !== helper) actualAccessSync(path, mode);
     });
-    const hex = (value: bigint, width = 16) => `0x${value.toString(16).padStart(width, "0")}`;
-    vi.mocked(execFileSync).mockImplementation(((file: string, args: string[], options: unknown) => {
-      if (file !== helper) return Reflect.apply(actualProcess.execFileSync, undefined, [file, args, options]);
-      const [mode, path] = args;
-      expect(mode).toBe("--pin");
-      const stats = lstatSync(String(fixturePath(path)), { bigint: true });
-      return Buffer.from(JSON.stringify([{
-        exists: true, canonical: path, volumeSerial: hex(stats.dev), fileId: hex(stats.ino, 32),
-        volumeSerialNumber: hex(stats.dev), fileIndex: hex(stats.ino), fileSystemName: "NTFS",
-        changeTime: hex(1n), attributes: stats.isDirectory() ? 16 : 0, reparseTag: 0,
-        directory: stats.isDirectory(), reparseTarget: null, ancestors: [],
-      }]));
-    }) as typeof execFileSync);
+    const mapping = "\\Device\\HarddiskVolume1";
+    const binding = `C:${mapping}`;
+    const capture = (fixture: string) => {
+      const stats = lstatSync(fixture, { bigint: true });
+      return `${stats.isDirectory() ? "directory" : "file"} ${stats.dev} ${stats.ino} ${stats.size}`;
+    };
     launch.mockImplementation(((file: string, args: string[], options: ExecFileOptionsWithBufferEncoding,
-      callback: (error: null, stdout: Buffer, stderr: Buffer) => void) => {
+      callback: (error: Error | null, stdout: Buffer, stderr: Buffer) => void) => {
       if (file !== helper) return Reflect.apply(actualProcess.execFile, undefined, [file, args, options, callback]);
-      const [mode, path, volume, index, limit] = args;
+      const [mode, path] = args;
       if (mode === "C:") {
         expect(args).toEqual(["C:"]);
-        callback(null, Buffer.from("\\Device\\HarddiskVolume1\r\n"), Buffer.alloc(0));
-      } else {
-        const fixture = String(fixturePath(path));
-        const stats = lstatSync(fixture, { bigint: true });
-        expect([volume, index]).toEqual([String(stats.dev), String(stats.ino)]);
-        let bytes: Buffer;
-        if (mode === "--dir-capture-list") {
-          bytes = Buffer.from(readdirSync(fixture).map(name => `${name}\0`).join(""), "utf16le");
-        } else {
-          expect(mode).toBe("--dir-capture-read");
-          bytes = readFileSync(fixture).subarray(0, Number(limit) + 1);
-        }
-        callback(null, bytes, Buffer.alloc(0));
+        callback(null, Buffer.from(`${mapping}\r\n`), Buffer.alloc(0));
+        return {} as ChildProcess;
       }
+      const fixture = String(fixturePath(path));
+      if (mode === "--dir-capture-hold") {
+        // The held selection replies with its metadata and on-disk name, then waits for the finish byte.
+        expect(args).toEqual([mode, path, binding]);
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new EventEmitter(), exitCode: null as number | null, signalCode: null,
+          stdin: { on() {}, write() {}, end() { child.exitCode = 0; callback(null, Buffer.alloc(0), Buffer.alloc(0)); } },
+          kill() { callback(new Error("killed"), Buffer.alloc(0), Buffer.alloc(0)); },
+        });
+        const name = Buffer.from(basename(fixture), "utf16le").toString("hex");
+        queueMicrotask(() => child.stdout.emit("data", Buffer.from(`${capture(fixture)} ${name}\n`)));
+        return child as unknown as ChildProcess;
+      }
+      if (mode === "--dir-capture-stat") {
+        expect(args).toEqual([mode, path, binding]);
+        callback(null, Buffer.from(`${capture(fixture)}\n`), Buffer.alloc(0));
+        return {} as ChildProcess;
+      }
+      const [, , volume, index, limit] = args;
+      const stats = lstatSync(fixture, { bigint: true });
+      expect([volume, index]).toEqual([String(stats.dev), String(stats.ino)]);
+      expect(args.at(-1)).toBe(binding);
+      let bytes: Buffer;
+      if (mode === "--dir-capture-list") {
+        bytes = Buffer.from(readdirSync(fixture).map(name => `${name}\0`).join(""), "utf16le");
+      } else {
+        expect(mode).toBe("--dir-capture-read");
+        bytes = readFileSync(fixture).subarray(0, Number(limit) + 1);
+      }
+      callback(null, bytes, Buffer.alloc(0));
       return {} as ChildProcess;
     }) as typeof execFile);
 
