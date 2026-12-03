@@ -108,11 +108,12 @@ export function windowsExtensionPlatformCandidate(): boolean {
 
 function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {
   const plan = getExtensionBackendPlan();
-  if (!plan || getMxcReleaseGateState()?.state === "unavailable"
+  const releaseState = getMxcReleaseGateState()?.state;
+  if (!plan || releaseState === "unavailable"
     || plan.readiness === "checking" || plan.readiness === "rejected" || plan.reason === "ancestor-already-admitted") return false;
   return hasLimitation
     ? plan.selectedBackend === "mxc" && plan.readiness === "ready"
-    : plan.selectedBackend === "none" && (plan.readiness === "unavailable" || plan.readiness === "off");
+    : releaseState === "available" && plan.selectedBackend === "none" && (plan.readiness === "unavailable" || plan.readiness === "off");
 }
 
 function windowsExtensionContainerReady(): boolean {

@@ -48,7 +48,7 @@ const runtime = vi.hoisted(() => {
   const account = { isCurrent: () => true };
   return {
     account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn(),
-    readiness: "unavailable", releaseRefused: false,
+    readiness: "unavailable", releaseRefused: false, releaseRegistered: true,
     bootstrap: undefined as { path: string; contents: string } | undefined,
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
     imageAlias: undefined as { path: string; target: string } | undefined,
@@ -77,7 +77,8 @@ vi.mock("../sandbox-capability.js", async (original) => ({
 }));
 vi.mock("../windows-extension-release-gate.js", async (original) => ({
   ...await original<typeof import("../windows-extension-release-gate.js")>(),
-  getMxcReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" } : undefined,
+  getMxcReleaseGateState: () => runtime.releaseRefused ? { state: "unavailable", reason: "request-rejected" }
+    : runtime.releaseRegistered ? { state: "available" } : undefined,
 }));
 vi.mock("../windows-confinement-evidence.js", () => ({
   WINDOWS_BACKEND_EVIDENCE: { account: runtime.account, container: runtime.container },
@@ -136,6 +137,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.ready = false;
     runtime.readiness = "unavailable";
     runtime.releaseRefused = false;
+    runtime.releaseRegistered = true;
     runtime.bootstrap = undefined;
     runtime.projectIdentity = undefined;
     runtime.imageAlias = undefined;
@@ -269,6 +271,33 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin()).rejects.toThrow();
     expect(ask).not.toHaveBeenCalled();
     expect(candidate).toBe(false);
+  });
+
+  it("does not offer trusted host approval for platform absence without a release record", async () => {
+    runtime.releaseRegistered = false;
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+
+    const candidate = windowsExtensionPlatformCandidate();
+    await expect(begin()).rejects.toThrow();
+    expect({ candidate, offers: ask.mock.calls.length }).toEqual({ candidate: false, offers: 0 });
+    expect(runtime.spawn).not.toHaveBeenCalled();
+  });
+
+  it("creates no target when the platform release record is withdrawn at helper readiness", async () => {
+    const createTarget = vi.fn();
+    answer("yes");
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      runtime.releaseRegistered = false;
+      admission.assertCreate();
+      createTarget();
+      throw new Error("Fixture received create instruction");
+    });
+
+    const launch = begin();
+    await expect(launch).rejects.toThrow();
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+    expect(createTarget).not.toHaveBeenCalled();
   });
 
   it("refuses a release record that changes while the desktop card is open", async () => {
