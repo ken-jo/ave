@@ -255,6 +255,7 @@ export async function linkLeavesForNetwork(linkDir: string, target: string, plat
   return from === null || from.key !== to.key;
 }
 
+/** Windows Studio capture refuses a selection on another computer before its first access. */
 export async function requireLocalFolder(path: string, platform: NodeJS.Platform, fs: FolderFs, address: string): Promise<void> {
   const at = await networkLocation(path, platform, fs);
   if (at === null) return;
@@ -279,7 +280,13 @@ export function fenceFolderFs(fs: FolderFs, platform: NodeJS.Platform, consent: 
       return answer;
     },
   };
-  const check = (path: string) => requireLocalFolder(path, platform, classifier, consent.address);
+  const check = async (path: string): Promise<void> => {
+    const at = await networkLocation(path, platform, classifier);
+    if (at === null) return;
+    throw new ConfirmationRequiredError(`${path} is on another computer; reading ${consent.address} needs the network-folder confirmation`, [
+      { warning: "network-folder", host: at.server, address: consent.address },
+    ]);
+  };
   const readPinnedFile = fs.readPinnedFile?.bind(fs);
   return {
     ...classifier,
@@ -401,7 +408,7 @@ async function shortNameSpelling(entries: readonly string[], name: string, at: s
 
 /** Walk with fenced lstat calls to recover spelling and identity without ungated realpath access.
  * Network link targets are rejected before access; marketplace.json selects its parent directory. */
-export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink?: boolean }): Promise<FolderRoot> {
+export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink: boolean }): Promise<FolderRoot> {
   const fs = fenceFolderFs(unfenced, platform, { consented: networkConsented, address: path });
   const start = splitFolderPath(path, platform);
   let current: SplitPath = { root: start.root, segments: [] };

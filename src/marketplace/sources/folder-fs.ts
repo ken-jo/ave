@@ -47,16 +47,6 @@ function kindOf(stats: { isSymbolicLink(): boolean; isDirectory(): boolean; isFi
   return "special";
 }
 
-export function nodeFolderStat(info: BigIntStats, platform: NodeJS.Platform): FolderStat {
-  return {
-    kind: kindOf(info),
-    dev: info.dev,
-    ino: info.ino,
-    size: Number(info.size),
-    executable: platform !== "win32" && (info.mode & 0o111n) !== 0n,
-  };
-}
-
 interface NodeHandle extends FolderFileHandle {
   readonly file: FileHandle;
 }
@@ -71,28 +61,22 @@ function nodeHandle(handle: FolderFileHandle): FileHandle {
 const NO_FOLLOW = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
 const READ_CHUNK = 64 * 1024;
 
-/** Read at most one byte past the limit so callers can detect oversized files. */
-export async function readBoundedFolderFile(file: FileHandle, maxBytes: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for (;;) {
-    const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK, maxBytes + 1 - total));
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
-    if (bytesRead === 0) break;
-    chunks.push(buffer.subarray(0, bytesRead));
-    total += bytesRead;
-    if (total > maxBytes) break;
-  }
-  return Buffer.concat(chunks, total);
-}
-
 export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWindowsKind?: boolean; queryDosDevice: (drive: string) => Promise<string | null>; windowsBindings?: () => readonly string[] }): FolderFs {
   const guardedWindows = options.platform === "win32" && options.proveWindowsKind === true;
+  const executable = (mode: bigint) => options.platform !== "win32" && (mode & 0o111n) !== 0n;
+  const stat = (info: BigIntStats): FolderStat => ({
+    kind: kindOf(info),
+    dev: info.dev,
+    ino: info.ino,
+    size: Number(info.size),
+    executable: executable(info.mode),
+  });
   const bindings = () => options.windowsBindings?.() ?? [];
   return {
     ...(guardedWindows && { proveWindowsVolume: true }),
     async lstat(path) {
-      return guardedWindows ? statWindowsFolderEntry(path, bindings()) : nodeFolderStat(await lstat(path, { bigint: true }), options.platform);
+      if (!guardedWindows) return stat(await lstat(path, { bigint: true }));
+      return statWindowsFolderEntry(path, bindings());
     },
     async readlink(path) {
       if (guardedWindows) throw new Error("Windows folder capture does not follow reparse points");
@@ -113,10 +97,21 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
       return handle;
     },
     async fstat(handle) {
-      return nodeFolderStat(await nodeHandle(handle).stat({ bigint: true }), options.platform);
+      return stat(await nodeHandle(handle).stat({ bigint: true }));
     },
-    read(handle, maxBytes) {
-      return readBoundedFolderFile(nodeHandle(handle), maxBytes);
+    async read(handle, maxBytes) {
+      const file = nodeHandle(handle);
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for (;;) {
+        const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK, maxBytes + 1 - total));
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        chunks.push(buffer.subarray(0, bytesRead));
+        total += bytesRead;
+        if (total > maxBytes) break;
+      }
+      return Buffer.concat(chunks, total);
     },
     async close(handle) {
       await nodeHandle(handle).close();

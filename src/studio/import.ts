@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { writeFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../plugins/public-contract.js";
-import { type StudioSelection, withStudioSelection } from "./package.js";
+import { openStudioFolder, type StudioSelection, withStudioSelection } from "./package.js";
 import { readStudioArchiveEntries } from "./archive.js";
 import type { FolderTree } from "../marketplace/sources/folder-tree.js";
 import { parseAgentPluginManifest, readManifestDocument } from "../plugins/agent-plugin-manifest.js";
@@ -184,12 +184,19 @@ async function mergedDefinition(tree: FolderTree, paths: readonly string[], decl
 }
 
 export async function importStudioPackage(root: string): Promise<ImportedStudioPackage> {
-  return withStudioSelection(root, importStudioFolder);
+  if (process.platform === "win32") return withStudioSelection(root, importStudioFolder);
+  const stats = await lstat(root, { bigint: true });
+  if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("Import path must be a directory");
+  const tree = await openStudioFolder(root, stats);
+  return importStudioTree(tree, root, (path) => lstat(path));
 }
 
 async function importStudioFolder(selection: StudioSelection): Promise<ImportedStudioPackage> {
   if (selection.stat.kind !== "directory") throw new Error("Import path must be a directory");
-  const tree = await selection.openFolder();
+  return importStudioTree(await selection.openFolder(), selection.path, selection.statEntry);
+}
+
+async function importStudioTree(tree: FolderTree, root: string, statEntry: (path: string) => Promise<unknown>): Promise<ImportedStudioPackage> {
   const diagnostics: StudioDiagnostic[] = [];
   const files = new Map<string, Buffer>();
   const pendingHooks: ImportedStudioPackage["pendingHooks"] = [];
@@ -207,7 +214,7 @@ async function importStudioFolder(selection: StudioSelection): Promise<ImportedS
       for (const file of await filesBelow(tree, prefix)) files.set(file.path, file.data);
     }
     const ignored = [];
-    for (const path of LEGACY_SIDE_PATHS) if (await selection.statEntry(join(selection.path, path)).then(() => true, () => false)) ignored.push(path);
+    for (const path of LEGACY_SIDE_PATHS) if (await statEntry(join(root, path)).then(() => true, () => false)) ignored.push(path);
     if (ignored.length) diagnostics.push(diagnostic("rewritten", "plugin.json", `Ignored legacy projection: ${ignored.join(", ")}`));
     // Sort by listed path order so namespace directory names cannot affect reimport equality.
     return { files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({ path, data })), diagnostics, pendingHooks,
@@ -338,14 +345,21 @@ async function importStudioFolder(selection: StudioSelection): Promise<ImportedS
 }
 
 export async function importStudioArchive(path: string): Promise<ImportedStudioPackage> {
-  return withStudioSelection(path, importStudioArchiveSelection);
+  if (process.platform === "win32") return withStudioSelection(path, importWindowsStudioArchive);
+  const stat = await lstat(path);
+  if (stat.isDirectory()) return importStudioPackage(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || !path.toLowerCase().endsWith(".zip")) throw new Error("Select a plugin folder or zip file");
+  return importStudioArchiveBytes(await readFile(path));
 }
 
-async function importStudioArchiveSelection(selection: StudioSelection): Promise<ImportedStudioPackage> {
+async function importWindowsStudioArchive(selection: StudioSelection): Promise<ImportedStudioPackage> {
   if (selection.stat.kind === "directory") return importStudioFolder(selection);
   if (selection.stat.kind !== "file" || !selection.path.toLowerCase().endsWith(".zip")) throw new Error("Select a plugin folder or zip file");
   if (selection.stat.size > MAX_BYTES) throw new Error("Plugin archive exceeds the byte limit");
-  const bytes = await selection.readZip(MAX_BYTES);
+  return importStudioArchiveBytes(await selection.readZip(MAX_BYTES));
+}
+
+async function importStudioArchiveBytes(bytes: Buffer): Promise<ImportedStudioPackage> {
   if (bytes.length > MAX_BYTES) throw new Error("Plugin archive exceeds the byte limit");
   const entries = readStudioArchiveEntries(bytes);
   const rootManifest = entries.find((entry) => entry.entryName === "plugin.json" && !entry.isDirectory);

@@ -174,7 +174,7 @@ export class FolderTree implements SourceTree {
   }
 
   /** Resolve links lexically before access; reject network, escaping and skipped targets without touching them. */
-  private async resolve(path: string, skipped?: (name: string) => Error): Promise<Resolved | null> {
+  private async resolve(path: string): Promise<Resolved | null> {
     let stack: string[] = [];
     let queue = path.split("/").filter((segment) => segment !== "").map((name) => ({ name, linked: null as string | null }));
     let links = 0;
@@ -186,10 +186,7 @@ export class FolderTree implements SourceTree {
       const name = await this.onDisk(stack, typed, found);
       if (name === null) return null;
       if (isSkippedFolderEntry(name)) {
-        if (linked === null) {
-          if (skipped) throw skipped(name);
-          return null;
-        }
+        if (linked === null) return null;
         const shown = linked;
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links into ${[...stack, name].join("/")}, which is never read`, {
           detail: { reason: "link-to-skipped", path: shown, target: [...stack, name].join("/") },
@@ -343,9 +340,9 @@ export class FolderTree implements SourceTree {
   }
 
   /** A host file selection supplies the identity the opened handle must match. */
-  async readSelectedFile(path: string, selected: FolderIdentity, maxBytes: number, skipped?: (name: string) => Error): Promise<Buffer> {
+  async readSelectedFile(path: string, selected: FolderIdentity, maxBytes: number): Promise<Buffer> {
     if (!this.options.rejectLinks) throw new Error("Selected file capture requires strict folder link policy");
-    const found = await this.resolve(path, skipped);
+    const found = await this.resolve(path);
     if (found?.stat.kind !== "file") throw this.changed(path.split("/"), "Selected file is no longer a regular file");
     return this.readRegular(found.segments, selected, maxBytes, path);
   }

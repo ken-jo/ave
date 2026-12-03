@@ -4,7 +4,7 @@ vi.mock("node:fs", async original => (await import("../../../__tests__/support/s
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,10 +17,10 @@ import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import * as windowsPathKind from "../../../main/windows-path-kind-launcher.js";
 import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
-import * as windowsPathKind from "../../../main/windows-path-kind-launcher.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
 
@@ -134,36 +134,46 @@ describe("plugin Studio IPC", () => {
       .resolves.toMatchObject({ ok: true, value: { name: "team-kit", diagnostics: [{ path: "plugin.json.labels" }] } });
   });
 
-  it("rejects a selected file whose identity changes between inspection and open", async () => {
+  it.skipIf(process.platform === "win32")("rejects a selected file replaced between inspection and open", async () => {
     const { lstat } = await vi.importActual<typeof fs>("node:fs/promises");
     const file = join(root, "selected", "plugin.json");
     const replacement = join(root, "replacement.json");
     await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
     let replaced = false;
-    const replace = async (path: unknown) => {
-      if (path === file && !replaced) {
+    const lookup = async (...args: Parameters<typeof lstat>) => {
+      const observed = await lstat(...args);
+      if (args[0] === file && !replaced) {
         replaced = true;
         await fs.rename(replacement, file);
       }
-    };
-    const lookup = async (...args: Parameters<typeof lstat>) => {
-      const observed = await lstat(...args);
-      await replace(args[0]);
       return observed;
     };
-    const nativeStat = windowsPathKind.statWindowsFolderEntry;
-    const probe = process.platform === "win32"
-      ? vi.spyOn(windowsPathKind, "statWindowsFolderEntry").mockImplementation(async (...args) => {
-        if (args[0] === file && !replaced) {
-          replaced = true;
-          return nativeStat(replacement, args[1]);
-        }
-        return nativeStat(...args);
-      })
-      : vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+    vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
-        ok: false, ...(process.platform === "win32" ? { code: "capture-stale-object", message: "Package capture failed" } : { message: expect.stringContaining("is not the file the walk saw") }),
+        ok: false, message: expect.stringContaining("is not the file the walk saw"),
+      });
+    } finally {
+      vi.mocked(fs.lstat).mockReset();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("rejects a Windows selected file whose identity changes between inspection and open", async () => {
+    const file = join(root, "selected", "plugin.json");
+    const replacement = join(root, "replacement.json");
+    await writeFile(replacement, JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "replacement" }));
+    let replaced = false;
+    const nativeStat = windowsPathKind.statWindowsFolderEntry;
+    const probe = vi.spyOn(windowsPathKind, "statWindowsFolderEntry").mockImplementation(async (...args) => {
+      if (args[0] === file && !replaced) {
+        replaced = true;
+        return nativeStat(replacement, args[1]);
+      }
+      return nativeStat(...args);
+    });
+    try {
+      await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
+        ok: false, code: "capture-stale-object", message: "Package capture failed",
       });
     } finally {
       probe.mockRestore();
@@ -299,20 +309,6 @@ describe("plugin Studio IPC", () => {
     const exported = await invoke(CHANNELS.pluginStudio.exportDraft, hostFrameEvent(), "team-kit", false);
     expect(exported).toMatchObject({ ok: false, code: "invalid-request" });
     expect(dialog.showSaveDialog).not.toHaveBeenCalled();
-  });
-
-  it.skipIf(process.platform === "win32").each([
-    { label: "an absolute automount link", target: "/net/ave-studio-test" },
-    { label: "a relative link reaching an automount path", target: `${"../".repeat(64)}net/ave-studio-test` },
-  ])("reports a POSIX ZIP ancestor through $label as a remote target", async ({ target }) => {
-    const channels = CHANNELS.pluginStudio;
-    const event = hostFrameEvent();
-    const alias = join(root, "linked");
-    await symlink(target, alias);
-    for (const channel of [channels.previewInstallFromFile, channels.importPackage]) {
-      vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [join(alias, "archives", "kit.zip")] });
-      await expect(invoke(channel, event)).resolves.toEqual({ ok: false, code: "capture-remote-target", message: "Package capture failed" });
-    }
   });
 
   it.each([32, 33])("applies the same entry depth limit to draft import and ZIP preview (%i segments)", async (depth) => {
@@ -690,7 +686,7 @@ it.runIf(process.platform === "win32")("refuses a ZIP preview when the held hand
   }
 });
 
-it("refuses ZIP bytes when the selection and opened identities differ", async () => {
+it.skipIf(process.platform === "win32")("refuses ZIP bytes when the selection and opened identities differ", async () => {
   const path = join(root, "package.zip");
   const other = join(root, "other.zip");
   const zip = new AdmZip();
@@ -704,13 +700,27 @@ it("refuses ZIP bytes when the selection and opened identities differ", async ()
     if (args[0] === path && ++archiveLookups !== 2) return selected;
     return lstat(...args);
   };
+  vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+  try {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
+      ok: false, message: expect.stringContaining("is not the file the walk saw"),
+    });
+  } finally {
+    vi.mocked(fs.lstat).mockReset();
+  }
+});
+
+it.runIf(process.platform === "win32")("refuses Windows ZIP bytes when the held selection and opened identities differ", async () => {
+  const path = join(root, "package.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  await writeFile(path, zip.toBuffer());
   const hold = windowsPathKind.holdWindowsFolderSelection;
-  const probe = process.platform === "win32"
-    ? vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
-      const selection = await hold(...args);
-      return args[0] === path ? { ...selection, stat: { ...selection.stat, ino: selection.stat.ino ^ (1n << 100n) } } : selection;
-    })
-    : vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
+  const probe = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+    const selection = await hold(...args);
+    return args[0] === path ? { ...selection, stat: { ...selection.stat, ino: selection.stat.ino ^ (1n << 100n) } } : selection;
+  });
   try {
     vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
     await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toEqual({

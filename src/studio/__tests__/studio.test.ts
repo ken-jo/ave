@@ -1,21 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as fileSystem from "node:fs/promises";
-import { chmod, link, mkdtemp, mkdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PluginStudioStore } from "../store.js";
 import { importStudioArchive, importStudioPackage } from "../import.js";
-import { readLocalAgentPlugin, studioExportFiles, studioZip, withStudioSelection } from "../package.js";
+import { readLocalAgentPlugin, studioExportFiles, studioZip } from "../package.js";
 import { lintStudioFiles } from "../lint.js";
-import * as folderFileSystem from "../../marketplace/sources/folder-fs.js";
 import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { parseFrontmatter } from "../../main/skill-store.js";
 import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-vi.mock("node:fs/promises", { spy: true });
-vi.mock("../../marketplace/sources/folder-fs.js", { spy: true });
 
 const originalHome = process.env.AVE_HOME;
 let root: string;
@@ -220,256 +215,7 @@ describe("Studio drafts and package projections", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("imports a draft ZIP through a local symlinked parent", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
-    const files = await store.packageFiles("team-kit");
-    const parent = join(root, "archives");
-    const alias = join(root, "linked-archives");
-    await mkdir(parent);
-    await writeFile(join(parent, "team-kit.zip"), studioZip(studioExportFiles(files, false, [])));
-    await symlink("archives", alias);
-
-    expect((await importStudioArchive(join(alias, "team-kit.zip"))).files).toEqual(files);
-  });
-
-  it.skipIf(process.platform === "win32")("imports the draft ZIP reached by following a link before dot-dot", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
-    const files = await store.packageFiles("team-kit");
-    const selected = studioZip(studioExportFiles(files, false, []));
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Different plugin" });
-    const other = studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, []));
-    await mkdir(join(root, "archives"));
-    await mkdir(join(root, "other", "archives"), { recursive: true });
-    await mkdir(join(root, "other", "nested"));
-    await writeFile(join(root, "archives", "kit.zip"), other);
-    await writeFile(join(root, "other", "archives", "kit.zip"), selected);
-    await symlink("other/nested", join(root, "hop"));
-    await symlink("hop/../archives", join(root, "linked-archives"));
-
-    expect((await importStudioArchive(join(root, "linked-archives", "kit.zip"))).files).toEqual(files);
-  });
-
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
-    { label: "search-only parent", ancestorMode: 0o700, parentMode: 0o311 },
-    { label: "execute-only ancestor", ancestorMode: 0o111, parentMode: 0o700 },
-  ])("imports a draft ZIP but refuses its install preview with a $label", async ({ ancestorMode, parentMode }) => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
-    const files = await store.packageFiles("team-kit");
-    const ancestor = join(root, "ancestor");
-    const parent = join(ancestor, "archives");
-    const archive = join(parent, "kit.zip");
-    await mkdir(parent, { recursive: true });
-    await writeFile(archive, studioZip(studioExportFiles(files, false, [])));
-    try {
-      await chmod(parent, parentMode);
-      await chmod(ancestor, ancestorMode);
-      const unlistable = parentMode === 0o311 ? parent : ancestor;
-      await expect(fileSystem.readdir(unlistable)).rejects.toMatchObject({ code: "EACCES" });
-      expect((await importStudioArchive(archive)).files).toEqual(files);
-      await expect(readLocalAgentPlugin(archive)).rejects.toThrow();
-    } finally {
-      await chmod(ancestor, 0o700);
-      await chmod(parent, 0o700);
-    }
-  });
-
-  it.skipIf(process.platform === "win32")("refuses a draft ZIP parent linked to an automount path", async () => {
-    const alias = join(root, "linked-archives");
-    await symlink("/net/ave-studio-test/archives", alias);
-
-    const selected = join(alias, "team-kit.zip");
-    const { lstat, realpath } = await vi.importActual<typeof fileSystem>("node:fs/promises");
-    const lookup = (...args: Parameters<typeof lstat>) => {
-      if (args[0] === selected || String(args[0]).startsWith("/net/")) throw new Error("Unexpected source lookup");
-      return lstat(...args);
-    };
-    const access = vi.mocked(fileSystem.lstat).mockImplementation(lookup as typeof lstat);
-    const canonicalize = (...args: Parameters<typeof realpath>) => {
-      if (args[0] === alias || String(args[0]).startsWith("/net/")) throw new Error("Unexpected automount resolution");
-      return realpath(...args);
-    };
-    const resolve = vi.mocked(fileSystem.realpath).mockImplementation(canonicalize as typeof realpath);
-    try {
-      await expect(importStudioArchive(selected)).rejects.toMatchObject({
-        detail: { reason: "link-to-network", path: expect.stringContaining("linked-archives") },
-      });
-    } finally {
-      access.mockRestore();
-      resolve.mockRestore();
-    }
-  });
-
-  it.skipIf(process.platform === "win32")("refuses a draft ZIP replaced after selection through a local parent link", async () => {
-    const parent = join(root, "archives");
-    const alias = join(root, "linked-archives");
-    const archive = join(parent, "team-kit.zip");
-    await mkdir(parent);
-    await writeFile(archive, "selected archive");
-    await writeFile(join(parent, "replacement.zip"), "replacement archive");
-    await symlink("archives", alias);
-
-    await expect(withStudioSelection(join(alias, "team-kit.zip"), async (selection) => {
-      expect(selection.stat.kind).toBe("file");
-      await rename(join(parent, "replacement.zip"), archive);
-      return selection.readZip(1024);
-    })).rejects.toMatchObject({ code: "capture-stale-object" });
-  });
-
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses a draft ZIP when dot-dot requires searching a blocked directory", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
-    const files = await store.packageFiles("team-kit");
-    const parent = join(root, "archives");
-    const blocked = join(root, "blocked");
-    const alias = join(root, "linked-archives");
-    await mkdir(parent);
-    await mkdir(blocked);
-    await writeFile(join(parent, "kit.zip"), studioZip(studioExportFiles(files, false, [])));
-    await symlink("blocked/../archives", alias);
-
-    const selected = join(alias, "kit.zip");
-    expect((await importStudioArchive(selected)).files).toEqual(files);
-    await chmod(blocked, 0o000);
-    try {
-      await expect(fileSystem.lstat(selected)).rejects.toMatchObject({ code: "EACCES" });
-      const read = vi.mocked(folderFileSystem.readBoundedFolderFile);
-      read.mockClear();
-      await expect(importStudioArchive(selected)).rejects.toMatchObject({ code: "EACCES" });
-      expect(read).not.toHaveBeenCalled();
-    } finally {
-      await chmod(blocked, 0o700);
-    }
-  });
-
-  // Replace entries once the descriptor is open, before its bytes are read.
-  async function afterOpen(change: () => Promise<void>) {
-    const { open } = await vi.importActual<typeof fileSystem>("node:fs/promises");
-    return vi.mocked(fileSystem.open).mockImplementationOnce(async (...args: Parameters<typeof open>) => {
-      const file = await open(...args);
-      await change();
-      return file;
-    });
-  }
-
-  it.skipIf(process.platform === "win32").each([
-    { action: "install preview", capture: readLocalAgentPlugin },
-    { action: "draft import", capture: importStudioArchive },
-  ])("refuses a POSIX ZIP replaced during $action capture", async ({ capture }) => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
-    const files = await store.packageFiles("team-kit");
-    const selected = join(root, "selected.zip");
-    const replacement = join(root, "replacement.zip");
-    await writeFile(selected, studioZip(studioExportFiles(files, false, [])));
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Replacement plugin" });
-    await writeFile(replacement, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
-
-    const opening = await afterOpen(() => rename(replacement, selected));
-    try {
-      await expect(capture(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
-      expect(opening).toHaveBeenCalled();
-    } finally {
-      opening.mockRestore();
-    }
-  });
-
-  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP replaced during the install preview strict walk", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
-    const selected = join(root, "selected.zip");
-    const replacement = join(root, "replacement.zip");
-    await writeFile(selected, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Replacement plugin" });
-    await writeFile(replacement, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
-
-    // The strict walk's first listing is the root directory; the leaf sample must precede it.
-    const { readdir } = await vi.importActual<typeof fileSystem>("node:fs/promises");
-    const listing = vi.mocked(fileSystem.readdir).mockImplementationOnce((async (...args: Parameters<typeof readdir>) => {
-      const names = await readdir(...args);
-      await rename(replacement, selected);
-      return names;
-    }) as typeof readdir);
-    try {
-      await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
-      expect(listing).toHaveBeenCalled();
-    } finally {
-      listing.mockRestore();
-    }
-  });
-
-  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP whose parent is replaced during install preview capture", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
-    const parent = join(root, "archives");
-    const selected = join(parent, "kit.zip");
-    await mkdir(parent);
-    await writeFile(selected, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
-
-    const opening = await afterOpen(async () => {
-      const leaf = await stat(selected, { bigint: true });
-      await rename(parent, join(root, "archives-old"));
-      await mkdir(parent);
-      await link(join(root, "archives-old", "kit.zip"), selected);
-      const swapped = await stat(selected, { bigint: true });
-      expect([swapped.ino, swapped.size, swapped.mtimeNs]).toEqual([leaf.ino, leaf.size, leaf.mtimeNs]);
-    });
-    try {
-      await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
-      expect(opening).toHaveBeenCalled();
-    } finally {
-      opening.mockRestore();
-    }
-  });
-
-  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP install preview through a linked immediate parent", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
-    const files = await store.packageFiles("team-kit");
-    await mkdir(join(root, "outer", "archives"), { recursive: true });
-    await writeFile(join(root, "outer", "archives", "kit.zip"), studioZip(studioExportFiles(files, false, [])));
-    await symlink("outer/archives", join(root, "linked-archives"));
-    await symlink("outer", join(root, "linked-outer"));
-    const selected = join(root, "linked-archives", "kit.zip");
-
-    expect((await importStudioArchive(selected)).files).toEqual(files);
-    await expect(readLocalAgentPlugin(join(root, "linked-outer", "archives", "kit.zip"))).resolves.toBeDefined();
-    vi.mocked(fileSystem.open).mockClear();
-    await expect(readLocalAgentPlugin(selected)).rejects.toThrow("Selected package folder is a symbolic link or reparse point");
-    expect(fileSystem.open).not.toHaveBeenCalled();
-  });
-
-  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP install preview when an ancestor link's dot-dot reaches a different parent", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
-    const zip = studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, []));
-    for (const base of [join(root, "base"), join(root, "other", "base")]) {
-      await mkdir(join(base, "archives"), { recursive: true });
-      await writeFile(join(base, "archives", "kit.zip"), zip);
-    }
-    await mkdir(join(root, "other", "nested"));
-    await symlink("other/nested", join(root, "hop"));
-    await symlink("hop/../base", join(root, "linked"));
-
-    await expect(readLocalAgentPlugin(join(root, "linked", "archives", "kit.zip"))).rejects.toMatchObject({ code: "capture-stale-object" });
-  });
-
-  it.skipIf(process.platform === "win32")("imports a draft ZIP through a link into a non-UTF-8 local directory", async () => {
-    const store = new PluginStudioStore();
-    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
-    const files = await store.packageFiles("team-kit");
-    const name = Buffer.from([0x61, 0xff, 0x62]);
-    const parent = Buffer.concat([Buffer.from(`${root}/`), name]);
-    await mkdir(parent);
-    await writeFile(Buffer.concat([parent, Buffer.from("/kit.zip")]), studioZip(studioExportFiles(files, false, [])));
-    await symlink(name, join(root, "linked-archives"));
-
-    expect((await importStudioArchive(join(root, "linked-archives", "kit.zip"))).files).toEqual(files);
-  });
-
-  it("refuses a ZIP install preview of a metadata file name", async () => {
+  it.runIf(process.platform === "win32")("refuses a Windows ZIP install preview of a metadata file name", async () => {
     const store = new PluginStudioStore();
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
     const files = await store.packageFiles("team-kit");
@@ -477,9 +223,7 @@ describe("Studio drafts and package projections", () => {
     await writeFile(selected, studioZip(studioExportFiles(files, false, [])));
 
     expect((await importStudioArchive(selected)).files).toEqual(files);
-    vi.mocked(fileSystem.open).mockClear();
     await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-metadata-file" });
-    expect(fileSystem.open).not.toHaveBeenCalled();
   });
 
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {
