@@ -7,6 +7,7 @@ import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginMa
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -22,10 +23,14 @@ import { discoverAgentPluginComponents } from "./agent-plugin-components.js";
 import type { AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
+import type { AgentPluginComponents } from "../catalog/types.js";
+import type { AgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
+import { bindFolderAgentPluginProjection, readFolderAgentPluginProjection, readVerifiedFolderAgentPlugin, verifyAgentPluginProjectionFiles, type InstalledAgentPluginProjection } from "./installed-agent-plugin-projection.js";
+import { isRecord } from "../../shared/is-record.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
 import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
-import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
+import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -55,6 +60,42 @@ export interface StagedContent {
   minAppVersion: string | null;
   hostProtocol: string | null;
   diagnostics?: ReturnType<typeof discoverAgentPluginComponents>["diagnostics"];
+  projection?: InstalledAgentPluginProjection;
+}
+
+type StagedAgentPlugin = StagedContent & { authoredVersion: string | null; content: Extract<ParsedContent, { kind: "agent-plugin" }> };
+
+function projectedContent(projection: InstalledAgentPluginProjection, files: readonly ContentFile[]): StagedAgentPlugin["content"] {
+  verifyAgentPluginProjectionFiles(projection, files);
+  return { kind: "agent-plugin", components: projection.components, references: projection.references, files };
+}
+
+/** Stage only the reviewed regular-file projection of a folder capture. */
+export function stageAgentPluginRecord(record: AgentPluginPackageRecord, reviewedPlan?: PackagePlan): StagedAgentPlugin {
+  const descriptor = record.descriptor();
+  const plan = reviewedPlan ?? {
+    kind: "agent-plugin" as const, name: descriptor.name, version: descriptor.version, sourceId: null,
+    sourceOrigin: null, snapshotCommit: null, packagePath: "",
+    ...(record.authoredVersion !== undefined ? { authoredVersion: record.authoredVersion } : {}),
+  };
+  if (plan.kind !== "agent-plugin" || plan.name !== descriptor.name || plan.version !== descriptor.version
+    || plan.authoredVersion !== record.authoredVersion) {
+    throw new Error("Reviewed plan differs from the Agent Plugin record");
+  }
+  const files = record.installFiles();
+  if (digestOf(files) !== record.installDigest) throw new Error("Agent Plugin record differs from its install digest");
+  const projection: InstalledAgentPluginProjection = {
+    format: 1, recordDigest: record.recordDigest,
+    minAppVersion: reviewedPlan ? descriptor.minAppVersion : record.declaredMinimum, hostProtocol: descriptor.hostProtocol ?? null,
+    components: descriptor.payload.components as AgentPluginComponents, references: record.entryReferences(),
+    executablePaths: files.filter(({ executable }) => executable).map(({ path }) => path),
+    diagnostics: record.diagnostics.map((item) => ({ ...item })), skipped: [...record.skipped],
+  };
+  return {
+    plan: { ...plan, kind: "agent-plugin" }, files, contentSha256: record.installDigest, projection,
+    content: projectedContent(projection, files), minAppVersion: projection.minAppVersion, hostProtocol: projection.hostProtocol,
+    authoredVersion: record.manifestVersion,
+  };
 }
 
 export function stagedConsent(staged: StagedContent): ConsentFingerprint {
@@ -103,6 +144,9 @@ function asDataPlan(plan: PackagePlan): DataContentPlan {
 /** Descriptor identity, file rules and entry parsing must all pass before staging succeeds. */
 export async function stageContentPackage(plan: PackagePlan, access: RepositoryAccess, options: StageOptions): Promise<StagedContent> {
   const dataPlan = asDataPlan(plan);
+  if (dataPlan.kind === "agent-plugin" && isFolderRevision(dataPlan.versionCommit)) {
+    throw new Error("Folder Agent Plugin staging requires a package record");
+  }
   const descriptor: PackageDescriptor = await readDescriptorAtVersion(dataPlan, access);
   const rule = CONTENT_RULES[dataPlan.kind];
   const scratch = bindAveHomeFiles(options.workRoot);
@@ -121,10 +165,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
     }
     checkContentFiles(dataPlan.kind, files);
     const contentSha256 = digestOf(files);
-    const portableFolder = access.direct && isFolderRevision(dataPlan.versionCommit)
-      && !exported.some((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE);
     const content = parseContent(dataPlan.kind, files, {
-      ...(portableFolder ? { localTreeSha256: contentSha256 } : {}),
       name: dataPlan.name,
       version: descriptor.version,
       minAppVersion: descriptor.minAppVersion,
@@ -268,8 +309,12 @@ export class ContentStore {
     throw unavailable();
   }
 
-  list(purpose: "active" | "management" = "active"): LedgerEntry[] {
+  list(purpose: "active" | "management" | "admission" = "active"): LedgerEntry[] {
     return this.ledger.list(undefined, undefined, purpose);
+  }
+
+  get heldInstall(): LedgerEntry | undefined {
+    return this.ledger.heldInstall;
   }
 
   hasVerifiedInventory(): boolean {
@@ -277,7 +322,7 @@ export class ContentStore {
   }
 
   installed(kind: ContentKind, name: string): InstalledPackage | null {
-    const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
+    const entry = this.ledger.list(kind, undefined, "admission").find((entry) => entry.name === name);
     return entry ? {
       kind, name,
       version: entry.origin.sourceId === null && isSettingsOwnedContent(kind) ? null : entry.version,
@@ -309,12 +354,13 @@ export class ContentStore {
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
       const action = classifyInstall(plan, this.installed(plan.kind, plan.name), options);
-      const consent = stagedConsent(staged);
+      const projection = staged.projection && structuredClone(staged.projection);
+      const content = projection ? projectedContent(projection, files) : staged.content;
+      const consent = stagedConsent({ ...staged, content });
       options.assertConsent?.(consent);
       await this.assertClaimFree(staged);
       if (digestOf(files) !== contentSha256) throw new Error("the staged files do not match the package digest");
-      // Project executable mode from the verified staged tree for install readback.
-      const readbackDigest = process.platform === "win32"
+      const readbackDigest = process.platform === "win32" && !projection
         ? digestOf(files.map((file) => ({ ...file, executable: installedExecutable(installFileMode(file)) })))
         : contentSha256;
       const installId = randomUUID();
@@ -336,8 +382,20 @@ export class ContentStore {
           consent,
         },
       };
+      if (projection) {
+        if (!requiresAgentPluginReceipt(entry)) throw new Error("Folder projection requires a local Agent Plugin receipt");
+        entry.origin.agentPluginReceipt = bindFolderAgentPluginProjection(entry, projection);
+        readFolderAgentPluginProjection(entry);
+        if (content.kind !== "agent-plugin" || projection.minAppVersion !== staged.minAppVersion || projection.hostProtocol !== staged.hostProtocol
+          || projection.executablePaths.length !== files.filter(({ executable }) => executable).length
+          || projection.executablePaths.some((path) => !files.some((file) => file.path === path && file.executable === true))) {
+          throw new Error("Staged Agent Plugin differs from its projection");
+        }
+      } else if (requiresAgentPluginReceipt(entry)) {
+        if (entry.origin.sourceId !== null) throw new Error("Folder Agent Plugin install requires a package record");
+        entry.origin.agentPluginReceipt = { provenance: "local-package" };
+      }
       if (validateSettingsSelection) {
-        const content = staged.content;
         const credentialRevision = content.kind === "provider" && "preset" in content
           ? this.options.activation.providerCredentialRevision?.(content.preset, installId) : undefined;
         entry.settingsBinding = {
@@ -352,21 +410,22 @@ export class ContentStore {
         for (const file of files) {
           const target = join(dir, ...file.path.split("/"));
           await this.#files.mkdir(dirname(target), { recursive: true });
-          await this.#files.write(target, file.data, { mode: installFileMode(file) });
+          await this.#files.write(target, file.data, { mode: installFileMode(file), flag: "wx" });
         }
-        await readVerifiedInstalledFiles(dir, readbackDigest);
+        const verified = await readVerifiedInstalledFiles(dir, readbackDigest, projection?.executablePaths);
+        const verifiedContent = projection ? projectedContent(projection, verified) : content;
         let activated: { retired: Promise<void> };
         if (process.platform === "win32") {
           if (validateSettingsSelection) await this.ledger.stageSettingsRevision(entry, validateSettingsSelection);
           const select: ContentSelection | null = validateSettingsSelection ? null : async (publication) => {
-            const passive = await this.prepareProjection(entry, { entry, content: staged.content, dir });
+            const passive = await this.prepareProjection(entry, { entry, content: verifiedContent, dir });
             await this.ledger.put(entry, {
               validate: () => { passive?.validate(); publication?.validate(); },
               publish: () => { publication?.publish(); passive?.publish(); },
             });
           };
           assertAveHomeAcceptsInstalls();
-          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents, select,
+          activated = await this.options.activation.activate(verifiedContent, entry, previous, options.adopt === true, dir, options.componentConsents, select,
             validateSettingsSelection && (() => validateSettingsSelection(entry)));
           if (this.ledger.get(entry.kind, entry.name)?.origin.installId !== installId) {
             if (validateSettingsSelection) throw new Error("Prepared content selection missing");
@@ -378,7 +437,7 @@ export class ContentStore {
         await this.ledger.put(entry);
         try {
           assertAveHomeAcceptsInstalls();
-          activated = await this.options.activation.activate(staged.content, entry, previous, options.adopt === true, dir, options.componentConsents);
+          activated = await this.options.activation.activate(verifiedContent, entry, previous, options.adopt === true, dir, options.componentConsents);
         } catch (error) {
           await undo([["restore the ledger entry", () => (previous ? this.ledger.put(previous) : this.ledger.remove(entry.kind, entry.name))]]);
           throw error;
@@ -495,13 +554,17 @@ export class ContentStore {
   }
 
   /** Policy-locked source bindings cannot be removed; absent packages return null. */
-  async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy): Promise<LedgerEntry | null> {
+  async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy, expectedSelection?: LedgerEntry): Promise<LedgerEntry | null> {
     return this.mutate(async () => {
+      const selected = this.ledger.get(kind, name);
+      if (expectedSelection && !isDeepStrictEqual(selected, expectedSelection)) {
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content selection changed before removal");
+      }
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(kind, name);
-      const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
+      const entry = expectedSelection ? selected : this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
       if (!entry) return null;
       this.ledger.assertNoPendingInstall(kind, name);
-      const repairing = this.ledger.get(kind, name) === undefined;
+      const repairing = selected === undefined;
       // A repair row's source comes from an exact selector. An unbound row preserves any requirement for the package.
       const sourceId = entry.origin.sourceId ?? (repairing ? requiredByPolicy(policy, kind, name)?.source ?? null : null);
       assertNotRequiredByPolicy(policy, kind, name, sourceId, "uninstall");
@@ -556,6 +619,12 @@ export class ContentStore {
   ): Promise<ConsentFingerprint | null> {
     const entry = this.ledger.get(kind, name);
     if (!entry) return null;
+    if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
+      const loaded = await this.serialize(() => this.loadOne(entry));
+      if (!("content" in loaded) || loaded.content.kind !== "agent-plugin") return unknownConsent(kind);
+      const { minAppVersion, hostProtocol } = readFolderAgentPluginProjection(entry);
+      return agentPluginConsent({ minAppVersion, hostProtocol, components: loaded.content.components, files: loaded.content.files });
+    }
     if (entry.origin.consent) return entry.origin.consent;
     const loaded = await this.serialize(() => this.loadOne(entry));
     if (!("content" in loaded)) return unknownConsent(kind);
@@ -609,6 +678,11 @@ export class ContentStore {
     if (!isDataContentKind(entry.kind)) return { entry, problem: `${entry.kind} packages are not applied by this build` };
     try {
       const dir = this.packageDir(entry);
+      if (requiresAgentPluginReceipt(entry) && !legacyAgentPluginReceipt(entry)) {
+        const { projection, files } = await readVerifiedFolderAgentPlugin(entry, dir);
+        return { entry, content: { kind: "agent-plugin", components: projection.components, references: projection.references, files }, dir };
+      }
+      if (!requiresAgentPluginReceipt(entry) && entry.origin.agentPluginReceipt !== undefined) throw new Error("Unexpected Agent Plugin receipt");
       const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
@@ -634,4 +708,10 @@ export class ContentStore {
       return { entry, problem: errorMessage(error) };
     }
   }
+}
+
+function legacyAgentPluginReceipt(entry: LedgerEntry): boolean {
+  const receipt: unknown = entry.origin.agentPluginReceipt;
+  return isRecord(receipt) && Object.keys(receipt).length === 1
+    && (receipt.provenance === "legacy-v1" || (receipt.provenance === "local-package" && entry.origin.sourceId === null));
 }

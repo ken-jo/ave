@@ -280,7 +280,7 @@ describe("installed content mutation admission", () => {
     if (!installed.origin.installId) throw new Error("Expected a new install identity");
     const prior: ledgerModule.LedgerEntry = {
       ...installed, kind: "skill",
-      origin: { ...installed.origin, sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), consent: undefined,
+      origin: { ...installed.origin, sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), consent: undefined, agentPluginReceipt: undefined,
         payloadDir: ledgerModule.installPayloadDir("skill", installed.name, installed.origin.installId) },
     };
     const installId = "10000000-1000-4000-8000-100000000000";

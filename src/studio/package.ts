@@ -5,6 +5,7 @@ import { canonicalStringify } from "../shared/canonical-json.js";
 import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
 import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree, isSkippedFolderEntry } from "../marketplace/sources/folder-tree.js";
+import { buildAgentPluginPackageRecord } from "../marketplace/sources/agent-plugin-package-record.js";
 import { normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
@@ -316,24 +317,36 @@ export async function readLocalAgentPlugin(path: string) {
   if (process.platform === "win32") return withStudioSelection(path, readWindowsAgentPlugin, { strictZip: true });
   const stat = await lstat(path, { bigint: true });
   if (stat.isSymbolicLink()) throw new Error("A package file cannot be a symbolic link");
-  let capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence };
-  if (stat.isDirectory()) capture = await (await openStudioFolder(path, stat)).readLocalAgentPluginFiles();
-  else if (stat.isFile() && basename(path).toLowerCase().endsWith(".zip")) capture = await readStudioArchive(path, stat);
-  else throw new Error("Select a package directory or zip file");
-  return localAgentPlugin(capture);
+  if (stat.isDirectory()) return folderAgentPlugin(await openStudioFolder(path, stat));
+  if (!stat.isFile() || !basename(path).toLowerCase().endsWith(".zip")) throw new Error("Select a package directory or zip file");
+  return archiveAgentPlugin(await readStudioArchive(path, stat));
 }
 
 async function readWindowsAgentPlugin(selection: StudioSelection) {
   const { path, stat } = selection;
   if (stat.kind === "link") throw new Error("A package file cannot be a symbolic link");
-  let capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence };
-  if (stat.kind === "directory") capture = await (await selection.openFolder()).readLocalAgentPluginFiles();
-  else if (stat.kind === "file" && basename(path).toLowerCase().endsWith(".zip")) capture = await readSelectedStudioArchive(selection);
-  else throw new Error("Select a package directory or zip file");
-  return localAgentPlugin(capture);
+  if (stat.kind === "directory") return folderAgentPlugin(await selection.openFolder());
+  if (stat.kind !== "file" || !basename(path).toLowerCase().endsWith(".zip")) throw new Error("Select a package directory or zip file");
+  return archiveAgentPlugin(await readSelectedStudioArchive(selection));
 }
 
-function localAgentPlugin(capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence }) {
+async function folderAgentPlugin(folder: FolderTree) {
+  const capture = await folder.readAgentPluginPackage("");
+  let descriptor: PackageDescriptor | null = null;
+  if (capture.descriptor) {
+    const checked = validateDescriptorText(capture.descriptor.data.toString("utf8"), { direct: true });
+    if (!checked.ok) throw new Error(checked.error);
+    descriptor = checked.value;
+    if (descriptor.kind !== "agent-plugin") throw new Error("Selected file is not an agent plugin");
+  }
+  const record = buildAgentPluginPackageRecord({ ...capture, files: capture.files.filter(({ path }) => !isLegacyProjection(path)) }, descriptor, "studio");
+  const diagnostics = [...record.diagnostics, ...record.ignoredManifestFields].map(({ subject, message }): StudioDiagnostic =>
+    ({ group: "lost", path: subject, message }));
+  return { record, files: record.installFiles(), descriptor: record.descriptor(), treeDigest: record.installDigest,
+    declaredMinimum: record.declaredMinimum, diagnostics, evidence: capture.evidence };
+}
+
+function archiveAgentPlugin(capture: { files: AgentPluginFile[]; evidence: AgentPluginFolderEvidence }) {
   const descriptorBytes = capture.files.find((file) => file.path === MARKETPLACE_DESCRIPTOR_FILE)?.data;
   const files = capture.files.filter((file) => file.path !== MARKETPLACE_DESCRIPTOR_FILE && !isLegacyProjection(file.path));
   checkContentFiles("agent-plugin", files, { localAgentPlugin: !descriptorBytes });
@@ -363,5 +376,5 @@ function localAgentPlugin(capture: { files: AgentPluginFile[]; evidence: AgentPl
     onIgnoredField: (path, message) => diagnostics.push({ group: "lost", path, message }),
   });
   const declaredMinimum = descriptorBytes ? descriptor.minAppVersion : manifest.extensions?.[AVE_EXTENSION_NAMESPACE]?.requires?.minAppVersion ?? null;
-  return { files, descriptor, treeDigest: digest, declaredMinimum, diagnostics, evidence: capture.evidence };
+  return { record: null, files, descriptor, treeDigest: digest, declaredMinimum, diagnostics, evidence: capture.evidence };
 }

@@ -53,7 +53,8 @@ import { aggregateCatalog, findRevocation, versionExclusions, type CatalogRow, t
 import { hasVersionTree, PACKAGE_KINDS, type AgentPluginComponents, type CatalogExclusion, type IndexVersion, type PackageKind, type PluginAuthority } from "../catalog/types.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { credentialRefusal } from "../catalog/validate.js";
-import { stageContentPackage, stagedConsent, type StagedContent } from "../content/store.js";
+import { stageAgentPluginRecord, stageContentPackage, stagedConsent, type StagedContent } from "../content/store.js";
+import type { LedgerEntry } from "../content/ledger.js";
 import { componentDelta } from "./component-delta.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { holdsCredential } from "../../shared/dlp.js";
@@ -61,11 +62,10 @@ import { ConfirmationRequiredError, MarketplaceError, isMarketplaceError, type E
 import { BareRepo, type ExportLimits } from "../git/repo.js";
 import type { GitCommands, GitRemote } from "../git/run-git.js";
 import type { CatalogSource, NetworkGate } from "../net/network-gate.js";
-import { classifyFolder, normalizeSourceInput, resolveFolderRoot, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
-import type { FolderIdentity } from "../sources/folder-fs.js";
+import { classifyFolder, folderMoved, normalizeSourceInput, resolveFolderRoot, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
 import { normalizeSourceHost, type NormalizedSourceUrl } from "../net/source-url.js";
-import { candidateVersion, planPackage, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
-import { classifyInstall, comparePackageVersions, updateFor, type InstalledPackage } from "../resolve/identity.js";
+import { candidateVersion, descriptorDiffersFromIndex, planPackage, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
+import { classifyInstall, comparePackageVersions, updateFor } from "../resolve/identity.js";
 import { assertMcpRuntimePinned, resolveMcpPackage, runtimeFromServerJson, type ResolvedMcpServer } from "../resolve/mcp.js";
 import { planPluginVersion, runFolderRung, runPluginLadder, type LadderDeps, type PluginInstallPlan, type StagedPluginArtifact } from "../resolve/plugin-ladder.js";
 import type { AppliedDefaults } from "../boot-installs/applied.js";
@@ -84,6 +84,7 @@ import { runLegacyMigration } from "../migration/run.js";
 import { readDirectPackage } from "../sources/direct-package.js";
 import { isReservedSourceId, isSourceId, OFFICIAL_MARKETPLACE, type SourceAuth } from "../sources/official.js";
 import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy, type PackageKey, type PolicySource, type PolicyUpdate } from "../sources/policy.js";
+import type { AgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
 import type { FolderFs } from "../sources/folder-fs.js";
 import { FolderTree } from "../sources/folder-tree.js";
 import { confirmationsFor, sourceIdentity, type GitSource, type ResolvedSource, type SourceOrigin, type SourceRegistry, type SourceState } from "../sources/registry.js";
@@ -103,7 +104,7 @@ import { OperationLock } from "./operation-lock.js";
 import { withMarketplaceInstall } from "./install-lifecycle.js";
 import { KeyedMutex, type MutexLease } from "./keyed-mutex.js";
 import { Tickets } from "./tickets.js";
-import type { ComponentApprovalState, InstallerPorts, InstalledRecord, TokenStore } from "./ports.js";
+import { contentInstallRecord, type ComponentApprovalState, type InstallerPorts, type InstalledRecord, type TokenStore } from "./ports.js";
 import {
   authorityDelta,
   authorityView,
@@ -130,11 +131,10 @@ export interface StoredInstallKey {
 type ContentPlan = PackagePlan & { kind: Exclude<PackageKind, "plugin" | "mcp"> };
 
 /** A folder plan owns a staged capture, removed when consumed or dropped. */
-interface CapturedFolder {
-  dir: string;
-  access: RepositoryAccess;
-  notInstalled: string[];
-}
+type CapturedFolder = { dir: string; notInstalled: string[] } & (
+  | { kind: "legacy"; access: RepositoryAccess }
+  | { kind: "agent-plugin"; record: AgentPluginPackageRecord; sourceId: string; path: string; readAt: string }
+);
 
 /** A pre-lock decision remains valid only while the installed receipt identity is unchanged. */
 type InstallIdentity = { sourceId: string | null; version: string | null; originCommit: string | null; digest: string | null; authoredVersion?: string | null } | null;
@@ -232,7 +232,8 @@ export type AppliedState =
   | { state: "applied" | "applied-not-running" }
   | { state: "approval-pending"; pendingApproval: { installId: string; consentDelta: ConsentDelta; components: ReviewedComponentConsent[] } | null };
 
-type RevokedInstall = { record: InstalledRecord & { sourceId: string }; revocation: RevocationFeed["rules"][number] };
+type SettledInstall = InstalledRecord & { selection?: LedgerEntry };
+type RevokedInstall = { record: SettledInstall & { sourceId: string }; revocation: RevocationFeed["rules"][number] };
 
 /** Unbound installs have no source revocations. */
 function boundOf(records: readonly InstalledRecord[]): BoundInstall[] {
@@ -240,7 +241,7 @@ function boundOf(records: readonly InstalledRecord[]): BoundInstall[] {
 }
 
 /** Only readable versions can be revoked, and only by their own source. */
-function revokedAmong(records: readonly InstalledRecord[], rules: RevocationFeed["rules"]): RevokedInstall[] {
+function revokedAmong(records: readonly SettledInstall[], rules: RevocationFeed["rules"]): RevokedInstall[] {
   return records.flatMap((record) => {
     // Retired language payloads are inert and remain on disk until explicit removal.
     if (record.kind === "language") return [];
@@ -249,6 +250,13 @@ function revokedAmong(records: readonly InstalledRecord[], rules: RevocationFeed
     const revocation = findRevocation(record.kind, record.name, record.version, rules.filter((rule) => rule.sourceId === sourceId), record.authoredVersion);
     return revocation ? [{ record: { ...record, sourceId }, revocation }] : [];
   });
+}
+
+interface FolderReview {
+  snapshot: SourceSnapshot;
+  origin: "direct" | "custom";
+  selectedPath: string;
+  mappings: ReadonlyMap<string, string | null>;
 }
 
 type HeldPreview = {
@@ -267,8 +275,7 @@ type HeldPreview = {
     auth: SourceAuth;
     token: string | null;
   }
-  /** Preview reads folders in place without copying. */
-  | { transport: "folder"; path: string; dev: bigint; ino: bigint; ancestors: FolderIdentity[] }
+  | ({ transport: "folder"; review?: FolderReview } & FolderRoot)
 );
 
 export interface MarketplaceServiceOptions {
@@ -889,6 +896,10 @@ export class MarketplaceService implements RetirementEntryLookup {
     return this.operation(() => this.previewSourceNow(request));
   }
 
+  cancelSourcePreview(previewId: string): void {
+    this.previews.cancel(previewId);
+  }
+
   /** Require lexical consent before lookups, resolved-address consent before git, then read the repository. */
   private async previewSourceNow(request: SourcePreviewRequest): Promise<SourcePreviewResultView> {
     const { platform, home } = this.options.folders;
@@ -1011,12 +1022,14 @@ export class MarketplaceService implements RetirementEntryLookup {
     const networkConsented = confirmed.has("network-folder");
     // A policy block needs no classification: it ends the preview before any call at all.
     this.options.gate.checkFolderPolicy(path);
+    const mappings = new Map<string, string | null>();
+    const classify = (target: string) => this.classifyReviewedFolder(target, mappings);
     let root: FolderRoot;
     let network: FolderNetwork;
     try {
-      this.options.gate.checkFolder(path, await classifyFolder(path, platform, fs), confirmed);
+      this.options.gate.checkFolder(path, await classify(path), confirmed);
       root = await resolveFolderRoot(path, platform, fs, networkConsented);
-      network = await classifyFolder(root.path, platform, fs);
+      network = await classify(root.path);
       // Canonical-path policy and network checks can still refuse the preview.
       this.options.gate.checkFolder(root.path, network, confirmed);
     } catch (error) {
@@ -1030,7 +1043,11 @@ export class MarketplaceService implements RetirementEntryLookup {
     const built = await new SnapshotBuilder(tree, { id: sourceId, origin: "custom", rootName }).build(this.now().toISOString());
     if (built.ok) {
       const suggestedId = this.freeId([idFrom(built.snapshot.marketplace.name), idFrom(rootName)]);
-      const held = this.previews.issue({ transport: "folder", sourceId, path: root.path, dev: root.dev, ino: root.ino, ancestors: root.ancestors, origin: "custom", suggestedId, acknowledged });
+      const review: FolderReview | undefined = built.indexedAgentPlugins
+        ? { snapshot: built.snapshot, origin: "custom", selectedPath: path, mappings }
+        : undefined;
+      if (review) await this.recheckFolderReview(root, review, confirmed);
+      const held = this.previews.issue({ transport: "folder", sourceId, ...root, origin: "custom", suggestedId, acknowledged, ...(review ? { review } : {}) });
       return {
         ...marketplacePreview(built.snapshot, held, suggestedId),
         transport: "folder",
@@ -1044,18 +1061,24 @@ export class MarketplaceService implements RetirementEntryLookup {
       };
     }
     if (built.code !== "SOURCE_NOT_A_MARKETPLACE") throw new MarketplaceError(built.code, built.message, built.detail ? { detail: built.detail } : undefined);
-    const read = await readDirectPackage({ tree, path: "", rootName, portableFolder: true });
+    const checkDirect = () => {
+      this.options.gate.checkDirectInstall(root.path);
+    };
+    const builder = new SnapshotBuilder(tree, { id: sourceId, origin: "direct", rootName });
+    const read = await builder.readDirect(checkDirect);
     if (!read) throw new MarketplaceError("SOURCE_NOT_A_MARKETPLACE", `no marketplace and no package in ${root.path}`);
     if (!read.ok) throw new MarketplaceError(read.code, read.error, read.detail ? { detail: read.detail } : undefined);
     // Direct-install policy applies to folders too.
-    this.options.gate.checkDirectInstall(root.path);
+    checkDirect();
     // A direct package read fails the preview; a marketplace drops invalid packages with diagnostics.
-    await tree.packageAt("", read.found.descriptor.kind);
-    const direct = await new SnapshotBuilder(tree, { id: sourceId, origin: "direct", rootName }).build(this.now().toISOString());
+    if (!read.found.folderReview) await tree.packageAt("", read.found.descriptor.kind);
+    const direct = await builder.build(this.now().toISOString(), read);
     if (!direct.ok) throw new MarketplaceError(direct.code, direct.message, direct.detail ? { detail: direct.detail } : undefined);
     const { descriptor, detectedFrom, versionSynthesized, authoredVersion } = read.found;
     const suggestedId = this.freeId([idFrom(descriptor.name), idFrom(rootName)]);
-    const held = this.previews.issue({ transport: "folder", sourceId, path: root.path, dev: root.dev, ino: root.ino, ancestors: root.ancestors, origin: "direct", suggestedId, acknowledged });
+    const review: FolderReview | undefined = read.found.folderReview ? { snapshot: direct.snapshot, origin: "direct", selectedPath: path, mappings } : undefined;
+    if (review) await this.recheckFolderReview(root, review, confirmed);
+    const held = this.previews.issue({ transport: "folder", sourceId, ...root, origin: "direct", suggestedId, acknowledged, ...(review ? { review } : {}) });
     return {
       type: "package",
       previewId: held.id,
@@ -1075,11 +1098,53 @@ export class MarketplaceService implements RetirementEntryLookup {
       description: descriptor.description ?? null,
       version: descriptor.version,
       versionSynthesized,
+      ...(review ? { diagnostics: direct.snapshot.diagnostics.map((item) => `${item.subject}: ${item.message}`) } : {}),
       ...(authoredVersion !== undefined ? { authoredVersion } : {}),
       runsCode: runsCode(descriptor.kind, descriptor.kind === "agent-plugin" ? descriptor.payload.components as IndexVersion["components"] : undefined),
       credentialHelper: false,
       suggestedId,
     };
+  }
+
+  private classifyReviewedFolder(path: string, mappings: Map<string, string | null>): Promise<FolderNetwork> {
+    const { fs, platform } = this.options.folders;
+    return classifyFolder(path, platform, {
+      ...fs,
+      queryDosDevice: async (drive) => {
+        const mapping = await fs.queryDosDevice(drive);
+        if (mappings.has(drive) && mappings.get(drive) !== mapping) {
+          throw folderMoved(path, path);
+        }
+        mappings.set(drive, mapping);
+        return mapping;
+      },
+    });
+  }
+
+  /** Reopen only the root and reject a remapped drive before any filesystem operation. */
+  private async recheckFolderReview(
+    remembered: FolderRoot,
+    review: FolderReview,
+    confirmed: ReadonlySet<SourceWarning>,
+  ): Promise<void> {
+    const { fs, platform } = this.options.folders;
+    const { selectedPath, mappings } = review;
+    this.options.gate.checkFolderPolicy(selectedPath);
+    this.options.gate.checkFolderPolicy(remembered.path);
+    if (review.origin === "direct") this.options.gate.checkDirectInstall(remembered.path);
+    const checkPaths = async () => {
+      const current = new Map<string, string | null>();
+      const selected = await this.classifyReviewedFolder(selectedPath, current);
+      const canonical = await this.classifyReviewedFolder(remembered.path, current);
+      if (!isDeepStrictEqual(mappings, current)) throw folderMoved(selectedPath, remembered.path);
+      this.options.gate.checkFolder(selectedPath, selected, confirmed);
+      this.options.gate.checkFolder(remembered.path, canonical, confirmed);
+    };
+    await checkPaths();
+    const root = await resolveFolderRoot(selectedPath, platform, fs, confirmed.has("network-folder"), { rejectRootLink: review.origin === "direct" });
+    if (root.path !== remembered.path || root.dev !== remembered.dev || root.ino !== remembered.ino
+      || !isDeepStrictEqual(root.ancestors, remembered.ancestors)) throw folderMoved(selectedPath, root.path);
+    await checkPaths();
   }
 
   /** Write entry and state before moving the repository; a repository without state is treated as lost. */
@@ -1139,6 +1204,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async addFolderNow(request: SourceAddRequest, preview: HeldPreview & { transport: "folder" }): Promise<SourceView> {
     this.options.gate.checkFolderPolicy(preview.path);
     if (preview.origin === "direct") this.options.gate.checkDirectInstall(preview.path);
+    if (preview.review) await this.recheckFolderReview(preview, preview.review, new Set(preview.acknowledged));
     const id = request.id?.trim() || preview.suggestedId;
     await this.registry.addFolder({
       id,
@@ -1149,16 +1215,18 @@ export class MarketplaceService implements RetirementEntryLookup {
       ancestors: preview.ancestors,
       ...(request.label?.trim() ? { label: request.label.trim() } : {}),
       acknowledged: preview.acknowledged,
-    });
-    await this.syncOne(id);
+    }, preview.review && { previewId: preview.sourceId, origin: preview.review.origin, path: preview.path, snapshot: preview.review.snapshot });
+    if (!preview.review) await this.syncOne(id);
     this.catalogChanged();
     return this.sourceView(this.source(id));
   }
 
-  private async installedAll(): Promise<InstalledRecord[]> {
+  private async installedAll(purpose: "management" | "selected" | "admission" = "management"): Promise<SettledInstall[]> {
+    const port = this.options.installers.content;
     const [plugins, content, mcp] = await Promise.all([
       this.options.installers.plugin.list(),
-      this.options.installers.content.list(),
+      purpose === "selected" ? port.selected().then((entries) => entries.map((selection) => ({ ...contentInstallRecord(selection), selection })))
+        : purpose === "admission" ? port.list("admission") : port.list(),
       this.options.installers.mcp.list(),
     ]);
     return [...plugins, ...content, ...mcp];
@@ -1187,7 +1255,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     return { rows, snapshots, shown, badges };
   }
 
-  private entry(row: CatalogRow, installed: InstalledPackage | null, rows: readonly CatalogRow[], sources: ReadonlySet<string>, label: string, badges: readonly SourceBadge[]): CatalogEntryView {
+  private entry(row: CatalogRow, installed: InstalledRecord | null, rows: readonly CatalogRow[], sources: ReadonlySet<string>, label: string, badges: readonly SourceBadge[]): CatalogEntryView {
     return {
       key: { sourceId: row.sourceId, kind: row.kind, name: row.name },
       sourceOrigin: row.sourceOrigin,
@@ -1195,7 +1263,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       displayName: row.package.displayName ?? row.name,
       description: row.package.description ?? "",
       keywords: [...(row.package.keywords ?? [])],
-      state: rowState(row, installed, rows, sources),
+      state: installed?.held ? { state: "unavailable" } : rowState(row, installed, rows, sources),
       required: lockedByPolicy(this.policy, row.kind, row.name, row.sourceId) !== undefined,
       runsCode: runsCode(row.kind, (row.choice.state === "candidate" ? row.choice.version : row.package.versions[0])?.components),
       sourceBadges: [...badges],
@@ -1259,7 +1327,7 @@ export class MarketplaceService implements RetirementEntryLookup {
             displayName: item.name,
             description: "",
             keywords: [],
-            state: { state: "unbound", version: item.version },
+            state: item.held ? { state: "unavailable" } : { state: "unbound", version: item.version },
             required: false,
             runsCode: runsCode(item.kind),
             sourceBadges: [],
@@ -1279,7 +1347,7 @@ export class MarketplaceService implements RetirementEntryLookup {
           displayName: item.name,
           description: "",
           keywords: [],
-          state: existing.has(item.sourceId) ? { state: "installed", version: item.version } : { state: "source-removed", version: item.version },
+          state: item.held ? { state: "unavailable" } : existing.has(item.sourceId) ? { state: "installed", version: item.version } : { state: "source-removed", version: item.version },
           required: lockedByPolicy(this.policy, item.kind, item.name, item.sourceId) !== undefined,
           runsCode: runsCode(item.kind),
           sourceBadges: badges.get(item.sourceId) ?? [],
@@ -1298,8 +1366,8 @@ export class MarketplaceService implements RetirementEntryLookup {
     };
   }
 
-  private async rowContext(key: PackageKeyView) {
-    const installed = await this.installed(key.kind, key.name);
+  private async rowContext(key: PackageKeyView, purpose?: "admission") {
+    const installed = await this.installed(key.kind, key.name, purpose);
     const bound = installed?.sourceId === key.sourceId ? new Set([key.sourceId]) : undefined;
     const { rows, snapshots, shown, badges } = await this.rows(bound);
     const row = rows.find((item) => item.sourceId === key.sourceId && item.kind === key.kind && item.name === key.name);
@@ -1310,15 +1378,15 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   /** Hidden-source details serve bound installs, but all plans require the source to be shown. */
   private async row(key: PackageKeyView): Promise<{ row: CatalogRow; rows: CatalogRow[]; snapshot: SourceSnapshot; label: string; badges: SourceBadge[] }> {
-    const { row, rows, snapshot, source, badges } = await this.rowContext(key);
+    const { row, rows, snapshot, source, badges } = await this.rowContext(key, "admission");
     if (!row || !snapshot || !source) {
       throw new MarketplaceError("PACKAGE_INCOMPATIBLE", `${key.sourceId} does not list ${key.kind} ${key.name}`);
     }
     return { row, rows, snapshot, label: sourceLabel(source, snapshot), badges: badges.get(source.id) ?? [] };
   }
 
-  private async installed(kind: PackageKind, name: string): Promise<InstalledRecord | null> {
-    return (await this.installedAll()).find((item) => item.kind === kind && item.name === name) ?? null;
+  private async installed(kind: PackageKind, name: string, purpose?: "management" | "selected" | "admission"): Promise<SettledInstall | null> {
+    return (await this.installedAll(purpose)).find((item) => item.kind === kind && item.name === name) ?? null;
   }
 
   private async pluginRungViews(source: ResolvedSource, version: IndexVersion, packagePath: string): Promise<InstallPlanView["rungs"]> {
@@ -1396,7 +1464,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       components: shownVersion?.components ?? null,
       // A legacy grant pin has no tree to inspect and no rung that would install it.
       rungs: row.kind === "plugin" && shownTree && shownVersion.artifact ? await this.pluginRungViews(source, shownVersion, row.package.path) : [],
-      versions: versionViews(row, effectiveRevocations(snapshot, context.appVersion), context, installedHere),
+      versions: installed?.held ? [] : versionViews(row, effectiveRevocations(snapshot, context.appVersion), context, installedHere),
     };
   }
 
@@ -1437,10 +1505,22 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async captureFolder(sourceId: string, kind: PackageKind, name: string): Promise<{ captured: CapturedFolder; revision: string }> {
     const dir = await mkdtemp(join(this.options.workRoot, "folder-plan-"));
     try {
-      const { source, snapshot, capture } = await this.options.syncer.captureFolderPackage(sourceId, { kind, name }, dir);
+      const selected = await this.options.syncer.captureFolderPackage(sourceId, { kind, name }, dir);
+      const { source, snapshot } = selected;
+      if ("record" in selected) {
+        return {
+          captured: {
+            kind: "agent-plugin", dir, record: selected.record, sourceId, path: selected.path,
+            readAt: snapshot.fetchedAt,
+            notInstalled: selected.record.diagnostics.map(({ subject, message }) => `${subject}: ${message}`),
+          },
+          revision: snapshot.commit,
+        };
+      }
+      const { capture } = selected;
       const tree = new StagedTree(dir, snapshot.commit, snapshot.fetchedAt, capture.executable);
       return {
-        captured: { dir, access: stagedAccess(tree, source.origin === "direct", rootNameOf(source.path)), notInstalled: capture.notInstalled },
+        captured: { kind: "legacy", dir, access: stagedAccess(tree, source.origin === "direct", rootNameOf(source.path)), notInstalled: capture.notInstalled },
         revision: snapshot.commit,
       };
     } catch (error) {
@@ -1468,6 +1548,9 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   private async planFrom(request: InstallPlanRequest, adopt: boolean, folder: { captured: CapturedFolder; revision: string } | null): Promise<InstallPlanView> {
     const { row, snapshot } = await this.row(request);
+    if (request.snapshotCommit !== undefined && request.snapshotCommit !== row.snapshotCommit) {
+      throw new MarketplaceError("PLAN_EXPIRED", "The catalog revision changed before planning", { detail: { reason: "package-changed" } });
+    }
     // Refuse during planning so the user is not asked to review an unusable plan.
     const source = this.source(row.sourceId);
     if (!this.registry.isEnabled(source, await this.registry.readState(source.id))) {
@@ -1482,7 +1565,15 @@ export class MarketplaceService implements RetirementEntryLookup {
       });
     }
     const version = this.chosenVersion(row, snapshot, request.version);
-    const installed = await this.installed(row.kind, row.name);
+    if (folder?.captured.kind === "agent-plugin") {
+      const { record, sourceId, path } = folder.captured;
+      if (sourceId !== row.sourceId || path !== row.package.path || version.commit !== folder.revision
+        || record.installDigest !== row.package.treeSha256
+        || descriptorDiffersFromIndex(record.descriptor(), { kind: row.kind, name: row.name, ...version }).length > 0) {
+        throw new MarketplaceError("MANIFEST_MISMATCH", "Captured Agent Plugin differs from its catalog row");
+      }
+    }
+    const installed = await this.installed(row.kind, row.name, "admission");
     const switchSource = request.switchSource === true;
     const required = requiredByPolicy(this.policy, row.kind, row.name);
     if (required && required.source !== row.sourceId && installed) {
@@ -1502,7 +1593,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     } else if (row.kind === "mcp") {
       const plan = { ...base, kind: "mcp" as const };
       const resolve = (access: RepositoryAccess) => resolveMcpPackage(plan, { ...access, limits: this.options.mcpLimits, workRoot: this.options.workRoot });
-      const resolved = captured ? await resolve(captured.access) : await this.repositoryAccess(row.sourceId, resolve);
+      const resolved = captured?.kind === "legacy" ? await resolve(captured.access) : await this.repositoryAccess(row.sourceId, resolve);
       this.options.installers.mcp.admit(row.name, resolved.runtime);
       held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed) };
       mcp = mcpRuntimeView(resolved.runtime);
@@ -1541,7 +1632,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async planUpdateNow(key: PackageKeyView): Promise<UpdatePlanView> {
     // Refuse quarantined ids and handles before reading any install list.
     const source = this.source(key.sourceId);
-    const installed = await this.installed(key.kind, key.name);
+    const installed = await this.installed(key.kind, key.name, "admission");
     if (!installed || installed.sourceId !== source.id) {
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is not installed from ${source.id}`);
     }
@@ -1551,45 +1642,59 @@ export class MarketplaceService implements RetirementEntryLookup {
         ? { pinned: state.pinnedCommit, candidate: state.pendingRewrite.candidate }
         : null;
     const plan = await this.planInstall(key);
-    const baseline = await this.baselineOf(key.kind, key.name);
-    if (!baseline) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is no longer installed`);
-    const { row } = await this.row(key);
-    const version = row.package.versions.find((item) => item.version === plan.version);
-    if (!version) throw new Error(`${key.sourceId} no longer lists ${key.kind} ${key.name} ${plan.version}`);
-    // Finish both consent checkpoints before offering approval.
-    const catalog = catalogDelta(baseline.consent, version);
-    const held = this.plans.peek(plan.planId);
-    const staged = await this.stageForReview(held, plan.planId);
-    // Delivery labels follow actual transport, including redirects from HTTPS to HTTP.
-    const rungs = held.kind === "plugin" && held.staged ? stagedRungViews(plan.rungs, held.staged) : plan.rungs;
-    let consentDelta = staged ? stagedDelta(baseline.consent, staged.consent, catalog) : catalog;
-    if (staged?.files && baseline.files) consentDelta = withChangedFiles(consentDelta, baseline.files, staged.files, staged.declaring);
-    let delta: UpdatePlanView["authorityDelta"] = null;
-    let componentsDelta: UpdatePlanView["componentsDelta"] = null;
-    if (key.kind === "plugin" && plan.authority) {
-      // Consent baseline comes from installed bytes, never the catalog copy.
-      const previous: PluginAuthority | null = await this.options.installers.plugin.installedAuthority(key.name);
-      delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
+    try {
+      const baseline = await this.baselineOf(key.kind, key.name);
+      if (!baseline) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `${key.kind} ${key.name} is no longer installed`);
+      const held = this.plans.peek(plan.planId);
+      const capture = held.folder;
+      const recordDescriptor = capture?.kind === "agent-plugin" ? capture.record.descriptor() : null;
+      const version = recordDescriptor && capture?.kind === "agent-plugin"
+        ? {
+          version: plan.version, commit: plan.versionCommit, publishedAt: capture.readAt,
+          minAppVersion: recordDescriptor.minAppVersion,
+          ...(recordDescriptor.hostProtocol ? { hostProtocol: recordDescriptor.hostProtocol } : {}),
+          ...(recordDescriptor.platforms ? { platforms: recordDescriptor.platforms } : {}),
+          components: recordDescriptor.payload.components as AgentPluginComponents,
+        }
+        : (await this.row(key)).row.package.versions.find((item) => item.version === plan.version);
+      if (!version) throw new Error(`${key.sourceId} no longer lists ${key.kind} ${key.name} ${plan.version}`);
+      // Finish both consent checkpoints before offering approval.
+      const catalog = catalogDelta(baseline.consent, version);
+      const staged = await this.stageForReview(held, plan.planId);
+      // Delivery labels follow actual transport, including redirects from HTTPS to HTTP.
+      const rungs = held.kind === "plugin" && held.staged ? stagedRungViews(plan.rungs, held.staged) : plan.rungs;
+      let consentDelta = staged ? stagedDelta(baseline.consent, staged.consent, catalog) : catalog;
+      if (staged?.files && baseline.files) consentDelta = withChangedFiles(consentDelta, baseline.files, staged.files, staged.declaring);
+      let delta: UpdatePlanView["authorityDelta"] = null;
+      let componentsDelta: UpdatePlanView["componentsDelta"] = null;
+      if (key.kind === "plugin" && plan.authority) {
+        // Consent baseline comes from installed bytes, never the catalog copy.
+        const previous: PluginAuthority | null = await this.options.installers.plugin.installedAuthority(key.name);
+        delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
+      }
+      const components = staged?.components ?? plan.components;
+      if (key.kind === "agent-plugin" && components) {
+        const previous = await this.options.installers.content.installedComponents(key.name);
+        componentsDelta = componentDelta(previous, components);
+      }
+      return {
+        ...plan,
+        ...(components ? { components } : {}),
+        from: installed.version,
+        commitRange: { from: installed.originCommit, to: plan.snapshotCommit },
+        authorityDelta: delta,
+        componentsDelta,
+        historyRewritten,
+        needsConfirmation: widensAuthority(delta) || historyRewritten !== null,
+        consentDelta,
+        codeFreeChange: isCodeFreeChange(consentDelta),
+        reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
+        rungs,
+      };
+    } catch (error) {
+      this.plans.cancel(plan.planId);
+      throw error;
     }
-    const components = staged?.components ?? plan.components;
-    if (key.kind === "agent-plugin" && components) {
-      const previous = await this.options.installers.content.installedComponents(key.name);
-      componentsDelta = componentDelta(previous, components);
-    }
-    return {
-      ...plan,
-      ...(components ? { components } : {}),
-      from: installed.version,
-      commitRange: { from: installed.originCommit, to: plan.snapshotCommit },
-      authorityDelta: delta,
-      componentsDelta,
-      historyRewritten,
-      needsConfirmation: widensAuthority(delta) || historyRewritten !== null,
-      consentDelta,
-      codeFreeChange: isCodeFreeChange(consentDelta),
-      reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
-      rungs,
-    };
   }
 
   /** Stage the complete consent fingerprint for review; execution reuses these exact bytes. */
@@ -1601,13 +1706,13 @@ export class MarketplaceService implements RetirementEntryLookup {
       return { consent: pluginConsent(artifact.manifestDocument, files), files, components: null, declaring: new Set(extensionDeclarationPaths(artifact.manifestDocument)) };
     }
     if (held.kind === "content") {
-      if (CATALOG_COMPLETE_KINDS.has(held.plan.kind)) return null;
+      if (held.folder?.kind !== "agent-plugin" && CATALOG_COMPLETE_KINDS.has(held.plan.kind)) return null;
       const staged = await this.stageContent(planId, held, false);
       held.staged = staged;
       const components = staged.content.kind === "agent-plugin" ? staged.content.components : null;
       return {
         consent: stagedConsent(staged),
-        files: staged.files.map((file) => ({ path: file.path, data: file.data })),
+        files: staged.files,
         components,
         declaring: new Set(components ? AGENT_PLUGIN_DECLARATION_PATHS : []),
       };
@@ -1621,8 +1726,14 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   async executeInstall(planId: string, componentConsents: readonly ComponentConsent[] = [], reviewedAuthority = false): Promise<InstallResultView> {
+    return this.executeInstallWithReview(planId, componentConsents, {
+      reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null,
+    });
+  }
+
+  private async executeInstallWithReview(planId: string, componentConsents: readonly ComponentConsent[], review: InstallReview): Promise<InstallResultView> {
     assertAveHomeAcceptsInstalls();
-    return withMarketplaceInstall(() => this.operation(() => this.executeInstallNow(planId, componentConsents, { reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null })));
+    return withMarketplaceInstall(() => this.operation(() => this.executeInstallNow(planId, componentConsents, review)));
   }
 
   private async executeInstallNow(planId: string, componentConsents: readonly ComponentConsent[], review: InstallReview): Promise<InstallResultView> {
@@ -1644,7 +1755,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     const target = heldTarget(held);
     // Recheck the installed identity under the package lock; pre-lock reviews can become stale.
     if (held.kind !== "mcp-unbound") {
-      if (!isDeepStrictEqual(installIdentity(await this.installed(target.kind, target.name)), held.installed)) {
+      if (!isDeepStrictEqual(installIdentity(await this.installed(target.kind, target.name, "admission")), held.installed)) {
         throw new MarketplaceError("PLAN_EXPIRED", `${target.kind} ${target.name} changed since plan ${planId} was made`, { detail: { reason: "package-changed" } });
       }
       // Re-read revocations before installing; the policy digest was checked above.
@@ -1675,6 +1786,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async stagePlugin(planId: string | null, held: HeldPlan & { kind: "plugin" }, plan: PluginInstallPlan): Promise<StagedPluginArtifact> {
     if (held.folder) {
       const folder = held.folder;
+      if (folder.kind !== "legacy") throw new Error("Extension plan has Agent Plugin capture");
       const artifact = await runFolderRung(plan, {
         ...folder.access,
         zip: this.options.ladder.zip,
@@ -1710,7 +1822,10 @@ export class MarketplaceService implements RetirementEntryLookup {
     const { plan } = held;
     if (report) this.progress(planId, "downloading");
     const stage = (access: RepositoryAccess) => stageContentPackage(plan, access, { workRoot: this.options.workRoot });
-    return held.folder ? stage(held.folder.access) : this.repositoryAccess(plan.sourceId, stage);
+    const folder = held.folder;
+    if (!folder) return this.repositoryAccess(plan.sourceId, stage);
+    if (folder.kind === "legacy") return stage(folder.access);
+    return stageAgentPluginRecord(folder.record, plan);
   }
 
   private async runInstall(
@@ -1808,7 +1923,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     if (request.removeData === true && request.kind !== "mcp" && request.kind !== "agent-plugin") {
       throw new Error("removeData applies only to server or agent plugin packages");
     }
-    const installed = await this.installed(request.kind, request.name);
+    const installed = await this.installed(request.kind, request.name, "admission");
     const named = installed === null ? undefined : installed.sourceId === null ? null : this.viewSourceId(installed.sourceId);
     if (!installed || named !== request.sourceId) {
       const from = request.sourceId === null ? "without a source" : `from ${request.sourceId}`;
@@ -1829,9 +1944,9 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async uninstallStoredNow(
     key: StoredInstallKey,
     removeData: boolean,
-    options?: { retain: { reason: PluginConfigRetention["reason"] } },
+    options?: { retain?: { reason: PluginConfigRetention["reason"] }; expectedSelection?: LedgerEntry },
   ): Promise<UninstallResultView> {
-    const installed = await this.installed(key.kind, key.name);
+    const installed = options?.expectedSelection ? contentInstallRecord(options.expectedSelection) : await this.installed(key.kind, key.name, "admission");
     const viewed = key.sourceId === null ? null : this.viewSourceId(key.sourceId);
     if (!installed || installed.sourceId !== key.sourceId) {
       const from = viewed === null ? "without a source" : `from ${viewed}`;
@@ -1849,7 +1964,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       }
       await this.options.installers.plugin.uninstall(key.name, retain);
     } else if (key.kind === "mcp") ({ keptDataDir } = await this.options.installers.mcp.uninstall(key.name, { removeData }));
-    else await this.options.installers.content.uninstall(key.kind, key.name, { removeData });
+    else await this.options.installers.content.uninstall(key.kind, key.name, { removeData, expectedSelection: options?.expectedSelection });
     await this.refeedAfter(`${key.kind} ${key.name} uninstall`);
     this.catalogChanged();
     return { key: { sourceId: viewed, kind: key.kind, name: key.name }, keptDataDir };
@@ -1897,7 +2012,7 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   /** Folder digest changes offer an equal-version refresh or a manual lower-version downgrade. */
   private async offersNow(): Promise<Array<{ offer: PackageUpdateOffer; change: UpdateChange; row: CatalogRow; installed: InstalledRecord & { sourceId: string; version: string } }>> {
-    const installed = await this.installedAll();
+    const installed = await this.installedAll("selected");
     const bound = new Set(installed.map((item) => item.sourceId).filter((sourceId): sourceId is string => sourceId !== null));
     const { rows } = await this.rows(bound);
     const existing = new Set(this.registry.list().map((source) => source.id));
@@ -1958,7 +2073,7 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   private async updateCandidatesNow(reached: ReadonlySet<string>, only?: PackageKeyView): Promise<UpdateCandidate[]> {
     const offers = await this.offersNow();
-    const installed = await this.installedAll();
+    const installed = await this.installedAll("selected");
     const { rows } = await this.rows(new Set(installed.map((item) => item.sourceId).filter((id): id is string => id !== null)));
     const revoked = await this.revokedInstalls(installed);
     const found: Array<{ offer: PackageUpdateOffer; change: UpdateChange; row: CatalogRow; record: InstalledRecord; required: boolean }> = offers.map((item) => ({
@@ -2051,7 +2166,7 @@ export class MarketplaceService implements RetirementEntryLookup {
 
   private async applyUpdateNow(target: ApplyTarget, decide: ApplyDecision): Promise<ApplyOutcome> {
     const { key } = target;
-    const installed = await this.installed(key.kind, key.name);
+    const installed = await this.installed(key.kind, key.name, "selected");
     const bound = target.switchSource ? installed?.sourceId !== key.sourceId : installed?.sourceId === key.sourceId;
     if (!installed || (installed.version ?? "") !== target.from || !bound) return { state: "superseded" };
     const baseline = await this.baselineOf(key.kind, key.name);
@@ -2095,7 +2210,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   /** Re-read installed-generation state; null if the recorded source or version no longer matches. */
   async appliedState(key: PackageKeyView, to: string): Promise<AppliedState | null> {
     return this.operation(async () => {
-      const installed = await this.installed(key.kind, key.name);
+      const installed = await this.installed(key.kind, key.name, "selected");
       if (!installed || installed.sourceId !== key.sourceId || installed.version !== to) return null;
       const unapproved = (await this.componentApprovals(key.kind, key.name)).filter((component) => !component.approved);
       if (unapproved.length > 0) {
@@ -2157,7 +2272,7 @@ export class MarketplaceService implements RetirementEntryLookup {
           acknowledgedUnencryptedUpdates: acknowledgedOf(source, read.state).includes("unencrypted-updates"),
         });
       }
-      const all = await this.installedAll();
+      const all = await this.installedAll("selected");
       // Every bound package, whatever its source's health: required-ness does not depend on it.
       const installed = all
         .filter((item): item is InstalledRecord & { sourceId: string } => item.sourceId !== null && !quarantined.has(item.sourceId))
@@ -2287,7 +2402,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       installed: (kind, name) => this.installed(kind, name),
       install: async (row, options) => {
         const plan = await this.planInstall({ sourceId: row.sourceId, kind: row.kind, name: row.name, ...(options.switchSource ? { switchSource: true } : {}) });
-        await this.executeInstall(plan.planId, [], options.required);
+        await this.executeInstallWithReview(plan.planId, [], { reviewedAppVersion: options.required ? getAveAppVersion() : null });
       },
       applied,
       now: () => this.now(),
@@ -2341,7 +2456,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async feedOnce(): Promise<RevokedInstall[]> {
     const pending = [...this.pendingBindings.entries()];
     const inFlight = new Set(pending.map(([key]) => key));
-    const settled = (await this.installedAll()).filter((item) => !inFlight.has(keyOf(item.kind, item.name)));
+    const settled = (await this.installedAll("selected")).filter((item) => !inFlight.has(keyOf(item.kind, item.name)));
     const bound = boundOf(settled);
     for (const [, binding] of pending) {
       if (binding.sourceId !== null) bound.push({ kind: binding.kind, name: binding.name, sourceId: binding.sourceId });
@@ -2357,7 +2472,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     for (const decided of await this.feedRevocations()) {
       const { kind, name } = decided.record;
       await this.withPackage(kind, name, async () => {
-        const now = await this.installed(kind, name);
+        const now = await this.installed(kind, name, "selected");
         const current = await this.revocationNow(now, decided.record);
         if (typeof current === "string") {
           this.options.log.warn(`revocation of ${this.viewSourceId(decided.record.sourceId)}/${kind}/${name}@${decided.record.version} skipped: ${current}`);
@@ -2371,7 +2486,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   /** Re-read source revocations under the package lock against the identity judged by the feed. */
-  private async revocationNow(record: InstalledRecord | null, decided: InstalledRecord): Promise<RevokedInstall | string> {
+  private async revocationNow(record: SettledInstall | null, decided: InstalledRecord): Promise<RevokedInstall | string> {
     if (!record) return "it was removed before its turn";
     const feed = await revocationFeed(boundOf([record]), (sourceId) => this.options.syncer.readRevocations(sourceId, this.options.versionContext().appVersion));
     // Unreadable sources supply no rules; this does not count as withdrawing a revocation.
@@ -2394,8 +2509,9 @@ export class MarketplaceService implements RetirementEntryLookup {
         });
       }
       if (lockedByPolicy(this.policy, record.kind, record.name, record.sourceId)) return { ...item, outcome: "required" };
+      if (record.kind !== "plugin" && record.kind !== "mcp" && !record.selection) throw new Error("Revoked content has no selected generation");
       await this.uninstallStoredNow({ sourceId: record.sourceId, kind: record.kind, name: record.name }, false,
-        retaining ? { retain: { reason: "revoked" } } : undefined);
+        { retain: retaining ? { reason: "revoked" } : undefined, expectedSelection: record.selection });
       return { ...item, outcome: "uninstalled" };
     } catch (error) {
       return { ...item, outcome: "failed", message: errorMessage(error) };

@@ -33,6 +33,7 @@ export function buildGitMarketplaceApiSurface(): GitMarketplaceApi {
   return Object.freeze({
     listSources: () => call(channels.sourcesList),
     previewSource: (request) => call(channels.sourcesPreview, request),
+    cancelSourcePreview: (previewId) => call(channels.sourcesCancelPreview, previewId),
     addSource: (request) => call(channels.sourcesAdd, request),
     acknowledgeSource: (id, warnings) => call(channels.sourcesAcknowledge, id, warnings),
     pickFolder: () => call(channels.sourcesPickFolder),

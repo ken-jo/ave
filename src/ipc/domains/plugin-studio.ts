@@ -4,7 +4,7 @@ import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
+import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
@@ -24,7 +24,7 @@ import type { InstalledContentRuntime } from "./marketplace-content.js";
 
 type LocalPackage = Awaited<ReturnType<typeof readLocalAgentPlugin>>;
 type Files = LocalPackage["files"];
-interface PendingInstall { staged: ReturnType<typeof stageLocalAgentPlugin>; expires: number }
+interface PendingInstall { staged: ReturnType<typeof stageAgentPluginRecord>; expires: number }
 const PREVIEW_LIFETIME_MS = 5 * 60_000;
 
 function string(value: unknown, label: string): string {
@@ -83,8 +83,8 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     });
   };
   const preview = (files: Files, local?: LocalPackage): StudioLocalPreview => {
-    const staged = stageLocalAgentPlugin(files, local?.declaredMinimum, local?.evidence);
-    if (local && (local.descriptor.kind !== "agent-plugin" || local.treeDigest !== staged.contentSha256
+    const staged = local?.record ? stageAgentPluginRecord(local.record) : stageLocalAgentPlugin(files, local?.declaredMinimum, local?.evidence);
+    if (local && !local.record && (local.descriptor.kind !== "agent-plugin" || local.treeDigest !== staged.contentSha256
       || canonicalStringify(local.descriptor.payload.components) !== canonicalStringify(staged.content.components))) {
       throw new Error("Captured package differs from the install preview");
     }
@@ -92,13 +92,14 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const incompatible = staged.minAppVersion !== null && !appVersionSatisfiesMin(appVersion, staged.minAppVersion)
       ? { minAppVersion: staged.minAppVersion, appVersion }
       : null;
-    const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description?: string };
+    const description = local?.record?.description
+      ?? (JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { description?: string }).description ?? "";
     const previewId = randomUUID();
     const expires = Date.now() + PREVIEW_LIFETIME_MS;
     pending.set(previewId, { staged, expires });
     return { previewId, name: staged.plan.name, authoredVersion: staged.authoredVersion,
       generatedReceipt: staged.plan.authoredVersion === undefined ? null : staged.plan.version,
-      diagnostics: local?.diagnostics ?? [], incompatible, description: manifest.description ?? "",
+      diagnostics: local?.diagnostics ?? [], incompatible, description,
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: structuredClone(staged.content.components),
       // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and

@@ -1,5 +1,6 @@
 /** Publish a validated snapshot before moving the pin; rewritten history requires review.
  * Folder sync has no history rule and retains the last good snapshot on read failure. */
+import type { AgentPluginPackageRecord } from "./agent-plugin-package-record.js";
 import { admitSnapshotPackages, validateCachedSnapshotText } from "../catalog/validate.js";
 import { effectiveRevocations } from "../catalog/effective-revocations.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
@@ -214,7 +215,7 @@ export class SourceSyncer {
   }
 
   /** Return the same fresh folder read used for its published snapshot so capture cannot mix revisions. */
-  private async readFolder(source: FolderSource, signal?: AbortSignal): Promise<{ result: SyncResult; tree: FolderTree | null; snapshot: SourceSnapshot | null }> {
+  private async readFolder(source: FolderSource, signal?: AbortSignal, retain?: { kind: PackageKind; name: string }): Promise<{ result: SyncResult; tree: FolderTree | null; snapshot: SourceSnapshot | null; builder?: SnapshotBuilder }> {
     const state = await this.options.registry.updateState(source.id, (current) => current);
     const pin = state.pinnedCommit;
     let tree: FolderTree;
@@ -231,7 +232,8 @@ export class SourceSyncer {
       ...(source.label !== undefined ? { label: source.label } : {}),
       rootName: rootNameOf(tree.root.path),
     };
-    const built = await new SnapshotBuilder(tree, subject).build(this.now());
+    const builder = new SnapshotBuilder(tree, subject, retain);
+    const built = await builder.build(this.now());
     if (!built.ok) return { result: await this.recordFailure(source, built), tree: null, snapshot: null };
     signal?.throwIfAborted();
     const revision = built.snapshot.commit;
@@ -239,11 +241,11 @@ export class SourceSyncer {
     const reusable = revision === pin && (await this.hasReusableSnapshot(source.id, revision, built.snapshot));
     if (!reusable) await writeAuthorityFileAtomicAtPath(this.snapshotPath(source.id, revision), `${JSON.stringify(built.snapshot)}\n`);
     await this.options.registry.updateState(source.id, (current) => ({ ...current, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } }));
-    if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot };
+    if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot, builder };
     await this.prune(source.id, revision, pin);
     if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
-    return { result: { status: "ok", pinnedCommit: revision, changed: true }, tree, snapshot: built.snapshot };
+    return { result: { status: "ok", pinnedCommit: revision, changed: true }, tree, snapshot: built.snapshot, builder };
   }
 
   /** Keep the pin, the previous pin and every commit an installed package still references. */
@@ -411,14 +413,14 @@ export class SourceSyncer {
     id: string,
     wanted: { kind: PackageKind; name: string },
     dest: string,
-  ): Promise<{ source: FolderSource; snapshot: SourceSnapshot; capture: FolderCapture; path: string }> {
+  ): Promise<{ source: FolderSource; snapshot: SourceSnapshot; path: string } & ({ record: AgentPluginPackageRecord } | { capture: FolderCapture })> {
     return this.withSourceLock(id, async () => {
       const source = this.source(id);
       if (source.transport !== "folder") throw new Error(`source ${id} is not a folder`);
       if (!this.options.registry.isEnabled(source, await this.options.registry.readState(id))) {
         throw new MarketplaceError("SOURCE_DISABLED", `source ${id} is hidden; show it again to install or update from it`);
       }
-      const read = await this.readFolder(source);
+      const read = await this.readFolder(source, undefined, wanted);
       if (read.result.status === "failed") {
         const { code, message, detail } = read.result;
         throw new MarketplaceError(code, message, detail ? { detail } : undefined);
@@ -428,6 +430,11 @@ export class SourceSyncer {
       const pkg = snapshot.packages.find((item) => item.kind === wanted.kind && item.name === wanted.name);
       if (!pkg) throw new MarketplaceError("PACKAGE_INCOMPATIBLE", `${id} no longer lists ${wanted.kind} ${wanted.name}`);
       if (pkg.treeSha256 === undefined) throw new Error(`folder package ${wanted.name} of ${id} has no tree digest`);
+      if (pkg.kind === "agent-plugin") {
+        const record = read.builder?.folderRecord(pkg.path);
+        if (!record || record.installDigest !== pkg.treeSha256) throw new Error("Captured Agent Plugin does not match the folder snapshot");
+        return { source, snapshot, record, path: pkg.path };
+      }
       const capture = await tree.capture(pkg.path, pkg.kind, dest);
       if (capture.treeSha256 !== pkg.treeSha256) {
         throw new MarketplaceError("SOURCE_LOCAL_UNREADABLE", `${pkg.path || "the folder"} changed while it was read`, {

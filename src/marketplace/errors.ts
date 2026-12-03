@@ -166,6 +166,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
   },
   /** Reject escaping links, special files, normalized-name collisions and resource-limit violations. */
   CONTENT_RULE_VIOLATION: {
+    "unproved-link": { path: "string" },
     "link-outside-folder": { path: "string", target: "string" },
     "link-to-network": { path: "string", target: "string" },
     "link-to-skipped": { path: "string", target: "string" },

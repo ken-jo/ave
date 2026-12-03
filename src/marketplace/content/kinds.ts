@@ -17,6 +17,7 @@ import type { SourceOrigin } from "../sources/registry.js";
 import type { ContentKind } from "./rules.js";
 import { deriveAgentPluginComponents } from "./agent-plugin-components.js";
 import type { AgentPluginComponents } from "../catalog/types.js";
+import type { AgentPluginEntryReferences } from "../sources/agent-plugin-package-record.js";
 
 export interface ContentFile {
   path: string;
@@ -50,6 +51,7 @@ interface AgentPluginContent {
   kind: "agent-plugin";
   components: AgentPluginComponents;
   files: readonly ContentFile[];
+  references?: AgentPluginEntryReferences;
 }
 
 export type ParsedContent = FontContent | ProviderContent | MessagingConnectionContent | InstructionContent | AgentPluginContent;

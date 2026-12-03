@@ -169,7 +169,10 @@ async function installedPackage(kind: "skill" | "language" = "skill") {
   }
   harness.installers.content.list = async () => store.list().map((entry) => ({ kind: entry.kind, name: entry.name,
     version: entry.version, sourceId: entry.origin.sourceId, originCommit: entry.origin.commit }));
-  harness.installers.content.uninstall = async () => { await store.uninstall(kind, "review", EMPTY_MARKETPLACE_POLICY); };
+  harness.installers.content.selected = async () => store.list();
+  harness.installers.content.uninstall = async (_kind, _name, options) => {
+    await store.uninstall(kind, "review", EMPTY_MARKETPLACE_POLICY, options?.expectedSelection);
+  };
   return { harness, store, deactivate, key: { sourceId: "skills", kind, name: "review" } };
 }
 

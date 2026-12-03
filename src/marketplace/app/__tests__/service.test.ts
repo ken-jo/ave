@@ -262,6 +262,7 @@ describe("MarketplaceService", () => {
         uninstall: vi.fn(async () => {}),
       },
       content: {
+        selected: async () => store.list(),
         list: async () => store.list().map(({ kind, name, version, origin }) => ({
           kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256, authoredVersion: origin.authoredVersion,
         })),
@@ -287,9 +288,9 @@ describe("MarketplaceService", () => {
         componentApprovals: async () => [],
         callsInFlight: async () => false,
         approveComponents: (name, installId, consents) => store.approveComponents(name, installId, consents),
-        uninstall: async (kind, name) => {
+        uninstall: async (kind, name, options) => {
           if (kind === "plugin" || kind === "mcp") throw new Error("not content");
-          await store.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY);
+          await store.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY, options?.expectedSelection);
         },
       },
       mcp: new McpInstaller({ recordsPath: join(root, "packages", "mcp-installs.json"), dataRoot: join(root, "mcp-data"), files: artifacts, manager, nodePath: "/usr/bin/node" }),
@@ -1252,6 +1253,16 @@ describe("MarketplaceService", () => {
     await refresh;
     expect(removal).toHaveBeenCalledOnce();
     expect(store.list()).toEqual([]);
+  });
+
+  it("refuses removal of a different generation with identical source and version", async () => {
+    await installPackage("skill");
+    const [selected] = store.list();
+    if (!selected?.origin.installId) throw new Error("Expected an installed generation");
+    const stale = { ...selected, origin: { ...selected.origin, installId: "00000000-0000-4000-8000-000000000001" } };
+    await expect(store.uninstall(selected.kind, selected.name, EMPTY_MARKETPLACE_POLICY, stale))
+      .rejects.toThrow("Content selection changed before removal");
+    expect(store.list()).toEqual([selected]);
   });
 
   /** Holds enforcement across an update; widened revocations arrive before enforcement obtains the lock. */

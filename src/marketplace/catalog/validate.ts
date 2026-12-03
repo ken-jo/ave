@@ -10,7 +10,7 @@ import type { SourceSnapshot } from "../sources/snapshot.js";
 import type { ConditionalRevocationsFile } from "./types.js";
 import revocationsSchema from "../../../schemas/marketplace/revocations.schema.json" with { type: "json" };
 import { isFolderRevision } from "../sources/source-tree.js";
-import { isPortablePluginName, portablePluginNameSchema } from "../../plugins/agent-plugin-manifest.js";
+import { isPortablePluginName, portablePluginNameSchema } from "../../shared/portable-plugin-name.js";
 import { RESERVED_ENV_NAMES, RESERVED_HEADERS } from "../../mcp/safe-names.js";
 import { resolveAddFormats, resolveAjv } from "../../plugins/config-schema.js";
 import { ALERT_RESERVED_PACKAGE_ID } from "../../shared/alerts-types.js";
@@ -105,6 +105,7 @@ interface Validators {
   indexPackage: ValidateFunction;
   descriptor: ValidateFunction;
   portableFolderDescriptor: ValidateFunction;
+  agentPluginComponents: ValidateFunction;
   revocations: ValidateFunction;
   conditionalRevocations: ValidateFunction;
   snapshot: ValidateFunction;
@@ -164,6 +165,7 @@ function validators(): Validators {
     indexRoot: get(`${INDEX_ID}#/definitions/indexRoot`),
     indexPackage: get(`${INDEX_ID}#/definitions/indexPackage`),
     descriptor: get(PACKAGE_ID),
+    agentPluginComponents: get(`${PACKAGE_ID}#/definitions/agentPluginComponents`),
     portableFolderDescriptor: ajv.compile({
       ...packageSchema,
       $id: `${PACKAGE_ID}/portable-folder`,
@@ -358,6 +360,7 @@ export interface IndexContext {
 
 export interface ValidatedIndex {
   index: MarketplaceIndex;
+  hasAgentPluginEntries: boolean;
   diagnostics: CatalogDiagnostic[];
   excluded: CatalogExclusion[];
 }
@@ -467,7 +470,7 @@ export function validateIndexText(text: string, context: IndexContext): Validati
   });
   const packages = admitted.filter((entry) => !excludedOnly.has(entry));
   const excluded = admitted.flatMap((entry) => exclusions.get(entry) ?? []);
-  return { ok: true, value: { index: { ...root, packages }, diagnostics, excluded } };
+  return { ok: true, value: { index: { ...root, packages }, hasAgentPluginEntries: root.packages.some((entry) => isRecord(entry) && entry.kind === "agent-plugin"), diagnostics, excluded } };
 }
 
 export interface DescriptorContext {
@@ -512,6 +515,10 @@ function validateDescriptorValue(document: unknown, context: DescriptorContext, 
 /** Validate a host-synthesized folder offer without changing the authored descriptor contract. */
 export function validatePortableFolderDescriptor(document: PackageDescriptor): Validation<PackageDescriptor> {
   return validateDescriptorValue(document, { direct: true }, "plugin.json", true);
+}
+
+export function isAgentPluginComponentProjection(value: unknown): value is AgentPluginComponents {
+  return validators().agentPluginComponents(value);
 }
 
 const ROOT_TREE_STAND_IN = "tree";

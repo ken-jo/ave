@@ -7,18 +7,20 @@ import * as fs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import AdmZip from "adm-zip";
 import { dialog } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
+import { installPayloadDir } from "../../../marketplace/content/ledger.js";
 import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import * as windowsPathKind from "../../../main/windows-path-kind-launcher.js";
-import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -423,7 +425,7 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   };
   expect(preview).toMatchObject({ ok: true, value: { components: { skills: [{ name: "z-valid" }] } } });
   expect(preview.value.diagnostics.map((item) => item.path).sort()).toEqual([
-    "mcp.json", "skills/README", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid",
+    "mcp.json", "skills/README", "skills/a/SKILL.md", "skills/b/SKILL.md", "skills/c/SKILL.md", "skills/dangling", "skills/z-valid/references/refused.md",
   ]);
   expect(JSON.stringify(preview)).not.toContain("outside sentinel");
   expect(vi.mocked(fs.open).mock.calls.map(([file]) => file)).not.toContain(sentinel);
@@ -436,12 +438,53 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   const { loaded, broken } = await reopened.load();
   expect(broken).toEqual([]);
   expect(loaded[0]).toMatchObject({
-    entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
-    content: { components: { skills: [{ name: "z-valid" }] }, files: expect.arrayContaining([
-      expect.objectContaining({ path: "skills/c/SKILL.md", data: Buffer.from(bad) }),
-      expect.objectContaining({ path: "skills/README", data: Buffer.from("inert notes") }),
-    ]) },
+    entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest, agentPluginReceipt: { provenance: "folder-record" } } },
+    content: { components: { skills: [{ name: "z-valid" }] }, references: {
+      skills: [{ name: "z-valid", entry: "skills/z-valid/SKILL.md", resources: [] }],
+    } },
   });
+  expect(loaded[0]?.content.kind === "agent-plugin" && loaded[0].content.files.map(({ path }) => path))
+    .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
+});
+
+it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {
+  const path = join(root, "source");
+  const name = "team-kit";
+  await mkdir(path);
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name, version: "1.0.0" }));
+  const channels = CHANNELS.pluginStudio;
+  const review = async () => {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    const result = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+    expect(result.ok).toBe(true);
+    return result.value.previewId;
+  };
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), await review(), [])).toMatchObject({ ok: true });
+  const [previous] = content.list();
+  if (!previous) throw new Error("Expected an installed folder projection");
+  const previewId = await review();
+  const installId = randomUUID();
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(previous.kind, name, installId) } };
+  await writeFile(join(content.packageDir(previous), "plugin.json"), "Changed after install");
+  const packages = join(root, "packages");
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+
+  setProcessPlatform("win32");
+  content = await ContentStore.open({ root: packages, activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  expect(content.heldInstall).toEqual(previous);
+  expect((await content.load()).loaded).toEqual([]);
+  const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), previewId, []))
+    .toEqual({ ok: false, code: "unavailable", message: refusal.message });
+  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+  expect(content.heldInstall).toEqual(previous);
+  expect(await content.load()).toEqual({ loaded: [], broken: [] });
+  expect(activate).toHaveBeenCalledTimes(1);
+  expect(reload).toHaveBeenCalledTimes(1);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {
@@ -462,7 +505,7 @@ it.each([false, true])("refuses extra installed directories on reload (legacy la
   const [installed] = (await content.load()).loaded;
   if (!installed) throw new Error("Studio fixture did not install");
   if (legacy) {
-    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, ...origin } = installed.entry.origin;
+    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, agentPluginReceipt: _receipt, ...origin } = installed.entry.origin;
     const entry = { ...installed.entry, origin };
     await fs.rename(installed.dir, content.packageDir(entry));
     await writeFile(join(storeRoot, "ledger.json"), JSON.stringify({ version: 1, packages: [entry] }));
@@ -611,7 +654,7 @@ it.each([
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
 });
 
-it("captures a regular file at skills as inert evidence", async () => {
+it("omits a wrong-kind skills location from the reviewed folder projection", async () => {
   const path = join(root, "wrong-kind");
   await mkdir(path);
   await writeFile(join(path, "skills"), "inert");
@@ -619,7 +662,7 @@ it("captures a regular file at skills as inert evidence", async () => {
   vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({
     ok: true, value: {
-      files: expect.arrayContaining([{ path: "skills", text: "inert" }]),
+      files: [{ path: "plugin.json", text: expect.any(String) }],
       diagnostics: [{ group: "lost", path: "skills" }],
       components: { skills: [] },
     },

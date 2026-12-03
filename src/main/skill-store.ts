@@ -91,6 +91,20 @@ export interface SkillResourceRef {
   bytes: number;
 }
 
+
+/** Select the resources exposed by a packaged skill from its verified file set. */
+export function selectAgentPluginSkillResources(files: ReadonlyMap<string, Buffer>, root: string): SkillResourceRef[] {
+  const refs: SkillResourceRef[] = [];
+  for (const [path, data] of files) {
+    if (refs.length >= SKILL_RESOURCE_COUNT_CAP) break;
+    if (!path.startsWith(root) || path === `${root}SKILL.md`) continue;
+    const resourcePath = path.slice(root.length);
+    if (!isSafeResourcePath(resourcePath) || data.length > SKILL_RESOURCE_MAX_BYTES) continue;
+    refs.push(Object.freeze({ path: resourcePath, bytes: data.length }));
+  }
+  return refs;
+}
+
 // Content of one bundled resource, returned by `skill_read`.
 export interface SkillResourceContent {
   path: string;
@@ -438,10 +452,12 @@ export class SkillStore {
     for (const { name: packageName, version, content } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
       if (files.size !== content.files.length) throw new Error("Duplicate installed agent plugin file");
-      for (const component of content.components.skills) {
+      for (const [index, component] of content.components.skills.entries()) {
         const selector = `agent-plugin:${packageName}:${component.name}`;
         const root = `skills/${component.name}/`;
-        const entry = files.get(`${root}SKILL.md`);
+        const reference = content.references?.skills[index];
+        if (content.references && !reference) throw new Error("Installed Agent Plugin skill reference is missing");
+        const entry = files.get(reference ? reference.entry : `${root}SKILL.md`);
         if (!entry) throw new Error(`installed agent plugin skill ${selector} is missing SKILL.md`);
         const parsed = parsePortableSkill(entry, component.name);
         if (!parseAgentPluginSkillSelector(selector) || !parsed.ok) {
@@ -449,14 +465,14 @@ export class SkillStore {
         }
         const { fm, body } = parsed;
         const resources = new Map<string, Buffer>();
-        const refs: SkillResourceRef[] = [];
-        for (const [path, data] of files) {
-          if (!path.startsWith(root) || path === `${root}SKILL.md`) continue;
-          const resourcePath = path.slice(root.length);
-          if (!isSafeResourcePath(resourcePath) || data.length > SKILL_RESOURCE_MAX_BYTES || refs.length >= SKILL_RESOURCE_COUNT_CAP) continue;
-          resources.set(resourcePath, data);
-          refs.push(Object.freeze({ path: resourcePath, bytes: data.length }));
-        }
+        const paths = reference ? reference.resources : selectAgentPluginSkillResources(files, root).map(({ path }) => `${root}${path}`);
+        const refs = paths.map((entryPath) => {
+          const data = files.get(entryPath);
+          if (!data) throw new Error("Selected skill resource is missing");
+          const path = entryPath.slice(root.length);
+          resources.set(path, data);
+          return Object.freeze({ path, bytes: data.length });
+        });
         const owner = Object.freeze({ packageName, version, digest: component.digest });
         if (next.has(selector)) throw new Error(`duplicate installed agent plugin skill ${selector}`);
         next.set(selector, Object.freeze({

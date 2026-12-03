@@ -152,6 +152,8 @@ interface DirectPackagePreviewView {
   authoredVersion?: string | null;
   /** The host generated the value from a commit or tree digest. */
   versionSynthesized: boolean;
+  /** Direct Agent Plugin folder diagnostics from the reviewed capture. */
+  diagnostics?: string[];
   runsCode: boolean;
   credentialHelper: boolean;
   suggestedId: string;
@@ -294,6 +296,7 @@ export interface PackageDetailView {
 
 export interface InstallPlanRequest extends PackageKeyView {
   version?: string;
+  snapshotCommit?: string;
   /** Source switches preserve plugin data. */
   switchSource?: boolean;
 }
@@ -644,6 +647,7 @@ export type ReviewedComponentConsent = (McpComponentConsent | HookComponentConse
 export interface GitMarketplaceApi {
   listSources(): Promise<GitMarketplaceResult<SourceView[]>>;
   previewSource(request: SourcePreviewAsk): Promise<GitMarketplaceResult<SourcePreviewResultView>>;
+  cancelSourcePreview(previewId: string): Promise<GitMarketplaceResult<null>>;
   addSource(request: SourceAddRequest): Promise<GitMarketplaceResult<SourceView>>;
   acknowledgeSource(id: string, warnings: readonly SourceWarning[]): Promise<GitMarketplaceResult<SourceView>>;
   /** Return a host-held folder selection or null on cancellation. */

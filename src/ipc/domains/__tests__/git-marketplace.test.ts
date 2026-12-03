@@ -127,12 +127,14 @@ function holdApplyCheckSaves(): () => void {
 }
 
 const channels = CHANNELS.gitMarketplace;
+const PLUGIN_FRAME = "ave-mcp-app://s-66697874757265/proxy.html?t=fixture";
 
 async function setup(overrides: Record<string, unknown> = {}, window: unknown = null) {
   handlers.clear();
   const service = {
     listSources: vi.fn(async () => []),
     previewSource: vi.fn(async (request: unknown) => ({ kind: "marketplace", request })),
+    cancelSourcePreview: vi.fn(),
     addSource: vi.fn(),
     removeSource: vi.fn(),
     setEnabled: vi.fn(),
@@ -406,6 +408,34 @@ describe("git marketplace IPC boundary", () => {
     await invokeFileIpcHandler(handlers, channels.catalogList, {});
     expect(create).toHaveBeenCalledTimes(1);
     expect(onBuilt).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases only the named source preview through the host renderer", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ave-marketplace-cancel-preview-"));
+    const fs = new FakeVolume("linux").file("/bundle/plugin.json", JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL,
+      name: "bundle", version: "1.0.0", description: "Reviewed folder",
+    }));
+    const { service } = await folderService({ root, folders: { ...nodeFolders("linux"), fs } });
+    try {
+      const request = { input: "/bundle", auth: "none" } as const;
+      const canceled = await service.previewSource(request);
+      const kept = await service.previewSource(request);
+      if (canceled.type !== "package" || kept.type !== "package") throw new Error("Expected direct package previews");
+      const cancel = vi.fn((id: string) => service.cancelSourcePreview(id));
+      await setup({ cancelSourcePreview: cancel });
+
+      await expect(invokeAppIpcHandlerFromFrame(handlers, channels.sourcesCancelPreview, PLUGIN_FRAME, kept.previewId)).resolves.toMatchObject({ ok: false, code: "unauthorized-frame" });
+      await expect(invokeFileIpcHandler(handlers, channels.sourcesCancelPreview, { previewId: canceled.previewId })).resolves.toMatchObject({ ok: false, code: "invalid-request" });
+      expect(cancel).not.toHaveBeenCalled();
+      await expect(invokeFileIpcHandler(handlers, channels.sourcesCancelPreview, canceled.previewId)).resolves.toEqual({ ok: true, value: null });
+      await expect(invokeFileIpcHandler(handlers, channels.sourcesCancelPreview, canceled.previewId)).resolves.toEqual({ ok: true, value: null });
+      await expect(service.addSource({ previewId: canceled.previewId })).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+      await expect(service.addSource({ previewId: kept.previewId })).resolves.toMatchObject({ pinnedCommit: kept.commit });
+    } finally {
+      await service.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("hands a held deep link to the tab once, and holds the boot-install notice until dismissed, building no marketplace", async () => {
@@ -1476,6 +1506,7 @@ describe("git marketplace IPC boundary", () => {
     await expect(invokeFileIpcHandler(handlers, channels.sourcesPreview, { input: "acme/tools", auth: "password" })).resolves.toMatchObject(invalid);
     await expect(invokeFileIpcHandler(handlers, channels.installPlan, { sourceId: "acme", kind: "widget", name: "x" })).resolves.toMatchObject(invalid);
     await expect(invokeFileIpcHandler(handlers, channels.installPlan, { sourceId: "acme", kind: "plugin", name: "x", switchSource: "yes" })).resolves.toMatchObject(invalid);
+    await expect(invokeFileIpcHandler(handlers, channels.installPlan, { sourceId: "acme", kind: "plugin", name: "x", snapshotCommit: "bad" })).resolves.toMatchObject(invalid);
     await expect(invokeFileIpcHandler(handlers, channels.sourcesSetEnabled, "acme", "true")).resolves.toMatchObject(invalid);
     await expect(invokeFileIpcHandler(handlers, channels.catalogList, { installedOnly: 1 })).resolves.toMatchObject(invalid);
     await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", [{ name: "notes", digest: "not-a-digest" }])).resolves.toMatchObject(invalid);
@@ -1492,6 +1523,9 @@ describe("git marketplace IPC boundary", () => {
     expect(service.previewSource).toHaveBeenCalledWith({ input: "acme/tools", auth: "token", token: "t0k" });
     await invokeFileIpcHandler(handlers, channels.installPlan, { sourceId: "acme", kind: "plugin", name: "x", version: "1.2.0", switchSource: true });
     expect(service.planInstall).toHaveBeenCalledWith({ sourceId: "acme", kind: "plugin", name: "x", version: "1.2.0", switchSource: true });
+    const snapshotCommit = `local-${"a".repeat(64)}`;
+    await invokeFileIpcHandler(handlers, channels.installPlan, { sourceId: "acme", kind: "agent-plugin", name: "x", snapshotCommit });
+    expect(service.planInstall).toHaveBeenCalledWith({ sourceId: "acme", kind: "agent-plugin", name: "x", snapshotCommit });
     await invokeFileIpcHandler(handlers, channels.catalogList, { kind: "skill", query: "" });
     expect(service.catalog).toHaveBeenCalledWith({ kind: "skill" });
   });
@@ -1687,8 +1721,6 @@ describe("a package installed from a source stored under a credential-shaped id 
 });
 
 describe("folder dialogs (§18.9)", () => {
-  const PLUGIN_FRAME = "ave-mcp-app://s-66697874757265/proxy.html?t=fixture";
-
   it("answers the chosen folder, null on cancel, and builds no marketplace for it", async () => {
     const { create } = await setup();
     desktop.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });

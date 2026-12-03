@@ -212,6 +212,7 @@ export function fakeMarketplace(
   const market = {
     listSources: vi.fn(async () => ok(sources)),
     previewSource: vi.fn(),
+    cancelSourcePreview: vi.fn().mockResolvedValue({ ok: true, value: null }),
     addSource: vi.fn(),
     acknowledgeSource: vi.fn(),
     pickFolder: vi.fn(async () => ok(null)),

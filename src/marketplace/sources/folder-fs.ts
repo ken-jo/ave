@@ -2,6 +2,7 @@
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, readlink, type FileHandle } from "node:fs/promises";
 import { readWindowsFolderFile, listWindowsFolder, statWindowsFolderEntry } from "../../main/windows-path-kind-launcher.js";
+import { MarketplaceError } from "../errors.js";
 
 type FolderEntryKind = "file" | "directory" | "link" | "special";
 
@@ -79,7 +80,12 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
       return statWindowsFolderEntry(path, bindings());
     },
     async readlink(path) {
-      if (guardedWindows) throw new Error("Windows folder capture does not follow reparse points");
+      // Package walks omit an unproved link; other reads refuse it.
+      if (guardedWindows) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path}: Windows folder capture does not follow reparse points`, {
+          detail: { reason: "unproved-link", path },
+        });
+      }
       return readlink(path);
     },
     async readdir(path, expected) {
