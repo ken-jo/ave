@@ -193,10 +193,12 @@ const mutationCases = ["size", "mtime", "identity", "ctime"].flatMap(field =>
 windows.each(mutationCases)("discards $entry after a $field change during the read", async ({ field, capture }) => {
   await withVolume(async volume => {
     let read = false;
+    let checkedAfterRead = false;
     const realFstat = volume.fstat.bind(volume);
     const fstat = vi.spyOn(volume, "fstat").mockImplementation(async handle => {
       const info = await realFstat(handle);
       if (!read || handle.path !== PAYLOAD) return info;
+      checkedAfterRead = true;
       if (field === "size") return { ...info, size: info.size + 1 };
       if (field === "identity") return { ...info, ino: info.ino + 1n };
       if (field === "ctime") return { ...info, ctimeNs: 2n };
@@ -207,6 +209,7 @@ windows.each(mutationCases)("discards $entry after a $field change during the re
     try {
       await expect(capture(ROOT)).rejects.toMatchObject({ code: "capture-stale-object" });
       expect(read).toBe(true);
+      expect(checkedAfterRead).toBe(true);
       expect(volume.paths("close")).toContain(PAYLOAD);
     } finally {
       fstat.mockRestore();
@@ -219,13 +222,22 @@ windows.each(folderCaptures)("refuses an NTFS hard link before reading its paylo
   const selected = join(root, "selected");
   const payload = join(selected, "README.md");
   const reads: string[] = [];
+  const namedLinkCounts: Array<bigint | undefined> = [];
   const create = adapter.createNodeFolderFs;
   const factory = vi.spyOn(adapter, "createNodeFolderFs").mockImplementation(options => {
     const fs = create(options);
-    return { ...fs, read: (handle, maxBytes) => {
-      reads.push(handle.path);
-      return fs.read(handle, maxBytes);
-    } };
+    return {
+      ...fs,
+      lstat: async path => {
+        const stat = await fs.lstat(path);
+        if (path === payload && !options.proveWindowsKind) namedLinkCounts.push(stat.nlink);
+        return stat;
+      },
+      read: (handle, maxBytes) => {
+        reads.push(handle.path);
+        return fs.read(handle, maxBytes);
+      },
+    };
   });
   try {
     await mkdir(selected);
@@ -236,6 +248,7 @@ windows.each(folderCaptures)("refuses an NTFS hard link before reading its paylo
     const settled = await Promise.allSettled([capture(selected)]);
     expect(reads).not.toContain(payload);
     expect(settled[0]).toMatchObject({ status: "rejected", reason: { code: "capture-stale-object" } });
+    expect(namedLinkCounts).toContain(2n);
   } finally {
     factory.mockRestore();
     await rm(root, { recursive: true, force: true });
@@ -245,17 +258,16 @@ windows.each(folderCaptures)("refuses an NTFS hard link before reading its paylo
 windows.each(folderCaptures)("refuses a file that gains a second link after the first stat in %s", async (_name, capture) => {
   await withVolume(async volume => {
     const stat = volume.lstat.bind(volume);
-    let sampled = false;
+    let samples = 0;
     const probe = vi.spyOn(volume, "lstat").mockImplementation(async path => {
       const info = await stat(path);
       if (path !== PAYLOAD) return info;
-      const nlink = sampled ? 2n : 1n;
-      sampled = true;
-      return { ...info, nlink };
+      samples += 1;
+      return { ...info, nlink: samples === 1 ? 1n : 2n };
     });
     try {
       const settled = await Promise.allSettled([capture(ROOT)]);
-      expect(sampled).toBe(true);
+      expect(samples).toBeGreaterThan(1);
       expect(volume.paths("read")).not.toContain(PAYLOAD);
       expect(settled[0]).toMatchObject({ status: "rejected", reason: { code: "capture-stale-object" } });
     } finally {
@@ -344,6 +356,8 @@ windows("omits a refused legacy MCP declaration and keeps an independent one", a
     const output = JSON.parse(result.files.find(file => file.path === "mcp.json")?.data.toString() ?? "{}");
     expect(Object.keys(output.mcpServers)).toEqual(["healthy"]);
     expect(result.diagnostics).toContainEqual({ group: "lost", path: "config/denied.json", message: "link-outside-folder" });
+    expect(volume.paths("readlink")).toContain(`${ROOT}\\config\\denied.json`);
+    expect(volume.paths("read")).toContain(`${ROOT}\\config\\healthy.json`);
     expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
   });
 });
