@@ -414,6 +414,21 @@ running/completed/failed/cancelled/interrupted state, known exit code or `null`,
 bounded output tail and truncation flag, chosen sandbox mode and egress
 decisions. Terminal commands also carry an internal terminal identity and session incarnation;
 for isolated PTYs this identity is not a workspace tab binding.
+One-shot host shell commands carry the route from the host's shell plan
+projection. The same route labels the approval card, the command block and
+the tool row. A block that ends before launch carries a typed refusal or
+cancellation reason. The observation lease reports the actual exit code,
+timeout or known signal. Bash publishes the next working directory after a
+successful foreground command changes the session directory. The block
+continues to show the directory where the command started.
+
+A local user can open an ended shell block in a fresh manual terminal at the
+block's starting directory. The terminal view uses its existing paste path
+at the first prompt and leaves execution to the user. Command and directory
+text must survive observation redaction and length limits intact. A multiline
+draft requires bracketed paste. The terminal starts without any agent lease
+or approval transferred from the invocation.
+
 Commands, directories, output and decision details pass through the existing
 credential-redaction rules before retention or delivery. Split output cannot
 bypass masking; raw pending fragments are bounded independently of the
@@ -4247,6 +4262,13 @@ grants, use their own writers, and those writers refuse a terminal row. They
 also refuse any deny that is not a plugin operation record. The one exception
 has its own writer: the quit's refusal of a permission mode change, which
 belongs to no invocation.
+
+For a native shell, the invocation runner obtains the public execution-plan
+projection before permission routing. The projection records the selected
+command route for approval and audit. The terminal outcome records whether the
+invocation was refused or cancelled. The runner can publish that outcome as a
+command block using the active turn's identity. A refused block has no effect
+observation scope and no terminal permit.
 
 Every deny row has a terminal kind, `denied` or `cancelled`. The writer that
 builds the row sets the kind, and the row type will not accept a deny without
