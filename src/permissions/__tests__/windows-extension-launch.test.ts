@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unlinkSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
 import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
@@ -15,7 +17,7 @@ import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-stagin
 import { createOutOfProcessPluginFactory } from "../../plugins/isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../../plugins/isolation/plugin-child-transport.js";
 import { createNoopHostApiForTests } from "../../plugins/runtime.js";
-import type { MxcConfinedChildSpec } from "../confined-child.js";
+import type { ConfinedChildSpec, MxcConfinedChildSpec } from "../confined-child.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { McpClient } from "../../mcp/mcp-client.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
@@ -97,6 +99,7 @@ const runtime = vi.hoisted(() => {
     resourcePath: undefined as string | undefined,
     revisions: new Map<string, string>(), deniedPaths: [] as string[], deniedWritePaths: [] as string[],
     verifySdk: vi.fn<(nodeModules: string) => void>(), verifySupervisor: vi.fn(),
+    accountSelected: false, accountSpawn: vi.fn(), accountGrant: vi.fn(),
   };
 });
 vi.mock("../../../scripts/lib/mxc-sdk-integrity.mjs", async original => ({
@@ -150,6 +153,7 @@ vi.mock("../sandbox-capability.js", async (original) => ({
 }));
 vi.mock("../asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../asrt-sandbox.js")>(),
+  isPluginWorkerConfinementActive: () => runtime.accountSelected,
   checkAsrtDependencies: async () => ({ accountBackendAbsent: true, errors: [], warnings: [] }),
   getUserReadDenies: () => runtime.deniedPaths,
   getUserWriteDenies: () => runtime.deniedWritePaths,
@@ -187,7 +191,12 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async original => ({
 }));
 vi.mock("../confined-child.js", async original => ({
   ...await original<typeof import("../confined-child.js")>(),
+  spawnConfinedChild: (spec: ConfinedChildSpec) => runtime.accountSpawn(spec),
   spawnMxcConfinedChild: (spec: MxcConfinedChildSpec) => runtime.spawnPluginChild(spec),
+}));
+vi.mock("../windows-acl-grant-holder.js", async original => ({
+  ...await original<typeof import("../windows-acl-grant-holder.js")>(),
+  holdWindowsFilesystemGrant: () => runtime.accountGrant(),
 }));
 vi.mock("../mxc-runtime-root.js", async original => ({
   ...await original<typeof import("../mxc-runtime-root.js")>(),
@@ -260,6 +269,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       surface: () => owner, policyEpoch: () => policyEpoch });
     signal = new AbortController();
     runtime.ready = false;
+    runtime.accountSelected = false;
+    runtime.accountSpawn.mockReset();
+    runtime.accountGrant.mockReset();
     runtime.realEvidence = false;
     runtime.helperIdentity = "fixture helper";
     runtime.extensionPlan = undefined;
@@ -708,6 +720,51 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     publish("first activation");
     return { manager, publish, run };
   }
+
+  it.each(["stdio MCP", "plugin hook"] as const)("holds a failed account %s attempt until direct-child close", async kind => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: 1500, exitCode: null, signalCode: null, kill: vi.fn(),
+    }) as unknown as ChildProcess;
+    const id = "failed-account-start";
+    const { run } = pluginHookFixture(id);
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
+    const start = () => kind === "plugin hook" ? run("local") : runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
+      new McpClient({ id, transport: "stdio", command, cwd }, governance, new ToolRegistry(), unusedNetworkFetch)
+        .connect().catch((error: Error) => ({ reason: error.message })));
+    runtime.accountSelected = true;
+    runtime.typedPlatformAbsence = false;
+    runtime.accountGrant.mockImplementationOnce(async () => {
+      runtime.accountSelected = false;
+      return { assertAlive: () => {}, release: async () => {} };
+    });
+    runtime.accountSpawn.mockImplementationOnce(async (spec: ConfinedChildSpec) => {
+      spec.assertStillValid?.("create");
+      spec.onSpawn?.(child);
+      return { child, confinement: runtime.accountSelected ? "windows-srt" : "unconfined" };
+    });
+    try {
+      expect(await start()).toMatchObject({ reason: expect.stringContaining("came back unconfined") });
+      runtime.typedPlatformAbsence = true;
+      answer("yes");
+      const create = vi.fn();
+      runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+        admission.assertCreate();
+        create();
+        throw new Error("Fixture reached create");
+      });
+      expect(await start()).toMatchObject({ reason: expect.any(String) });
+      expect(create).not.toHaveBeenCalled();
+      child.emit("exit", 0, null);
+      expect(await start()).toMatchObject({ reason: expect.any(String) });
+      expect(create).not.toHaveBeenCalled();
+      child.emit("close", 0, null);
+      expect(await start()).toMatchObject({ reason: expect.stringContaining("Fixture reached create") });
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      child.emit("close", 0, null);
+      runtime.typedPlatformAbsence = true;
+    }
+  });
 
   it.each(["MXC", "host"] as const)("blocks plugin-hook host-to-%s activation until verified exit", async route => {
     const pluginId = `hook-host-to-${route.toLowerCase()}`;

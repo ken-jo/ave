@@ -510,6 +510,7 @@ export async function runOneHookScript(
     }
   } else if (sandboxEnabled && process.platform === "win32" && (confinement || provisionedHookRoute)) {
     // Windows hooks use a stdio relay with read access to their generation and write access to their data.
+    let childAcquired = false;
     try {
       assertConfiguredLauncherEnvironment(runnable.env ?? {});
       await refreshCommandAllowed?.();
@@ -524,6 +525,10 @@ export async function runOneHookScript(
         allowWrite: confinement ? [confinement.dataDir] : [projectDir],
         egressOwner: hookEgressOwner,
         refreshStillValid: refreshCommandAllowed,
+        onChildAcquired: child => {
+          childAcquired = true;
+          child.once("close", () => attempt?.settle("verified"));
+        },
         assertStillValid: phase => {
           assertHookStillAdmitted();
           if (phase === "create") attempt?.assertCreate("account");
@@ -531,9 +536,9 @@ export async function runOneHookScript(
         ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,
       });
-      trackWindowsChild(windowsSpawn.child);
+      attempt?.live();
     } catch (error) {
-      attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
+      if (!childAcquired) attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
       return deny(`sandbox unavailable: ${(error as Error).message}`);
     }
   } else if (sandboxEnabled && hookResources) {

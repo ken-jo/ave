@@ -243,6 +243,8 @@ export async function spawnWindowsBundledProcess(input: {
   readonly assertStillValid?: (phase?: "create") => void;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
+  /** Report direct-child close even if the relay adapter subsequently rejects the launch. */
+  readonly onChildAcquired?: (child: ChildProcess) => void;
   readonly userHookShellPlan?: HostShellExecutionPlan;
   /** The owner also runs ASRT's per-command cleanup with the hold. */
   readonly ownsCommandSandbox?: boolean;
@@ -266,6 +268,7 @@ export async function spawnWindowsBundledProcess(input: {
   };
   const acquire = (running: ChildProcess): void => {
     child = running;
+    input.onChildAcquired?.(running);
     exit = observeManagedWindowsRelayExit(running, resources);
   };
   try {

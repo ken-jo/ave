@@ -2105,6 +2105,10 @@ class StdioTransport implements McpTransport {
         this.admitStart?.();
         if (phase === "create") this.attempt.assertCreate("account");
       },
+      onChildAcquired: child => {
+        this.launched = true;
+        child.once("close", () => this.attempt.settle("verified"));
+      },
       ...(this.attempt.needsHandoff("account") ? { refreshStillValid: async () => {
         await this.attempt.handoff("account");
         if (this.closedExternally) throw new Error("MCP transport is closing");
@@ -2340,16 +2344,19 @@ class StdioTransport implements McpTransport {
   private setupProcessHandlers(): void {
     if (!this.process) return;
     const proc = this.process;
+    const alreadyTracked = this.launched;
     this.launched = true;
     if (process.platform === "win32") {
       this.attempt.live(this.windowsLifecycle?.retire);
-      proc.once("close", () => {
-        this.attempt.closing();
-        this.attempt.settle("verified");
-      });
-      proc.once("error", () => {
-        if (proc.pid === undefined) this.attempt.settle("not-created");
-      });
+      if (!alreadyTracked) {
+        proc.once("close", () => {
+          this.attempt.closing();
+          this.attempt.settle("verified");
+        });
+        proc.once("error", () => {
+          if (proc.pid === undefined) this.attempt.settle("not-created");
+        });
+      }
     }
     this.processStdout?.on("data", (chunk: Buffer) => {
       try {
