@@ -480,6 +480,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         { pluginId, generationId: generation.generationId },
         generation.state.mcpServers,
         this.mcpTrust,
+        { isGenerationCurrent: () => this.coordinator.getActive(pluginId) === generation },
       );
       prepared = candidate;
       await this.coordinator.quiesce(
@@ -1121,6 +1122,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         { pluginId: generation.pluginId, generationId: generation.generationId },
         generation.state.mcpServers,
         this.mcpTrust,
+        { isGenerationCurrent: () => this.coordinator.getActive(generation.pluginId) === generation },
       );
       if (this.coordinator.isAdmissionClosed()) {
         const unpublished = prepared;

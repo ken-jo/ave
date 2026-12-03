@@ -12,9 +12,14 @@ import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import {
+  dropExtensionStart, getTrustedWindowsRetry, listPendingExtensionStarts, mcpStdioStartKey,
+  settlePendingExtensionStarts, TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner,
+} from "../../permissions/extension-start-consent.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 
 const disconnect = vi.fn(async () => undefined);
+const beforeConnect = vi.fn<(config: { id: string }, admitStart?: () => void) => Promise<void>>();
 const constructedConfigs: Array<Record<string, unknown>> = [];
 const constructedFetches: unknown[] = [];
 let discoveryReadOnlyHint = false;
@@ -74,8 +79,13 @@ vi.mock("../mcp-client.js", () => ({
       _governance: unknown,
       private readonly registry: ToolRegistry,
       networkFetch: unknown,
+      _transport?: unknown,
+      _inputResolver?: unknown,
+      _language?: unknown,
+      private readonly admitStart?: () => void,
     ) { constructedConfigs.push(config); constructedFetches.push(networkFetch); }
     async connect() {
+      await beforeConnect(this.config, this.admitStart);
       this.registry.register(createDynamicTool({
         name: "mcp_sampleportal_portal_read",
         description: "read",
@@ -139,6 +149,7 @@ function generation(generationId: string): ActivePluginGeneration {
 
 afterAll(async () => rm(root, { recursive: true, force: true }));
 beforeEach(() => {
+  beforeConnect.mockReset().mockResolvedValue(undefined);
   disconnect.mockReset();
   disconnect.mockResolvedValue(undefined);
   constructedConfigs.length = 0;
@@ -148,6 +159,62 @@ beforeEach(() => {
 });
 
 describe("McpManager bundled generation", () => {
+  it.runIf(process.platform === "win32").each(["current", "replaced", "retired", "stopped"] as const)(
+    "allows desktop takeover only for the current bundled stdio generation (%s)", async (state) => {
+      const manager = new McpManager(new McpGovernance(join(root, "policy-takeover.json")), new ToolRegistry(),
+        unusedNetworkFetch, join(root, "takeover.json"));
+      const owner = { pluginId: "stdio-takeover", generationId: state };
+      const projection = prepareBundledMcpProjection({ pluginId: owner.pluginId, pluginVersion: "1.0.0",
+        generationId: "a".repeat(64), activationId: owner.generationId, localId: "notes", fingerprint: "b".repeat(64) },
+      { transport: "stdio", command: "fixture-server" }, "d".repeat(64));
+      const trust = new PluginMcpTrustStore(join(root, "trust-takeover.json"));
+      trust.approve(projection);
+      const key = mcpStdioStartKey(projection.serverId);
+      const admission = { cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: "fixture" } as const;
+      const offered = deferred<void>();
+      const answer = deferred<void>();
+      const nativeStart = vi.fn();
+      beforeConnect.mockRejectedValueOnce(new TrustedWindowsDesktopRequiredError({ key, identity: "fixture" }, admission, () => "no-backend"))
+        .mockImplementationOnce(async (_config, admitStart) => {
+          expect(getTrustedWindowsRetry(key)).toEqual(admission);
+          offered.resolve();
+          await answer.promise;
+          admitStart?.();
+          nativeStart();
+        });
+      try {
+        const prepared = await manager.prepareBundledGeneration(owner, [projection], trust);
+        expect(listPendingExtensionStarts()).toEqual([]);
+        manager.publishBundledGeneration(prepared);
+        expect(listPendingExtensionStarts()).toMatchObject([{ key, state: "pending" }]);
+        await settlePendingExtensionStarts();
+        expect(beforeConnect).toHaveBeenCalledOnce();
+        if (state === "retired") await manager.disconnectBundledGeneration(owner.pluginId, owner.generationId);
+        const retry = trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
+          () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
+        try {
+          await Promise.race([offered.promise, retry]);
+          expect(beforeConnect).toHaveBeenCalledTimes(state === "retired" ? 1 : 2);
+          if (state === "replaced") {
+            manager.publishBundledGeneration(await manager.prepareBundledGeneration(
+              { ...owner, generationId: "successor" }, [], trust,
+            ));
+          }
+          if (state === "stopped") await manager.killSwitch(projection.serverId);
+        } finally {
+          answer.resolve();
+          await retry;
+        }
+        expect(nativeStart).toHaveBeenCalledTimes(state === "current" ? 1 : 0);
+        expect(manager.listServers().some(server => server.id === projection.serverId && server.status === "connected"))
+          .toBe(state === "current");
+      } finally {
+        dropExtensionStart(key);
+        await manager.disconnectBundledGeneration(owner.pluginId, owner.generationId);
+      }
+    },
+  );
+
   it.runIf(process.platform === "win32").each(["verified", "unconfirmed"] as const)(
     "waits for %s stdio retirement before reconnecting with a new credential", async (exit) => {
       const ref = { kind: "plugin", name: "stdio-kit" } as const;

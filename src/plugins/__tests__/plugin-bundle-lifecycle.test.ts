@@ -340,6 +340,7 @@ describe("PluginBundleLifecycle", () => {
       { pluginId: "sampleportal", generationId: lifecycle.getActive("sampleportal")?.generationId },
       [expect.objectContaining({ config: expect.objectContaining({ auth: "oauth", oauth }) })],
       lifecycle.mcpTrust,
+      { isGenerationCurrent: expect.any(Function) },
     );
     expect(publishBundledGeneration).toHaveBeenCalledTimes(2);
     await expect(source.reconnect("sampleportal", "missing")).rejects.toThrow("plugin MCP 'sampleportal:missing' is not active");
@@ -413,6 +414,7 @@ describe("PluginBundleLifecycle", () => {
       expect.objectContaining({ pluginId: "sampleportal" }),
       expect.anything(),
       lifecycle.mcpTrust,
+      { isGenerationCurrent: expect.any(Function) },
     );
     expect(publishBundledGeneration).toHaveBeenCalledTimes(1);
 

@@ -284,9 +284,12 @@ export class AgentPluginMcpRuntime {
       const carried = this.options.local ? [] : carryApprovals(trust, previous?.projections ?? [], projections);
       for (const { to } of carried) newApprovals.push(to);
       const prepared = await this.manager.prepareBundledGeneration(
-        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, item.localExecution ? {
-          signal, retryLocalStart: (projection, turnSignal) => this.retryLocalStart(item.name, projection, turnSignal),
-        } : undefined,
+        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, {
+          isGenerationCurrent: () => this.active.get(item.name)?.activationId === activationId,
+          ...(item.localExecution ? {
+            signal, retryLocalStart: (projection, turnSignal) => this.retryLocalStart(item.name, projection, turnSignal),
+          } : {}),
+        },
       );
       try {
         // Revalidate carried approval before changing the active generation.

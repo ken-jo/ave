@@ -17,7 +17,8 @@ import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { type PendingExtensionStart, __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartIdentity, mcpStdioStartKey, presentExtensionStartConsent,
-  setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant } from "../../../permissions/extension-start-consent.js";
+  getTrustedWindowsRetry, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
+  TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner } from "../../../permissions/extension-start-consent.js";
 import * as sandbox from "../../../permissions/asrt-sandbox.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { createDynamicTool } from "../../../tools/base.js";
@@ -452,6 +453,39 @@ it("uses an attended one-start answer for local stdio and withdraws the question
   expect(listPendingExtensionStarts()).toHaveLength(1);
   await runtime.withdraw("source");
   expect(listPendingExtensionStarts()).toEqual([]);
+});
+
+it.runIf(process.platform === "win32")("retains exact Windows admission on an unattended local execution reload", async () => {
+  const item = candidate("fixture");
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  vi.spyOn(sandbox, "probeExtensionStart").mockReturnValue("no-backend");
+  const ask = vi.fn(async (starts: readonly PendingExtensionStart[]) => new Map(starts.map(({ key }) => [key, "yes"] as const)));
+  setExtensionStartAsker({ ask, notify: () => {} });
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  const admission = {
+    cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: "sealed-reload",
+  } as const;
+  calls.connect.mockImplementationOnce(async config => {
+    throw new TrustedWindowsDesktopRequiredError(
+      { key: mcpStdioStartKey(config.id), identity: "reviewed-reload" }, admission, () => "no-backend",
+    );
+  }).mockImplementationOnce(async config => {
+    expect(getTrustedWindowsRetry(mcpStdioStartKey(config.id))).toEqual(admission);
+  });
+  await runtime.replace(item, reloadSignal);
+  expect(listPendingExtensionStarts()).toHaveLength(1);
+  await settlePendingExtensionStarts({ sessionId: "fixture", attended: true });
+  expect(ask).not.toHaveBeenCalled();
+  expect(calls.connect).toHaveBeenCalledTimes(2);
+
+  await trustedWindowsDesktopOwner.run({ sessionId: "fixture" },
+    () => settlePendingExtensionStarts({ sessionId: "fixture", attended: true }));
+  expect(ask).not.toHaveBeenCalled();
+  expect(calls.connect).toHaveBeenCalledTimes(3);
+  expect(manager.listServers()).toHaveLength(1);
 });
 
 it("rotates one credential from its activated seal without starting another connector", async () => {
