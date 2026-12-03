@@ -111,9 +111,18 @@ export class LocalExtensionExecution {
     }
     const owner = this.owner(active);
     if (decision.action !== "use") {
-      if (decision.action === "revoke") this.trust.revokeLocal(owner);
-      else await this.waitForIdle(signal);
-      await this.remove(active);
+      if (decision.action === "revoke") {
+        this.trust.revokeLocal(owner);
+        await this.remove(active);
+      } else {
+        await this.waitForIdle(signal);
+        signal.throwIfAborted();
+        const pluginId = active.candidate.build.name;
+        if (this.runtime.getRuntimeGenerationProjection(pluginId)?.localCapture?.capture === active.capture) {
+          await this.runtime.retireLocalArtifact(pluginId, active.candidate.binding, "switch");
+        }
+        await this.remove(active, false);
+      }
       return;
     }
     if (active.active) return;
@@ -237,10 +246,10 @@ export class LocalExtensionExecution {
     }
   }
 
-  private remove(active: LocalExtensionActivation): Promise<void> {
+  private remove(active: LocalExtensionActivation, withdraw = true): Promise<void> {
     const { candidate, capture } = active;
     if (this.builds.get(candidate.binding) !== active) return Promise.resolve();
-    active.controller.abort(new Error("Local extension generation was withdrawn"));
+    if (withdraw) active.controller.abort(new Error("Local extension generation was withdrawn"));
     this.builds.delete(candidate.binding);
     this.trust.forgetLocalGeneration(this.owner(active));
     dropExtensionStart(pluginChildStartKey(`+local-builds+/${candidate.binding}`));

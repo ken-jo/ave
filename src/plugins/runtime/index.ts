@@ -4678,15 +4678,21 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     }, input);
   }
 
-  async retireLocalArtifact(pluginId: string, sourceBinding: string): Promise<void> {
+  async retireLocalArtifact(pluginId: string, sourceBinding: string, mode: "switch" | "withdraw" = "withdraw"): Promise<void> {
     const lifecycle = this.requireCapabilityCommitLifecycle("local artifact retirement");
     await withPluginInstallLock(pluginId, () => lifecycle.runInLifecycleQueue(pluginId, async () => {
       const local = this.getRuntimeGenerationProjection(pluginId)?.localCapture;
       if (local?.capture.receipt.sourceBinding !== sourceBinding) return;
       const installId = this.getPluginInstallClaim(pluginId);
+      if (mode === "switch" && installId && (!this.registryPath || !this.installReceiptCacheRoot)) {
+        throw new Error("Installed extension storage is unavailable for restoration");
+      }
       if (!this.isShuttingDown() && installId && this.registryPath && this.installReceiptCacheRoot) {
         const registry = await readPluginRegistry(this.registryPath);
         const entry = registry.plugins.find(({ id }) => id === installId);
+        if (mode === "switch" && (!entry || entry.pendingUpdate || entry.pendingCleanup)) {
+          throw new Error("Installed extension is unavailable for restoration");
+        }
         if (entry?.enabled === false) this.inactivePluginIds.add(pluginId);
         if (entry && entry.enabled !== false && !entry.pendingUpdate && !entry.pendingCleanup) {
           const manifestPath = resolve(dirname(this.registryPath), entry.manifestPath);
@@ -4699,7 +4705,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
             }, undefined, local);
             return;
           } catch (error) {
-            if (this.getRuntimeGenerationProjection(pluginId)?.localCapture === local) await lifecycle.deactivate(pluginId);
+            if (mode === "withdraw" && this.getRuntimeGenerationProjection(pluginId)?.localCapture === local) {
+              await lifecycle.deactivate(pluginId);
+            }
             throw error;
           }
         }

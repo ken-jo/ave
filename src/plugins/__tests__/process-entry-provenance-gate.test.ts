@@ -56,9 +56,18 @@ import type { PluginRuntime } from "../runtime.js";
 import type { PluginManifest } from "../types.js";
 import { _resetForTest as resetDevFlags, setIsPackaged } from "../../boot/dev-flags.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { PluginArtifactStore } from "../plugin-artifact-store.js";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../__tests__/support/mac-holder-route.js";
+import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
+import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
+import { SkillStore } from "../../main/skill-store.js";
+import { McpGovernance } from "../../mcp/mcp-governance.js";
+import { McpManager } from "../../mcp/mcp-manager.js";
+import { PluginLoopbackManager } from "../../mcp/plugin-loopback-manager.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { PluginBundleLifecycle } from "../plugin-bundle-lifecycle.js";
 
 withSourceHostResources();
 
@@ -189,6 +198,21 @@ it("switches an installed extension to a consented local entry and restores the 
   await writeReceipt(cacheRoot, pluginDir, "v3");
   const savedReceipt = await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8");
   const runtime = await registryRuntime();
+  const tools = new ToolRegistry();
+  const lifecycle = new PluginBundleLifecycle({
+    pluginRuntime: runtime,
+    receiptCacheRoot: cacheRoot,
+    skillStore: new SkillStore({ userDir: join(fixture.rootDir, "skills") }),
+    personaPromptStore: new PersonaPromptStore({ userDir: join(fixture.rootDir, "prompts") }),
+    hookManager: new ScriptHookManager(),
+    mcpManager: new McpManager(new McpGovernance(join(fixture.rootDir, "mcp-policy.json")), tools,
+      async () => { throw new Error("Unexpected fixture network request"); }, join(fixture.rootDir, "mcp.json")),
+    loopbackManager: new PluginLoopbackManager(runtime, tools, () => {}),
+    revokeOperationGeneration: () => {},
+    skillOverlay: { clearPluginGeneration: () => {} },
+    onContributionsUpdated: () => {},
+  });
+  runtime.setGenerationAccess(lifecycle);
   await runtime.load();
   await runtime.startAll();
   expect(await runtime.call("read_build")).toBe("installed");
@@ -225,9 +249,35 @@ it("switches an installed extension to a consented local entry and restores the 
   expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBe(localCapture);
   expect(await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8")).toBe(savedReceipt);
   expect(await readFile(join(pluginDir, "entry.mjs"), "utf8")).toBe(entry("installed"));
-  controller.abort(new Error("Local source was withdrawn"));
-  await expect(runtime.call("read_build")).rejects.toThrow("Local source was withdrawn");
-  await runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding);
+  // The installed receipt must verify before the serving local generation is displaced.
+  await writeFile(join(pluginDir, "entry.mjs"), entry("damaged"));
+  await expect(runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "switch")).rejects.toThrow(/receipt|digest|hash/i);
+  expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBe(localCapture);
+  expect(await runtime.call("read_build")).toBe("local");
+  await writeFile(join(pluginDir, "entry.mjs"), entry("installed"));
+  await writeTestPluginRegistry(fixture, []);
+  await expect(runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "switch")).rejects.toThrow("unavailable for restoration");
+  expect(await runtime.call("read_build")).toBe("local");
+  await writeTestPluginRegistry(fixture, [{ id: PLUGIN_ID, manifestPath, enabled: true }]);
+
+  const admitted = deferred<void>();
+  const drain = deferred<void>();
+  const work = runtime.withPluginInstanceLease(PLUGIN_ID, () => {
+    admitted.resolve();
+    return drain.promise;
+  });
+  await admitted.promise;
+  const restored = runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "switch");
+  try {
+    await vi.waitFor(() => expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBeUndefined());
+    expect(controller.signal.aborted).toBe(false);
+    await localCapture.capture.verify();
+  } finally {
+    drain.resolve();
+    await work;
+    await restored;
+  }
+  await expect(localCapture.capture.verify()).rejects.toThrow();
   expect(await runtime.call("read_build")).toBe("installed");
   expect(await readFile(installReceiptPath(cacheRoot, PLUGIN_ID), "utf8")).toBe(savedReceipt);
 });
