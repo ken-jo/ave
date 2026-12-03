@@ -276,6 +276,8 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
     throw new Error("Select a package directory or zip file");
   }
   const pinned = createNodeFolderFs({ platform, proveWindowsKind: true, windowsBindings, queryDosDevice: boundQuery });
+  // The guarded stat reports kind, identity and size. ZIP capture relies on
+  // the native held-selection checks, which verify the opened file in place.
   await checkBindings();
   const held = await holdWindowsFolderSelection(path, windowsBindings());
   let result: T;

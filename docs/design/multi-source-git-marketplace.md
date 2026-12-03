@@ -1502,11 +1502,14 @@ adapter for every admitted local volume. They screen the complete drive
 binding and selection chain, follow contained links in filesystem order, and
 refuse network targets before lookup. Directory identity establishes
 containment where available. Volumes without IDs use the admitted on-disk path.
-Each opened file is checked against its name for kind, size, modification time
-and available identity before and after the read. Aliases reuse verified bytes
+Each opened file is checked against its name for kind, size, modification time,
+change time, link count and available identity before and after the read. Files
+with more than one hard link are refused. Aliases reuse verified bytes
 and each emitted path counts against the package limits. Preview stages the
 captured record, install uses those staged bytes, and draft import writes the
-captured or converted buffers. ZIP intake retains the held native reader.
+captured or converted buffers. ZIP intake retains the held native reader. The
+native stat response carries kind, identity and size. The held native reader
+verifies the opened archive using its own file checks.
 
 **Package capture verification.** The final verification pass checks every
 traversed directory against its original identity and compares the exact

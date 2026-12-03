@@ -512,7 +512,10 @@ export class FolderTree implements SourceTree {
     if (current?.kind !== "file" || identity(current) !== identity(seen)) return false;
     if (!this.options.studioWindows) return true;
     const expected = seen as FolderStat;
-    return current.size === expected.size && current.mtimeNs !== undefined && current.mtimeNs === expected.mtimeNs;
+    return current.size === expected.size
+      && current.mtimeNs !== undefined && current.mtimeNs === expected.mtimeNs
+      && current.ctimeNs !== undefined && current.ctimeNs === expected.ctimeNs
+      && current.nlink !== undefined && current.nlink <= 1n && current.nlink === expected.nlink;
   }
 
   private async readOpenedFile(segments: readonly string[], seen: FolderIdentity, maxBytes: number, shown: string): Promise<Buffer> {

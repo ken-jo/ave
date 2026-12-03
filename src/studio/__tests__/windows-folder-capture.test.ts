@@ -1,4 +1,8 @@
+import { link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi, type MockInstance } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as native from "../../main/windows-path-kind-launcher.js";
 import { FakeVolume } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import * as adapter from "../../marketplace/sources/folder-fs.js";
@@ -11,6 +15,7 @@ const ROOT = "C:\\selected";
 const PAYLOAD = `${ROOT}\\README.md`;
 const MANIFEST = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "folder-fixture", version: "1.0.0", description: "Notes" });
 const windows = it.runIf(process.platform === "win32");
+withSourceHostResources();
 
 async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof native.holdWindowsFolderSelection>) => Promise<void>, noId = false) {
   const volume = new FakeVolume("win32", { drives: {
@@ -20,7 +25,7 @@ async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof na
   const query = vi.spyOn(native, "queryDosDevice").mockImplementation(volume.queryDosDevice.bind(volume));
   const stat = async (path: string) => {
     const info = await volume.lstat(path);
-    return { ...info, ino: noId ? 0n : info.ino, mtimeNs: 1n };
+    return { ...info, ino: noId ? 0n : info.ino, mtimeNs: 1n, ctimeNs: info.ctimeNs ?? 1n, nlink: info.nlink ?? 1n };
   };
   const hold = vi.spyOn(native, "holdWindowsFolderSelection").mockImplementation(async path => {
     if (noId) throw new StudioCaptureError("capture-volume-evidence", "Native folder admission returned exit 7");
@@ -47,7 +52,7 @@ async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof na
     open: volume.open.bind(volume),
     fstat: async handle => {
       const info = await volume.fstat(handle);
-      return { mtimeNs: 1n, ...info, ino: noId ? 0n : info.ino };
+      return { mtimeNs: 1n, ctimeNs: 1n, nlink: 1n, ...info, ino: noId ? 0n : info.ino };
     },
     read: volume.read.bind(volume),
     close: volume.close.bind(volume),
@@ -181,27 +186,84 @@ windows("captures a volume without a usable file identity through the ordinary a
   }, true);
 });
 
-windows.each(["size", "mtime", "identity"] as const)("discards both captures after a %s change during the read", async field => {
+const folderCaptures = [
+  ["preview", readLocalAgentPlugin],
+  ["draft import", importStudioPackage],
+] as const;
+
+const mutationCases = ["size", "mtime", "identity", "ctime"].flatMap(field =>
+  folderCaptures.map(([entry, capture]) => ({ field, entry, capture })));
+
+windows.each(mutationCases)("discards $entry after a $field change during the read", async ({ field, capture }) => {
   await withVolume(async volume => {
-    for (const capture of [readLocalAgentPlugin, importStudioPackage]) {
-      let read = false;
-      const realFstat = volume.fstat.bind(volume);
-      const fstat = vi.spyOn(volume, "fstat").mockImplementation(async handle => {
-        const info = await realFstat(handle);
-        if (!read || handle.path !== PAYLOAD) return info;
-        if (field === "size") return { ...info, size: info.size + 1 };
-        if (field === "identity") return { ...info, ino: info.ino + 1n };
-        return { ...info, mtimeNs: 2n };
-      });
-      volume.calls.length = 0;
-      volume.hook = ({ op, path }) => { if (op === "read" && path === PAYLOAD) read = true; };
-      try {
-        await expect(capture(ROOT)).rejects.toMatchObject({ code: "capture-stale-object" });
-        expect(read).toBe(true);
-        expect(volume.paths("close")).toContain(PAYLOAD);
-      } finally {
-        fstat.mockRestore();
-      }
+    let read = false;
+    const realFstat = volume.fstat.bind(volume);
+    const fstat = vi.spyOn(volume, "fstat").mockImplementation(async handle => {
+      const info = await realFstat(handle);
+      if (!read || handle.path !== PAYLOAD) return info;
+      if (field === "size") return { ...info, size: info.size + 1 };
+      if (field === "identity") return { ...info, ino: info.ino + 1n };
+      if (field === "ctime") return { ...info, ctimeNs: 2n };
+      return { ...info, mtimeNs: 2n };
+    });
+    volume.calls.length = 0;
+    volume.hook = ({ op, path }) => { if (op === "read" && path === PAYLOAD) read = true; };
+    try {
+      await expect(capture(ROOT)).rejects.toMatchObject({ code: "capture-stale-object" });
+      expect(read).toBe(true);
+      expect(volume.paths("close")).toContain(PAYLOAD);
+    } finally {
+      fstat.mockRestore();
+    }
+  });
+});
+
+windows.each(folderCaptures)("refuses an NTFS hard link before reading its payload in %s", async (_name, capture) => {
+  const root = await mkdtemp(join(tmpdir(), "ave-studio-hard-link-"));
+  const selected = join(root, "selected");
+  const payload = join(selected, "README.md");
+  const reads: string[] = [];
+  const create = adapter.createNodeFolderFs;
+  const factory = vi.spyOn(adapter, "createNodeFolderFs").mockImplementation(options => {
+    const fs = create(options);
+    return { ...fs, read: (handle, maxBytes) => {
+      reads.push(handle.path);
+      return fs.read(handle, maxBytes);
+    } };
+  });
+  try {
+    await mkdir(selected);
+    await writeFile(join(selected, "plugin.json"), MANIFEST);
+    const outside = join(root, "notes.md");
+    await writeFile(outside, "fixture notes");
+    await link(outside, payload);
+    const settled = await Promise.allSettled([capture(selected)]);
+    expect(reads).not.toContain(payload);
+    expect(settled[0]).toMatchObject({ status: "rejected", reason: { code: "capture-stale-object" } });
+  } finally {
+    factory.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+windows.each(folderCaptures)("refuses a file that gains a second link after the first stat in %s", async (_name, capture) => {
+  await withVolume(async volume => {
+    const stat = volume.lstat.bind(volume);
+    let sampled = false;
+    const probe = vi.spyOn(volume, "lstat").mockImplementation(async path => {
+      const info = await stat(path);
+      if (path !== PAYLOAD) return info;
+      const nlink = sampled ? 2n : 1n;
+      sampled = true;
+      return { ...info, nlink };
+    });
+    try {
+      const settled = await Promise.allSettled([capture(ROOT)]);
+      expect(sampled).toBe(true);
+      expect(volume.paths("read")).not.toContain(PAYLOAD);
+      expect(settled[0]).toMatchObject({ status: "rejected", reason: { code: "capture-stale-object" } });
+    } finally {
+      probe.mockRestore();
     }
   });
 });
