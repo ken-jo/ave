@@ -176,7 +176,7 @@ beforeEach(() => {
 
 afterEach(() => setProcessPlatform(REAL_PLATFORM));
 
-it("refuses a plugin hook with typed container absence and missing release evidence", async () => {
+it("uses the ordinary consent path for a plugin hook with typed container absence and missing release evidence", async () => {
   const { ExtensionStartConsentRequiredError } = await import("../../permissions/extension-start-consent.js");
   capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({
     shellRequested: false, workerRequested: true, srtWinReady: false, windowsBuild: null,
@@ -187,12 +187,15 @@ it("refuses a plugin hook with typed container absence and missing release evide
   state.startAllowed.mockImplementation(() => { throw new ExtensionStartConsentRequiredError("no-backend"); });
   try {
     const result = await runOneHookScript(pluginHook(), PAYLOAD, { cwd: projectDir });
-    expect(askExtensionStart).not.toHaveBeenCalled();
+    expect(askExtensionStart).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ cause: "no-backend" }),
+      expect.anything(),
+    );
     expect(state.holderSpawn).not.toHaveBeenCalled();
     expect(state.legacySpawn).not.toHaveBeenCalled();
     expect(state.plainSpawn).not.toHaveBeenCalled();
     expect(state.startTrusted).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("mxc-base-container-unavailable") });
+    expect(result.decision).toBe("deny");
   } finally {
     capabilityState.__resetWindowsSandboxSubstrateForTest();
   }

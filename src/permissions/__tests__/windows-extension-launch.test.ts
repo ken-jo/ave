@@ -1433,7 +1433,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   });
 
   it.each([
-    { record: "missing", typed: true }, { record: "invalid", typed: true }, { record: "missing", typed: false },
+    { record: "missing", typed: true }, { record: "invalid", typed: true },
+    { record: "missing", typed: false }, { record: "invalid", typed: false },
   ])("routes stdio MCP with a $record release record (typed incompatibility $typed)", async ({ record, typed }) => {
     runtime.releaseRegistered = record !== "missing";
     runtime.releaseRefused = record === "invalid";
@@ -1456,13 +1457,13 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     setExtensionStartAsker({ ask, notify: () => {} });
 
     try {
-      const error = await manager.connectServer(config).catch((error: unknown) => error);
+      await manager.connectServer(config).catch(() => {});
       await settlePendingExtensionStarts({ sessionId: "local", attended: true });
       expect({
         genericPrompts: ask.mock.calls.length, plainStarts: runtime.legacySpawn.mock.calls.length,
         trustedStarts: runtime.spawn.mock.calls.length,
-      }).toEqual({ genericPrompts: typed ? 0 : 1, plainStarts: typed ? 0 : 1, trustedStarts: 0 });
-      if (typed) expect(error).toMatchObject({ code: "mxc-base-container-unavailable" });
+      }).toEqual({ genericPrompts: 1, plainStarts: 1, trustedStarts: 0 });
+      expect(ask.mock.calls[0]?.[0][0]?.trustedWindows).toBeUndefined();
     } finally {
       runtime.legacyTarget = undefined;
       runtime.typedPlatformAbsence = true;

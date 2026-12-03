@@ -901,7 +901,7 @@ export function createOutOfProcessPluginFactory(
     const retry = getTrustedWindowsRetry(pluginChildStartKey(pluginId));
     const tryMxc = spec.prepareMxcChild !== undefined || (retry !== undefined && isMxcExtensionBackendSelected());
     const platformCandidate = !tryMxc && spec.launch.kind === "entry"
-      && windowsExtensionPlatformCandidate({ refuseIneligible: true });
+      && windowsExtensionPlatformCandidate();
     if (retry && (spec.launch.kind !== "entry" || (!tryMxc && !isWindowsExtensionAccountConfinementActive()
       && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")))) {
       throw new MxcProcessContractError("The deferred Windows plugin admission no longer stands");

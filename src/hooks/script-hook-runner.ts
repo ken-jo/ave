@@ -383,7 +383,7 @@ export async function runOneHookScript(
   let platformCandidate: boolean;
   try {
     platformCandidate = !containedRoute && extensionPluginId !== undefined
-      && windowsExtensionPlatformCandidate({ refuseIneligible: true });
+      && windowsExtensionPlatformCandidate();
   } catch (error) {
     return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
   }

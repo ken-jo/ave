@@ -91,22 +91,10 @@ export function runWithWindowsExtensionDesktopOwner<T>(sessionId: string, signal
   return trustedWindowsDesktopOwner.run({ sessionId, ...(signal === undefined ? {} : { signal }) }, start);
 }
 
-class WindowsExtensionPlatformRefusedError extends MxcProcessContractError {
-  constructor(readonly code: WindowsPlatformIncompatibilityCode) {
-    super(`Windows extension start was refused (${code})`);
-    this.name = "WindowsExtensionPlatformRefusedError";
-  }
-}
-
-export function windowsExtensionPlatformCandidate(options?: { readonly refuseIneligible?: true }): boolean {
+export function windowsExtensionPlatformCandidate(): boolean {
   const support = process.platform === "win32" ? getWindowsSandboxSubstrate()?.mxc : undefined;
   // Boot publishes this marker only after the probe confirms both backend and base API absence.
-  if (support?.state !== "unavailable" || support.containerBackendAbsent !== true) return false;
-  if (windowsExtensionBackendAllowsHost(false)) return true;
-  if (options?.refuseIneligible && !isWindowsExtensionAccountConfinementActive()) {
-    throw new WindowsExtensionPlatformRefusedError("mxc-base-container-unavailable");
-  }
-  return false;
+  return support?.state === "unavailable" && support.containerBackendAbsent === true && windowsExtensionBackendAllowsHost(false);
 }
 
 function windowsExtensionBackendAllowsHost(hasLimitation: boolean): boolean {

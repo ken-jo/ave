@@ -45,13 +45,9 @@ export function getMxcExtensionReleaseGateState(): ReturnType<typeof getMxcRelea
 
 export function registerMxcReleaseGateRefusal(): () => void {
   releaseGateRecordRefused = true;
-  releaseGateGeneration += 1;
-  for (const listener of releaseGateListeners) listener();
   return () => {
     if (!releaseGateRecordRefused) return;
     releaseGateRecordRefused = false;
-    releaseGateGeneration += 1;
-    for (const listener of releaseGateListeners) listener();
   };
 }
 
@@ -65,13 +61,13 @@ export function configureWindowsNoRecordPolicy(packaged: boolean, env: NodeJS.Pr
 
 export function getWindowsNoRecordPolicy(): "ask" | "developer-unconfined" | "refused" | undefined {
   if (process.platform !== "win32" || windowsDeveloperOptIn === undefined) return undefined;
-  const release = getMxcExtensionReleaseGateState();
+  const release = getMxcReleaseGateState();
   if (release !== undefined) return release.state === "available" ? undefined : "refused";
   return windowsDeveloperOptIn ? "developer-unconfined" : "ask";
 }
 
 export function hasMxcReleaseGateEvidence(): boolean {
-  return getMxcExtensionReleaseGateState()?.state === "available";
+  return getMxcReleaseGateState()?.state === "available";
 }
 
 export function assertMxcReleaseGateEvidence(): void {
