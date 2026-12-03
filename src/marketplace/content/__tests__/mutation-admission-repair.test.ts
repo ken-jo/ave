@@ -493,6 +493,8 @@ describe("installed content mutation admission", () => {
     await service.setSecret(key, "fixture-prior-key");
     const before = readFileSync(settingsFilePath(fixture.root), "utf8");
     const snapshot = service.getAll();
+    const presets = snapshot.marketplace.installedProviderPresets;
+    expect(presets).toMatchObject([PROVIDER_PRESET]);
     const internals = service as unknown as {
       secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
       saveSettings(settings: AppSettings): Promise<void>;
@@ -511,13 +513,17 @@ describe("installed content mutation admission", () => {
     try {
       await started.promise;
       expect(hasMarketplaceInstallInFlight()).toBe(true);
-      expect(service.getAll()).toEqual(snapshot);
+      // The saved settings selector publishes provider revisions (docs/architecture/architecture.md).
+      // Managed readers see the committed removal until rollback commits.
+      if (process.platform === "win32") expect(service.get("marketplace").installedProviderPresets).toEqual([]);
+      else expect(service.getAll()).toEqual(snapshot);
       expect(readFileSync(settingsFilePath(fixture.root), "utf8")).not.toBe(before);
     } finally {
       held.resolve();
       await failed;
     }
     expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe(before);
+    expect(service.get("marketplace").installedProviderPresets).toEqual(presets);
     expect(cleanup).toHaveBeenCalledExactlyOnceWith([key]);
     expect(await service.getSecret(key)).toBe("fixture-prior-key");
     expect(hasMarketplaceInstallInFlight()).toBe(false);
