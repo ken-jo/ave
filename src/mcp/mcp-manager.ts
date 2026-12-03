@@ -1350,8 +1350,9 @@ export class McpManager {
 
   async reconnectLocalBundledServer(
     projection: PreparedPluginMcpProjection, trust: PluginMcpTrustStore,
-    retryLocalStart: (projection: PreparedPluginMcpProjection, signal?: AbortSignal) => Promise<boolean>,
+    retryLocalStart: (projection: PreparedPluginMcpProjection, signal?: AbortSignal, assertTakeoverCurrent?: () => void) => Promise<boolean>,
     turnSignal?: AbortSignal,
+    assertTakeoverCurrent?: () => void,
   ): Promise<void> {
     const { owner, serverId, approval } = projection;
     const local = owner.localExecution;
@@ -1369,9 +1370,10 @@ export class McpManager {
     const oauthCandidate = inherited?.stableId === stableId ? inherited.oauthCandidate : undefined;
     await this.bundledReconnect.run({ stableId, finalizations, oauthCandidate }, async () => {
       const prepared = await this.prepareBundledGeneration({ pluginId: owner.pluginId, generationId: owner.activationId },
-        [projection], trust, { signal, retryLocalStart, targetServerId: serverId });
+        [projection], trust, { signal, retryLocalStart, targetServerId: serverId, assertTakeoverCurrent });
       try {
         await publishWithLocalPolicy(local.refreshPolicy, signal, () => {
+          assertTakeoverCurrent?.();
           local.assertReconnect();
           this.publishBundledGeneration(prepared);
         });
@@ -1407,7 +1409,7 @@ export class McpManager {
     trust: PluginMcpTrustStore,
     options?: {
       signal?: AbortSignal;
-      retryLocalStart?: (projection: PreparedPluginMcpProjection, signal?: AbortSignal) => Promise<boolean>;
+      retryLocalStart?: (projection: PreparedPluginMcpProjection, signal?: AbortSignal, assertTakeoverCurrent?: () => void) => Promise<boolean>;
       targetServerId?: string;
       isGenerationCurrent?: () => boolean;
       assertTakeoverCurrent?: () => void;
@@ -1603,7 +1605,7 @@ export class McpManager {
                 assertCurrent();
                 const retryLocal = options?.retryLocalStart;
                 if (local && retryLocal) {
-                  if (!await retryLocal(projection, turnSignal) && !turnSignal?.aborted) {
+                  if (!await retryLocal(projection, turnSignal, assertCurrent) && !turnSignal?.aborted) {
                     assertCurrent();
                     this.deferBundledStart(projection, start);
                   }
