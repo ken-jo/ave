@@ -541,6 +541,7 @@ export async function runOneHookScript(
           assertHookStillAdmitted();
           if (phase === "create") attempt?.assertCreate("account");
         },
+        ...(attempt ? { assertRelayCreate: attempt.assertCreate.bind(attempt, "account") } : {}),
         ...(provisionedHookRoute && admittedPlan ? { userHookShellPlan: admittedPlan } : {}),
         ownsCommandSandbox: true,
       });

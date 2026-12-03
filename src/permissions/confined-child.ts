@@ -164,6 +164,8 @@ export interface ConfinedChildSpec {
   readonly windowsCommandLineEnv?: Readonly<Record<string, string>>;
   // Use returned relay streams rather than child pipes to preserve stdin, env, cwd and runtime symlink flags. Require piped stdin/stdout and exclude direct shell/env options; other platforms/unwrapped paths keep the original command.
   readonly windowsStdio?: "relay";
+  // The authenticated request is the target create boundary, after the wrapper has started.
+  readonly assertRelayCreate?: () => void;
   // The child's working directory; on the relay, the program's too. srt-win refuses one the sandbox account cannot read, and a Windows sandboxed spawn without one is refused.
   readonly cwd?: string;
   /** Host-issued container shell admission carried only by the transitional account hook route. */
@@ -1023,6 +1025,7 @@ export async function spawnConfinedChild(spec: ConfinedChildSpec): Promise<Confi
     exited,
     request: relayRequest,
     timeoutMs: WINDOWS_RELAY_CONNECT_TIMEOUT_MS,
+    assertCreate: spec.assertRelayCreate,
     onFailure: (error) => {
       log.warn(`[${spec.label}] stdio relay not connected, ending the process: ${error.message}`);
       child.kill();

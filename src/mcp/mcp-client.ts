@@ -2107,6 +2107,7 @@ class StdioTransport implements McpTransport {
         this.admitStart?.();
         if (phase === "create") this.attempt.assertCreate("account");
       },
+      assertRelayCreate: () => this.attempt.assertCreate("account"),
       onChildAcquired: child => {
         this.launched = true;
         child.once("close", () => this.attempt.settle("verified"));

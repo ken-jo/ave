@@ -14,6 +14,7 @@ import { egressInvocationOwner, liveEgressInvocationCount, onEgressInvocationRel
 import { TEST_WORKER_EGRESS_OWNER } from "../../__tests__/support/egress-fixture.js";
 import * as helperIntegrity from "../srt-win-integrity.js";
 import { installProgramsOnPath, withPlantedProgram } from "../../__tests__/support/planted-program.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 
 const wrapWorkerCommandMock = vi.fn<
   (command: string, options?: unknown) => Promise<{ argv: string[]; env: NodeJS.ProcessEnv }>
@@ -835,6 +836,34 @@ describe("spawnConfinedChild's Windows stdio relay", () => {
       expect(child.kill).not.toHaveBeenCalled();
     } finally {
       peer.close();
+    }
+  });
+
+  it.each(["closing", "retired"] as const)("sends no target create request when the account relay announces after the attempt is %s", async (state) => {
+    const child = relayChild();
+    spawnMock.mockReturnValueOnce(child);
+    const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, `relay-${state}`));
+    const gates = {
+      assertStillValid: (phase?: "create") => { if (phase === "create") attempt.assertCreate("account"); },
+      assertRelayCreate: () => attempt.assertCreate("account"),
+    };
+    const spawned = await spawnRelayed(gates);
+    attempt.live();
+    const outputEnded = new Promise<undefined>(resolve => spawned.stdout!.once("end", () => resolve(undefined)));
+    spawned.stdout!.resume();
+    const heldAnnouncement = new PassThrough();
+    const peer = await startFakeRelayPeer(heldAnnouncement);
+    try {
+      attempt.closing();
+      if (state === "retired") attempt.settle("verified");
+      heldAnnouncement.pipe(child.stdout, { end: false });
+
+      expect(await Promise.race([peer.request, outputEnded])).toBeUndefined();
+      await peer.inputEnded;
+      expect(child.kill).toHaveBeenCalledOnce();
+    } finally {
+      peer.close();
+      attempt.settle("verified");
     }
   });
 

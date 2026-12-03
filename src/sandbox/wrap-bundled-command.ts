@@ -241,6 +241,8 @@ export async function spawnWindowsBundledProcess(input: {
   readonly egressOwner: WorkerEgressOwner;
   /** Recheck caller-owned admission at the queued grant and the actual spawn boundaries. */
   readonly assertStillValid?: (phase?: "create") => void;
+  /** Check the lifecycle owner immediately before sending the target create request. */
+  readonly assertRelayCreate?: () => void;
   /** Refresh caller-owned authority after asynchronous launch preparation. */
   readonly refreshStillValid?: () => Promise<void>;
   /** Report direct-child close even if the relay adapter subsequently rejects the launch. */
@@ -290,6 +292,7 @@ export async function spawnWindowsBundledProcess(input: {
       extraEnv: { ...sandboxHome.env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsStdio: "relay",
+      assertRelayCreate: input.assertRelayCreate,
       // srt-win starts only in a directory the sandbox account is granted; the host's own cwd is not one.
       cwd: input.cwd ?? sandboxHome.path,
       ...(input.userHookShellPlan ? { userHookShellPlan: input.userHookShellPlan } : {}),

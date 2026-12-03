@@ -14,7 +14,6 @@ import { errorMessage } from "../shared/error-message.js";
 import { openLocalityDecision, withLocalityDecision } from "../shared/local-path-io.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
-import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type MxcProtectedNameProof, type ProtectedNameScope } from "./mxc-extension-errors.js";
