@@ -7,7 +7,8 @@ import { mkdtempSync } from "node:fs";
 
 const mockConnect = vi.fn().mockResolvedValue(undefined);
 const mockDisconnect = vi.fn().mockResolvedValue(undefined);
-let ownsTrustedWindowsJob = false;
+let startOnHost = false;
+import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 const mockGetState = vi.fn().mockReturnValue({
   id: "test-server",
   status: "connected" as const,
@@ -18,16 +19,32 @@ const mockUnregisterByMcp = vi.fn();
 
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
-    readonly ownsTrustedWindowsJob = ownsTrustedWindowsJob;
-    private readonly beforeCreate?: () => Promise<void>;
-    constructor(...args: ConstructorParameters<typeof import("../mcp-client.js").McpClient>) {
-      if (args[11]) this.beforeCreate = args[10];
+    private attempt?: WindowsExtensionAttempt;
+    constructor(private readonly config: McpServerConfig, ...args: unknown[]) {
+      this.retire = (args[9] as { retire?: () => Promise<void> } | undefined)?.retire;
     }
+    private readonly retire?: () => Promise<void>;
     async connect() {
-      await this.beforeCreate?.();
+      if (this.retire) {
+        const attempt = openWindowsExtensionAttempt(windowsExtensionKey("mcp-stdio", null, this.config.id));
+        this.attempt = attempt;
+        const route = startOnHost ? "host" : "mxc";
+        if (startOnHost) attempt.enterHost({
+          policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
+          capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true,
+        });
+        try {
+          if (attempt.needsHandoff(route)) await attempt.handoff(route);
+          attempt.assertCreate(route);
+          attempt.live(this.retire);
+        } finally { attempt.abandon(); }
+      }
       await mockConnect();
     }
-    disconnect = mockDisconnect;
+    async disconnect(waitForExit?: boolean) {
+      await mockDisconnect(waitForExit);
+      this.attempt?.settle("verified");
+    }
     getState = mockGetState;
     setPublicationTargets() {}
   },
@@ -120,11 +137,11 @@ describe("reconnect/replace paths EMIT ZERO (MINOR-1 regression)", () => {
   it.runIf(process.platform === "win32").each([false, true])("orders forced reconnect for a trusted host incumbent (%s)", async (trustedHost) => {
     const mgr = await makeManager(vi.fn());
     const config: McpServerConfig = { id: "stdio-reconnect", transport: "stdio", command: "node", args: ["server.js"] };
-    ownsTrustedWindowsJob = trustedHost;
+    startOnHost = trustedHost;
     try {
       await mgr.connectServer(config);
     } finally {
-      ownsTrustedWindowsJob = false;
+      startOnHost = false;
     }
     const events: string[] = [];
     mockDisconnect.mockImplementationOnce(async () => { events.push("incumbent exited"); });
@@ -133,6 +150,7 @@ describe("reconnect/replace paths EMIT ZERO (MINOR-1 regression)", () => {
     expect(events).toEqual(trustedHost
       ? ["incumbent exited", "replacement started"]
       : ["replacement started", "incumbent exited"]);
+    await mgr.disconnectAll();
   });
 
   it("setApiKey does NOT emit (disconnect immediately followed by reconnect)", async () => {

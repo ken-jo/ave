@@ -87,20 +87,6 @@ interface WindowsExtensionDesktop {
 
 let desktop: WindowsExtensionDesktop | undefined;
 const trust = new WindowsExtensionTrust();
-const pendingStarts = new Set<string>();
-const ownedStarts = new Set<string>();
-const quarantinedStarts = new Set<string>();
-
-export function windowsExtensionJobKey(kind: ExactLaunchDefinition["kind"], owner: string | null, component: string): string {
-  return JSON.stringify([kind, owner, component]);
-}
-
-/** Every Windows extension route crosses this barrier before choosing a backend. */
-export function assertWindowsExtensionStartAvailable(jobKey: string, retiringIncumbent = false): void {
-  if (process.platform === "win32" && (pendingStarts.has(jobKey) || quarantinedStarts.has(jobKey)
-    || (ownedStarts.has(jobKey) && !retiringIncumbent))) throw refusal();
-}
-
 export function revokeWindowsExtensionTrust(): void {
   trust.revokeAll();
 }
@@ -177,8 +163,7 @@ export interface WindowsExtensionProject {
 interface WindowsExtensionStart {
   readonly kind: ExactLaunchDefinition["kind"];
   readonly componentId: string;
-  readonly jobKey?: string;
-  readonly attempt?: WindowsExtensionAttempt;
+  readonly attempt: WindowsExtensionAttempt;
   readonly waitingKey?: string;
   readonly source: string;
   readonly generation: string;
@@ -196,8 +181,7 @@ interface WindowsExtensionStart {
   readonly assertDenyRules?: () => void;
   readonly assertCurrent: () => void;
   readonly assertPackageCurrent?: () => void;
-  readonly retireIncumbent?: () => Promise<void>;
-  readonly assertCredentialCurrent?: () => Promise<void>;
+  readonly checkCredential?: () => Promise<void>;
   readonly limitation?: MxcProtectedNameLimitationError;
 }
 
@@ -291,8 +275,7 @@ export async function startTrustedWindowsExtension<T>(
   input: WindowsExtensionStart,
   startMxc: () => Promise<T>,
 ): Promise<TrustedWindowsExtensionProcess<T>> {
-  const { attempt, jobKey } = input;
-  if (attempt === undefined && jobKey !== undefined) assertWindowsExtensionStartAvailable(jobKey, input.retireIncumbent !== undefined);
+  const { attempt } = input;
   const session = trustedWindowsDesktopOwner.getStore();
   const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
   if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) throw refusal();
@@ -301,7 +284,6 @@ export async function startTrustedWindowsExtension<T>(
   const startKey = `${input.kind}:${input.componentId}`;
   const limitation = input.limitation;
   const hasLimitation = limitation !== undefined;
-  const limitationCurrent = () => limitation === undefined || limitation.backendLossEpoch === getWindowsContainerBackendLossEpoch();
   const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
   if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
     || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
@@ -324,18 +306,13 @@ export async function startTrustedWindowsExtension<T>(
   configuredDenies();
   input.assertCurrent();
   const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
-  if (attempt === undefined && jobKey !== undefined) pendingStarts.add(jobKey);
   try {
-    resolveWindowsJobLauncher();
-    const expectedGeneration = getSandboxGeneration();
-    const expectedHandoffGeneration = input.kind === "mcp-stdio" && input.retireIncumbent
-      ? getSandboxGenerationForMcpHandoff() : undefined;
-    let retiringMcpIncumbent = false;
-    const expectedPlan = getExtensionBackendPlan();
+    const plan = getExtensionBackendPlan();
+    const accountDisabled = plan?.selectedBackend === "none" && plan.readiness === "off";
     let cause: TrustedHostCause;
     let probeCurrent: (retiring: boolean) => boolean;
-    attempt?.enterHost({
-      policyEpoch: services.policyEpoch,
+    attempt.enterHost({
+      policyEpoch: () => services.policyEpoch(),
       backendPlan: getExtensionBackendPlan,
       sandboxGeneration: getSandboxGeneration,
       capabilityGeneration: getSandboxGenerationForMcpHandoff,
@@ -343,24 +320,21 @@ export async function startTrustedWindowsExtension<T>(
       ...(limitation === undefined ? {} : { limitationBackendLossEpoch: limitation.backendLossEpoch }),
       probeCurrent: retiring => probeCurrent(retiring),
     });
-    attempt?.assertPrepare("host", input.kind === "mcp-stdio");
+    attempt.assertPrepare("host", input.kind === "mcp-stdio");
+    resolveWindowsJobLauncher();
     const proveUnsupported = async () => {
       const { account, container } = WINDOWS_BACKEND_EVIDENCE;
-      const accountDisabled = expectedPlan?.selectedBackend === "none" && expectedPlan.readiness === "off";
-      const backendLossEpoch = getWindowsContainerBackendLossEpoch();
       const [mxc, accountEvidence] = await Promise.all([
         container.refresh(), accountDisabled ? undefined : account.refresh(),
       ]);
       if (mxc?.state !== "absent" || mxc.platformIncompatibility === undefined
         || (!accountDisabled && accountEvidence?.state !== "absent")) throw refusal();
-      return { code: mxc.platformIncompatibility, isCurrent: (retiring: boolean) => (attempt !== undefined || backendLossEpoch === getWindowsContainerBackendLossEpoch())
-        && container.isCurrent(mxc, retiring)
+      return { code: mxc.platformIncompatibility, isCurrent: (retiring: boolean) => container.isCurrent(mxc, retiring)
         && (accountDisabled || (accountEvidence !== undefined && account.isCurrent(accountEvidence, retiring))) };
     };
     if (input.limitation !== undefined) {
       cause = { kind: "verified-mxc-limitation", code: input.limitation.code, scope: input.limitation.scope };
       probeCurrent = () => {
-        if (!limitationCurrent() || getExtensionBackendPlan() !== expectedPlan) return false;
         resolveMxcExtensionSupervisor();
         return true;
       };
@@ -372,9 +346,7 @@ export async function startTrustedWindowsExtension<T>(
     const retry = getTrustedWindowsRetry(input.waitingKey);
     if (retry && (retry.generation !== input.generation || canonicalStringify(retry.cause) !== canonicalStringify(cause))) throw refusal();
     const ordinaryCurrent = () => isolationAllowsHost() && windowsExtensionBackendAllowsHost(hasLimitation)
-      && (attempt?.isHostCurrent() ?? (probeCurrent(retiringMcpIncumbent) && (retiringMcpIncumbent
-        ? getSandboxGenerationForMcpHandoff() === expectedHandoffGeneration
-        : getSandboxGeneration() === expectedGeneration)));
+      && attempt.isHostCurrent();
     if (!ordinaryCurrent() || getAveHomePrivacyFailure() !== undefined || signal.aborted) throw refusal();
     if (!session) {
       if (policy !== undefined || input.waitingKey === undefined) throw refusal();
@@ -394,7 +366,6 @@ export async function startTrustedWindowsExtension<T>(
     const launchEnvironment = Object.freeze({ ...input.environment });
     const environmentFingerprint = fingerprintWindowsExtensionEnvironment(hookInvocation?.environmentConfiguration ?? launchEnvironment, key);
     const argv = Object.freeze([...input.args]);
-    const expectedEpoch = services.policyEpoch();
     const definition = (): ExactLaunchDefinition => {
       const image = fileDefinition(input.command);
       const cwd = captureWindowsLaunchPath(input.cwd, "dir");
@@ -415,7 +386,7 @@ export async function startTrustedWindowsExtension<T>(
     const identity = sealWindowsExtensionDefinition(exact, key);
     const liveDefinition = () => {
       configuredDenies();
-      if (services.policyEpoch() !== expectedEpoch || desktop !== services || services.surface(session.sessionId) !== surface
+      if (!attempt.isHostAuthorityCurrent() || desktop !== services || services.surface(session.sessionId) !== surface
         || currentWindowsOwner(exact.cwd.path) !== owner || sessionAuthorityWithheld(session.sessionId)
         || (hookInvocation !== undefined && trustedWindowsDesktopOwner.getStore() !== session)
         || getMxcExtensionReleaseGateState()?.state === "unavailable") return false;
@@ -427,7 +398,7 @@ export async function startTrustedWindowsExtension<T>(
       return sealWindowsExtensionDefinition(definition(), key) === identity && !signal.aborted;
     };
     const containerReady = windowsExtensionContainerReady;
-    const live = () => limitationCurrent() && liveDefinition() && (ordinaryCurrent() || containerReady());
+    const live = () => liveDefinition() && (ordinaryCurrent() || containerReady());
     const admission = admitWindowsExtensionStart({
       definition: exact, ownerPresent: true, origin: "local-desktop",
       isolation: isolationAllowsHost() ? "optional" : "required", component: input.kind,
@@ -463,35 +434,20 @@ export async function startTrustedWindowsExtension<T>(
             || canonicalStringify(error.scope) !== canonicalStringify(limitation.scope)) throw error;
         }
       }
-      const retireIncumbent = input.retireIncumbent;
       const launched = await startWindowsExtensionJob({
         signal,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
         image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
-        ...(attempt ? { beforeCreate: async () => {
+        beforeCreate: async () => {
           if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
           if (attempt.needsHandoff("host")) await attempt.handoff("host");
-        } } : retireIncumbent || input.assertCredentialCurrent ? { beforeCreate: async () => {
-          if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
-          if (retireIncumbent) {
-            retiringMcpIncumbent = expectedHandoffGeneration !== undefined;
-            await retireIncumbent();
-          }
-          if (input.assertCredentialCurrent) await input.assertCredentialCurrent();
-        } } : {}),
+          await input.checkCredential?.();
+        },
         assertCreate: () => {
-          attempt?.assertCreate("host");
-          if ((attempt === undefined && jobKey !== undefined && (ownedStarts.has(jobKey) || quarantinedStarts.has(jobKey)))
-            || !ordinaryCurrent() || !permit.spend()) throw refusal();
+          attempt.assertCreate("host");
+          if (!ordinaryCurrent() || !permit.spend()) throw refusal();
         },
       });
-      if (attempt === undefined && jobKey !== undefined) {
-        ownedStarts.add(jobKey);
-        void launched.exit.then(outcome => {
-          if (outcome.kind === "unconfirmed") quarantinedStarts.add(jobKey);
-          ownedStarts.delete(jobKey);
-        });
-      }
       logPermissionEvent("windows_extension_launch", {
         componentKind: input.kind, component: auditComponent,
         reasonCode: cause.code, isolation: "unconfined", disposition: "started",
@@ -501,15 +457,13 @@ export async function startTrustedWindowsExtension<T>(
       permit.discard();
     }
   } catch (error) {
-    attempt?.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
-    if (attempt === undefined && jobKey !== undefined && error instanceof MxcProcessCleanupError) quarantinedStarts.add(jobKey);
+    attempt.settle(error instanceof MxcProcessCleanupError ? "unconfirmed" : "not-created");
     logPermissionEvent("windows_extension_launch", {
       componentKind: input.kind, component: auditComponent, isolation: "unconfined",
       disposition: signal.aborted ? "cancelled" : "refused",
     });
     throw error;
   } finally {
-    attempt?.abandon();
-    if (attempt === undefined && jobKey !== undefined) pendingStarts.delete(jobKey);
+    attempt.abandon();
   }
 }

@@ -12,6 +12,7 @@ import { installProgramsOnPath } from "../../__tests__/support/planted-program-p
 import { t } from "../../i18n/runtime.js";
 import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import type { WindowsExtensionAttempt } from "../../permissions/windows-extension-lifecycle.js";
 import { userServerFingerprint } from "../user-server-trust.js";
 
 const state = vi.hoisted(() => ({
@@ -111,14 +112,19 @@ const LEGACY_HANDSHAKE: Record<string, Handler> = {
   "tools/call": () => ({ result: { content: [{ type: "text", text: "contained ok" }] } }),
 };
 
-function client(overrides: Record<string, unknown> = {}, retireIncumbent?: () => Promise<void>, requiresIncumbentExit = false) {
+function enterMockHost(attempt: WindowsExtensionAttempt): void {
+  attempt.enterHost({ policyEpoch: () => "", backendPlan: () => undefined, sandboxGeneration: () => 0,
+    capabilityGeneration: () => 0, backendLossEpoch: () => 0, probeCurrent: () => true });
+}
+
+function client(overrides: Record<string, unknown> = {}, retire?: () => Promise<void>) {
   const config = {
     id: "fs", transport: "stdio" as const, command: "ave-mcp-fs", args: ["--root", "C:\\data"],
     sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox", env: { FS_MODE: "ro" }, apiKey: "k-123", apiKeyEnv: "FS_TOKEN", ...overrides,
   };
   const approval = stdioApproval(config.id, config.command, { requiredAuth: "api-key", apiKeyEnv: "FS_TOKEN" });
   return new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
-    undefined, undefined, undefined, undefined, undefined, undefined, retireIncumbent, requiresIncumbentExit);
+    undefined, undefined, undefined, undefined, undefined, undefined, retire ? { retire } : undefined);
 }
 
 beforeEach(() => {
@@ -234,26 +240,30 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     const incumbent = containedServer(LEGACY_HANDSHAKE);
     const replacement = containedServer(LEGACY_HANDSHAKE);
     const config = { id: `trusted-to-mxc-${outcome}`, command: process.execPath };
-    const current = client(config);
+    const current = client(config, () => current.disconnect(true));
     const events: string[] = [];
     const { process: pipes } = incumbent.holder;
-    state.startTrusted.mockResolvedValue({ route: "ordinary-windows", process: {
+    state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+      enterMockHost(attempt);
+      attempt.assertCreate("host");
+      return { route: "ordinary-windows", process: {
       ...pipes, pid: pipes.id, exit: pipes.completion.then(() => ({ kind: outcome, code: 0 })),
       stop: async () => {
         await incumbent.holder.release();
         events.push(outcome);
         return { kind: outcome, code: 0 };
       },
-    } });
-    state.holderSpawn.mockImplementation(async ({ beforeCreate }) => {
+    } };
+    });
+    state.holderSpawn.mockImplementation(async ({ beforeCreate, assertStillValid }) => {
       events.push("admitted");
       await beforeCreate?.();
+      assertStillValid("create");
       events.push("created");
       return replacement.holder;
     });
     await current.connect();
-    expect(current.ownsTrustedWindowsJob).toBe(true);
-    const next = client(config, () => current.disconnect(true), current.ownsTrustedWindowsJob);
+    const next = client(config);
     try {
       state.selected = true;
       if (outcome === "verified") {
@@ -292,26 +302,27 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       return helper;
     });
     state.selected = false;
-    state.startTrusted.mockImplementationOnce(async () => ({
-      route: "ordinary-windows",
+    state.startTrusted.mockImplementationOnce(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+      enterMockHost(attempt);
+      return { route: "ordinary-windows",
       process: await startWindowsExtensionJob({
         image: process.execPath, cwd, args: [], environment: {},
-        signal: new AbortController().signal, assertCreate: () => undefined,
-      }),
-    }));
+        signal: new AbortController().signal, assertCreate: () => attempt.assertCreate("host"),
+      }) };
+    });
     await expect(mcp.connect()).rejects.toBeInstanceOf(MxcProcessCleanupError);
     expect(createTrustedTarget).toHaveBeenCalledExactlyOnceWith("AVJC");
 
     state.selected = true;
     state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
     try {
-      await expect(mcp.connect()).rejects.toBeInstanceOf(MxcHolderQuarantinedError);
+      await expect(mcp.connect()).rejects.toThrow("Trusted Windows extension start was refused");
       expect(mcp.getState().containedQuarantined).toBe(true);
       expect(state.holderSpawn).not.toHaveBeenCalled();
 
       state.selected = false;
       state.legacySpawn.mockRejectedValueOnce(new Error("Unexpected account replacement"));
-      await expect(mcp.connect()).rejects.toBeInstanceOf(MxcHolderQuarantinedError);
+      await expect(mcp.connect()).rejects.toThrow("Trusted Windows extension start was refused");
       expect(state.legacySpawn).not.toHaveBeenCalled();
       expect(state.jobHelperSpawn).toHaveBeenCalledOnce();
     } finally {

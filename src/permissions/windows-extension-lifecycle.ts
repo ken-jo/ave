@@ -26,6 +26,7 @@ interface HostBindings {
 export interface WindowsExtensionAttempt {
   enterHost(bindings: HostBindings): void;
   isHostCurrent(): boolean;
+  isHostAuthorityCurrent(): boolean;
   assertPrepare(route: Route, canHandoff?: boolean): void;
   needsHandoff(route: Route): boolean;
   handoff(route: Route): Promise<void>;
@@ -55,6 +56,7 @@ const credentials = new Map<string, { revision: number; writers: number }>();
 const NOOP_ATTEMPT: WindowsExtensionAttempt = Object.freeze({
   enterHost() {},
   isHostCurrent: () => true,
+  isHostAuthorityCurrent: () => true,
   assertPrepare() {},
   needsHandoff: () => false,
   async handoff() {},
@@ -110,6 +112,7 @@ export function openWindowsExtensionAttempt(
   lifecycle.incarnations.set(seq, entry);
   const credential = opts?.credential;
   let tokenCurrent: (() => boolean) | undefined;
+  let authorityCurrent: (() => boolean) | undefined;
   let releasedPredecessor = false;
   let gatedRoute: Route | undefined;
 
@@ -133,15 +136,16 @@ export function openWindowsExtensionAttempt(
       const generation = bindings.sandboxGeneration();
       const capabilityGeneration = bindings.capabilityGeneration();
       const backendLossEpoch = bindings.backendLossEpoch();
-      tokenCurrent = () => bindings.policyEpoch() === epoch
-        && bindings.backendPlan() === plan
+      authorityCurrent = () => bindings.policyEpoch() === epoch
         && bindings.backendLossEpoch() === backendLossEpoch
         && (bindings.limitationBackendLossEpoch === undefined || bindings.limitationBackendLossEpoch === backendLossEpoch)
+        && (!credential || (credential.revision >= 0 && windowsExtensionCredentialRevision(credential.key) === credential.revision));
+      tokenCurrent = () => authorityCurrent?.() === true && bindings.backendPlan() === plan
         && (releasedPredecessor ? bindings.capabilityGeneration() === capabilityGeneration : bindings.sandboxGeneration() === generation)
-        && (!credential || (credential.revision >= 0 && windowsExtensionCredentialRevision(credential.key) === credential.revision))
         && bindings.probeCurrent(releasedPredecessor);
     },
     isHostCurrent,
+    isHostAuthorityCurrent: () => authorityCurrent?.() === true,
     assertPrepare(route, canHandoff = false) {
       assertAvailable();
       const others = predecessors();

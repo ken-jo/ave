@@ -25,7 +25,8 @@ import { isMcpServerWrapped } from "../sandbox-capability.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import { getWindowsContainerBackendLossEpoch, observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
-import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionJobKey, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
+import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
+import { admitWindowsExtensionStart, configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionAdmissionInput } from "../windows-extension-launch.js";
 
 const definition = Object.freeze({ componentId: "fixture" });
 const platformCause = { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" } as const;
@@ -192,12 +193,31 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   const owner = {};
   const startMxc = vi.fn(async () => "confined");
   const input = () => ({
-    kind: "mcp-stdio" as const, componentId: cwd, jobKey: windowsExtensionJobKey("mcp-stdio", null, cwd), source: "fixture", generation: "fixture",
+    kind: "mcp-stdio" as const, componentId: cwd, source: "fixture", generation: "fixture",
     command, args: [], cwd, environment: {}, isolation: "optional" as const,
     assertCurrent: () => {}, signal: signal.signal,
   });
-  const begin = (start: Parameters<typeof startTrustedWindowsExtension>[0] = input()) => runWithWindowsExtensionDesktopOwner("local", signal.signal,
-    () => startTrustedWindowsExtension(start, startMxc));
+  const begin = async (start: Omit<Parameters<typeof startTrustedWindowsExtension>[0], "attempt"> = input(), retire?: () => Promise<void>) => {
+    const key = windowsExtensionKey(start.kind, null, start.componentId);
+    if (retire) {
+      const incumbent = openWindowsExtensionAttempt(key);
+      incumbent.assertCreate("mxc");
+      incumbent.live(async () => { await retire(); incumbent.settle("verified"); });
+    }
+    const attempt = openWindowsExtensionAttempt(key);
+    return runWithWindowsExtensionDesktopOwner("local", signal.signal, async () => {
+      try {
+        const launched = await startTrustedWindowsExtension({ ...start, attempt }, startMxc);
+        if (launched.route === "ordinary-windows") {
+          attempt.live();
+          void launched.process.exit?.then(outcome => attempt.settle(outcome.kind === "verified" ? "verified" : "unconfirmed"));
+        }
+        return launched;
+      } finally {
+        attempt.abandon();
+      }
+    });
+  };
   beforeEach(() => {
     runtime.deniedPaths = [];
     runtime.deniedWritePaths = [];
@@ -286,8 +306,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         calls.push("create");
         throw new Error("Fixture reached create");
       });
-      const start = { ...input(), retireIncumbent };
-      await expect(begin(start)).rejects.toThrow();
+      await expect(begin(input(), retireIncumbent)).rejects.toThrow();
       expect(calls).toEqual(outcome === "approved" ? ["decision", "stop", "exit", "create"]
         : outcome === "unconfirmed exit" ? ["decision", "stop"] : ["decision"]);
     },
@@ -477,7 +496,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       return { pid: 1, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop };
     };
     runtime.ready = route === "mxc";
-    runtime.spawnHolder.mockImplementation(async () => {
+    runtime.spawnHolder.mockImplementation(async ({ assertStillValid }: { assertStillValid(phase: "create"): void }) => {
+      assertStillValid("create");
       const target = create(true);
       return {
         confinement: "windows-mxc",
@@ -836,7 +856,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     });
     if (when === "before approval") reportLoss();
 
-    await expect(begin({ ...input(), limitation, retireIncumbent })).rejects.toThrow();
+    await expect(begin({ ...input(), limitation }, retireIncumbent)).rejects.toThrow();
     expect(create).not.toHaveBeenCalled();
     expect(ask).toHaveBeenCalledTimes(when === "before approval" ? 0 : 1);
     expect(retireIncumbent).toHaveBeenCalledTimes(when === "before approval" ? 0 : 1);

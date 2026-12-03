@@ -1,4 +1,3 @@
-import { windowsExtensionJobKey } from "../permissions/windows-extension-launch.js";
 import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { publishWithLocalPolicy } from "../marketplace/content/local-content-origin.js";
@@ -834,15 +833,11 @@ export class McpManager {
     } : this.networkFetch;
     const registry = stageWindows ? new ToolRegistry() : this.toolRegistry;
     const candidateGovernance = approval ? this.governance.scopedRuntimeApproval(approval) : this.governance;
-    const retireIncumbent = stageWindows && config.transport === "stdio" ? async () => {
-      if (this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
-      if (existing) {
-        await existing.disconnect(true);
-        if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
-        this.clients.delete(config.id);
-        existing = undefined;
-      }
-    } : undefined;
+    const windowsLifecycle = stageWindows && config.transport === "stdio" ? { retire: async (): Promise<void> => {
+      if (this.clients.get(config.id) !== client) throw new Error("MCP connection retired");
+      await client.disconnect(true);
+      if (this.clients.get(config.id) === client) this.clients.delete(config.id);
+    } } : undefined;
     const client = new McpClient(
       connectConfig,
       candidateGovernance,
@@ -854,8 +849,7 @@ export class McpManager {
       admitStart,
       undefined,
       marketplacePackage,
-      retireIncumbent,
-      retireIncumbent !== undefined && existing?.ownsTrustedWindowsJob === true,
+      windowsLifecycle,
     );
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
@@ -878,6 +872,9 @@ export class McpManager {
       }
       if (stageWindows) {
         oauthSession?.assertCandidateCurrent();
+        const current = this.clients.get(config.id);
+        if (current !== undefined && current !== existing) throw new Error("MCP connection retired");
+        existing = current;
         finalizePublication = this.publishUserConnection(config, client, existing, registry, approval, () => {
           let saved: Promise<void> | undefined;
           if (stageOAuth) {
@@ -1563,24 +1560,12 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
-        const jobKey = windowsStdio
-          ? windowsExtensionJobKey("mcp-stdio", bundledEntry?.package ?? null, bundledEntry?.server ?? projection.serverId)
-          : undefined;
-        const findIncumbents = () => [
-          ...this.clients.values(),
-          ...[...this.bundledClientLeases].filter(([, lease]) => lease.onDrain !== undefined).map(([client]) => client),
-        ].filter(client => client.windowsStdioJobKey === jobKey);
-        const predecessors = new Set(windowsStdio ? findIncumbents() : []);
-        const retireIncumbent = windowsStdio ? async () => {
-          const assertIncumbentsCurrent = () => {
-            if (findIncumbents().some(client => !predecessors.has(client))) throw new Error("MCP connection retired");
-          };
-          assertIncumbentsCurrent();
-          await Promise.all([...predecessors].map((client) => {
+        const windowsLifecycle = windowsStdio ? {
+          ...(assertCredentialCurrent ? { checkCredential: assertCredentialCurrent } : {}),
+          retire: async (): Promise<void> => {
             this.retiredBundledClients.add(client);
-            return client.disconnect(true);
-          }));
-          assertIncumbentsCurrent();
+            await client.disconnect(true);
+          },
         } : undefined;
         const client = new McpClient(
           connectConfig,
@@ -1593,9 +1578,7 @@ export class McpManager {
           admitStart,
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
           undefined,
-          retireIncumbent,
-          [...predecessors].some(client => client.ownsTrustedWindowsJob),
-          assertCredentialCurrent,
+          windowsLifecycle,
         );
         try {
           await client.connect(signal);
