@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -72,6 +73,8 @@ function fixtureContents(path: string): string {
   if (!stat.isFile()) throw new Error("fixture contains a non-file entry");
   return JSON.stringify([stat.mode, readFileSync(path).toString("base64")]);
 }
+
+withSourceHostResources();
 
 describe("SourceSyncer", () => {
   let serverRoot: string;
@@ -293,7 +296,7 @@ describe("SourceSyncer", () => {
       if (process.platform !== "win32") symlinkSync(join(outside, "canary"), join(root, "acme", "snapshots", "file-link"));
 
       await syncer.resetLocalData("acme");
-      expect(existsSync(join(root, "acme"))).toBe(false);
+      expect(readdirSync(join(root, "acme")).sort()).toEqual(["snapshots", "state.json"]);
       expect(readdirSync(root).filter((entry) => entry.startsWith(".trash-"))).toEqual([]);
       expect(readdirSync(outside)).toEqual(["canary"]);
       expect(readFileSync(join(outside, "canary"), "utf8")).toBe("kept\n");
@@ -388,22 +391,22 @@ describe("SourceSyncer", () => {
 
     await syncer.resetLocalData("acme");
     expect(trashLeft()).toEqual([]);
-    expect(readdirSync(join(root, "acme"))).toEqual(["state.json"]);
+    expect(readdirSync(join(root, "acme")).sort()).toEqual(["snapshots", "state.json"]);
     expect(await registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true });
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pinned });
   });
 
   it("moves a damaged copy aside before walking it, and sweeps what an interrupted walk left on the next open", async () => {
     const { syncer, registry, pinned } = await damagedSnapshot();
-    mkdirSync(join(root, ".trash-acme-left"), { recursive: true });
-    writeFileSync(join(root, ".trash-acme-left", "stale"), "x");
+    mkdirSync(join(root, ".trash-acme-0123456789ab"), { recursive: true });
+    writeFileSync(join(root, ".trash-acme-0123456789ab", "stale"), "x");
     await syncer.resetLocalData("acme");
     expect(trashLeft()).toEqual([]);
-    expect(readdirSync(join(root, "acme"))).toEqual(["state.json"]);
+    expect(readdirSync(join(root, "acme")).sort()).toEqual(["snapshots", "state.json"]);
     expect(await registry.readState("acme")).toEqual({ pinnedCommit: pinned, enabled: true });
 
-    mkdirSync(join(root, ".trash-acme-crashed", "repo.git"), { recursive: true });
-    await SourceRegistry.open({ root, policy: policySource(policyWith({})) });
+    mkdirSync(join(root, ".trash-acme-0123456789ac", "repo.git"), { recursive: true });
+    await SourceRegistry.open({ root, policy: policySource(policyWith({})), retainedCommits: async () => new Set() });
     expect(trashLeft()).toEqual([]);
   });
 

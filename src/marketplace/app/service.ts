@@ -1,13 +1,13 @@
 /** Binds single-use install plans to reviewed snapshot and version commits. */
+import { discardMarketplaceScratch, proveRemoval, removeContent } from "../content/removal.js";
 import { assertAveHomeAcceptsInstalls } from "../../shared/ave-home.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, randomBytes } from "node:crypto";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
-import { renameDirectory } from "../../lib/transient-fs-lock-retry.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
@@ -940,7 +940,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     const dir = join(this.options.root, ".previews", sourceId);
     const drop = async () => {
       this.options.previewTokens.delete(sourceId);
-      await rm(dir, { recursive: true, force: true });
+      await discardMarketplaceScratch(dir);
     };
     try {
       const repo = await BareRepo.init(this.options.git.commands, join(dir, "repo.git"));
@@ -1187,7 +1187,10 @@ export class MarketplaceService implements RetirementEntryLookup {
       if (preview.token && preview.auth.kind === "token") await this.options.tokens.set(preview.auth.host, preview.token);
       await this.registry.updateState(id, (state) => state);
       try {
-        await renameDirectory(join(preview.dir, "repo.git"), join(this.options.root, id, "repo.git"));
+        const proof = await proveRemoval({
+          kind: "move", path: join(preview.dir, "repo.git"), destination: join(this.options.root, id, "repo.git"),
+        }, () => this.registry.get(id)?.transport === "git");
+        if (proof) await removeContent(proof);
       } catch (error) {
         if (!isMissingPathError(error)) throw error;
       }
@@ -1196,7 +1199,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       return this.sourceView(this.source(id));
     } finally {
       this.options.previewTokens.delete(preview.sourceId);
-      await rm(preview.dir, { recursive: true, force: true });
+      await discardMarketplaceScratch(preview.dir);
     }
   }
 
@@ -1524,7 +1527,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         revision: snapshot.commit,
       };
     } catch (error) {
-      await rm(dir, { recursive: true, force: true });
+      await discardMarketplaceScratch(dir);
       throw error;
     }
   }
@@ -1541,7 +1544,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     try {
       return await this.planFrom(request, adopt, folder);
     } catch (error) {
-      if (folder) await rm(folder.captured.dir, { recursive: true, force: true });
+      if (folder) await discardMarketplaceScratch(folder.captured.dir);
       throw error;
     }
   }
@@ -1748,7 +1751,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     try {
       return await this.withPackage(target.kind, target.name, () => this.executeHeld(planId, held, componentConsents, review));
     } finally {
-      if (held.folder) await rm(held.folder.dir, { recursive: true, force: true });
+      if (held.folder) await discardMarketplaceScratch(held.folder.dir);
     }
   }
 
@@ -2212,7 +2215,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         if (outcome.state !== "applied") return outcome;
       }
     } finally {
-      if (held.folder) await rm(held.folder.dir, { recursive: true, force: true });
+      if (held.folder) await discardMarketplaceScratch(held.folder.dir);
     }
     // Newly unapproved components leave the applied update waiting for review.
     const after = await this.componentApprovals(key.kind, key.name);
@@ -2540,7 +2543,7 @@ export class MarketplaceService implements RetirementEntryLookup {
   }
 
   private removeTicketDirectory(dir: string): void {
-    const removal = rm(dir, { recursive: true, force: true });
+    const removal = discardMarketplaceScratch(dir);
     this.ticketRemovals.add(removal);
     // Expiry and supersession can drop a ticket before there is a close caller.
     void removal.then(

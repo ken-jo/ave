@@ -1,6 +1,7 @@
 /** Readers share one revision interface across git commits, live folders and staged captures. */
+import { discardMarketplaceScratch } from "../content/removal.js";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { MARKETPLACE_DESCRIPTOR_FILE, type PackageKind } from "../catalog/types.js";
@@ -167,7 +168,7 @@ export class StagedTree implements SourceTree {
       }
       return `0.0.0+t${treeDigest(files).slice(0, 12)}`;
     } finally {
-      await rm(dest, { recursive: true, force: true });
+      await discardMarketplaceScratch(dest);
     }
   }
 }

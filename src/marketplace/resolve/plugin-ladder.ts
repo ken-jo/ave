@@ -1,8 +1,9 @@
 /** Try pinned release, archive, then tree at the planned commits; manifest mismatch stops all rungs.
  * Folder installs use only the captured built tree and never download. */
 import AdmZip from "adm-zip";
+import { discardMarketplaceScratch } from "../content/removal.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MarketplaceArtifactLimits } from "../../plugins/marketplace-artifact-limits.js";
 import type { RequiredMarketplaceRootTextFile } from "../../plugins/plugin-artifact-store.js";
@@ -320,7 +321,7 @@ async function treeRung(plan: PluginInstallPlan, deps: LadderDeps): Promise<Rung
     for (const file of files) zip.addFile(file.path, file.data, "", file.executable ? 0o755 : 0o644);
     return { zipBuffer: zip.toBuffer(), artifactSha256: treeDigest(files), unencrypted: false };
   } finally {
-    await rm(dest, { recursive: true, force: true });
+    await discardMarketplaceScratch(dest);
   }
 }
 
@@ -441,7 +442,7 @@ export async function runFolderRung(plan: PluginInstallPlan, deps: FolderLadderD
     for (const file of files) zip.addFile(file.path, file.data, "", file.executable ? 0o755 : 0o644);
     bytes = { zipBuffer: zip.toBuffer(), artifactSha256: treeDigest(files), unencrypted: false };
   } finally {
-    await rm(dest, { recursive: true, force: true });
+    await discardMarketplaceScratch(dest);
   }
   let manifestDocument: unknown;
   try {

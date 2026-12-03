@@ -5,6 +5,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { removeMarketplacePath } from "../content/removal.js";
 import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
@@ -54,7 +55,7 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
     let total = files.reduce((sum, file) => sum + file.size, 0);
     for (const file of files.sort((a, b) => a.used - b.used)) {
       if (total <= maxTotal) break;
-      await bindAveHomeFiles(file.path).remove(file.path, { force: true });
+      await removeMarketplacePath(file.path, () => true);
       total -= file.size;
     }
   };
@@ -67,13 +68,13 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
       try {
         const info = await stat(path);
         if (!info.isFile() || info.size > options.maxFileBytes) {
-          await bindAveHomeFiles(path).remove(path, { force: true });
+          await removeMarketplacePath(path, () => true);
           return null;
         }
         const zip = await readFile(path);
         if (sha256Hex(zip) !== sha256.toLowerCase()) {
           options.log.warn(`kept artifact ${sha256} no longer matches its digest; removed`);
-          await bindAveHomeFiles(path).remove(path, { force: true });
+          await removeMarketplacePath(path, () => true);
           return null;
         }
         const at = now();
@@ -103,7 +104,7 @@ export function createArtifactCache(options: ArtifactCacheOptions): ArtifactCach
 }
 
 export async function clearKeptArtifacts(dir: string): Promise<void> {
-  await bindAveHomeFiles(dir).remove(dir, { recursive: true, force: true });
+  await removeMarketplacePath(dir, () => true);
 }
 
 export const NO_ARTIFACT_CACHE: ArtifactCache = {

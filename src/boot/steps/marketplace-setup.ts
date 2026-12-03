@@ -1,5 +1,5 @@
 /** Wire marketplace transactions and live configuration refreshes for settings changes. */
-import { rm } from "node:fs/promises";
+import { discardMarketplaceScratch } from "../../marketplace/content/removal.js";
 import { join } from "node:path";
 import { PluginMarketplaceService } from "../../plugins/marketplace.js";
 import { activeHostApiVendor, createRefreshActiveLlmWildcard } from "./refresh-active-llm-wildcard.js";
@@ -34,7 +34,7 @@ export function retiredMarketplaceCachePaths(input: {
 export async function removeRetiredMarketplaceCaches(paths: readonly string[]): Promise<void> {
   await Promise.all(paths.map(async (path) => {
     try {
-      await rm(path, { recursive: true, force: true });
+      await discardMarketplaceScratch(path);
     } catch (error) {
       log.warn({ path, err: errorMessage(error) }, "retired marketplace cache could not be removed");
     }

@@ -112,8 +112,9 @@ type SourceWarning = "unencrypted" | "token-unencrypted" | "internal-network" | 
 - Tokens live in the existing encrypted secret store under
   `marketplace.gitToken.<normalized host>`; no file above holds a secret.
 - `snapshots/` keeps the current pin, the previous pin, and every commit that
-  an installed package's `origin.commit` still references; older files are
-  pruned after each successful sync.
+  a retained install's `origin.commit` still references. After publishing the
+  new pin, sync rechecks retention before retiring each older snapshot. If
+  retention is unavailable, the published pin and older snapshots remain.
 - A `sources.json` entry that no longer passes the id and URL checks — a
   reserved id, an id a managed source now uses, a URL not in normalized form —
   stays in the file untouched but is not served; the Sources view lists it as
@@ -131,25 +132,22 @@ type SourceWarning = "unencrypted" | "token-unencrypted" | "internal-network" | 
   A snapshot at the pin that cannot be read or names another source or commit
   is the same code, and so is a source repository git cannot open (a sync
   records it as `repository-damaged`, never as a network failure). The
-  Sources row then offers *Repair*, for every origin. Under the source lock
-  it is crash-safe: when the old state still reads, it first writes the pin
-  and switch back atomically in place, then renames every other entry of
-  `marketplaces/<id>` into a `.trash-<id>-<random>` sibling (a source id never
-  starts with a dot), so `state.json` never leaves and a failure or crash at
-  any step keeps the pin. Without a readable state the whole directory is
-  renamed aside at once. The trash is then walked with `lstat`, never
-  following a link; a leftover is swept at the next open or Repair. A failed
-  write is `repair-write-failed`, a failed rename `repair-failed` (or
-  `repair-failed-unpinned` when there was no pin to keep), and none changes
-  what a readable pin says. The sweep never fails an open or a Repair: a
-  folder it cannot list is logged and left for later. A source repository
-  git cannot open is shown as Repair even while a rewritten history waits
-  for review, and accepting that review reports it the same way. Without a readable state the
-  source starts unpinned, so the user's Repair is what accepts the history
-  served then, and the row's sentence says so before they choose it
-  (`state-missing`, `state-invalid`, `state-unreadable`); the snapshot and
-  repository reasons keep the pin. Installed packages, tokens, policy and
-  `sources.json` live elsewhere and are not touched.
+  Sources row then offers *Repair*, for every origin. Repair preserves a
+  readable pin and switch and leaves snapshots available for resync. It moves
+  repairable source data aside only after a fresh inventory shows that no
+  retained install still references the source. A reviewed repair with a missing
+  state file can recreate the state while retaining the snapshots and repo.
+  A source removed from registration also retains its files while an installed
+  origin still references them or retention cannot be verified.
+
+  Source repair uses a `.trash-<id>-<random>` sibling for admitted moves.
+  The sweep rechecks the identified source's retained origins before removing
+  that tree and walks with `lstat` so it does not follow links. Repair and boot
+  retain unattributed trash. A failed write is `repair-write-failed` and a
+  failed move is `repair-failed` or `repair-failed-unpinned`. A repository
+  problem is shown as Repair even while a rewritten history waits for review.
+  Recreating missing state starts the source unpinned. The reviewed Repair
+  accepts the version served then while keeping earlier retained evidence.
 
 ### 2.2 Snapshot
 

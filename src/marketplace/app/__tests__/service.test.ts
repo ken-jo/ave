@@ -1878,7 +1878,7 @@ describe("MarketplaceService", () => {
     const repaired = (await service.repairSource("ave")).find((item) => item.id === "ave")!;
     expect(repaired).toMatchObject({ status: { state: "up-to-date" }, packageCount: 2, pinnedCommit: expect.stringMatching(/^[0-9a-f]{40}$/u) });
     expect(readFileSync(join(outside, "canary"), "utf8")).toBe("kept\n");
-    expect(existsSync(join(sourceDir, "snapshots", "linked"))).toBe(false);
+    expect(existsSync(join(sourceDir, "snapshots", "linked"))).toBe(true);
     expect(store.list().map((entry) => `${entry.origin.sourceId}:${entry.kind}:${entry.name}@${entry.version}`)).toEqual(["ave:skill:review@1.0.0"]);
     expect((await service.catalog({ installedOnly: true })).entries.map((entry) => [entry.key, entry.state])).toEqual([[key, { state: "installed", version: "1.0.0" }]]);
   });

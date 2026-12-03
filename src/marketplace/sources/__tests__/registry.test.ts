@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,8 @@ import { OFFICIAL_MARKETPLACE } from "../official.js";
 import { policyLoad as policy, policySource } from "../../__tests__/fixtures/policy.js";
 import type { PolicyLoad } from "../policy.js";
 import { confirmationsFor, SourceRegistry, type GitSource, type NewFolderSource, type NewSource, type ResolvedSource } from "../registry.js";
+
+withSourceHostResources();
 
 let root: string;
 const NOW = new Date("2026-09-23T08:00:00.000Z");
@@ -32,7 +35,7 @@ const CORP_POLICY = policy({
 });
 
 function open(load: PolicyLoad = policy(), platform: NodeJS.Platform = process.platform): Promise<SourceRegistry> {
-  return SourceRegistry.open({ root, policy: policySource(load), now: () => NOW, platform });
+  return SourceRegistry.open({ root, policy: policySource(load), now: () => NOW, platform, retainedCommits: async () => new Set() });
 }
 
 const custom = (overrides: Partial<NewSource> = {}): NewSource => ({
@@ -224,7 +227,7 @@ describe("SourceRegistry load checks", () => {
 
 describe("SourceRegistry sweep of copies Repair moved aside", () => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("opens even when the marketplaces folder cannot be listed, leaving the sweep for later", async () => {
-    mkdirSync(join(root, ".trash-acme-left"));
+    mkdirSync(join(root, ".trash-acme-0123456789ab"));
     chmodSync(root, 0o300);
     try {
       const registry = await open();
@@ -232,9 +235,9 @@ describe("SourceRegistry sweep of copies Repair moved aside", () => {
     } finally {
       chmodSync(root, 0o700);
     }
-    expect(existsSync(join(root, ".trash-acme-left"))).toBe(true);
+    expect(existsSync(join(root, ".trash-acme-0123456789ab"))).toBe(true);
     await open();
-    expect(existsSync(join(root, ".trash-acme-left"))).toBe(false);
+    expect(existsSync(join(root, ".trash-acme-0123456789ab"))).toBe(false);
   });
 });
 

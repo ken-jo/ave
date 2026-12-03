@@ -4,7 +4,8 @@ import { mainWindowForContents } from "../../main/app-state.js";
 // Compose the marketplace lazily behind host-renderer-only IPC; no network work starts before a request.
 import { app, BrowserWindow, ipcMain, powerMonitor, session, shell, type IpcMainInvokeEvent } from "electron";
 import { randomBytes } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { discardMarketplaceScratch } from "../../marketplace/content/removal.js";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { notifyBootstrapStatus } from "../../boot/bootstrap-status.js";
@@ -239,7 +240,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
       await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection, options?.validateRemoval);
       await loaded.reload();
-      if (options?.removeData && kind === "agent-plugin" && content && loaded.store.hasVerifiedInventory()) {
+      if (options?.removeData && kind === "agent-plugin" && content && loaded.store.hasCurrentInventory()) {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);
       }
     },
@@ -282,8 +283,8 @@ async function createGitMarketplaceService(
   const root = join(home, "marketplaces");
   const workRoot = join(root, ".work");
   // Process-owned previews and scratch exports expire with their creator.
-  await rm(join(root, ".previews"), { recursive: true, force: true });
-  await rm(workRoot, { recursive: true, force: true });
+  await discardMarketplaceScratch(join(root, ".previews"));
+  await discardMarketplaceScratch(workRoot);
   await mkdir(workRoot, { recursive: true });
   dropKeptArtifactsIfOff(deps, home);
   // Re-read policy at each operation so changes apply without restart.
@@ -302,7 +303,18 @@ async function createGitMarketplaceService(
     getToken: async (host, sourceId) => previewTokens.get(sourceId) ?? await tokens.get(host),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
   });
-  const registry = await SourceRegistry.open({ root, policy });
+  const packagesRoot = join(home, "packages");
+  const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
+  const mcpRecordsPath = join(packagesRoot, "mcp-installs.json");
+  const retainedCommits = retainedCommitsFrom([
+      pluginRegistryOrigins(pluginPaths.registryPath),
+      mcpInstallOrigins(mcpRecordsPath),
+      contentLedgerOrigins(
+        join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained",
+        deps.settingsService, () => deps.mcpManager.hasRetainedAgentPluginOAuth(),
+      ),
+  ]);
+  const registry = await SourceRegistry.open({ root, policy, retainedCommits });
   // Route folder access through the filesystem interface; classify Windows drives through native/windows-path-kind.
   const folders = {
     fs: createNodeFolderFs({ platform: process.platform, queryDosDevice }),
@@ -319,9 +331,6 @@ async function createGitMarketplaceService(
     },
   });
 
-  const packagesRoot = join(home, "packages");
-  const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
-  const mcpRecordsPath = join(packagesRoot, "mcp-installs.json");
   const artifacts = new PluginArtifactStore({
     installRoot: join(home, "mcp"),
     cacheRoot: join(home, "mcp", ".cache"),
@@ -343,14 +352,7 @@ async function createGitMarketplaceService(
     gate,
     runner: git.commands,
     root,
-    retainedCommits: retainedCommitsFrom([
-      pluginRegistryOrigins(pluginPaths.registryPath),
-      mcpInstallOrigins(mcpRecordsPath),
-      contentLedgerOrigins(
-        join(packagesRoot, "ledger.json"), () => deps.settingsService.getSavedMarketplaceContentSelection(), "retained",
-        deps.settingsService, () => deps.mcpManager.hasRetainedAgentPluginOAuth(),
-      ),
-    ]),
+    retainedCommits,
     onCatalogChanged: events.onCatalogChanged,
     folders,
   });

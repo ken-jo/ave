@@ -1,16 +1,16 @@
 /** Revalidate stored ids on load without rewriting invalid entries.
  * Unreadable user registries block writes while built-in sources remain available. */
 import { randomBytes } from "node:crypto";
-import { existsSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, type Stats } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
-import { readAveHomeInput } from "../../shared/ave-home-trust.js";
+import { readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { createMarketplaceLogger } from "../log.js";
-import { bindAveHomeFiles, renameAveHomeDirectory } from "../../shared/ave-home-authority.js";
-import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { CREDENTIAL_ISSUER_NAMES, reservedPrefixIn } from "../../shared/dlp.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { proveRemoval, removeContent } from "../content/removal.js";
 import { validateCachedSnapshotText } from "../catalog/validate.js";
 import { parseStrictJson } from "../catalog/strict-json.js";
 import {
@@ -339,6 +339,8 @@ function transportProblem(source: Pick<ResolvedSource, "transport">, state: Sour
 
 const FRESH_STATE: SourceState = Object.freeze({ pinnedCommit: null, enabled: true });
 
+type RetainedCommits = (id: string) => Promise<ReadonlySet<string>>;
+
 export interface SourceRegistryOptions {
   root: string;
   /** Read policy at listing time so managed sources follow the current operation policy. */
@@ -346,6 +348,7 @@ export interface SourceRegistryOptions {
   official?: OfficialMarketplace;
   now?: () => Date;
   platform?: NodeJS.Platform;
+  retainedCommits?: RetainedCommits;
 }
 
 /**
@@ -405,34 +408,6 @@ export function fsErrorCode(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (typeof code === "string") return code;
   return error instanceof Error ? error.name : typeof error;
-}
-
-/** Remove entries without traversing links; Windows junctions require unlink or rmdir, never recursive rm. */
-async function removeTreeNoFollow(path: string): Promise<void> {
-  let entry: Stats;
-  try {
-    entry = await lstat(path);
-  } catch (error) {
-    if (isMissingPathError(error)) return;
-    throw error;
-  }
-  if (entry.isSymbolicLink()) {
-    const effects = bindAveHomeFiles(path);
-    try {
-      await effects.unlink(path);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EPERM" && code !== "EISDIR") throw error;
-      await effects.rmdir(path);
-    }
-    return;
-  }
-  if (!entry.isDirectory()) {
-    await bindAveHomeFiles(path).unlink(path);
-    return;
-  }
-  for (const name of await readdir(path)) await removeTreeNoFollow(join(path, name));
-  await bindAveHomeFiles(path).rmdir(path);
 }
 
 export class SourceRegistry {
@@ -502,31 +477,46 @@ export class SourceRegistry {
     return registry;
   }
 
-  /** Reclaim interrupted repair trash best-effort; leftovers may wait until the next open or repair. */
-  private async sweepTrash(): Promise<void> {
+  private async sourceUnreachable(id: string, reader = this.options.retainedCommits): Promise<boolean> {
+    try {
+      if (reader) return (await reader(id)).size === 0;
+      const { sourceHasNoRetainedContent } = await import("../content/ledger.js");
+      return sourceHasNoRetainedContent(join(dirname(this.options.root), "packages", "ledger.json"), id);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Retry only trash with an attributable source and a fresh retention check. */
+  private async sweepTrash(retainedCommits?: RetainedCommits): Promise<void> {
     let names: string[];
     try {
       names = await readdir(this.options.root);
     } catch (error) {
-      if (!isMissingPathError(error)) log.warn({ error: fsErrorCode(error) }, "repair: could not list the marketplaces folder to sweep moved-aside copies");
+      if (!isMissingPathError(error)) log.warn({ error: fsErrorCode(error) }, "Could not list source repair trash");
       return;
     }
     for (const name of names) {
-      if (name.startsWith(TRASH_PREFIX)) await this.reclaim(join(this.options.root, name));
+      const id = /^\.trash-(.+)-[0-9a-f]{12}$/u.exec(name)?.[1];
+      if (id && SOURCE_ID_RE.test(id)) {
+        await this.reclaim(join(this.options.root, name), () => this.sourceUnreachable(id, retainedCommits));
+      }
     }
   }
 
-  private async reclaim(trash: string): Promise<void> {
+  private async reclaim(path: string, check: () => boolean | Promise<boolean>): Promise<void> {
     try {
-      await removeTreeNoFollow(trash);
+      const proof = await proveRemoval({ kind: "tree", path }, check);
+      if (proof) await removeContent(proof);
     } catch (error) {
-      log.warn({ trash: trash.slice(this.options.root.length + 1), error: fsErrorCode(error) }, "repair: could not remove a copy moved aside; the next sweep retries");
+      log.warn({ error: fsErrorCode(error) }, "Source repair trash retained");
     }
   }
 
-  /** Retry transient Windows locks during the single repair rename. */
-  protected async moveAside(from: string, to: string): Promise<void> {
-    await renameAveHomeDirectory(from, to);
+  /** Bind both paths before moving the admitted source copy aside. */
+  protected async moveAside(from: string, to: string, check: () => Promise<boolean>): Promise<void> {
+    const proof = await proveRemoval({ kind: "move", path: from, destination: to }, check);
+    if (proof) await removeContent(proof);
   }
 
   private get sourcesPath(): string {
@@ -665,7 +655,7 @@ export class SourceRegistry {
     }
     // Unserved entries still reserve their ids and remain untouched in the file.
     const unserved = this.rawEntries.some((raw) => isRecord(raw) && raw.id === id);
-    if (unserved || this.list().some((existing) => existing.id === id)) {
+    if (unserved || this.list().some((existing) => existing.id === id) || existsSync(join(this.options.root, id))) {
       throw new MarketplaceError("SOURCE_ID_TAKEN", `a source named ${id} already exists`);
     }
   }
@@ -711,11 +701,23 @@ export class SourceRegistry {
     }
   }
 
+  private async publishDocument(path: string, body: string, create = false): Promise<void> {
+    const input = readAveHomeInputSync(path, { requireRegularFile: true });
+    if (input.status === "untrusted" || create && input.status !== "absent") {
+      throw new Error("Source document unavailable for publication");
+    }
+    const proof = await proveRemoval({
+      kind: "replace", path, body, previous: input.status === "trusted" ? input.bytes : null,
+    }, () => this.fileProblem === null);
+    if (!proof) throw new Error("Source document changed before publication");
+    await removeContent(proof);
+  }
+
   private async writeSources(entries: unknown[]): Promise<void> {
     const file = { version: 1, sources: entries };
     let syncError: Error | undefined;
     try {
-      await writeAuthorityFileAtomicAtPath(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
+      await this.publishDocument(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       syncError = error;
@@ -799,13 +801,14 @@ export class SourceRegistry {
         // The registry entry is the publication point. Readers only see it once both files exist.
         let publishing = false;
         try {
-          await writeAuthorityFileAtomicAtPath(snapshotPath, `${JSON.stringify(snapshot)}\n`);
+          await this.publishDocument(snapshotPath, `${JSON.stringify(snapshot)}\n`, true);
           await this.writeStateFor(source.id, { transport: "folder" }, state);
           publishing = true;
           await this.writeSources([...this.rawEntries, entry]);
         } catch (error) {
           if (!publishing || !isCommittedAtomicWriteError(error)) {
-            await Promise.all([removeTreeNoFollow(statePath), removeTreeNoFollow(snapshotPath)]);
+            const unpublished = () => !this.get(source.id);
+            await Promise.all([this.reclaim(statePath, unpublished), this.reclaim(snapshotPath, unpublished)]);
           }
           throw error;
         }
@@ -820,7 +823,7 @@ export class SourceRegistry {
   }
 
   /** Wait for any source sync before removal; installed packages retain their origin binding. */
-  async remove(id: string): Promise<void> {
+  async remove(id: string, retainedCommits?: RetainedCommits): Promise<void> {
     return this.exclusive(async () => {
       const source = this.get(id);
       if (!source) throw new Error(`no source named ${id}`);
@@ -831,16 +834,17 @@ export class SourceRegistry {
       const entry = this.storedRaw.get(id);
       const remaining = this.rawEntries.filter((raw) => raw !== entry);
       await this.writeSources(remaining);
-      await removeTreeNoFollow(join(this.options.root, id));
+      await this.reclaim(join(this.options.root, id), () => !this.get(id) && this.sourceUnreachable(id, retainedCommits));
     });
   }
 
   /** Repair moves only source-local data aside, preserving a readable pin and switches.
      * Failed moves or pin writes must not lose the readable history boundary. */
-  async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder"> | null): Promise<void> {
+  async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder"> | null, retainedCommits?: RetainedCommits): Promise<void> {
     return this.exclusive(async () => {
       if (!this.get(id)) throw new Error(`no source named ${id}`);
-      await this.sweepTrash();
+      await this.sweepTrash(retainedCommits);
+      const unreachable = () => this.sourceUnreachable(id, retainedCommits);
       const dir = join(this.options.root, id);
       const trash = join(this.options.root, `${TRASH_PREFIX}${id}-${randomBytes(6).toString("hex")}`);
       // Report filesystem codes without paths, distinguishing failed repairs with and without a preserved pin.
@@ -869,21 +873,30 @@ export class SourceRegistry {
           throw damaged("repair-write-failed", error);
         }
       };
-      if (entry?.isDirectory() && kept) {
+      if (entry && !await unreachable()) {
+        // The reviewed repair may republish a missing pin. Retained source
+        // files are still needed if the new revision does not cover their pins.
+        if (entry.isDirectory() && !kept && !lstatSync(this.statePath(id), { throwIfNoEntry: false })) {
+          await this.writeState(id, { ...FRESH_STATE });
+        }
+        return;
+      }
+      if (entry?.isDirectory()) {
         // Atomically preserve state.json before moving other entries so interruption cannot lose a readable pin.
         await writeKept();
         try {
           await bindAveHomeFiles(trash).mkdir(trash);
           for (const name of await readdir(dir)) {
-            if (name !== "state.json") await this.moveAside(join(dir, name), join(trash, name));
+            if (name !== "snapshots" && (name !== "state.json" || !kept)) await this.moveAside(join(dir, name), join(trash, name), unreachable);
           }
         } catch (error) {
           throw damaged(moveReason, error);
         }
+        if (!kept) await this.writeState(id, { ...FRESH_STATE });
       } else if (entry) {
         // Without a recoverable pin, move the whole entry aside without following links.
         try {
-          await this.moveAside(dir, trash);
+          await this.moveAside(dir, trash, unreachable);
         } catch (error) {
           throw damaged(moveReason, error);
         }
@@ -892,7 +905,7 @@ export class SourceRegistry {
         await writeKept();
         return;
       }
-      await this.reclaim(trash);
+      await this.reclaim(trash, unreachable);
     });
   }
 
@@ -952,7 +965,7 @@ export class SourceRegistry {
     }
     const problem = transportProblem(source, state);
     if (problem) throw new Error(`refusing to write an invalid state for ${id}: ${problem}`);
-    await writeAuthorityFileAtomicAtPath(this.statePath(id), `${JSON.stringify(state, null, 2)}\n`);
+    await this.publishDocument(this.statePath(id), `${JSON.stringify(state, null, 2)}\n`);
   }
 
   async updateState(id: string, update: (state: SourceState) => SourceState): Promise<SourceState> {
