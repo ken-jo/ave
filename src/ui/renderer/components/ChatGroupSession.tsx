@@ -701,32 +701,42 @@ export function ChatGroupSession({
     await handleLoadSessionAndRefresh(sessionId);
   }, [env, handleLoadSessionAndRefresh]);
 
+  const [newChatPending, setNewChatPending] = useState(false);
+  const newChatPendingRef = useRef(false);
   const startNewChat = useCallback(
     async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening) => {
       if (streaming) { console.warn("new chat blocked during streaming"); return false; }
-      const created = await api.chatNew(project);
-      if (!created.ok) {
-        // Main kept the loop on what it held, so the tile keeps showing that: a blank transcript would claim a fresh conversation
-        // that does not exist. The refusal is said out loud, never read as success.
-        reportChatNewRefused(created.error);
-        return false;
-      }
-      if (entries.length === 0) draftCarryFromRef.current = currentSessionId;
-      clearForNewChat();
-      resetForNewSession();
-      const applied = await refreshSessionId();
-      // No move to a new id: the carry must not wait for a later, ordinary switch away from this conversation and take the text
-      // along then.
-      if (applied === null || applied === currentSessionId) draftCarryFromRef.current = null;
-      if (opening !== undefined && applied !== null) {
-        // The new conversation opens with this text in its composer: set it if the tile already switched (keeping what the
-        // switch carried over), otherwise hand it to the switch.
-        if (draftSessionIdRef.current === applied) {
-          if (opening.appSource) stageAppMessage(opening.draft, opening.appSource);
-          else setQuestion(withOpeningText(opening.draft, questionRef.current));
+      if (newChatPendingRef.current) return false;
+      // Keep input with its current owner until the tile has the new conversation ID.
+      newChatPendingRef.current = true;
+      setNewChatPending(true);
+      try {
+        const created = await api.chatNew(project);
+        if (!created.ok) {
+          // Main kept the loop on what it held, so the tile keeps showing that: a blank transcript would claim a fresh conversation
+          // that does not exist. The refusal is said out loud, never read as success.
+          reportChatNewRefused(created.error);
+          return false;
         }
-        else newChatDraftRef.current = { sessionId: applied, text: opening.draft, appSource: opening.appSource };
-        setMemoryFix(opening.fixMemory ? { sessionId: applied, memory: opening.fixMemory } : null);
+        if (entries.length === 0) draftCarryFromRef.current = currentSessionId;
+        clearForNewChat();
+        resetForNewSession();
+        const applied = await refreshSessionId();
+        // Clear the carry if this request did not switch conversations.
+        if (applied === null || applied === currentSessionId) draftCarryFromRef.current = null;
+        if (opening !== undefined && applied !== null) {
+          // Apply the opening draft when this tile takes ownership of the new conversation.
+          if (draftSessionIdRef.current === applied) {
+            if (opening.appSource) stageAppMessage(opening.draft, opening.appSource);
+            else setQuestion(withOpeningText(opening.draft, questionRef.current));
+          } else {
+            newChatDraftRef.current = { sessionId: applied, text: opening.draft, appSource: opening.appSource };
+          }
+          setMemoryFix(opening.fixMemory ? { sessionId: applied, memory: opening.fixMemory } : null);
+        }
+      } finally {
+        newChatPendingRef.current = false;
+        setNewChatPending(false);
       }
       await env.refreshSessions();
       return true;
@@ -1058,6 +1068,7 @@ export function ChatGroupSession({
     <ChatContextProvider value={chatContextValue}>
       <ChatView
         api={api}
+        newChatPending={newChatPending}
         chatGroupId={chatGroupId}
         revealMessage={revealMessage}
         onMessageRevealHandled={onMessageRevealHandled}

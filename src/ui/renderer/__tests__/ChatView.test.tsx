@@ -1304,6 +1304,60 @@ describe("ChatView", () => {
     await waitFor(() => expect(textarea().value).toBe(""));
   });
 
+  it("waits for the new conversation before accepting a composer draft", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Previous conversation" }] },
+    });
+    await waitFor(() => expect(container.textContent).toContain("Previous conversation"));
+    const textarea = () => within(container).getByTestId(TEST_IDS.composerTextarea);
+    const send = () => within(container).getByTestId("composer-send-button");
+    fireEvent.change(textarea(), { target: { value: "Draft for the previous conversation" } });
+    expect(send()).toBeEnabled();
+
+    const create = deferred<{ ok: true }>();
+    const history = deferred<{ sessionId: string; messages: [] }>();
+    api.chatNew.mockReturnValueOnce(create.promise);
+    api.chatGetHistory.mockReturnValueOnce(history.promise);
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+    expect(textarea()).toBeDisabled();
+    expect(send()).toBeDisabled();
+
+    await act(async () => { create.resolve({ ok: true }); });
+    expect(textarea()).toBeDisabled();
+    expect(textarea()).toHaveValue("Draft for the previous conversation");
+    expect(send()).toBeDisabled();
+
+    await act(async () => { history.resolve({ sessionId: "sess-new-composer", messages: [] }); });
+    expect(textarea()).toBeEnabled();
+    expect(textarea()).toHaveValue("");
+    fireEvent.change(textarea(), { target: { value: "Question for the new conversation" } });
+    expect(send()).toBeEnabled();
+    await act(async () => { fireEvent.click(send()); });
+    expect(api.chatSend.mock.calls[0]?.[0]).toBe("Question for the new conversation");
+  });
+
+  it("unlocks the current draft when the host refuses New Chat", async () => {
+    const { container, api } = await renderApp({
+      hasApiKey: true,
+      history: { sessionId: MOCK_DEFAULT_SESSION_ID, messages: [{ index: 0, role: "user", content: "Current conversation" }] },
+    });
+    await waitFor(() => expect(container.textContent).toContain("Current conversation"));
+    const textarea = () => within(container).getByTestId(TEST_IDS.composerTextarea);
+    fireEvent.change(textarea(), { target: { value: "An unsent draft" } });
+
+    const create = deferred<{ ok: false; error: string }>();
+    api.chatNew.mockReturnValueOnce(create.promise);
+    await act(async () => { fireEvent.click(within(container).getByTestId("sidebar-new-chat")); });
+    expect(textarea()).toBeDisabled();
+
+    await act(async () => { create.resolve({ ok: false, error: "project-not-allowed" }); });
+    expect(container.textContent).toContain("Current conversation");
+    expect(textarea()).toBeEnabled();
+    expect(textarea()).toHaveValue("An unsent draft");
+    expect(within(container).getByTestId("composer-send-button")).toBeEnabled();
+  });
+
   it("does not reconstruct sub-agent rows from loaded parent history", async () => {
     const now = new Date().toISOString();
     const { container } = await renderApp({
