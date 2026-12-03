@@ -8,9 +8,9 @@ import type * as Ffi from "koffi";
 import { describe, expect, it, vi } from "vitest";
 import * as backendEvidence from "../windows-confinement-evidence.js";
 import { createMxcExtensionRequest, createMxcNativeProcess, MXC_FIXTURE_IMAGE_CHAIN as IMAGE_CHAIN } from "../../__tests__/support/mxc-supervisor.js";
-import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
+import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts, assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, spawnMxcExtensionProcessForDiagnostics, type OwnedMxcExtensionProcess, type MxcProcessLifecycleEvent } from "../mxc-extension-process.js";
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
-import { MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
+import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
@@ -35,6 +35,23 @@ import * as releaseGate from "../mxc-release-gate.js";
 
 vi.mock("../../main/host-resources.js", () => ({ getHostResources: vi.fn(() => ({ resourcePath: join(process.cwd(), "resources"), isPackaged: false })) }));
 vi.mock("../../main/managed-child-processes.js", () => ({ spawnManaged: vi.fn() }));
+
+function withPackagedSupervisor(run: (parent: string) => void): void {
+  const parent = mkdtempSync(join(tmpdir(), "mxc-supervisor-preflight-"));
+  const entry = join(parent, "app.asar", "dist", "src", "main");
+  const staging = vi.spyOn(runtimeRoot, "mxcStagingParent").mockReturnValue(parent);
+  vi.mocked(getHostResources).mockReturnValue({ resourcePath: parent, isPackaged: true });
+  try {
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(join(entry, "mxc-extension-supervisor.js"), "");
+    mkdirSync(join(parent, "app.asar.unpacked", "node_modules"), { recursive: true });
+    run(parent);
+  } finally {
+    vi.mocked(getHostResources).mockReset();
+    staging.mockRestore();
+    rmSync(parent, { recursive: true, force: true });
+  }
+}
 
 function transportFixture(request = createMxcExtensionRequest(), holdStartWrite?: (complete: () => void) => void) {
   const fixture = createMxcNativeProcess();
@@ -441,6 +458,22 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     const unadmitted = { signal: new AbortController().signal } as unknown as Parameters<typeof spawnMxcExtensionProcess>[1];
     await expect(spawnMxcExtensionProcess(createMxcExtensionRequest(), unadmitted)).rejects.toThrow(/requires row-2 admission/);
   });
+
+  it.runIf(process.platform === "win32").each([false, true])(
+    "checks the real start frame at the 64 KiB boundary (oversized: %s)", oversized => {
+      withPackagedSupervisor(parent => {
+        const request = createMxcExtensionRequest();
+        request.network!.runtimeConfig!.networkProxy = "http://127.0.0.1:65535";
+        request.environment!.FRAME_PADDING = "";
+        const frame = encodeMxcFrame({ version: 1, generation: "0".repeat(64), sequence: 0, type: "start", request },
+          Buffer.alloc(32), "host", "windows-extension");
+        request.environment!.FRAME_PADDING = "x".repeat(MXC_FRAME_MAX_BYTES - frame.readUInt32BE(0) + Number(oversized));
+        const preflight = () => assertMxcExtensionSupervisorPreflight(request, parent, []);
+        if (oversized) expect(preflight).toThrow(new MxcProcessContractError("Supervisor frame exceeds limit"));
+        else expect(preflight).not.toThrow();
+      });
+    },
+  );
 
   it.runIf(process.platform === "win32")("checks artifacts only in trusted-host classification and keeps ordinary supervisor launch ordering", async () => {
     const request = createMxcExtensionRequest();

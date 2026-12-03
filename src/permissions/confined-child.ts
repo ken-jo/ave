@@ -615,8 +615,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     return { request, admissionInput, admission };
   });
   if (protectedNameLimitation !== undefined) {
-    // Only the lease-owned port is unavailable. Check the rest of the request with a valid loopback endpoint.
-    admitWindowsRequest("http://127.0.0.1:1", spec.signal, protectedNameLimitation);
+    // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
+    admitWindowsRequest("http://127.0.0.1:65535", spec.signal, protectedNameLimitation);
   }
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;

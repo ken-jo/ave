@@ -78,7 +78,7 @@ vi.mock("../sandbox-capability.js", async (original) => {
 vi.mock("../egress-host-listener.js", () => ({ openMxcEgressLease: (...args: unknown[]) => state.lease(...args) }));
 vi.mock("../mxc-extension-process.js", () => ({
   spawnMxcExtensionProcess: (...args: unknown[]) => state.spawn(...args),
-  assertMxcExtensionSupervisorPreflight: () => state.resolveSupervisor(),
+  assertMxcExtensionSupervisorPreflight: (...args: unknown[]) => state.resolveSupervisor(...args),
 }));
 vi.mock("../admitted-obligation.js", async (original) => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
@@ -418,6 +418,9 @@ describe("native confined holder admission", () => {
       ? { code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
         scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name", denyRows: [{ row: deny, source: "floor" }] }] }
       : { name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
+    expect(state.resolveSupervisor.mock.lastCall?.[0]).toMatchObject({
+      network: { runtimeConfig: { networkProxy: "http://127.0.0.1:65535" } },
+    });
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
   });

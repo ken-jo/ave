@@ -14,7 +14,7 @@ import { assertMxcExtensionRequest } from "./mxc-extension-request.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "./mxc-ranked-holder-filesystem.js";
 import { MxcExtensionChannel } from "./mxc-extension-channel.js";
 import { isMxcSupervisorLoaderOverride } from "./mxc-supervisor-transport.js";
-import { MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
+import { assertMxcStartFrameEncodable, MXC_STREAM_CHUNK_BYTES, type MxcExtensionStartRecord } from "./mxc-extension-protocol.js";
 import { MxcIntegrityError } from "../../scripts/lib/mxc-sdk-integrity.mjs";
 import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension-errors.js";
 import { assertMxcReleasePathsMeasurable, createMxcReleaseGate, type MxcReleaseProof } from "./mxc-release-gate.js";
@@ -391,6 +391,7 @@ export function assertMxcExtensionSupervisorArtifacts(): void {
 /** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */
 export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest, root: string, holderPaths: readonly string[]): void {
   assertMxcExtensionSupervisorArtifacts();
+  assertMxcStartFrameEncodable(request);
   composeMxcSupervisorEnvironment(buildSafeChildEnv(), winPath.join(mxcStagingParent("win32"), "supervisor-state"));
   assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
