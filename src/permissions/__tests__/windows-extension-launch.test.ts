@@ -675,16 +675,20 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     const trust = new PluginHookTrustStore();
     vi.spyOn(trust, "isApproved").mockReturnValue(true);
     manager.registerGenerationLeaseSource(pluginId, async () => ({ release: () => {} }));
-    const publish = (activationId: string, generationId = "installed", level = "strict", entryId = "pre") => {
+    const publish = (activationId: string, generationId = "installed", level = "strict", entryId = "pre",
+      entries = [{ id: entryId, matcher: undefined as string | undefined }]) => {
       manager.publishPluginGeneration([{
         owner: { pluginId, pluginVersion: "1.0.0", localId: "pre", fingerprint: "fixture", activationId, generationId },
-        entries: [{ id: entryId, event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config" }],
+        entries: entries.map(({ id, matcher }) => ({
+          id, event: "pre", command: [command], configDir: cwd, env: { HOOK_LEVEL: level }, timeoutMs: 1000, source: "config",
+          ...(matcher === undefined ? {} : { matcher }),
+        })),
         confinement: { kind: "bundled", pluginId, dataDir: cwd, generationRoot: cwd },
         approvalDigest: "fixture",
       }], trust);
     };
-    const run = (sessionId: string, desktopSessionId = sessionId) => runWithWindowsExtensionDesktopOwner(desktopSessionId, signal.signal,
-      () => manager.runPreToolUse({ toolName: "fs_write", source: "builtin", category: "write", input: {}, sessionId, trustOrigin: "user-keyboard" }, { cwd }));
+    const run = (sessionId: string, desktopSessionId = sessionId, toolName = "fs_write") => runWithWindowsExtensionDesktopOwner(desktopSessionId, signal.signal,
+      () => manager.runPreToolUse({ toolName, source: "builtin", category: "write", input: {}, sessionId, trustOrigin: "user-keyboard" }, { cwd }));
     publish("first activation");
     return { manager, publish, run };
   }
@@ -741,6 +745,44 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       expect(incumbent.job.stop).toHaveBeenCalledOnce();
     } finally {
       incumbent.job.stdout.end();
+      incumbent.verifyExit();
+      await first;
+    }
+  });
+
+  it("allows a same-command hook with a different matcher beside a live trusted hook", async () => {
+    const { manager, publish, run } = pluginHookFixture("distinct-hook-matchers");
+    publish("matching hooks", "installed", "strict", "pre", [
+      { id: "PreToolUse#0.0", matcher: "fs_write" },
+      { id: "PreToolUse#1.0", matcher: "fs_read" },
+    ]);
+    manager.removePluginGeneration("distinct-hook-matchers", "first activation");
+    const incumbent = hostJobFixture();
+    const started = deferred<void>();
+    incumbent.job.stdin.once("data", () => started.resolve());
+    const secondCreated = vi.fn();
+    runtime.spawn.mockImplementationOnce(({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      return incumbent.job;
+    }).mockImplementationOnce(({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      secondCreated();
+      const second = hostJobFixture();
+      second.job.stdout.end("{}");
+      second.verifyExit();
+      return second.job;
+    });
+    answer("yes");
+
+    const first = run("write session");
+    const earlySettlement = () => { throw new Error("First hook settled before its job was live"); };
+    try {
+      await Promise.race([started.promise, first.then(earlySettlement, earlySettlement)]);
+      await expect(run("read session", "read session", "fs_read")).resolves.toMatchObject({ decision: "allow" });
+      expect(secondCreated).toHaveBeenCalledOnce();
+      expect(incumbent.job.stop).not.toHaveBeenCalled();
+    } finally {
+      incumbent.job.stdout.end("{}");
       incumbent.verifyExit();
       await first;
     }

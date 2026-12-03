@@ -347,9 +347,12 @@ export async function runOneHookScript(
       const owner = source === undefined ? extensionPluginId : JSON.stringify([source, extensionPluginId]);
       // Projected entry IDs include array positions. Paths inside the generation move as a unit on activation.
       const root = confinement?.generationRoot ?? cwd;
-      const command = runnable.command.map(arg => isAbsolute(arg) && isPathWithin(caseFoldForMatch(root), caseFoldForMatch(arg))
-        ? { relativePath: relative(root, arg) } : arg);
-      const component = sha256Hex(JSON.stringify([runnable.hookType, command]));
+      const projectValue = (value: string) => isAbsolute(value) && isPathWithin(caseFoldForMatch(root), caseFoldForMatch(value))
+        ? { relativePath: relative(root, value) } : value;
+      const command = runnable.command.map(projectValue);
+      const environment = runnable.env ?? {};
+      const environmentProjection = Object.keys(environment).sort().map(name => [name, projectValue(environment[name]!)]);
+      const component = sha256Hex(JSON.stringify([runnable.hookType, command, runnable.matcher, environmentProjection]));
       attempt = openWindowsExtensionAttempt(windowsExtensionKey("plugin-hook", owner, component));
     }
   } catch (error) {
