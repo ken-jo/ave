@@ -12,7 +12,7 @@ import { _spawnMxcExtensionProcessForTest, assertMxcExtensionSupervisorArtifacts
 import { MxcExtensionChannel } from "../mxc-extension-channel.js";
 import { encodeMxcFrame, MXC_FRAME_MAX_BYTES, MXC_STREAM_CHUNK_BYTES, mxcRequestDigest } from "../mxc-extension-protocol.js";
 import { serveMxcSupervisor } from "../mxc-supervisor-service.js";
-import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
+import { assertMxcSdkInventory, MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
 import PINS from "../mxc-launcher-pins.json" with { type: "json" };
 import { MxcCapabilityUnavailableError, MxcInstallAclWeakError, MxcLaunchRejectedError, MxcProcessCleanupError, MxcProcessContractError, MxcSupervisorLostError, mxcLaunchRejection } from "../mxc-extension-errors.js";
 // @ts-expect-error standalone probe helpers intentionally have no declaration output
@@ -21,7 +21,7 @@ import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
@@ -516,24 +516,20 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
     });
   });
 
-  it.runIf(process.platform === "win32")("reuses static payload verification until a pinned file changes", () => {
+  it.runIf(process.platform === "win32")("refuses a new SDK dist entry on the next protected-name preflight", () => {
     withPackagedSupervisor((parent, nodeModules) => {
       const deps = passingPayloadVerifiers();
-      const pinnedFile = join(nodeModules, "@microsoft", "mxc-sdk", "package.json");
+      const arch = process.arch as keyof typeof PINS.sdk.architectures;
+      const sdkRoot = join(nodeModules, PINS.sdk.packages["@microsoft/mxc-sdk"]);
       deps.verifyMxcSdk.mockImplementation(() => {
-        readFileSync(pinnedFile);
-        return { sdkRoot: "", nativeDirectories: [], addonPath: "" };
+        assertMxcSdkInventory(nodeModules, PINS, arch);
+        return { sdkRoot, nativeDirectories: [], addonPath: "" };
       });
       const preflight = () => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], deps);
       preflight();
-      preflight();
-      expect(deps.verifyMxcSdk).toHaveBeenCalledTimes(1);
-      expect(deps.verifyMxcSupervisorRuntime).toHaveBeenCalledTimes(1);
-      const touched = new Date(Date.now() - 2_000);
-      utimesSync(pinnedFile, touched, touched);
-      preflight();
-      expect(deps.verifyMxcSdk).toHaveBeenCalledTimes(2);
-      expect(deps.verifyMxcSupervisorRuntime).toHaveBeenCalledTimes(2);
+      writeFileSync(join(sdkRoot, "dist", "unexpected.js"), "");
+      expect(preflight).toThrow("Unexpected packaged SDK file: @microsoft/mxc-sdk/dist/unexpected.js");
+      expect(deps.verifyMxcSupervisorRuntime).toHaveBeenCalledOnce();
     });
   });
 

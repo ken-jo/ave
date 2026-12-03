@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, win32 as winPath } from "node:path";
+import { mkdirSync, statSync } from "node:fs";
+import { join, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { getHostResources } from "../main/host-resources.js";
 import { spawnManaged } from "../main/managed-child-processes.js";
@@ -395,48 +395,13 @@ interface StaticPayloadVerifiers {
 }
 
 const STATIC_PAYLOAD_VERIFIERS: StaticPayloadVerifiers = { verifyMxcSdk, verifyMxcSupervisorRuntime };
-let verifiedPayload: {
-  deps: StaticPayloadVerifiers;
-  signature: string;
-  runtimeFiles: string[];
-} | undefined;
 
 function assertMxcSupervisorPayloadStatic(env: NodeJS.ProcessEnv, deps: StaticPayloadVerifiers): void {
-  try {
-    assertMxcSupervisorRuntimeSupported();
-    const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();
-    const arch = process.arch as keyof typeof PINS.sdk.architectures;
-    const executable = process.execPath;
-    const runtimePins = join(resourcePath, "mxc", arch, "supervisor-runtime-pins.json");
-    const sdkFiles = Object.keys({ ...PINS.sdk.files, ...PINS.sdk.architectures[arch] })
-      .map(relative => join(nodeModules, relative));
-    const directories = [
-      join(nodeModules, PINS.sdk.packages["@microsoft/mxc-sdk"], "bin", arch),
-      join(nodeModules, `@koromix/koffi-win32-${arch}`, `win32_${arch}`),
-    ];
-    const signature = (runtimeFiles: readonly string[]) => JSON.stringify([
-      arch,
-      [...sdkFiles, runtimePins, ...runtimeFiles].map(path => {
-        const { size, mtimeNs, ino } = lstatSync(path, { bigint: true });
-        return [path, String(size), String(mtimeNs), String(ino)];
-      }),
-      [...directories, dirname(realpathSync(executable))].map(path => [path, readdirSync(path).sort()]),
-    ]);
-    if (verifiedPayload?.deps === deps) {
-      try {
-        if (signature(verifiedPayload.runtimeFiles) === verifiedPayload.signature) return;
-      } catch {
-        // A missing input invalidates the memo. Let the verifiers report the refusal.
-        verifiedPayload = undefined;
-      }
-    }
-    deps.verifyMxcSdk(nodeModules, arch, PINS, env, true);
-    const runtimeFiles = deps.verifyMxcSupervisorRuntime(executable, resourcePath, arch);
-    verifiedPayload = { deps, signature: signature(runtimeFiles), runtimeFiles };
-  } catch (error) {
-    verifiedPayload = undefined;
-    throw error;
-  }
+  assertMxcSupervisorRuntimeSupported();
+  const { nodeModules, resourcePath } = resolveMxcExtensionSupervisor();
+  const arch = process.arch as keyof typeof PINS.sdk.architectures;
+  deps.verifyMxcSdk(nodeModules, arch, PINS, env, true);
+  deps.verifyMxcSupervisorRuntime(process.execPath, resourcePath, arch);
 }
 
 /** Check inputs that the native launch can measure without a lease, a directory hold or a release marker. */
