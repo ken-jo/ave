@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installProgramsOnPath } from "../../__tests__/support/planted-program-posix.js";
 import { t } from "../../i18n/runtime.js";
 import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDesktopOwner } from "../../permissions/extension-start-consent.js";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { userServerFingerprint } from "../user-server-trust.js";
 
 const state = vi.hoisted(() => ({
   selected: true,
@@ -120,6 +122,52 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
+  it("does not start a staged server when policy is withdrawn during the approval card", async () => {
+    const { McpManager } = await import("../mcp-manager.js");
+    const { McpGovernance } = await import("../mcp-governance.js");
+    const root = mkdtempSync(join(tmpdir(), "mcp-staged-policy-"));
+    const policyPath = join(root, "policy.json");
+    const policy = buildPolicy([]);
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const governance = new McpGovernance(policyPath);
+    const config = { id: "staged-policy", transport: "stdio", command: process.execPath } as const;
+    const manager = new McpManager(governance, new ToolRegistry(), unusedNetworkFetch, join(root, "servers.json"),
+      undefined, undefined, {
+        getSecret: async () => userServerFingerprint(config), setSecret: async () => {}, deleteSecret: async () => {},
+      });
+    const shown = deferred<void>();
+    const answer = deferred<void>();
+    const startNative = vi.fn();
+    state.selected = false;
+    state.startTrusted.mockImplementation(async (input: { assertCurrent(): void; assertDenyRules(): void }) => {
+      input.assertDenyRules();
+      input.assertCurrent();
+      shown.resolve();
+      await answer.promise;
+      input.assertDenyRules();
+      input.assertCurrent();
+      startNative();
+      throw new Error("Fixture reached native start");
+    });
+    const connecting = manager.connectServer(config).catch(error => error);
+    try {
+      await Promise.race([shown.promise, connecting]);
+      expect(state.startTrusted).toHaveBeenCalledOnce();
+      writeFileSync(policyPath, JSON.stringify({
+        ...policy, globalRules: { ...policy.globalRules, allowUserApprovedServers: false },
+      }));
+      expect(governance.reloadPolicy()).toEqual([]);
+      answer.resolve();
+      const error = await connecting;
+      expect(startNative).not.toHaveBeenCalled();
+      expect(String(error)).toContain("policy");
+    } finally {
+      answer.resolve();
+      await connecting;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(["confined", "account", "unproven"] as const)("keeps a deferred exact start exclusive when the backend is %s", async outcome => {
     const id = `deferred-exact-${outcome}`;
     const instance = client({ id, command: process.execPath });

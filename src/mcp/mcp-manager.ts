@@ -795,6 +795,10 @@ export class McpManager {
     const admitStart = stageWindows ? () => {
       if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       this.admitConfigEffect();
+      if (approval && connectConfig.transport === "stdio" &&
+        !this.governance.scopedRuntimeApproval(approval).validateServer(connectConfig).valid) {
+        throw new Error("MCP startup is refused by current policy");
+      }
       if (selected) {
         if (mcpLaunchFingerprint(connectConfig) !== launchFingerprint) throw new Error("MCP launch is no longer selected");
         this.assertSelectedLaunchCurrent(config, selected);
@@ -1521,11 +1525,15 @@ export class McpManager {
         const signal = options?.signal ?? local?.signal;
         if (local) await local.refreshPolicy();
         signal?.throwIfAborted();
-        const admitStart = local ? () => {
+        const windowsStdio = process.platform === "win32" && connectConfig.transport === "stdio";
+        const admitStart = local || windowsStdio ? () => {
           this.admitConfigEffect();
           signal?.throwIfAborted();
-          if (options?.localServerId) local.assertReconnect();
-          else local.assertStart();
+          if (windowsStdio && !this.governance.scopedRuntimeApproval(projection.approval).validateServer(connectConfig).valid) {
+            throw new Error("MCP startup is refused by current policy");
+          }
+          if (options?.localServerId) local?.assertReconnect();
+          else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
         const client = new McpClient(
