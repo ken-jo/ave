@@ -8,6 +8,7 @@
     "docs/architecture/architecture.md",
     "docs/architecture/document-observation-engine.md",
     "docs/architecture/openai-provider-integration.md",
+    "docs/architecture/permission-decision-tree.md",
     "docs/blueprints/a2a-subagent-messaging.md",
     "docs/design/permission-review-scenario-board-v2.html",
     "docs/design/plugin-hostapi-protocol.md",
@@ -37,7 +38,6 @@
     "docs/architecture/hook-runtime-expansion-design.md",
     "docs/architecture/mcp-alignment-design.md",
     "docs/architecture/mcp-skills-resources.md",
-    "docs/architecture/permission-decision-tree.md",
     "docs/architecture/permission-policy-design.md",
     "docs/architecture/proposals/suggested-replies-ghost-text.md",
     "docs/blueprints/composer-redesign-message-queue.md",
@@ -56,6 +56,9 @@
   ],
   "readers": {
     "docs/architecture/architecture.md": [
+      "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts"
+    ],
+    "docs/architecture/permission-decision-tree.md": [
       "src/permissions/__tests__/trusted-windows-launch-policy-docs.test.ts"
     ],
     "docs/architecture/document-observation-engine.md": [
