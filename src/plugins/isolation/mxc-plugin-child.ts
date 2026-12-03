@@ -50,9 +50,9 @@ export interface MxcPluginChild {
 
 /** Adapt the owned streams without letting stream payloads or the supervisor PID select the recipient. */
 export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPluginChildLaunch, "signal" | "release">, pluginId: string,
-  confinement: MxcConfinedChildSpawn["confinement"]): MxcPluginChild {
+  confinement: MxcConfinedChildSpawn["confinement"], sensitiveValues?: readonly string[]): MxcPluginChild {
   // Always take diagnostics, even when protocol construction has not begun.
-  capturePluginStderr(owned.stderr, pluginId);
+  capturePluginStderr(owned.stderr, pluginId, sensitiveValues);
   let cleanup: Promise<void> | undefined;
   let terminating = false;
   const terminatingHandlers = new Set<() => void>();
@@ -100,6 +100,9 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
   launch.signal.addEventListener("abort", abort, { once: true });
   void exited.finally(() => launch.signal.removeEventListener("abort", abort)).catch(() => {});
   if (launch.signal.aborted) abort();
+  // Process-kind programs speak the wire directly over their own standard streams.
+  const transport = sensitiveValues === undefined ? pacePluginChildInput(owned.stdout, owned.stdin)
+    : { input: owned.stdout, output: owned.stdin };
   return {
     pid: owned.id,
     containerConfinement: confinement,
@@ -109,7 +112,7 @@ export function attachMxcPluginChild(owned: MxcHolderProcess, launch: Pick<MxcPl
       if (terminating) handler();
     },
     link: {
-      ...pacePluginChildInput(owned.stdout, owned.stdin),
+      ...transport,
       terminate: (reason) => { void stop(reason); },
       onGone: (handler) => { void exited.then(handler).catch(() => {}); },
       onFault: (handler) => {
@@ -125,11 +128,13 @@ export interface MxcPluginChildIntent {
   readonly pluginId: string;
   readonly command: string;
   readonly args: readonly string[];
+  readonly interpretedFiles?: readonly string[];
   readonly cwd: string;
   /** The SAME envelope the dispatch table checks delegated workers against. */
   readonly envelope: DelegatedWorkerConfinement;
   readonly floorPierces: readonly string[];
   readonly baseEnv: NodeJS.ProcessEnv;
+  readonly processEnv?: Readonly<Record<string, string>>;
 }
 
 /** Compare the exact command and physical cwd the holder admitted. */
@@ -204,7 +209,8 @@ export async function spawnMxcPluginChild(
     if (launch.signal.aborted) throw new MxcProcessContractError("Plugin child admission was revoked");
     const staging = assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home: launch.home, temp: launch.temp });
     const args = Object.freeze([...intent.args]);
-    const allowRead = pluginChildReadRoots(intent.envelope.read, intent.command, args[0]);
+    const allowRead = pluginChildReadRoots(intent.envelope.read, intent.command, intent.processEnv ? undefined : args[0]);
+    const interpretedFiles = Object.freeze([...(intent.interpretedFiles ?? [])]);
     admitted = await spawnMxcConfinedChild({
       command: intent.command,
       args,
@@ -217,10 +223,12 @@ export async function spawnMxcPluginChild(
       holder: {},
       label: `plugin-child:${intent.pluginId}`,
       egressOwner: { kind: "worker", role: "plugin-child", pluginId: intent.pluginId },
-      allowRead,
+      allowRead: [...new Set([...allowRead, ...interpretedFiles.map((file) => posixExecutableReadRoot(file))])],
+      ...(interpretedFiles.length ? { interpretedFiles } : {}),
       allowWrite: [...intent.envelope.write, staging],
       floorPierces: intent.floorPierces,
       baseEnv: intent.baseEnv,
+      ...(intent.processEnv ? { holderEnv: intent.processEnv } : {}),
       signal: launch.signal,
       assertStillValid: () => {
         launch.assertCurrent();
@@ -244,7 +252,7 @@ export async function spawnMxcPluginChild(
       await admitted.release();
       await launch.release();
     },
-  }, intent.pluginId, admitted.confinement);
+  }, intent.pluginId, admitted.confinement, intent.processEnv && Object.values(intent.processEnv));
   // This plugin's contained workers bind to this incarnation, and to none once its termination begins.
   child.onTerminating(registerMxcPluginChildHolder(intent.pluginId, admitted, () => isMxcConfinedChildLive(admitted)));
   if (onTerminating) child.onTerminating(onTerminating);

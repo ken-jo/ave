@@ -35,7 +35,7 @@ import type { McpUiModelContextOutcome } from "../../mcp/mcp-app-model-context.j
 import type { SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
-import type { PluginConfigRecord } from "../../shared/plugin-config.js";
+import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
 import type {
   SubscriptionLoginMethod,
   SubscriptionRuntimeActionResult,
@@ -46,7 +46,7 @@ import type {
   SubscriptionUsageSource,
   SubscriptionRuntimeStatusUpdatedEvent,
 } from "../../shared/subscription-runtime.js";
-import type { ChatSendInputOrigin } from "../../shared/chat-origin.js";
+import type { ChatSendInputOrigin, ChatSendOptions } from "../../shared/chat-origin.js";
 import type { TailnetSharingOwnerApi } from "../../shared/tailnet-sharing.js";
 import type { TailnetObserverConfigApi } from "../../shared/tailnet-observer-config.js";
 import type { GitMarketplaceApi, PackageUpdateView } from "../../shared/git-marketplace.js";
@@ -689,7 +689,7 @@ export type AvePreloadApi = {
     inputOrigin: ChatSendInputOrigin,
     userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot,
     personaPromptId?: string,
-    options?: { interrupt?: boolean; pluginPromptId?: string; sendRequestId?: string },
+    options?: ChatSendOptions,
   ) => Promise<unknown>;
   /** `userIntent` is the composer gesture's one-shot keyboard intent; without a valid one main queues the text as another principal's. */
   chatGuide: (input: string, userIntent?: import("../../shared/chat-origin.js").UserKeyboardIntentSnapshot, appSource?: string) => Promise<unknown>;
@@ -1263,7 +1263,6 @@ export type AvePreloadApi = {
    *   - throws — auth/dev-mode/IO error. Callers must catch + surface as a
    *     toast/alert; collapsing the error into `null` would hide failures.
    */
-  installLocalPlugin: () => Promise<{ pluginId: string; installed: true } | null>;
   getRuntimeCounts: () => Promise<{ tools: number; plugins: number; mcps: number }>;
 
   getModelCatalog: () => Promise<ModelCatalogIpcResult>;
@@ -1604,16 +1603,16 @@ export type AvePolicyApi = {
 
 export type AvePluginConfigApi = {
   get: (pluginId: string) => Promise<
-    | { ok: true; config: PluginConfigRecord }
+    | { ok: true; config: PluginConfigRecord; schema: PluginConfigSchemaSummary | null; sourceToken: PluginConfigSourceToken }
     | { ok: false; error: string; message?: string }
   >;
-  set: (pluginId: string, config: Record<string, unknown>) => Promise<
+  set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
     | { ok: true; config: PluginConfigRecord }
     | { ok: false; error: string; message?: string }
   >;
   /** Fetch the manifest's declarative settings schema. */
   getSchema: (pluginId: string) => Promise<
-    | { ok: true; schema: PluginConfigSchemaSummary | null }
+    | { ok: true; schema: PluginConfigSchemaSummary | null; sourceToken: PluginConfigSourceToken }
     | { ok: false; error: string; message?: string }
   >;
   /**
@@ -1621,13 +1620,13 @@ export type AvePluginConfigApi = {
    * the encrypted keychain (`ave-secrets.json`) and the host strips any
    * stale cleartext mirror from `pluginConfigs`.
    */
-  setSecret: (pluginId: string, key: string, value: string) => Promise<
+  setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) => Promise<
     | { ok: true }
     | { ok: false; error: string; message?: string }
   >;
 
   listSecretKeys: (pluginId: string) => Promise<
-    | { ok: true; keys: string[] }
+    | { ok: true; keys: string[]; sourceToken: PluginConfigSourceToken }
     | { ok: false; error: string; message?: string }
   >;
 };

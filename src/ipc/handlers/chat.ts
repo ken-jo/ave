@@ -245,6 +245,7 @@ export function parseChatSendPayload(
   const candidate = payload as {
     input?: unknown;
     sendRequestId?: unknown;
+    expectedSessionId?: unknown;
     attachments?: unknown;
     inputOrigin?: unknown;
     userActivation?: unknown;
@@ -255,6 +256,10 @@ export function parseChatSendPayload(
     return { ok: false, error: "invalid-input" };
   }
   if (candidate.sendRequestId !== undefined && !isChatSendRequestId(candidate.sendRequestId)) {
+    return { ok: false, error: "invalid-input" };
+  }
+  if (candidate.expectedSessionId !== undefined
+    && (typeof candidate.expectedSessionId !== "string" || candidate.expectedSessionId.trim().length === 0)) {
     return { ok: false, error: "invalid-input" };
   }
   if (!isChatSendInputOrigin(candidate.inputOrigin)) {
@@ -288,6 +293,7 @@ export function parseChatSendPayload(
     payload: {
       input: candidate.input,
       ...(typeof candidate.sendRequestId === "string" ? { sendRequestId: candidate.sendRequestId } : {}),
+      ...(candidate.expectedSessionId === undefined ? {} : { expectedSessionId: candidate.expectedSessionId }),
       attachments: candidate.attachments,
       inputOrigin: candidate.inputOrigin,
       ...(candidate.userActivation === true ? { userActivation: true } : {}),
@@ -441,6 +447,9 @@ export async function handleChatSend(
   const expectedSessionId = conversationLoop.getSessionId();
   const parsed = parseChatSendPayload(payload);
   if (!parsed.ok) return { ok: false, error: parsed.error };
+  if (parsed.payload.expectedSessionId !== undefined && parsed.payload.expectedSessionId !== expectedSessionId) {
+    return { ok: false, error: "session-mismatch" };
+  }
   const { input, attachments, inputOrigin, userActivation, personaPromptId, pluginPromptId, sendRequestId } = parsed.payload;
   const turnScopedPluginIds = resolvePluginPromptScope(personaPromptStore, pluginPromptId, input);
   const validated = validateUserContentParts(attachments);

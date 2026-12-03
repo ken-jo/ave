@@ -2,6 +2,7 @@
 // object lives in internal-api-surface.ts; this module retains the public
 // builder exports used by preload.ts.
 import { ipcRenderer } from "electron";
+import type { PluginConfigSourceToken } from "../shared/plugin-config.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
 import type {
   ObservationRequest, AgentObservationEvent, BrowserObservationPreviewMessage, BrowserObservationPreviewRequest,
@@ -137,10 +138,11 @@ export function buildAveNamespaceExtras() {
   },
   pluginConfig: {
     get: (pluginId: string) => ipcRenderer.invoke(CHANNELS.plugins.configGet, pluginId),
-    set: (pluginId: string, config: Record<string, unknown>) => ipcRenderer.invoke(CHANNELS.plugins.configSet, pluginId, config),
+    set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) =>
+      ipcRenderer.invoke(CHANNELS.plugins.configSet, pluginId, sourceToken, config),
     getSchema: (pluginId: string) => ipcRenderer.invoke(CHANNELS.plugins.configSchemaGet, pluginId),
-    setSecret: (pluginId: string, key: string, value: string) =>
-      ipcRenderer.invoke(CHANNELS.plugins.configSecretSet, pluginId, key, value),
+    setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) =>
+      ipcRenderer.invoke(CHANNELS.plugins.configSecretSet, pluginId, sourceToken, key, value),
     // US-3c.1: batch secret-presence query — returns keys for which the
     // keychain holds a value. Fewer IPC round-trips than per-key checks.
     listSecretKeys: (pluginId: string) =>

@@ -29,7 +29,7 @@ bun run start
 
 CI installs with `bun install --frozen-lockfile`. If a local build works but CI reports a lockfile mismatch, run the same command locally and commit the resulting `bun.lock` change.
 
-Plugins are not taken from sibling checkouts. Install them from a marketplace, or for a local build use Settings, Plugin Config, Developer Tools, "Install from local folder", and select the folder that contains `plugin.json`. See [Local plugin development](./local-plugin-development.md).
+Install plugins from a marketplace, or link the folder that contains the local build's `plugin.json` from Plugins in Settings. See [Local plugin development](./local-plugin-development.md).
 
 Success: the log shows `boot: ready (N tools, N plugins, N mcp)` and the window opens.
 
@@ -151,7 +151,7 @@ If you configured a separate app profile, remove that profile manually too.
 
 ### Plugin build changes do not appear
 
-The local install copies the build folder, so the app runs the installed copy, not your checkout. After rebuilding, install the folder again through "Install from local folder". This copies it again and restarts the extension. See [Local plugin development](./local-plugin-development.md#reload).
+After rebuilding, choose **Reload local content**. Review changed executable bytes before using the new build. See [Run a linked build](./local-plugin-development.md#run-a-linked-build).
 
 ## 5. Windows-specific features
 

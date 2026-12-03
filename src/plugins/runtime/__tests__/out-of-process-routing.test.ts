@@ -191,16 +191,14 @@ describe("(ii) an admitted process manifest routes to its process launch", () =>
       evidenceFor({ installSource: "user", origin: { sourceKind, rung } }),
     );
     expect(routed.arm).toBe("child");
-    expect(factory.specs).toHaveLength(0);
+    expect(factory.specs).toHaveLength(1);
+    expect(factory.specs[0]?.launch).toEqual({ kind: "process" });
     const generation = processGeneration();
     try {
       await routed.createPlugin({ pluginRoot: generation.root, pluginDataDir: generation.dataDir } as never);
     } finally {
       rmSync(generation.root, { recursive: true, force: true });
     }
-    expect(factory.specs).toHaveLength(1);
-    expect(factory.specs[0]!.launch.kind).toBe("process");
-    expect(factory.specs[0]!.launch.command).toMatch(/[\\/]bin[\\/]plugin$/u);
   });
 });
 

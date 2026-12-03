@@ -133,6 +133,20 @@ export interface LocalExecutionReview {
   pendingHooks: number[];
 }
 
+export interface LocalExtensionReview {
+  id: string;
+  name: string;
+  digest: string;
+  version: string;
+  active: boolean;
+}
+
+export interface LocalExtensionConsent {
+  kind: "extension";
+  digest: string;
+  action: "use" | "restore" | "revoke";
+}
+
 export interface LocalContentSourceView {
   id: string;
   scope: "profile" | "project";
@@ -141,6 +155,7 @@ export interface LocalContentSourceView {
   candidates: string[];
   approvedComponents: LocalApprovedComponent[];
   reviews: LocalExecutionReview[];
+  extensionBuilds?: readonly LocalExtensionReview[];
   warning?: string;
 }
 
@@ -167,7 +182,7 @@ export interface PluginStudioApi {
   previewInstallFromFile(): Promise<StudioResult<StudioLocalPreview | null>>;
   runLocalDraft(name: string): Promise<StudioResult<LocalContentSourceView>>;
   openLocalAuthoringDirectory(): Promise<StudioResult<null>>;
-  approveLocalExecution(previewId: string, componentConsents: ComponentConsent[]): Promise<StudioResult<LocalContentSourceView[]>>;
+  approveLocalExecution(previewId: string, componentConsents: (ComponentConsent | LocalExtensionConsent)[]): Promise<StudioResult<LocalContentSourceView[]>>;
   listLocalContent(): Promise<StudioResult<LocalContentSourceView[]>>;
   trustLocalProject(): Promise<StudioResult<LocalContentSourceView[]>>;
   linkLocalFolder(mode: "plugins-and-skills" | "project-skills" | "profile-skills"): Promise<StudioResult<LocalContentSourceView | null>>;

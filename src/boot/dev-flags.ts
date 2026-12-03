@@ -52,15 +52,7 @@ export function readDevelopmentEnvVar(
 /** Development mode requires an unpackaged build and an explicit development flag. */
 export function isDevModeUnlocked(packaged: boolean = isPackagedCached): boolean {
   if (packaged) return false;
-  return (
-    envEquals(process.env.AVE_DEV, "1")
-    || envEquals(process.env.AVE_DEV_RELOAD, "1")
-  );
-}
-
-export function devPluginReloadEnabled(packaged: boolean = isPackagedCached): boolean {
-  if (packaged) return false;
-  return envEquals(process.env.AVE_DEV_RELOAD, "1");
+  return envEquals(process.env.AVE_DEV, "1");
 }
 
 /** Read the pre-scrub snapshot; retain retired flag names to detect stale launchers. */

@@ -87,6 +87,7 @@ const COVERED_FILES: readonly string[] = Object.freeze([
   "plugins/.cache/plugin-contribution-trust/mcp-servers.json",
   "agent-plugin-trust/hooks/approvals.json",
   "agent-plugin-trust/mcp/approvals.json",
+  "agent-plugin-trust/extensions/local-approvals.json",
   "skill-approvals.json",
   "skill-memory/lessons.json",
   "skill-memory/pending.json",

@@ -189,6 +189,10 @@ describe("App smoke (Phase 1 infra)", () => {
   it("takes the work panel away with its conversation, rather than latching invisible state", async () => {
     const { container, api } = await renderApp();
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    api.chatNew.mockImplementationOnce(async () => {
+      api.chatGetHistory.mockResolvedValue({ sessionId: "fresh-panel-session", messages: [] });
+      return { ok: true };
+    });
 
     await act(async () => {
       fireEvent.click(container.querySelector(testIdSelector(TEST_IDS.panePanelToggle))!);

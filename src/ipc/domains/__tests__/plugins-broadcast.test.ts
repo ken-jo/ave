@@ -73,12 +73,11 @@ async function setup(options: { appWindows?: ReturnType<typeof makeWindow>[] } =
     pluginMarketplace: {
       getInstalledVersion: vi.fn(async () => "1.0.0"),
       uninstall: vi.fn(async (pluginId: string) => ({ pluginId, uninstalled: true })),
-      resolveLocalInstallPluginId: vi.fn(async () => "local-plugin"),
-      installLocal: vi.fn(),
     },
     pluginRuntime: {
       subscribePluginStateChange: vi.fn(() => () => undefined),
       resolvePluginId: vi.fn((pluginId: string) => pluginId),
+      getRuntimeGenerationProjection: vi.fn(() => undefined),
       resolvePluginInstallId: vi.fn((pluginId: string) => pluginId),
       resolvePluginInstallIdIfKnown: vi.fn((pluginId: string) => pluginId),
       cancelPendingRestart: vi.fn(),
@@ -157,10 +156,6 @@ async function setup(options: { appWindows?: ReturnType<typeof makeWindow>[] } =
     activePluginIds.add(prepared.manifest.id);
     return { result, retirement: Promise.resolve() };
   });
-  deps.pluginMarketplace.installLocal.mockImplementation(async (...args: unknown[]) => {
-    await runActivation(args, "local-plugin");
-    return { pluginId: "local-plugin", installed: true };
-  });
   const { registerPluginsHandlers } = await import("../plugins.js");
   registerPluginsHandlers(deps as never);
   return { deps, appWindows, runActivation };
@@ -214,6 +209,7 @@ describe("plugins IPC lifecycle broadcast", () => {
     const result = await invoke(
       "ave:plugins:config:secret:set",
       "meeting",
+      "installed",
       "sttApiKey",
       "https://example.openai.azure.com/openai/deployments/gpt-4o-transcribe/audio/transcriptions",
     );
@@ -235,7 +231,7 @@ describe("plugins IPC lifecycle broadcast", () => {
 
     const result = await invoke("ave:plugins:config:secret:list-keys", "meeting");
 
-    expect(result).toEqual({ ok: true, keys: ["apiKey"] });
+    expect(result).toEqual({ ok: true, keys: ["apiKey"], sourceToken: "installed" });
   });
   it("broadcasts uninstall result to every app window", async () => {
     const { deps, appWindows } = await setup();
@@ -349,90 +345,6 @@ describe("plugins IPC lifecycle broadcast", () => {
       expect(win.webContents.send).toHaveBeenCalledWith(
         "ave:plugins:uninstall-result",
         { slug: "samplehub", success: true },
-      );
-    }
-  });
-
-  it("broadcasts local install success to every app window", async () => {
-    const { deps, appWindows } = await setup();
-    electronMocks.showOpenDialog.mockResolvedValueOnce({
-      canceled: false,
-      filePaths: ["/tmp/local-plugin"],
-    });
-
-    await invoke("ave:plugins:install-local");
-
-    expect(deps.pluginMarketplace.installLocal).toHaveBeenCalledWith(
-      "/tmp/local-plugin",
-      { activatePreparedArtifact: expect.any(Function) },
-    );
-    expect(deps.pluginRuntime.addPlugin).toHaveBeenCalledWith("local-plugin");
-    for (const win of appWindows) {
-      expect(win.webContents.send).toHaveBeenCalledWith(
-        "ave:plugins:install-result",
-        { slug: "local-plugin", success: true },
-      );
-    }
-  });
-
-  it("blocks local install while committed cleanup remains pending", async () => {
-    const { deps } = await setup();
-    deps.pluginMarketplace.getInstalledVersion
-      .mockResolvedValueOnce("1.0.0")
-      .mockResolvedValue(null);
-    deps.clearAuthPartitionService.mockRejectedValue(
-      new Error("auth partition still busy"),
-    );
-
-    await expect(
-      invoke("ave:plugins:uninstall", "local-plugin"),
-    ).rejects.toThrow(/incomplete post-commit cleanup/);
-    electronMocks.showOpenDialog.mockResolvedValueOnce({
-      canceled: false,
-      filePaths: ["/tmp/local-plugin"],
-    });
-
-    await expect(
-      invoke("ave:plugins:install-local"),
-    ).rejects.toThrow(/cleanup pending/);
-    expect(deps.pluginMarketplace.installLocal).not.toHaveBeenCalled();
-  });
-
-  it("broadcasts local staged activation failure without durable compensation", async () => {
-    const { deps, appWindows } = await setup();
-    electronMocks.showOpenDialog.mockResolvedValueOnce({
-      canceled: false,
-      filePaths: ["/tmp/local-plugin"],
-    });
-    deps.pluginRuntime.addPlugin.mockRejectedValueOnce(new Error("local runtime failed"));
-
-    await expect(invoke("ave:plugins:install-local")).rejects.toThrow("local runtime failed");
-
-    expect(deps.pluginMarketplace.uninstall).not.toHaveBeenCalled();
-    for (const win of appWindows) {
-      expect(win.webContents.send).toHaveBeenCalledWith(
-        "ave:plugins:install-result",
-        { slug: "local-plugin", success: false, error: "local runtime failed" },
-      );
-    }
-  });
-
-  it("keeps local reinstall durable state untouched when candidate activation fails", async () => {
-    const { deps, appWindows } = await setup();
-    electronMocks.showOpenDialog.mockResolvedValueOnce({
-      canceled: false,
-      filePaths: ["/tmp/local-plugin"],
-    });
-    deps.pluginRuntime.listPluginIds.mockReturnValueOnce(["local-plugin"]);
-    deps.pluginRuntime.addPlugin.mockRejectedValueOnce(new Error("local runtime failed"));
-
-    await expect(invoke("ave:plugins:install-local")).rejects.toThrow("local runtime failed");
-
-    expect(deps.pluginMarketplace.uninstall).not.toHaveBeenCalledWith("local-plugin");
-    for (const win of appWindows) {
-      expect(win.webContents.send).toHaveBeenCalledWith(
-        "ave:plugins:install-result",
-        { slug: "local-plugin", success: false, error: "local runtime failed" },
       );
     }
   });

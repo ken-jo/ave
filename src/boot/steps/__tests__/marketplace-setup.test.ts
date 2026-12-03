@@ -3,16 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BootContext } from "../../context.js";
+import type { RefreshActiveLlmWildcardDeps } from "../refresh-active-llm-wildcard.js";
 
 const state = vi.hoisted(() => {
   return {
     storeArgs: null as unknown[] | null,
     refreshActiveLlmWildcard: vi.fn(),
     disposeRefreshActiveLlmWildcard: vi.fn(),
-    refreshDeps: null as {
-      getActiveVendor: () => string | undefined;
-      cancelPendingRestarts: () => void;
-    } | null,
+    refreshDeps: null as RefreshActiveLlmWildcardDeps | null,
   };
 });
 
@@ -34,11 +32,8 @@ vi.mock("../../../plugins/marketplace.js", () => ({
 vi.mock("../refresh-active-llm-wildcard.js", () => ({
   activeHostApiVendor: (llm: { provider?: string; activeChatRuntime?: { kind?: string } }) =>
     llm.activeChatRuntime?.kind === "subscription" ? undefined : llm.provider,
-  createRefreshActiveLlmWildcard: vi.fn((deps: unknown) => {
-    state.refreshDeps = deps as {
-      getActiveVendor: () => string | undefined;
-      cancelPendingRestarts: () => void;
-    };
+  createRefreshActiveLlmWildcard: vi.fn((deps: RefreshActiveLlmWildcardDeps) => {
+    state.refreshDeps = deps;
     return {
       refresh: state.refreshActiveLlmWildcard,
       dispose: state.disposeRefreshActiveLlmWildcard,
@@ -73,7 +68,7 @@ function makeContext(
     host: { userDataPath: join(root, "userData") },
     pluginPaths: { cacheRoot: join(root, "home", "plugins", ".cache") },
     deploymentGuard: {},
-    pluginRuntime: { cancelAllPendingRestarts: vi.fn() },
+    pluginRuntime: { cancelAllPendingRestarts: vi.fn(), restartPlugin: vi.fn() },
   } as unknown as BootContext;
 }
 
@@ -116,6 +111,16 @@ describe("setupMarketplace wiring", () => {
 
     state.refreshDeps!.cancelPendingRestarts();
     expect(ctx.pluginRuntime.cancelAllPendingRestarts).toHaveBeenCalledOnce();
+  });
+
+  it("limits vendor-triggered restarts to generations that consume wildcard configuration", async () => {
+    const ctx = makeContext();
+
+    await setupMarketplace(ctx);
+
+    if (!state.refreshDeps) throw new Error("Expected vendor refresh dependencies");
+    await state.refreshDeps.restartPlugin("fixture-extension");
+    expect(ctx.pluginRuntime.restartPlugin).toHaveBeenCalledWith("fixture-extension", { wildcardConfigOnly: true });
   });
 });
 

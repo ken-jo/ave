@@ -1,5 +1,5 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
+import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { isBackgroundE2eRuntime, showWindowForRuntime } from "../../main/e2e-window-presentation.js";
@@ -9,6 +9,8 @@ import { ContributionTrustReviewStaleError } from "../../plugins/plugin-contribu
 import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX } from "../../marketplace/content/local-content-origin.js";
 import type { LocalContent } from "../../marketplace/content/local-content.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
+import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
+import { PLUGIN_CONFIG_SOURCE_CHANGED, sanitizePluginConfigPluginId, type PluginConfigSourceToken } from "../../shared/plugin-config.js";
 import { ipcMain, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
@@ -19,7 +21,7 @@ import { applyConfigDefaults, compileConfigSchemaValidator, listSecretKeys, stri
 import { shouldBlockPluginSecretRead, validateApiKeyLikeSecretValue } from "../../plugins/secret-shape.js";
 import { emitPluginConfigChange, SECRET_REDACTED_SENTINEL } from "../../plugins/config-change-bus.js";
 import { latestBootstrapStatus } from "../../boot/bootstrap-status.js";
-import { isDevModeUnlocked, isE2eTestRuntime } from "../../boot/dev-flags.js";
+import { isE2eTestRuntime } from "../../boot/dev-flags.js";
 import {
   IPC_NOTIFICATION_CLICKED,
   NOTIFICATION_KINDS,
@@ -106,13 +108,6 @@ import {
   ensurePluginStateReadyForInstall,
   uninstallPluginWithLifecycle,
 } from "../../plugins/uninstall-lifecycle.js";
-import { buildInstallFailureResult } from "../../shared/plugin-install-result.js";
-import {
-  ProcessEntryRequiresPinnedArtifactError,
-  ProcessEntryUnconfinedError,
-  PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE,
-  PROCESS_ENTRY_UNCONFINED_CODE,
-} from "../../plugins/process-entry.js";
 import {
   handlePluginBundleE2eSnapshot,
   handlePluginCards,
@@ -279,7 +274,6 @@ export function pluginLifecycleServices(deps: IpcDeps) {
 export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: LocalContent["revokeComponent"]): void {
   const {
     pluginRuntime,
-    pluginMarketplace,
     settingsService,
     getMainWindow,
   } = deps;
@@ -290,7 +284,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     emitHostEvent("plugin.enabled-changed", { pluginId, enabled });
     broadcastPluginLifecycleEvent(CHANNELS.plugins.enabledChanged, { pluginId, enabled });
   });
-  const { ensureInstallStateReady, uninstall: uninstallPlugin } = pluginLifecycleServices(deps);
+  const { uninstall: uninstallPlugin } = pluginLifecycleServices(deps);
   // Retain bootstrap status for windows that miss events while the splash document is loaded.
   ipcMain.handle(CHANNELS.bootstrap.statusGet, (e) => {
     if (!validateHostRendererSender(e)) {
@@ -351,51 +345,6 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: true, pluginId, enabled } as const;
     },
   );
-
-  ipcMain.handle(CHANNELS.plugins.installLocal, async (e) => {
-    if (!validateHostRendererSender(e)) { auditUnauthorized(CHANNELS.plugins.installLocal); return UNAUTHORIZED_FRAME; }
-    if (!isDevModeUnlocked()) {
-      throw new Error("[security] dev mode not unlocked — enable a supported AVE_DEV* flag in a non-packaged build");
-    }
-    const { filePaths, canceled } = await pickNativeFiles({
-      title: t("mainDialog.installLocalPluginTitle"),
-      properties: ["openDirectory"],
-      message: t("mainDialog.installLocalPluginMessage"),
-    });
-    if (canceled || !filePaths[0]) return null;
-    // Stage immutable candidate bytes before changing live payload, receipt, registry, or generation.
-    const pluginId = await pluginMarketplace.resolveLocalInstallPluginId(filePaths[0]);
-    pluginRuntime.cancelPendingRestart(pluginId);
-    return await withPluginInstallLock(pluginId, async () => {
-      try {
-        await ensureInstallStateReady(pluginId);
-        const result = await pluginMarketplace.installLocal(filePaths[0], {
-          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>(prepared),
-        });
-        if (!pluginRuntime.listPluginIds().includes(result.pluginId)) {
-          throw new Error(`atomic local install committed without active runtime: ${result.pluginId}`);
-        }
-        emitHostEvent("plugin.installed", { pluginId: result.pluginId, source: "local-dev" });
-        broadcastPluginLifecycleEvent(CHANNELS.plugins.installResult, {
-          slug: result.pluginId,
-          success: true,
-        });
-        return result;
-      } catch (err) {
-        broadcastPluginLifecycleEvent(
-          CHANNELS.plugins.installResult,
-          buildInstallFailureResult(pluginId, err, "addPlugin failed"),
-        );
-        if (err instanceof ProcessEntryUnconfinedError) {
-          return { ok: false, error: PROCESS_ENTRY_UNCONFINED_CODE } as const;
-        }
-        if (err instanceof ProcessEntryRequiresPinnedArtifactError) {
-          return { ok: false, error: PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE } as const;
-        }
-        throw err;
-      }
-    });
-  });
 
   ipcMain.handle(CHANNELS.plugins.uiList, () => pluginRuntime.listUiExtensions());
 
@@ -596,26 +545,48 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return { skills };
   });
 
+  const configTarget = (pluginId: string) => {
+    const capture = pluginRuntime.getRuntimeGenerationProjection(pluginId)?.localCapture?.capture;
+    const slot = capture ? localExtensionPrincipal(capture.receipt.sourceBinding) : pluginId;
+    const sourceToken: PluginConfigSourceToken = capture ? `local:${slot}` : "installed";
+    return {
+      manifest: pluginRuntime.getPluginManifest(pluginId),
+      slot,
+      sourceToken,
+      local: capture !== undefined,
+    };
+  };
+  const sourceChanged = () => pluginConfigError(PLUGIN_CONFIG_SOURCE_CHANGED, "Extension source changed before saving settings.");
+  const resolveConfigPluginId = (pluginId: string) => pluginRuntime.resolvePluginId(sanitizePluginConfigPluginId(pluginId));
+
   ipcMain.handle(CHANNELS.plugins.configGet, (e, pluginId: string) => {
     if (!validateHostRendererSender(e)) {
       auditUnauthorized(CHANNELS.plugins.configGet);
       return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     }
     try {
-      return { ok: true as const, config: settingsService.getPluginConfig(pluginId) };
+      const { manifest, slot, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
+      return {
+        ok: true as const,
+        config: settingsService.getPluginConfig(slot),
+        schema: manifest?.configSchema ?? null,
+        sourceToken,
+      };
     } catch (err) {
       return pluginConfigError("invalid-plugin-config-request", (err as Error).message);
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.configSet, async (e, pluginId: string, config: unknown) => {
+  ipcMain.handle(CHANNELS.plugins.configSet, async (e, pluginId: string, sourceToken: unknown, config: unknown) => {
     if (!validateHostRendererSender(e)) {
       auditUnauthorized(CHANNELS.plugins.configSet);
       return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     }
     try {
-      const persisted = await withPluginInstallLock(pluginId, async () => {
-        const manifest = pluginRuntime.getPluginManifest(pluginId);
+      const canonicalId = resolveConfigPluginId(pluginId);
+      const persisted = await withPluginInstallLock(canonicalId, async () => {
+        const { manifest, slot, local, sourceToken: selectedSource } = configTarget(canonicalId);
+        if (sourceToken !== selectedSource) return sourceChanged();
         if (!manifest) {
           throw new Error(`Plugin not found: ${pluginId}`);
         }
@@ -627,7 +598,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
         if (schema) {
           const secretKeys = listSecretKeys(schema);
           for (const key of schema.required ?? []) {
-            if (secretKeys.has(key) && !await settingsService.hasStoredSecret(`plugin.${pluginId}.${key}`)) {
+            if (!secretKeys.has(key)) continue;
+            const storageKey = `plugin.${slot}.${key}`;
+            const present = local ? await settingsService.getEncryptedSecret(storageKey) !== null
+              : await settingsService.hasStoredSecret(storageKey);
+            if (!present) {
               return pluginConfigError("plugin-config-secret-required", "Required secret must be stored before saving configuration.");
             }
           }
@@ -641,30 +616,31 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
             throw new Error("Plugin configuration does not match its schema.");
           }
         }
-        const previous = settingsService.getPluginConfig(pluginId) ?? {};
-        const savedConfig = await settingsService.setPluginConfig(pluginId, stripped);
-        pluginRuntime.setConfigOverride(pluginId, savedConfig);
+        const previous = settingsService.getPluginConfig(slot) ?? {};
+        const savedConfig = await settingsService.setPluginConfig(slot, stripped);
+        pluginRuntime.setConfigOverride(slot, savedConfig);
         const observed = new Set<string>([
           ...Object.keys(savedConfig ?? {}),
           ...Object.keys(previous ?? {}),
         ]);
         for (const k of observed) {
-          emitPluginConfigChange(pluginId, k, savedConfig?.[k]);
+          emitPluginConfigChange(slot, k, savedConfig?.[k]);
         }
-        return { manifest, savedConfig };
+        return { manifest, savedConfig, local };
       });
       if ("ok" in persisted) return persisted;
+      if (persisted.local) return { ok: true as const, config: persisted.savedConfig };
       // Host config writes may restart safely; see plugins/config-restart-policy.ts.
-      if (pluginRuntime.getPluginManifest(pluginId) !== persisted.manifest) {
+      if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
         throw new Error(`Plugin instance changed before config reload: ${pluginId}`);
       }
       const restartAttemptedAt = new Date().toISOString();
       const restartResult = await pluginRuntime.restartPlugin(
-        pluginId,
+        canonicalId,
         { skipPreparation: true },
       );
       if (restartResult !== "started") {
-        throw new Error(runtimeReloadFailureMessage(pluginRuntime, pluginId, "config", restartResult, restartAttemptedAt));
+        throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "config", restartResult, restartAttemptedAt));
       }
       return { ok: true as const, config: persisted.savedConfig };
     } catch (err) {
@@ -678,14 +654,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     }
     try {
-      const manifest = pluginRuntime.getPluginManifest(pluginId);
-      return { ok: true as const, schema: manifest?.configSchema ?? null };
+      const { manifest, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
+      return { ok: true as const, schema: manifest?.configSchema ?? null, sourceToken };
     } catch (err) {
       return pluginConfigError("plugin-config-schema-load-failed", (err as Error).message);
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.configSecretSet, async (e, pluginId: string, key: string, value: string) => {
+  ipcMain.handle(CHANNELS.plugins.configSecretSet, async (e, pluginId: string, sourceToken: unknown, key: string, value: string) => {
     if (!validateHostRendererSender(e)) {
       auditUnauthorized(CHANNELS.plugins.configSecretSet);
       return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
@@ -695,14 +671,15 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(safePluginId)) {
         return pluginConfigError("plugin-config-secret-invalid-plugin-id", `Invalid pluginId: ${pluginId}`);
       }
-      if (typeof value !== "string") {
-        return pluginConfigError("plugin-config-secret-invalid-value", "Secret value must be a string.");
-      }
-      const secretValue = value;
-      const validationError = validateSecretConfigValue(safePluginId, key, secretValue);
-      if (validationError) return validationError;
-      const persisted = await withPluginInstallLock(safePluginId, async () => {
-        const manifest = pluginRuntime.getPluginManifest(safePluginId);
+      const canonicalId = resolveConfigPluginId(safePluginId);
+      const persisted = await withPluginInstallLock(canonicalId, async () => {
+        const { manifest, slot, local, sourceToken: selectedSource } = configTarget(canonicalId);
+        if (sourceToken !== selectedSource) return sourceChanged();
+        if (typeof value !== "string") {
+          return pluginConfigError("plugin-config-secret-invalid-value", "Secret value must be a string.");
+        }
+        const validationError = validateSecretConfigValue(safePluginId, key, value);
+        if (validationError) return validationError;
         const prop = manifest?.configSchema?.properties?.[key];
         if (!prop || prop.type !== "string" || prop.format !== "secret") {
           return pluginConfigError(
@@ -710,33 +687,35 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
             `Plugin '${safePluginId}' configSchema does not declare a secret field '${key}'.`,
           );
         }
-        if (secretValue === "") {
+        const storageKey = `plugin.${slot}.${key}`;
+        if (value === "") {
           if (manifest?.configSchema?.required?.includes(key)) {
             return pluginConfigError("plugin-config-secret-required", "Required secret cannot be deleted.");
           }
-          await settingsService.deleteSecret(`plugin.${safePluginId}.${key}`);
+          await settingsService.deleteSecret(storageKey);
         } else {
           const validator = compileConfigSchemaValidator({ properties: { [key]: prop }, required: [key] });
-          if (!validator?.({ [key]: secretValue })) {
+          if (!validator?.({ [key]: value })) {
             throw new Error("Secret value does not match its schema.");
           }
-          await settingsService.setSecret(`plugin.${safePluginId}.${key}`, secretValue);
+          if (local) await settingsService.setSecret(storageKey, value, { requireEncrypted: true });
+          else await settingsService.setSecret(storageKey, value);
         }
-        const current = settingsService.getPluginConfig(safePluginId) ?? {};
+        const current = settingsService.getPluginConfig(slot) ?? {};
         // An update can mark an existing plaintext key secret, leaving a cleartext copy to remove.
         let mutatedCleartextConfig = false;
         if (key in current) {
           const next = { ...current };
           delete next[key];
-          await settingsService.setPluginConfig(safePluginId, next);
-          pluginRuntime.setConfigOverride(safePluginId, next);
+          await settingsService.setPluginConfig(slot, next);
+          pluginRuntime.setConfigOverride(slot, next);
           mutatedCleartextConfig = true;
         }
-        emitPluginConfigChange(safePluginId, key, SECRET_REDACTED_SENTINEL);
-        return { ok: true as const, manifest, mutatedCleartextConfig };
+        emitPluginConfigChange(slot, key, SECRET_REDACTED_SENTINEL);
+        return { ok: true as const, manifest, mutatedCleartextConfig, local };
       });
       if (!persisted.ok) return persisted;
-      if (!persisted.mutatedCleartextConfig) return { ok: true as const };
+      if (persisted.local || !persisted.mutatedCleartextConfig) return { ok: true as const };
       // Removing a cleartext secret invalidates the plugin's start-time config snapshot.
       if (
         !shouldRestartAfterPluginConfigWrite({
@@ -746,16 +725,16 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ) {
         return persisted;
       }
-      if (pluginRuntime.getPluginManifest(safePluginId) !== persisted.manifest) {
+      if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
         throw new Error(`Plugin instance changed before secret reload: ${safePluginId}`);
       }
       const restartAttemptedAt = new Date().toISOString();
       const restartResult = await pluginRuntime.restartPlugin(
-        safePluginId,
+        canonicalId,
         { skipPreparation: true },
       );
       if (restartResult !== "started") {
-        throw new Error(runtimeReloadFailureMessage(pluginRuntime, safePluginId, "secret", restartResult, restartAttemptedAt));
+        throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "secret", restartResult, restartAttemptedAt));
       }
       return { ok: true as const };
     } catch (err) {
@@ -769,21 +748,21 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
     }
     try {
-      const manifest = pluginRuntime.getPluginManifest(pluginId);
+      const { manifest, slot, local, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       const schema = manifest?.configSchema;
-      if (!schema?.properties) return { ok: true as const, keys: [] as string[] };
+      if (!schema?.properties) return { ok: true as const, keys: [] as string[], sourceToken };
       const presentKeys: string[] = [];
       for (const key of Object.keys(schema.properties)) {
         const prop = schema.properties[key];
         if (prop?.type === "string" && prop.format === "secret") {
-          const storageKey = `plugin.${pluginId}.${key}`;
-          const stored = await settingsService.getSecret(storageKey);
-          if (stored !== null && !shouldBlockPluginSecretRead({ pluginId, storageKey, value: stored })) {
+          const storageKey = `plugin.${slot}.${key}`;
+          const stored = local ? await settingsService.getEncryptedSecret(storageKey) : await settingsService.getSecret(storageKey);
+          if (stored !== null && !shouldBlockPluginSecretRead({ pluginId: slot, storageKey, value: stored })) {
             presentKeys.push(key);
           }
         }
       }
-      return { ok: true as const, keys: presentKeys };
+      return { ok: true as const, keys: presentKeys, sourceToken };
     } catch (err) {
       return pluginConfigError("plugin-config-secret-list-failed", (err as Error).message);
     }

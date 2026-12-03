@@ -11,6 +11,7 @@ import type {
 import type { HostApiGenerationScope } from "../plugin-host-effect-scope.js";
 import type { SpawnConfinement } from "../../permissions/confined-child.js";
 import type { PluginInstallFailureKind } from "../../shared/plugin-install-failure.js";
+import type { LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
 
 export type { PluginAccessSpec, PluginManifest, PluginToolHandler, RuntimePlugin };
 
@@ -36,6 +37,7 @@ export interface PluginAttemptRefusal {
 /** Loaded manifests are materialized once; consumers use the shared visibility reader. */
 export type LoadedPlugin = {
   activationId: string;
+  localCapture?: LocalExtensionStartBinding;
   manifest: PluginManifest;
   pluginRoot: string;
   instance: RuntimePlugin;

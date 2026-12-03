@@ -118,7 +118,25 @@ export interface FolderInstallReceipt {
   files: InstallReceiptFile[];
 }
 
+/** Generated from admitted local bytes. It can describe a retained generation only. */
+export interface LocalCaptureReceipt {
+  schemaVersion: 5;
+  pluginId: string;
+  version: string;
+  installSource: "local-capture";
+  artifactSha256: string;
+  signerKeyId: null;
+  admission: null;
+  installedAt: string;
+  sourceBinding: string;
+  reviewedAppVersion?: never;
+  files: InstallReceiptFile[];
+}
+
 export type PluginInstallReceipt = SignedOrLocalInstallReceipt | GitInstallReceipt | FolderInstallReceipt;
+type PluginPayloadReceipt = PluginInstallReceipt | LocalCaptureReceipt;
+type ReceiptVerification<T extends PluginPayloadReceipt> = { ok: true; receipt: T } | { ok: false; reason: string };
+export type LocalCaptureBinding = Pick<LocalCaptureReceipt, "sourceBinding" | "artifactSha256">;
 
 /** Pre-v3 receipts omit admission and are normalized during raw verification. */
 interface PluginInstallReceiptV2 {
@@ -188,8 +206,29 @@ export async function writeInstallReceipt(
   await writeInstallReceiptContent(path, receipt.pluginId, content);
 }
 
-function serializeInstallReceipt(receipt: PluginInstallReceipt): string {
+function serializeInstallReceipt(receipt: PluginPayloadReceipt): string {
   return `${JSON.stringify(receipt, null, 2)}\n`;
+}
+
+export async function buildLocalCaptureReceipt(
+  pluginRoot: string,
+  input: { pluginId: string; version: string; sourceBinding: string; verifiedPayload: ReadonlyMap<string, Buffer> },
+): Promise<{ receipt: LocalCaptureReceipt; raw: string }> {
+  if (!SHA256_HEX.test(input.sourceBinding)) throw new Error("Local capture source binding must be a SHA-256 digest");
+  const files = await hashReceiptFiles(pluginRoot, [...input.verifiedPayload.keys()], input.verifiedPayload);
+  const receipt: LocalCaptureReceipt = {
+    schemaVersion: 5,
+    pluginId: input.pluginId,
+    version: input.version,
+    installSource: "local-capture",
+    artifactSha256: sha256Hex(JSON.stringify([input.version, files])),
+    signerKeyId: null,
+    admission: null,
+    sourceBinding: input.sourceBinding,
+    installedAt: new Date().toISOString(),
+    files,
+  };
+  return { receipt, raw: serializeInstallReceipt(receipt) };
 }
 
 export async function buildInstallReceipt(
@@ -417,11 +456,14 @@ export async function verifyInstallReceipt(
 }
 
 /** Verify an exact durable receipt snapshot against every covered payload file. */
+export function verifyInstallReceiptRaw(raw: string, pluginId: string, pluginRoot: string): Promise<ReceiptVerification<PluginInstallReceipt>>;
+export function verifyInstallReceiptRaw(raw: string, pluginId: string, pluginRoot: string, localCapture: LocalCaptureBinding): Promise<ReceiptVerification<LocalCaptureReceipt>>;
 export async function verifyInstallReceiptRaw(
   raw: string,
   pluginId: string,
   pluginRoot: string,
-): Promise<{ ok: true; receipt: PluginInstallReceipt } | { ok: false; reason: string }> {
+  localCapture?: LocalCaptureBinding,
+): Promise<ReceiptVerification<PluginPayloadReceipt>> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
@@ -433,6 +475,9 @@ export async function verifyInstallReceiptRaw(
     return { ok: false, reason: "install receipt must be a JSON object" };
   }
   const candidate = parsed as Record<string, unknown>;
+  if (localCapture && (candidate.schemaVersion !== 5 || candidate.installSource !== "local-capture")) {
+    return { ok: false, reason: "local generation requires a local capture receipt" };
+  }
   if (typeof candidate.pluginId !== "string"
     || typeof candidate.version !== "string"
     || candidate.version.length === 0
@@ -451,7 +496,7 @@ export async function verifyInstallReceiptRaw(
   }
 
   // Normalize dev:-prefixed v1 signers to local-dev source.
-  let receipt: PluginInstallReceipt;
+  let receipt: PluginPayloadReceipt;
   if (candidate.schemaVersion === 1) {
     const v1 = candidate as unknown as PluginInstallReceiptV1;
     if (typeof v1.artifactSha256 !== "string") {
@@ -483,6 +528,17 @@ export async function verifyInstallReceiptRaw(
       schemaVersion: 3,
       admission: "admission" in stored ? stored.admission : null,
     };
+  } else if (candidate.schemaVersion === 5 && candidate.installSource === "local-capture") {
+    const stored = candidate as unknown as LocalCaptureReceipt;
+    if (!localCapture) return { ok: false, reason: "local capture cannot authorize a registry install" };
+    if (stored.sourceBinding !== localCapture.sourceBinding || stored.artifactSha256 !== localCapture.artifactSha256
+      || !hasOnlyKeys(candidate, ["schemaVersion", "pluginId", "version", "installSource", "artifactSha256", "signerKeyId", "admission", "sourceBinding", "installedAt", "files"])
+      || stored.signerKeyId !== null || stored.admission !== null
+      || typeof stored.sourceBinding !== "string" || !SHA256_HEX.test(stored.sourceBinding)
+      || stored.artifactSha256 !== sha256Hex(JSON.stringify([stored.version, stored.files]))) {
+      return { ok: false, reason: "local capture receipt has invalid provenance" };
+    }
+    receipt = stored;
   } else if (candidate.schemaVersion === 4 && candidate.installSource === "folder") {
     const stored = candidate as unknown as FolderInstallReceipt;
     if (!hasOnlyKeys(candidate, ["schemaVersion", "pluginId", "version", "installSource", "artifactSha256", "signerKeyId", "admission", "folder", "installedAt", "reviewedAppVersion", "files"])) {
@@ -561,7 +617,9 @@ export async function verifyInstallReceiptRaw(
   let actualPaths: string[];
   try {
     // Validate payload only, excluding runtime directories at the root but retaining nested same-named payload.
-    actualPaths = await listFilesRecursive(pluginRoot, PLUGIN_RUNTIME_DIR_NAMES);
+    actualPaths = localCapture
+      ? await listFilesRecursive(pluginRoot, undefined, true)
+      : await listFilesRecursive(pluginRoot, PLUGIN_RUNTIME_DIR_NAMES);
   } catch (err) {
     return { ok: false, reason: `installed payload unreadable: ${(err as Error).message}` };
   }
@@ -578,6 +636,7 @@ export async function verifyInstallReceiptRaw(
 export async function listFilesRecursive(
   root: string,
   skipTopLevel?: ReadonlySet<string>,
+  includeBytecode = false,
 ): Promise<string[]> {
   const out: string[] = [];
   async function walk(dir: string): Promise<void> {
@@ -599,7 +658,7 @@ export async function listFilesRecursive(
           throw new Error(`installed payload contains hard link: ${rel}`);
         }
         // Ignore interpreter-generated bytecode caches only because execution rechecks covered source freshness.
-        if (isPythonBytecodeCacheFile(rel)) continue;
+        if (!includeBytecode && isPythonBytecodeCacheFile(rel)) continue;
         out.push(rel);
       } else {
         throw new Error(`installed payload contains unsupported entry: ${relative(root, abs).split(sep).join("/")}`);

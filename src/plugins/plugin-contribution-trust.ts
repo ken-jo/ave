@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import type { RetainedLocalCapture } from "./plugin-artifact-store.js";
 
 export interface LocalReceiptScope {
   child: string;
@@ -20,11 +21,27 @@ export interface LocalContributionReceipt {
 
 export type LocalReceiptSelector = (receipt: LocalContributionReceipt) => boolean;
 
-export type PluginContributionTrustKind = "hook" | "mcpServer";
+export interface LocalExtensionStartBinding {
+  readonly capture: RetainedLocalCapture;
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  assertDispatch(workspace?: string): void;
+  refreshPolicy(): Promise<void>;
+}
+
+const localExtensionStarts = new WeakSet<LocalExtensionStartBinding>();
+
+export function assertLocalExtensionStart(binding: LocalExtensionStartBinding): void {
+  if (!localExtensionStarts.has(binding)) throw new Error("Local extension start has no bound consent");
+  binding.signal.throwIfAborted();
+  binding.assertCurrent();
+}
+
+export type PluginContributionTrustKind = "hook" | "mcpServer" | "extensionEntry";
 
 export async function contributionTrustPath(kind: PluginContributionTrustKind, local = false): Promise<string> {
   const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" })
-    .childDir(kind === "hook" ? "hooks" : "mcp");
+    .childDir(kind === "hook" ? "hooks" : kind === "mcpServer" ? "mcp" : "extensions");
   return join(dir, local ? "local-approvals.json" : "approvals.json");
 }
 
@@ -203,9 +220,8 @@ export class PluginContributionTrustStore {
   bindLocalGeneration(owner: LocalContributionOwner, digest: string | null): void {
     const identity = localContributionReceiptIdentity(owner);
     const receipt = this.record(identity);
-    if (!receipt) return;
     const scope = owner.localExecution?.receiptScope;
-    if (digest === null || receipt.approvalDigest !== digest || !scope
+    if (!receipt || digest === null || receipt.approvalDigest !== digest || !scope
       || receipt.localScope?.child !== scope.child || receipt.localScope.physicalPath !== scope.physicalPath) {
       this.forgetLocalGeneration(owner);
       return;
@@ -215,6 +231,35 @@ export class PluginContributionTrustStore {
 
   localRecord(owner: LocalContributionOwner): Readonly<PluginContributionTrustRecord> | undefined {
     return this.localGenerations.get(key(owner));
+  }
+
+  bindLocalExtensionStart(
+    owner: LocalContributionOwner,
+    capture: RetainedLocalCapture,
+    signal: AbortSignal,
+    assertSourceCurrent: () => void,
+    assertDispatch: (workspace?: string) => void = assertSourceCurrent,
+    refreshPolicy: () => Promise<void> = async () => {},
+  ): LocalExtensionStartBinding {
+    if (this.kind !== "extensionEntry" || !owner.localExecution
+      || owner.generationId !== capture.generationId || owner.pluginVersion !== capture.receipt.version
+      || owner.pluginId !== capture.receipt.sourceBinding || owner.fingerprint !== capture.receipt.artifactSha256) {
+      throw new Error("Local extension consent does not match its retained capture");
+    }
+    const scopedOwner = Object.freeze({
+      ...identityOf(owner), localExecution: Object.freeze({
+        sourceId: owner.localExecution.sourceId, receiptScope: Object.freeze({ ...owner.localExecution.receiptScope }),
+      }),
+    });
+    const assertCurrent = () => {
+      assertSourceCurrent();
+      this.bindLocalGeneration(scopedOwner, capture.receipt.artifactSha256);
+      if (!this.localRecord(scopedOwner)) throw new Error("Local extension consent is no longer valid");
+    };
+    const binding = Object.freeze({ capture, signal, assertCurrent, assertDispatch, refreshPolicy });
+    localExtensionStarts.add(binding);
+    assertLocalExtensionStart(binding);
+    return binding;
   }
 
   forgetLocalGeneration(owner: LocalContributionOwner): void {

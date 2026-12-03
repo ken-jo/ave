@@ -11,11 +11,14 @@ import { createNodeFolderFs, type FolderIdentity } from "../sources/folder-fs.js
 import { FolderTree } from "../sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
 import { treeDigest } from "../resolve/tree-digest.js";
+import { validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
+import { flattenAgentPluginsManifest } from "../../plugins/public-contract.js";
+import { materializeCapturedPluginText } from "../../plugins/plugin-contributions.js";
 
 const CAPTURE_LIMITS = { maxFiles: 257, maxBytes: 8 * 1024 * 1024 + 256 * 1024 };
 
 interface RootLink extends FolderIdentity { path: string; text: string }
-const folderObservations = new WeakMap<FolderTree, { links: RootLink[]; chain: FolderIdentity[] }>();
+const folderObservations = new WeakMap<FolderTree, { links: RootLink[]; chain: FolderIdentity[]; studio: boolean }>();
 
 function canonicalHome(): string {
   try { return realpathSync(aveHome()); }
@@ -38,7 +41,7 @@ export async function openLocalFolder(path: string, options?: { networkConsented
     const folder = await openWindowsStudioFolder(input);
     const { root } = folder;
     checkStudioDraftPath(input, root.path);
-    rememberFolder(folder, []);
+    rememberFolder(folder, [], true);
     return folder;
   }
   const folderFs = createNodeFolderFs({ platform, queryDosDevice });
@@ -55,7 +58,7 @@ export async function openLocalFolder(path: string, options?: { networkConsented
   }
   const tree = new FolderTree({ fs: folderFs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
     limits: CAPTURE_LIMITS, networkConsented, rejectLinks: studio, rejectHardLinks: true });
-  rememberFolder(tree, links);
+  rememberFolder(tree, links, studio);
   return tree;
 }
 
@@ -66,10 +69,10 @@ function checkStudioDraftPath(input: string, path: string): void {
   }
 }
 
-function rememberFolder(tree: FolderTree, links: RootLink[]): void {
+function rememberFolder(tree: FolderTree, links: RootLink[], studio: boolean): void {
   const { root } = tree;
   if (root.dev === 0n || root.ino === 0n) throw new Error("Local folder identity is unavailable");
-  folderObservations.set(tree, { links, chain: [...root.ancestors, root] });
+  folderObservations.set(tree, { links, chain: [...root.ancestors, root], studio });
 }
 
 export function localFolderRegistrationIdentity(tree: FolderTree): string {
@@ -105,12 +108,34 @@ export function localFolderIsCurrent(tree: FolderTree): boolean {
 
 export type LocalFolderKind = "mixed" | "plugins" | "skills";
 
+/** Recognize an ordinary extension build without reading its manifest a second time. */
+export async function captureLocalExtensionBuild(folder: FolderTree) {
+  if (folderObservations.get(folder)?.studio !== false) throw new Error("An extension build needs ordinary folder admission");
+  const manifestBytes = await folder.readExtensionBuildManifest("");
+  if (!manifestBytes) return null;
+  const { executable, projected } = validatePluginManifestShape(manifestBytes);
+  if (!executable) return null;
+  if (!projected.version) throw new Error("An extension build needs a manifest version");
+  const files = await folder.readExtensionBuildFiles("");
+  const manifest = flattenAgentPluginsManifest(projected);
+  const contributions = await materializeCapturedPluginText(manifest, files);
+  if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
+  return { kind: "extension" as const, name: projected.name, version: projected.version, manifest, files, contributions, digest: treeDigest(files) };
+}
+
+export type LocalExtensionBuild = NonNullable<Awaited<ReturnType<typeof captureLocalExtensionBuild>>>;
+
 export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolderKind) {
+  if (kind !== "skills" && folderObservations.get(folder)?.studio === false) {
+    const extension = await captureLocalExtensionBuild(folder);
+    if (extension) return extension;
+  }
   const studioWindows = folder.studioFolderEvidence !== undefined;
   const entries = studioWindows ? [] : await folder.localEntries();
   const has = (slot: string) => studioWindows ? folder.statStudioPath(slot)
     : entries.some(({ name }) => name.toLowerCase() === slot.toLowerCase());
-  if (kind !== "skills" && (await has("plugin.json") || await has(MARKETPLACE_DESCRIPTOR_FILE))) {
+  const hasManifest = kind !== "skills" && await has("plugin.json");
+  if (kind !== "skills" && (hasManifest || await has(MARKETPLACE_DESCRIPTOR_FILE))) {
     const capture = await folder.readAgentPluginPackage("");
     let authored: PackageDescriptor | null = null;
     if (capture.descriptor) {

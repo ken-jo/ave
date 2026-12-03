@@ -1,12 +1,12 @@
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { configureHostResources } from "../../../main/host-resources.js";
+import { join } from "node:path";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { tmpdir } from "node:os";
 import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
 import { checkpointFileMutation, withCodeCheckpoint } from "../../../memory/code-checkpoints.js";
-import { beforeAll, describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { sessionUuid } from "../../../__tests__/support/session-uuid.js";
 import { CHANNELS, MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
@@ -257,7 +257,7 @@ function fakeRenderer(): {
   return { window: { isDestroyed: () => false, isFocused: () => true, webContents: { on } }, events };
 }
 
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 
 describe("ave:chat:* with chat groups", () => {
   beforeEach(async () => {
@@ -267,6 +267,25 @@ describe("ave:chat:* with chat groups", () => {
     turnReviewOverride.run = undefined;
     vi.clearAllMocks();
     await installNativeChatWindow();
+  });
+
+  it.each([false, true])("refuses a send for the previous session without starting or interrupting a turn (%s)", async (interrupt) => {
+    const { invoke, main } = await registerWithGroups();
+    const expectedSessionId = main.getSessionId();
+    main.replaceSession(sessionUuid("new-main-session"));
+    const runTurn = vi.fn(async () => ({ text: "unexpected", toolCalls: [], stopReason: "end_turn" }));
+    Object.assign(main, { runTurn });
+
+    const result = await invoke(CHANNELS.chat.send, {
+      input: "Draft for the previous conversation",
+      ...KEYBOARD_GESTURE,
+      expectedSessionId,
+      interrupt,
+    }, MAIN_CHAT_GROUP_ID);
+
+    expect(result).toEqual({ ok: false, error: "session-mismatch" });
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(main.abortCurrentTurn).not.toHaveBeenCalled();
   });
 
   it("names its group or is refused — there is no default tile", async () => {

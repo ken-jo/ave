@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { FakeVolume, marketplaceRefusal as failure, TEST_FOLDER_LIMITS } from "../../__tests__/fixtures/folder-fs.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+
+withSourceHostResources();
 
 const AT = "2026-10-02T00:00:00.000Z";
 
@@ -11,6 +14,43 @@ async function treeOf(volume: FakeVolume, path: string, networkConsented = false
 }
 
 const text = (files: Array<{ path: string; data: Buffer }>) => Object.fromEntries(files.map((file) => [file.path, file.data.toString("utf8")]));
+
+describe("Extension build capture", () => {
+  it("follows an ordinary Windows junction into the build and reads the backing files once", async () => {
+    const volume = new FakeVolume("win32", { drives: { "C:": "\\Device\\HarddiskVolume3" } })
+      .file("C:\\build\\plugin.json", "{}")
+      .file("C:\\build\\output\\main.exe", "native output")
+      .link("C:\\build\\dist", "C:\\build\\output");
+    const tree = await treeOf(volume, "C:\\build");
+    expect(await tree.readExtensionBuildManifest("")).toEqual(Buffer.from("{}"));
+    expect(text(await tree.readExtensionBuildFiles(""))).toEqual({
+      "dist/main.exe": "native output", "output/main.exe": "native output", "plugin.json": "{}",
+    });
+    expect(volume.paths("open").sort()).toEqual(["C:\\build\\output\\main.exe", "C:\\build\\plugin.json"]);
+  });
+
+  it("refuses excluded build content even when the manifest names it through an alias", async () => {
+    const volume = new FakeVolume("linux")
+      .file("/build/node_modules/electron/custom", "{}")
+      .link("/build/plugin.json", "node_modules/electron/custom");
+    const tree = await treeOf(volume, "/build");
+    await expect(tree.readExtensionBuildManifest("")).rejects.toThrow("resolves to excluded build content");
+    expect(volume.paths("open")).toEqual([]);
+  });
+
+  it("fails if a file changes after its bytes were read", async () => {
+    const volume = new FakeVolume("linux").file("/build/plugin.json", "{}").file("/build/dist/main.js", "first").dir("/build/dist/other");
+    const tree = await treeOf(volume, "/build");
+    volume.hook = ({ op, path }) => {
+      if (op !== "readdir" || path !== "/build/dist/other") return;
+      volume.hook = null;
+      volume.remove("/build/dist/main.js").file("/build/dist/main.js", "next");
+    };
+    await expect(tree.readExtensionBuildFiles("")).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "changed-during-read" },
+    });
+  });
+});
 
 describe("links inside a folder (§18.4.5)", () => {
   it("installs an inside link as a regular file holding its target's bytes", async () => {

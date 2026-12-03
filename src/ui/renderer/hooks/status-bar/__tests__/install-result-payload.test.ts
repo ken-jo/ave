@@ -86,7 +86,9 @@ describe("install-result payload", () => {
     expect(toastCopyFor(unpinned)).toContain("이 사본은 거부되었습니다. 릴리스를 고정한 마켓플레이스에서 설치하세요.");
     const unconfined = buildInstallFailureResult("process-kit", new ProcessEntryUnconfinedError(), "addPlugin failed");
     expect(unconfined.error).toBe("process-entry-unconfined");
-    expect(toastCopyFor(unconfined)).toContain("Ave 자체 익스텐션 런타임만 받는 컨테이너");
+    expect(toastCopyFor(unconfined)).toContain(
+      "프로세스를 격리할 수 있는 OS 샌드박스가 필요합니다. 지원되는 격리 환경이나 Ave 익스텐션 런타임용 빌드를 사용하세요.",
+    );
   });
 
   it("falls back to the caller's message when the failure carries no text", () => {
