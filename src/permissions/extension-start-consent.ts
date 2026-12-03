@@ -181,6 +181,7 @@ export async function authorizeTrustedWindowsStart(input: {
   readonly isTrustCurrent?: () => boolean;
 }): Promise<TrustedWindowsStartAuthorization | undefined> {
   const { start, session, trust } = input;
+  const currentRevision = () => start.trustedWindows.runOnceOnly ? undefined : trust.revision(start.identity);
   const trustEpoch = trust.epoch;
   const current = () => trust.epoch === trustEpoch && input.isCurrent() && session.abortSignal?.aborted !== true;
   if (!session.attended || !current()) return undefined;
@@ -196,12 +197,13 @@ export async function authorizeTrustedWindowsStart(input: {
   };
   let authority: ExtensionStartAuthority | undefined;
   try {
-    let revision = trust.revision(start.identity);
+    let revision = currentRevision();
     if (revision === undefined) {
       const answers = await asker?.ask([attempt], session);
       if (answers === undefined || typeof answers === "string" || !active()) return undefined;
       const answer = answers.get(attempt.key);
       if (answer !== "yes" && answer !== "trust-definition") return undefined;
+      if (answer === "trust-definition" && start.trustedWindows.runOnceOnly) return undefined;
       if (answer === "trust-definition" && input.isTrustCurrent?.() !== false) {
         revision = trust.remember(start.identity, () => active() && input.isTrustCurrent?.() !== false);
       }
@@ -213,10 +215,10 @@ export async function authorizeTrustedWindowsStart(input: {
       burnExtensionStartConsent(permit);
     };
     return {
-      isCurrent: () => Date.now() < deadline && current() && trust.revision(start.identity) === revision,
+      isCurrent: () => Date.now() < deadline && current() && currentRevision() === revision,
       spend: () => {
         try {
-          if (!active() || trust.revision(start.identity) !== revision) return false;
+          if (!active() || currentRevision() !== revision) return false;
           return presentExtensionStartConsent({ ...attempt, authority: permit, spend: true });
         } finally {
           discard();

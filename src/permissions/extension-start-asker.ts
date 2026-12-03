@@ -51,7 +51,8 @@ export function createExtensionStartAsker(deps: {
       for (const { start, row } of shown) {
         if (choices !== undefined) {
           const choice = Object.hasOwn(choices, row.id) ? choices[row.id] : undefined;
-          if (choice === "yes" || choice === "no" || (choice === "trust-definition" && start.trustedWindows !== undefined)) answers.set(start.key, choice);
+          if (choice === "yes" || choice === "no" || (choice === "trust-definition"
+            && start.trustedWindows !== undefined && !start.trustedWindows.runOnceOnly)) answers.set(start.key, choice);
         } else if (admitted.decision === "deny") answers.set(start.key, "no");
         // An allow that names no start speaks for a start only when it was the only one on the card.
         else if (shown.length === 1 && start.trustedWindows === undefined) answers.set(start.key, "yes");

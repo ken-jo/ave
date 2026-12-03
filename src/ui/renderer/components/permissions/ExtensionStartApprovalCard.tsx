@@ -105,7 +105,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                         data-testid="extension-start-allow" onClick={() => setPicked((current) => ({ ...current, [row.id]: "yes" }))}>
                         {t(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce")}
                       </Button>
-                      {trusted === undefined ? null : (
+                      {trusted === undefined || trusted.runOnceOnly ? null : (
                         <Button size="sm" variant={choices[row.id] === "trust-definition" ? "default" : "outline"}
                           aria-pressed={choices[row.id] === "trust-definition"} disabled={locked}
                           data-testid="extension-start-trust-definition" onClick={() => setPicked((current) => ({ ...current, [row.id]: "trust-definition" }))}>

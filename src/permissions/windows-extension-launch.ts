@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { resolve, win32 } from "node:path";
+import { win32 } from "node:path";
 import { readFileSync } from "node:fs";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
@@ -142,6 +142,7 @@ interface WindowsExtensionStart {
   readonly command: string;
   readonly args: readonly string[];
   readonly scripts?: readonly string[];
+  readonly allowRememberedTrust?: boolean;
   readonly bootstrapArchive?: string;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
@@ -216,9 +217,7 @@ export async function startTrustedWindowsExtension<T>(
   if (!surface) throw refusal();
   const signal = AbortSignal.any([input.signal, session.signal, policy?.abortSignal].filter((value): value is AbortSignal => value !== undefined));
   signal.throwIfAborted();
-  const scripts = input.scripts ?? input.args
-    .filter(arg => !arg.startsWith("-") && /\.(?:c?js|mjs|ps1|py|rb|sh|cmd|bat)$/iu.test(arg))
-    .map(arg => resolve(input.cwd, arg));
+  const scripts = input.scripts ?? [];
   const bootstrap = input.bootstrapArchive;
   const [bootstrapEntry, ...otherScripts] = scripts;
   if (bootstrap !== undefined && (input.kind !== "plugin-child" || bootstrapEntry === undefined || bootstrapEntry !== input.args[0])) throw refusal();
@@ -300,7 +299,8 @@ export async function startTrustedWindowsExtension<T>(
     const permit = await authorizeTrustedWindowsStart({
       start: { key: startKey, identity, kind: input.kind, label: display(input.componentId), cause: "no-backend",
         trustedWindows: { source: display(input.source), command: display(exact.image.path), cwd: display(exact.cwd.path),
-          argv: displayArguments(argv, display), reason: cause.code } },
+          argv: displayArguments(argv, display), reason: cause.code,
+          ...(input.allowRememberedTrust === false ? { runOnceOnly: true } : {}) } },
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
     });
     if (!permit) throw refusal();

@@ -857,6 +857,7 @@ interface PendingEntry {
   // The row ids an `extension-start` ask offered, kept host-side for the answer check.
   extensionStartIds?: readonly string[];
   trustedWindowsStartIds?: ReadonlySet<string>;
+  rememberableWindowsStartIds?: ReadonlySet<string>;
   // Rows a one-start-at-a-time surface has already answered. The first answer a row gets stands.
   extensionStartRowAnswers?: Map<string, ExtensionStartChoice>;
   // The scopes an `egress-host` ask offered, kept host-side for the answer check.
@@ -2050,6 +2051,7 @@ export class ApprovalGate {
 
       const extensionRows = fullReq.kind === "extension-start" ? extensionStartApprovalRows(fullReq.args) ?? [] : undefined;
       const trustedWindowsStartIds = new Set(extensionRows?.filter(row => row.trustedWindows !== undefined).map(row => row.id));
+      const rememberableWindowsStartIds = new Set(extensionRows?.filter(row => row.trustedWindows && !row.trustedWindows.runOnceOnly).map(row => row.id));
       this.pending.set(fullReq.id, {
         ...(outputEntry === undefined ? {} : { requestedOutput: outputEntry }),
         ...(defersAllowSaves ? { defersAllowSaves: true as const } : {}),
@@ -2086,6 +2088,7 @@ export class ApprovalGate {
             }),
         ...(extensionRows === undefined ? {} : { extensionStartIds: extensionRows.map(row => row.id) }),
         ...(trustedWindowsStartIds.size === 0 ? {} : { trustedWindowsStartIds }),
+        ...(rememberableWindowsStartIds.size === 0 ? {} : { rememberableWindowsStartIds }),
         ...(fullReq.egressHost === undefined
           ? {}
           : {
@@ -2556,7 +2559,7 @@ export class ApprovalGate {
     // Each start on an extension-start card has its own answer. A yes is never inferred for a start the answer does not name.
     if (entry.kind === "extension-start" || decision.extensionStartChoices !== undefined) {
       const problem = entry.kind === "extension-start"
-        ? extensionStartAnswerProblem(entry.extensionStartIds ?? [], decision, nativeRenderer, entry.extensionStartRowAnswers?.size ?? 0, entry.trustedWindowsStartIds)
+        ? extensionStartAnswerProblem(entry.extensionStartIds ?? [], decision, nativeRenderer, entry.extensionStartRowAnswers?.size ?? 0, entry.rememberableWindowsStartIds)
         : "extension start answers on another request";
       if (problem === "desktop-only") {
         logPermissionEvent("approval_native_desktop_required", {

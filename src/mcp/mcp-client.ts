@@ -3,7 +3,7 @@ import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from 
 import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { assertSafeArtifactSlug } from "../plugins/plugin-id.js";
 import { aveHome, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
@@ -1840,11 +1840,13 @@ class StdioTransport implements McpTransport {
       const safeEnvironment = buildSafeChildEnv(holderEnv);
       const cwd = this.config.cwd === undefined ? this.config.sandboxRoot : this.config.cwd;
       if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
+      const command = resolveHostProgram(spawnCommand.command, safeEnvironment);
+      const scripts = reviewedWindowsMcpScripts(command, spawnCommand.args, cwd);
       const start = await startTrustedWindowsExtension({
         kind: "mcp-stdio", componentId: this.config.id, waitingKey: mcpStdioStartKey(this.config.id),
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
         generation: mcpStdioStartIdentity(this.config),
-        command: resolveHostProgram(spawnCommand.command, safeEnvironment), args: spawnCommand.args,
+        command, args: spawnCommand.args, scripts: scripts ?? [], allowRememberedTrust: scripts !== undefined,
         cwd, environment: safeEnvironment, isolation: "optional",
         ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
         assertCurrent: () => {
@@ -2607,6 +2609,21 @@ function indexOfAny(haystack: string, needles: string[]): number {
 export interface StdioSpawnCommand {
   command: string;
   args: string[];
+}
+
+/** Recognize only launch forms with an explicit, unambiguous script operand. */
+function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string): readonly string[] | undefined {
+  const image = win32.basename(command).toLowerCase().replace(/\.exe$/u, "");
+  let script: string | undefined;
+  if (/^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/u.test(image)) {
+    script = args[0] === "--" ? args[1] : args[0]?.startsWith("-") ? undefined : args[0];
+  } else if (image === "powershell" || image === "pwsh") {
+    const index = args.findIndex(arg => !/^-(?:noprofile|nologo|noninteractive)$/iu.test(arg));
+    const option = index < 0 ? undefined : /^-file(?::(.+))?$/iu.exec(args[index] ?? "");
+    if (option) script = option[1] ?? args[index + 1];
+  }
+  if (!script || script === "-" || script.startsWith("-")) return undefined;
+  return [win32.resolve(cwd, script)];
 }
 
 export function resolveStdioSpawnCommand(command: string, args: string[] = [], uvOptions: BundledUvRuntimeOptions = {}): StdioSpawnCommand {

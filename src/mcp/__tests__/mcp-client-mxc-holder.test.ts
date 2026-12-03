@@ -116,6 +116,21 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
+  it.each([
+    ["node.exe", ["server"], ["server"], true],
+    ["pwsh.exe", ["-NoProfile", "-File:server"], ["server"], true],
+    ["node.exe", ["--require", "loader", "server"], [], false],
+  ] as const)("passes reviewed script operands for %s %j", async (image, args, scripts, allowRememberedTrust) => {
+    const cwd = resolve("resources");
+    const instance = client({ command: join(cwd, image), args: [...args], cwd });
+    state.selected = false;
+    state.startTrusted.mockRejectedValue(new Error("Fixture stops at the shared launch boundary"));
+    await expect(instance.connect()).rejects.toThrow();
+    expect(state.startTrusted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      scripts: scripts.map(script => join(cwd, script)), allowRememberedTrust,
+    }), expect.any(Function));
+  });
+
   it.each(["omitted", "configured", "missing", "file"] as const)("uses the exact %s cwd", async (mode) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const sandboxRoot = mkdtempSync(join(tmpdir(), "mcp-own-cwd-"));
