@@ -313,3 +313,28 @@ windows.each(caseCases)("checks $sample in $entry", async ({ capture, caseSensit
     expect(volume.paths("read").filter(path => path === note)).toHaveLength(1);
   }, noId, caseSensitive);
 });
+
+windows("omits a refused legacy MCP declaration and keeps an independent one", async () => {
+  await withVolume(async volume => {
+    volume.remove(ROOT + "\\plugin.json")
+      .file(ROOT + "\\.claude-plugin\\plugin.json", JSON.stringify({
+        name: "legacy-mcp", mcpServers: ["./config/denied.json", "config/healthy.json"],
+      }))
+      .link(ROOT + "\\config\\denied.json", "C:\\outside\\mcp.json")
+      .file(ROOT + "\\config\\healthy.json", JSON.stringify({ mcpServers: { healthy: { command: "allowed" } } }));
+    const result = await importStudioPackage(ROOT);
+    const output = JSON.parse(result.files.find(file => file.path === "mcp.json")!.data.toString());
+    expect(Object.keys(output.mcpServers)).toEqual(["healthy"]);
+    expect(result.diagnostics).toContainEqual({ group: "lost", path: "config/denied.json", message: "link-outside-folder" });
+    expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
+  });
+});
+
+windows("still rejects a genuinely missing legacy MCP declaration", async () => {
+  await withVolume(async volume => {
+    volume.remove(ROOT + "\\plugin.json").file(ROOT + "\\.claude-plugin\\plugin.json", JSON.stringify({
+      name: "legacy-mcp", mcpServers: "config/missing.json",
+    }));
+    await expect(importStudioPackage(ROOT)).rejects.toThrow("mcpServers declared file is missing: config/missing.json");
+  });
+});

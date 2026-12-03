@@ -176,6 +176,7 @@ async function mergedDefinition(tree: FolderTree, paths: readonly string[], decl
     for (const [index, value] of values.entries()) {
       if (typeof value === "string") {
         const data = await regularFile(tree, value);
+        if (!data && tree.studioFolderEvidence?.omissions.some(entry => entry.path === safeRelative(value))) continue;
         if (!data) throw new Error(`${label} declared file is missing: ${value}`);
         const parsed = json(data, value);
         merge(object(parsed[label] ?? parsed, value), value);
