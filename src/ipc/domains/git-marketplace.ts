@@ -19,12 +19,12 @@ import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
-import type { ContentInstallerPort, InstallerPorts, PluginInstallerPort, TokenStore } from "../../marketplace/app/ports.js";
+import { contentInstallRecord, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
 import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
-import { contentLedgerOrigins, isSettingsOwnedContent } from "../../marketplace/content/ledger.js";
+import { contentLedgerOrigins } from "../../marketplace/content/ledger.js";
 import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { MarketplaceError, scrubMarketplaceErrorDetail, scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
@@ -190,16 +190,8 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     return loaded;
   };
   return {
-    list: async () =>
-      (await runtime()).store.list("management").map((entry) => ({
-        kind: entry.kind,
-        name: entry.name,
-        version: entry.origin.sourceId === null && isSettingsOwnedContent(entry.kind) ? null : entry.version,
-        sourceId: entry.origin.sourceId,
-        originCommit: entry.origin.commit,
-        authoredVersion: entry.origin.authoredVersion,
-        digest: entry.origin.contentSha256,
-      })),
+    list: async () => (await runtime()).store.list("management").map(contentInstallRecord),
+    selected: async () => (await runtime()).store.list(),
     baseline: async (kind, name, descriptor) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
       return (await runtime()).store.installedConsent(kind, name, (entry) =>
@@ -245,7 +237,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const loaded = await runtime();
       const installed = options?.removeData && kind === "agent-plugin" ? (await loaded.store.load()).loaded : [];
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
-      await loaded.store.uninstall(kind, name, policy());
+      await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection);
       await loaded.reload();
       if (options?.removeData && kind === "agent-plugin") {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);

@@ -132,6 +132,7 @@ export async function folderService(options: {
     },
     content: {
       list: async () => [...(options.installed ?? [])],
+      selected: async () => [],
       installedComponents: async () => {
         throw new Error("no installed components in folder tests");
       },

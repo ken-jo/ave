@@ -1,20 +1,26 @@
 /** The installed-content IPC (blueprint P3): the `ave-content:` handler is registered with the IPC handlers, before any window loads (a frame binds its scheme loaders when it
  * commits); nothing is loaded until the renderer or an asset request first asks, the load runs once, and a failed load answers "unavailable" (IPC) or 404 (assets) instead of throwing. */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
-import { access, readFile, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  listeners: new Map<string, () => void>(),
   protocolHandle: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => electron.handlers.set(channel, handler) },
-  ipcRenderer: { invoke: async (channel: string) => electron.handlers.get(channel)?.({}) },
+  ipcRenderer: {
+    invoke: async (channel: string) => electron.handlers.get(channel)?.({}),
+    on: (channel: string, listener: () => void) => electron.listeners.set(channel, listener),
+    removeListener: (channel: string) => electron.listeners.delete(channel),
+  },
   protocol: { handle: electron.protocolHandle },
 }));
 
@@ -37,7 +43,7 @@ import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
-import { ContentLedger, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
+import { ContentLedger, installPayloadDir, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
 import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
 import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
@@ -47,7 +53,7 @@ import { buildInstalledContentApiSurface } from "../../preload/installed-content
 import { revocationRegistry, type RevocationRule } from "../../plugins/revocation/revocation-registry.js";
 import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
+import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
 /** No installed package here has an MCP server: the runtime only registers its lease source. */
@@ -488,4 +494,119 @@ describe("loadInstalledContent", () => {
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     await expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT");
   });
+});
+
+vi.mock("../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
+
+const journalReleaseCases = [1, 2].flatMap((version) => [false, true].map((refuseRelease) => ({ version, refuseRelease })));
+it.each(journalReleaseCases)("keeps the v$version repair visible during journal release with release refusal=$refuseRelease", async ({ version, refuseRelease }) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-review-"));
+  const { settingsFilePath } = await import("../../data/settings-store.js");
+  const packages = join(root, "packages");
+  const profile = join(root, "profile");
+  const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
+  const connection = { connectionId: "fixture-chat", label: "Fixture", summary: "Messaging fixture", pairing: "one-time-code" as const,
+    credentials: [{ key: "token", label: "Token", secret: true }] };
+  const connectionFile = { path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false };
+  const files = [connectionFile];
+  const staged: StagedContent = {
+    plan: { kind: "messaging-connection", name: connection.connectionId, version: "1.0.0", sourceId: "fixture",
+      sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: "packages/fixture-chat",
+      minAppVersion: "0.12.0" },
+    content: { kind: "messaging-connection", connection }, files, contentSha256: treeDigest(files),
+    minAppVersion: "0.12.0", hostProtocol: null,
+  };
+  const store = await ContentStore.open({ root: packages, activation: {
+    activate: async () => ({ retired: Promise.resolve() }), deactivate: async () => {}, approveComponents: async () => {},
+  } });
+  const { entry: previous } = await store.install(staged);
+  const installId = randomUUID();
+  const { kind, name } = previous;
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(kind, name, installId) } };
+  await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+  await mkdir(profile);
+  const path = settingsFilePath(profile);
+  const original = JSON.stringify({
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    marketplace: { installedMessagingConnections: [connection] },
+  });
+  await writeFile(path, original);
+  const replacement = { ...connection, label: "Replacement" };
+  const replacementFiles = [{ ...connectionFile, data: Buffer.from(JSON.stringify(replacement)) }];
+  const update: StagedContent = {
+    ...staged,
+    plan: { ...staged.plan, version: "2.0.0" },
+    content: { kind: "messaging-connection", connection: replacement },
+    files: replacementFiles,
+    contentSha256: treeDigest(replacementFiles),
+  };
+  const key = `${kind}:${name}`;
+
+  vi.stubEnv("AVE_HOME", root);
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    const makeSettings = () => new SettingsService(options);
+    const open = (settings: InstanceType<typeof SettingsService>) => ContentStore.open({ root: packages,
+      activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as Parameters<typeof createContentActivation>[0]),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    });
+
+    const settings = makeSettings();
+    const pending = await open(settings);
+
+    const preload = buildInstalledContentApiSurface();
+    const refreshed: ReturnType<typeof preload.installed>[] = [];
+    const send = (channel: string) => electron.listeners.get(channel)?.();
+    const getMainWindow = () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } });
+    registerMarketplaceContentHandlers({ ...installedDeps(), settingsService: settings, getMainWindow } as unknown as IpcDeps,
+      TOKEN, async () => ({ ...runtime(port), store: pending }));
+
+    const expectRepair = async () => {
+      expect.soft(pending.list()).toEqual([]);
+      expect.soft(pending.list("repair")).toMatchObject([{ kind, name }]);
+      expect.soft(pending.list("management")).toMatchObject([{ kind, name }]);
+      expect.soft(await preload.installed()).toMatchObject({ content: { marketplaceRecoveryPackages: [key] } });
+      expect.soft(settings.getSaved("marketplace").installedMessagingConnections).toEqual([]);
+    };
+    await expectRepair();
+    const write = featureNamespace.writeAuthorityFileAtomicAtPath;
+    const failure = new Error("Ledger write refused");
+    let released = false;
+    const writer = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath").mockImplementation(async (file, body, selection) => {
+      if (file !== ledgerPath) return write(file, body, selection);
+      if (refuseRelease || released) throw failure;
+      if (!selection) throw new Error("Expected a journal publication");
+      await write(file, body, {
+        validate: selection.validate,
+        publish: () => {
+          selection.publish();
+          expect.soft(pending.list("repair")).toMatchObject([{ kind, name }]);
+          expect.soft(pending.list("management")).toMatchObject([{ kind, name }]);
+        },
+      });
+      released = true;
+      await expectRepair();
+    });
+    const unsubscribe = preload.onChanged(() => { refreshed.push(preload.installed()); });
+    try {
+      await expect(pending.install(update, { repairPendingInstall: true })).rejects.toThrow(failure);
+      expect(released).toBe(!refuseRelease);
+      await expectRepair();
+      expect(refreshed.length).toBeGreaterThan(0);
+      for (const result of refreshed) {
+        expect(await result).toMatchObject({ content: { marketplaceRecoveryPackages: [key] } });
+      }
+    } finally {
+      unsubscribe();
+      writer.mockRestore();
+    }
+  } finally {
+    platform.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });

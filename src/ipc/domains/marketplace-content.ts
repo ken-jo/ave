@@ -445,8 +445,8 @@ export function registerMarketplaceContentHandlers(
     const repair = selection && selection.status !== "missing" ? selection.repair : undefined;
     const settingsRecovery = repair ? [...repair.keys()].filter(isSettingsContentKey)
       : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
-    const journalRecovery = process.platform === "win32" ? runtime.store.list("repair").map(({ kind, name }) => `${kind}:${name}`) : [];
-    const recovery = journalRecovery.length ? [...new Set([...settingsRecovery ?? [], ...journalRecovery])] : settingsRecovery;
+    const storeRecovery = process.platform === "win32" ? runtime.store.list("repair").map(({ kind, name }) => `${kind}:${name}`) : [];
+    const recovery = storeRecovery.length ? [...new Set([...settingsRecovery ?? [], ...storeRecovery])] : settingsRecovery;
     return { ok: true, content: {
       ...content,
       ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),

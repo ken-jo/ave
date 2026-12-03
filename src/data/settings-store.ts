@@ -19,6 +19,7 @@ import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHom
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { collectRecoveryIdentities, hasContentPayloadSync, readPendingSettingsContent, recordLegacySettingsSupersession, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import type { PreparedContentProjection } from "../marketplace/content/projection-turn.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -1159,7 +1160,7 @@ export class SettingsService {
     }
   }
 
-  async prepareHeldSettingsRepair(key: string, releaseJournal?: (validate: () => void) => Promise<void>): Promise<void> {
+  async prepareHeldSettingsRepair(key: string, releaseJournal?: (selection: PreparedContentProjection) => Promise<void>): Promise<void> {
     if (releaseJournal) {
       const pending = this.pendingMarketplaceContent;
       const source = this.settingsSource;
@@ -1173,15 +1174,23 @@ export class SettingsService {
           throw new Error("Marketplace content recovery required for selection");
         }
       };
-      validate();
-      await releaseJournal(validate);
-      this.recoveryRecord = updateRecoveryIdentities(marketplaceLedgerPath());
-      // Hand off the read mask before clearing the journal state. The settings commit releases it.
-      this.contentRepair.set(key, null);
-      omitMarketplaceContent(this.settings.marketplace, this.contentRepair);
-      this.settingsRecovery ??= { ...source, needsBackup: false, source: source.bytes ? "readable" : "missing" };
-      this.marketplaceSelection = "verified";
-      this.pendingMarketplaceContent = undefined;
+      try {
+        validate();
+        await releaseJournal({
+          validate,
+          publish: () => {
+            // Publish the protected key in the same turn as the ledger drops its journal.
+            this.contentRepair.set(key, null);
+            omitMarketplaceContent(this.settings.marketplace, this.contentRepair);
+            this.settingsRecovery ??= { ...source, needsBackup: false, source: source.bytes ? "readable" : "missing" };
+            this.marketplaceSelection = "verified";
+            this.pendingMarketplaceContent = undefined;
+          },
+        });
+        this.recoveryRecord = updateRecoveryIdentities(marketplaceLedgerPath());
+      } finally {
+        this.notifySavedChange("marketplaceContentRecoveryRequired");
+      }
       return;
     }
     const recovery = this.settingsRecovery;

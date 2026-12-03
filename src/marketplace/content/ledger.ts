@@ -717,7 +717,7 @@ export class ContentLedger {
   list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" | "repair" = "active"): LedgerEntry[] {
     const journal = this.#pendingInstallView();
     const repair = journal?.withheld;
-    if (purpose === "repair") return repair && (!kind || repair.kind === kind) ? [repair] : [];
+    const repairs = new Map<string, LedgerEntry>();
     if (process.platform === "win32" && purpose === "retained") {
       const entries = [...this.entries.values(), ...this.settingsRevisions];
       if (this.pendingInstall?.previous) entries.push(this.pendingInstall.previous);
@@ -739,11 +739,11 @@ export class ContentLedger {
         if (withheld) selected.delete(withheld);
         for (const [key, installId] of settings.repair ?? []) {
           selected.delete(key);
-          if (purpose !== "management" || key === withheld) continue;
+          if ((purpose !== "management" && purpose !== "repair") || key === withheld || !isSettingsContentKey(key)) continue;
           // Repair rows supply package controls only. Only the original selector can attribute a source.
           const evidence = settings.status === "verified" ? findSettingsRevision(this.settingsRevisions, key, installId) : undefined;
           const kind = key.startsWith("provider:") ? "provider" : "messaging-connection";
-          selected.set(key, evidence ?? {
+          repairs.set(key, evidence ?? {
             kind, name: key.slice(kind.length + 1), version: "unknown",
             origin: { sourceId: null, sourceOrigin: null, commit: null, packagePath: "", version: "unknown", contentSha256: "0".repeat(64), installedAt: "" },
           });
@@ -751,16 +751,23 @@ export class ContentLedger {
       }
       if (journal) {
         selected.delete(journal.key);
+        repairs.delete(journal.key);
         if (journal.predecessor) selected.set(journal.key, journal.predecessor);
-        else if (purpose === "management" && repair) selected.set(journal.key, repair);
+        else if (repair) repairs.set(journal.key, repair);
       }
     }
-    const all = [...selected.values()];
+    const all = purpose === "repair" ? [...repairs.values()]
+      : purpose === "management" ? [...selected.values(), ...repairs.values()] : [...selected.values()];
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
   get hasPendingInstall(): boolean {
     return this.pendingInstall !== undefined;
+  }
+
+  hasHeldJournal(kind: ContentKind, name: string): boolean {
+    const journal = this.#pendingInstallView();
+    return journal?.key === ledgerKey(kind, name) && journal.withheld !== undefined;
   }
 
   async put(entry: LedgerEntry, selection?: LedgerSelection): Promise<void> {

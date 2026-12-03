@@ -766,6 +766,7 @@ async function useInstalledStore(fs: FakeVolume) {
   const open = () => ContentStore.open({ root: packages, activation });
   const store = await open();
   installers.content.install = (staged, options) => store.install(staged, options);
+  installers.content.selected = async () => store.list();
   installers.content.list = async () => store.list().map(({ kind, name, version, origin }) => ({
     kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
   }));
@@ -1122,7 +1123,8 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
 });
 
 it.each(([1, 2] as const).flatMap((version) =>
-  (["reinstall", "uninstall", "settings admission failure", "settings write failure"] as const).map((action) => ({ version, action })),
+  (["reinstall", "uninstall", "settings admission failure", "settings write failure",
+    "revocation feed", "revocation recheck", "revocation removal"] as const).map((action) => ({ version, action })),
 ))("keeps a v$version settings-owned journal withheld through $action", async ({ version, action }) => {
   const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
   const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
@@ -1210,6 +1212,37 @@ it.each(([1, 2] as const).flatMap((version) =>
     expect(pending.list("repair")).toEqual([previous]);
     await expect(pending.install(update)).rejects.toThrow();
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+    if (action === "revocation feed" || action === "revocation recheck" || action === "revocation removal") {
+      // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
+      const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
+      installers.content.list = async () => pending.list("management").map(entry => ({
+        kind: entry.kind, name: entry.name, version: entry.version, sourceId: entry.origin.sourceId,
+        originCommit: entry.origin.commit, digest: entry.origin.contentSha256,
+      }));
+      const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
+      let reads = 0;
+      installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
+      const uninstall = vi.fn<typeof installers.content.uninstall>(async (_kind, _name, options) => {
+        await pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY, options?.expectedSelection);
+      });
+      installers.content.uninstall = uninstall;
+      const feed = vi.spyOn(syncer, "readRevocations").mockResolvedValue([
+        { kind, name, versions: "*", action: "uninstall", reason: "Fixture", at: "2026-01-01T00:00:00Z" },
+      ]);
+      await service.enforceRevocations();
+      expect.soft(feed).toHaveBeenCalledTimes(selectedReads);
+      if (action === "revocation removal") {
+        expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous });
+        expect.soft(service.takeRevocationNotice()?.revoked).toMatchObject([{ outcome: "failed", message: "Content selection changed before removal" }]);
+      } else {
+        expect.soft(uninstall).not.toHaveBeenCalled();
+        expect.soft(service.takeRevocationNotice()).toBeNull();
+      }
+      expect.soft(pending.list("repair")).toEqual([previous]);
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+      expect((await open(makeSettings())).list("repair")).toEqual([previous]);
+      return;
+    }
     let selected: typeof previous | undefined;
     if (action === "settings admission failure" || action === "settings write failure") {
       const failure = new Error("Injected settings selection failure");

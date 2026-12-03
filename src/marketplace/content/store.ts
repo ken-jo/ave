@@ -7,6 +7,7 @@ import { isStableAgentPluginVersion, localAgentPluginVersion, parseAgentPluginMa
 import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
 import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -180,7 +181,7 @@ export async function stageContentPackage(plan: PackagePlan, access: RepositoryA
 /** Uninstalling a selected visual package resets its setting; other kinds update connection settings. */
 export interface ContentActivation {
   assertSettingsSelectionChange?(kind: "provider" | "messaging-connection", name: string): void;
-  prepareHeldSettingsRepair?(key: string, releaseJournal?: (validate: () => void) => Promise<void>): Promise<void>;
+  prepareHeldSettingsRepair?(key: string, releaseJournal?: (selection: PreparedContentProjection) => Promise<void>): Promise<void>;
   providerCredentialRevision?(preset: MarketplaceInstalledProviderPreset, installId: string): string | null;
   /** Activation failure rolls back the recorded install; adoption preserves existing settings. */
   activate(content: ParsedContent, entry: LedgerEntry, previous: LedgerEntry | null, adopt: boolean, dir?: string, componentConsents?: readonly ComponentConsent[], select?: ContentSelection | null, validateSettingsSelection?: () => void): Promise<{ retired: Promise<void> }>;
@@ -280,17 +281,17 @@ export class ContentStore {
     };
     if (repairPendingInstall && snapshot.status === "verified" && snapshot.withheld === key) {
       if (!this.options.activation.prepareHeldSettingsRepair) throw unavailable();
-      await this.options.activation.prepareHeldSettingsRepair(key, async (validate) => {
+      await this.options.activation.prepareHeldSettingsRepair(key, async (selection) => {
         // Persist the settings fence before dropping the old ledger selection.
         const ledgerPath = join(this.options.root, "ledger.json");
         if (!updateRecoveryIdentities(ledgerPath, { add: [key] })?.has(key)) throw unavailable();
         const released = await this.ledger.remove(kind, name, {
           repairPendingInstall,
           validate: () => {
-            validate();
+            selection.validate();
             if (!updateRecoveryIdentities(ledgerPath)?.has(key)) throw unavailable();
           },
-          publish() {},
+          publish: selection.publish,
         });
         if (!released) throw unavailable();
       });
@@ -570,16 +571,20 @@ export class ContentStore {
   }
 
   /** Policy-locked source bindings cannot be removed; absent packages return null. */
-  async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy): Promise<LedgerEntry | null> {
+  async uninstall(kind: ContentKind, name: string, policy: MarketplacePolicy, expectedSelection?: LedgerEntry): Promise<LedgerEntry | null> {
     return this.mutate(async () => {
-      const entry = this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
+      const selected = this.ledger.get(kind, name);
+      if (expectedSelection && !isDeepStrictEqual(selected, expectedSelection)) {
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content selection changed before removal");
+      }
+      const entry = expectedSelection ? selected : this.ledger.list(kind, undefined, "management").find((entry) => entry.name === name);
       if (!entry) {
         await this.assertSettingsSelectionAvailable(kind, name);
         return null;
       }
-      const repairPendingInstall = this.ledger.list(kind, undefined, "repair").some((row) => row.name === name);
+      const repairPendingInstall = this.ledger.hasHeldJournal(kind, name);
       this.ledger.assertNoPendingInstall(kind, name, repairPendingInstall);
-      const repairing = this.ledger.get(kind, name) === undefined;
+      const repairing = selected === undefined;
       // An unresolved install journal cannot establish a policy binding.
       const sourceId = repairPendingInstall || (repairing && entry.origin.sourceId === null)
         ? requiredByPolicy(policy, kind, name)?.source ?? entry.origin.sourceId : entry.origin.sourceId;

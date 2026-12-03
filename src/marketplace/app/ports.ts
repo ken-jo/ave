@@ -4,6 +4,7 @@ import type { PayloadFile } from "../../plugins/contribution-approval-digest.js"
 import type { ConsentFingerprint } from "../updates/consent-record.js";
 import type { AgentPluginComponents, PackageKind, PluginAuthority } from "../catalog/types.js";
 import type { StagedContent } from "../content/store.js";
+import { isSettingsOwnedContent, type LedgerEntry } from "../content/ledger.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import type { InstallAction, InstalledPackage } from "../resolve/identity.js";
 import type { ResolvedMcpServer } from "../resolve/mcp.js";
@@ -14,6 +15,15 @@ export interface InstalledRecord extends InstalledPackage {
   /** Installed byte digest; null for MCP or missing receipts.
      * A folder digest change at the same version is a refresh. */
   digest?: string | null;
+}
+
+export function contentInstallRecord(entry: LedgerEntry): InstalledRecord {
+  const { kind, name, version, origin } = entry;
+  return {
+    kind, name,
+    version: origin.sourceId === null && isSettingsOwnedContent(kind) ? null : version,
+    sourceId: origin.sourceId, originCommit: origin.commit, authoredVersion: origin.authoredVersion, digest: origin.contentSha256,
+  };
 }
 
 /** Component approval is bound to its digest; legacy approvals without a digest cannot carry. */
@@ -55,6 +65,7 @@ export interface PluginInstallerPort {
 
 export interface ContentInstallerPort {
   list(): Promise<InstalledRecord[]>;
+  selected(): Promise<LedgerEntry[]>;
   installedComponents(name: string): Promise<AgentPluginComponents>;
   /** Adoption records activation already present in settings during migration. */
   install(staged: StagedContent, options: InstallConsentOptions & { switchSource: boolean; adopt: boolean; repairPendingInstall?: boolean; componentConsents?: readonly ComponentConsent[] }): Promise<{ action: InstallAction }>;
@@ -67,7 +78,7 @@ export interface ContentInstallerPort {
   componentApprovals(name: string): Promise<ComponentApprovalState[]>;
   callsInFlight(name: string): Promise<boolean>;
   approveComponents(name: string, installId: string, consents: readonly ReviewedComponentConsent[]): Promise<void>;
-  uninstall(kind: PackageKind, name: string, options?: { removeData: boolean }): Promise<void>;
+  uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry }): Promise<void>;
 }
 
 export interface McpInstallerPort {
