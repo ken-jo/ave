@@ -24,9 +24,12 @@ import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
+
+withSourceHostResources();
 
 describe("installed content mutation admission", () => {
   const fixture = registerSupplementalMutationAdmissionFixture();
@@ -112,7 +115,9 @@ describe("installed content mutation admission", () => {
         expect.soft(content.list()).toEqual([]);
         expect.soft(settings.get("marketplace").installedProviderPresets).toEqual([]);
         const selection = settings.getSavedMarketplaceContentSelection();
-        expect.soft(selection.status).toBe(hasPayload ? "unavailable" : "verified");
+        // A missing ledger cannot prove absence when a payload or historical snapshot survives.
+        // The committed-selector rule in docs/architecture/architecture.md keeps the repair withheld.
+        expect.soft(selection.status).toBe(retained ? "unavailable" : "verified");
         expect.soft(selection.status !== "missing" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
         expect.soft(content.lifecycle()).toContainEqual(expect.objectContaining({
           state: "withheld-ambiguous", target: expect.objectContaining({ kind: "provider", name, canRepair: false }),
