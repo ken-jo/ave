@@ -1,5 +1,5 @@
 import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +45,34 @@ afterEach(async () => {
 });
 
 describe("local content capture", () => {
+  it("captures a native artifact of self-contained build size while retaining text limits", async () => {
+    const root = join(fixture, "native");
+    const binary = join(root, "plugin.bin");
+    await mkdir(root);
+    await writeFile(join(root, "plugin.json"), JSON.stringify({
+      $schema: AGENT_PLUGINS_SCHEMA_URL, name: "native", version: "1.0.0", description: "Native build",
+      extensions: { [AVE_EXTENSION_NAMESPACE]: {
+        displayName: "Native", process: { command: "./plugin.bin" }, tools: [],
+        requires: { minAppVersion: "0.14.0", hostProtocol: "5" },
+      } },
+    }));
+    await writeFile(binary, "");
+    await truncate(binary, 63_446_114);
+    const capture = await captureLocalCandidate(await openLocalFolder(root), "plugins");
+    expect(capture?.kind).toBe("extension");
+    if (capture?.kind !== "extension") throw new Error("Expected an extension capture");
+    expect(capture.files.find(({ path }) => path === "plugin.bin")?.data.length).toBe(63_446_114);
+
+    const skill = join(fixture, "review");
+    await mkdir(skill);
+    const markdown = join(skill, "SKILL.md");
+    await writeFile(markdown, "---\nname: review\ndescription: Review code\n---\n");
+    await truncate(markdown, 8_650_753);
+    await expect(captureLocalCandidate(await openLocalFolder(skill), "skills")).rejects.toMatchObject({
+      code: "CONTENT_RULE_VIOLATION", detail: { reason: "limit", path: "SKILL.md" },
+    });
+  });
+
   it("produces two extension captures at the same version without changing the earlier bytes", async () => {
     const root = join(fixture, "extension");
     const payload = join(root, "dist", "main.js");

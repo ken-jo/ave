@@ -18,6 +18,7 @@ import type { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { aveHome, isAveHomeConfigurationRefused } from "../../shared/ave-home.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
+import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../plugins/marketplace-artifact-limits.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import { MarketplaceError } from "../errors.js";
 import { folderPolicyBlock, type PolicySource } from "../sources/policy.js";
@@ -660,9 +661,14 @@ export class LocalContent {
       for (const file of files) this.watchDirectory(source, dirname(join(folder.root.path, file.path)), watched);
     }
     const bytes = files.reduce((size, { data }) => size + data.length, 0);
+    const isBuild = capture.kind === "extension";
     const retained = [...this.sources.values()].reduce((size, item) =>
-      size + [...item.candidates.values()].reduce((total, candidate) => total + candidate.bytes, 0), 0);
-    if (retained - (source.candidates.get(key)?.bytes ?? 0) + bytes > CAPTURED_BYTES_LIMIT) {
+      size + [...item.candidates.values()].reduce((total, candidate) =>
+        total + ((candidate.capture.kind === "extension") === isBuild ? candidate.bytes : 0), 0), 0);
+    const prior = source.candidates.get(key);
+    const replacedBytes = prior && (prior.capture.kind === "extension") === isBuild ? prior.bytes : 0;
+    const limit = isBuild ? DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxTotalUncompressedBytes : CAPTURED_BYTES_LIMIT;
+    if (retained - replacedBytes + bytes > limit) {
       throw new Error("Local content exceeds the combined capture limit; unlink a source and reload");
     }
     await this.options.checkFiles(files);

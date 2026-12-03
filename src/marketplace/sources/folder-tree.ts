@@ -28,6 +28,7 @@ import { treeDigest } from "../resolve/tree-digest.js";
 import { isAgentPluginComponentEntry, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "../content/package-entry-index.js";
 import { includesExtensionBuildPath } from "../../plugins/sideload-filter.js";
+import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../plugins/marketplace-artifact-limits.js";
 import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES } from "../content/rules.js";
 import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
 import { packageInstalls, type SourceTree } from "./source-tree.js";
@@ -956,10 +957,13 @@ export class FolderTree implements SourceTree {
     if (metadataBytes > this.options.limits.maxBytes || metadataFiles.length > this.options.limits.maxFiles) {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package metadata exceeds the source capture limit");
     }
-    const rule = kind === "agent-plugin" ? CONTENT_RULES[kind] : this.options.limits;
-    const limits = {
-      maxFiles: Math.min(this.options.limits.maxFiles - metadataFiles.length, rule.maxFiles),
-      maxBytes: Math.min(this.options.limits.maxBytes - metadataBytes, rule.maxBytes),
+    const sourceLimits = kind === "plugin" ? {
+      maxFiles: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxEntryCount,
+      maxBytes: DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxTotalUncompressedBytes,
+    } : this.options.limits;
+    const limits = kind === "plugin" ? sourceLimits : {
+      maxFiles: Math.min(sourceLimits.maxFiles - metadataFiles.length, CONTENT_RULES[kind].maxFiles),
+      maxBytes: Math.min(sourceLimits.maxBytes - metadataBytes, CONTENT_RULES[kind].maxBytes),
     };
     const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
     for (const [path, reason] of this.refusedStudioSlots) {
@@ -1105,7 +1109,9 @@ export class FolderTree implements SourceTree {
       }
       const remaining = Math.max(limits.maxBytes - total, 0);
       const data = manifest?.data ?? (packageWalk || studio
-        ? await this.readCapturedFile(segments, stat, remaining, shown(relative), packageWalk?.bytes, links)
+        ? await this.readCapturedFile(segments, stat, packageWalk?.include
+          ? Math.min(remaining, DEFAULT_MARKETPLACE_ARTIFACT_LIMITS.maxEntryUncompressedBytes)
+          : remaining, shown(relative), packageWalk?.bytes, links)
         : await this.readRegular(segments, stat, remaining, shown(relative), `${limits.maxBytes} bytes in ${shown([]) || "the folder"}`));
       if (data.length > remaining) {
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package exceeds the capture byte limit");
