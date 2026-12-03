@@ -221,9 +221,14 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
   });
 
   it.each([
+    ["server.exe", [], [], true],
+    ["server.exe", ["--mode", "read"], [], true],
     ["node.exe", ["server"], ["server"], true],
     ["pwsh.exe", ["-NoProfile", "-File:server"], ["server"], true],
     ["node.exe", ["--require", "loader", "server"], [], false],
+    ["cmd.exe", ["/c", "server.cmd"], [], false],
+    ["pythonw.exe", ["server.py"], [], false],
+    ["uv.exe", ["tool", "run", "fixture-server"], [], false],
   ] as const)("passes reviewed script operands for %s %j", async (image, args, scripts, allowRememberedTrust) => {
     const cwd = resolve("resources");
     const instance = client({ command: join(cwd, image), args: [...args], cwd });

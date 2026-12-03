@@ -72,6 +72,7 @@ import {
   cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
 import { getTrustedWindowsRetry, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
+import { INTERPRETERS, PACKAGE_RUNNERS, SHELLS, WRAPPERS } from "../permissions/rules/shell-prefix-values.js";
 import {
   assertMxcHolderNotBashForm,
   isMxcExtensionBackendSelected,
@@ -2713,9 +2714,15 @@ export interface StdioSpawnCommand {
   args: string[];
 }
 
-/** Recognize only launch forms with an explicit, unambiguous script operand. */
+const WINDOWS_MCP_CODE_RUNNERS = new Set([
+  ...SHELLS, ...INTERPRETERS, ...WRAPPERS, ...PACKAGE_RUNNERS,
+  "py", "pyw", "uv", "java", "javaw", "dotnet", "cscript", "wscript", "mshta", "rundll32", "regsvr32",
+].map(name => name.toLowerCase()));
+
+/** A direct image has no script operands to seal. A code runner requires a resolved script. */
 function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd: string): readonly string[] | undefined {
-  const image = win32.basename(command).toLowerCase().replace(/\.exe$/u, "");
+  const executable = win32.basename(command).toLowerCase();
+  const image = executable.replace(/\.exe$/u, "");
   let script: string | undefined;
   if (/^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/u.test(image)) {
     script = args[0] === "--" ? args[1] : args[0]?.startsWith("-") ? undefined : args[0];
@@ -2723,6 +2730,8 @@ function reviewedWindowsMcpScripts(command: string, args: readonly string[], cwd
     const index = args.findIndex(arg => !/^-(?:noprofile|nologo|noninteractive)$/iu.test(arg));
     const option = index < 0 ? undefined : /^-file(?::(.+))?$/iu.exec(args[index] ?? "");
     if (option) script = option[1] ?? args[index + 1];
+  } else if (executable.endsWith(".exe") && !WINDOWS_MCP_CODE_RUNNERS.has(image) && !/^pythonw?(?:\d+(?:\.\d+)*)?$/u.test(image)) {
+    return [];
   }
   if (!script || script === "-" || script.startsWith("-")) return undefined;
   return [win32.resolve(cwd, script)];
