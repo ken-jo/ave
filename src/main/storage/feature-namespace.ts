@@ -308,6 +308,17 @@ export interface FeatureNamespaceHandle {
   createFile(name: string, assertStillValid?: () => void): Promise<FileHandle>;
 }
 
+/** Create and sync a fresh file through the namespace's exclusive parent-checked path. */
+export async function writeNewNamespaceFile(namespace: FeatureNamespaceHandle, name: string, body: Uint8Array): Promise<void> {
+  const handle = await namespace.createFile(name);
+  try {
+    await handle.writeFile(body);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Replace `<namespace>/<name>` with `body`. The bytes are staged as `<name>.<32 hex>.tmp`, created through the namespace's own {@link
  * FeatureNamespaceHandle.createFile} (exclusive, 0o600, under plain directories, no link followed), so a staging name nobody could have prepared;

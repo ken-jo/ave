@@ -1,8 +1,20 @@
-import { pickNativeFiles, pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
+import { pickNativeFiles, pickNativeSavePath, showNativeMessage } from "../../main/desktop-approval-presentation.js";
+import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import { homedir } from "node:os";
+import { LocalExecution, localHookConfinement } from "../../marketplace/content/local-execution.js";
+import { openLocalFolder } from "../../marketplace/content/local-content-capture.js";
+import { forgetRemovedWorkspaceReceipts, LocalContent } from "../../marketplace/content/local-content.js";
+import { FilePolicySource, folderPolicyBlock } from "../../marketplace/sources/policy.js";
+import { ConfirmationRequiredError } from "../../marketplace/errors.js";
+import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { registerShutdownHook } from "../../main/app-shutdown.js";
+import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
+import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
+import { createLogger } from "../../lib/logger.js";
+import { ipcMain, shell, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
@@ -11,11 +23,10 @@ import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { MarketplaceError } from "../../marketplace/errors.js";
 import { classifyInstall } from "../../marketplace/resolve/identity.js";
 import { isPluginWorkerConfinementActive } from "../../permissions/asrt-sandbox.js";
-import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import type { ComponentConsent } from "../../shared/git-marketplace.js";
 import { StudioCaptureError, type StudioConnectorConfirmation, type StudioLocalPreview, type StudioResult, type StudioWriteRequest } from "../../shared/plugin-studio.js";
 import { PluginStudioStore } from "../../studio/store.js";
-import { readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
+import { assertNoStoredCredentials, readLocalAgentPlugin, studioExportFiles, studioFileText, studioZip } from "../../studio/package.js";
 import { listStudioParts, resolveStudioReferences } from "../../studio/references.js";
 import { previewStudioConnector } from "../../studio/connector.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
@@ -57,7 +68,7 @@ function result<T>(run: () => Promise<T>): Promise<StudioResult<T>> {
   });
 }
 
-export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promise<InstalledContentRuntime | null>): void {
+export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promise<InstalledContentRuntime | null>) {
   const store = new PluginStudioStore((serverId) => {
     if (!deps.mcpManager) throw new Error("Connector manager is unavailable");
     return deps.mcpManager.getStudioConnectorSummary(serverId);
@@ -69,6 +80,40 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     if (!deps.mcpManager) throw new Error("Connector manager is unavailable");
     return deps.mcpManager.getStudioStoredCredentialValues();
   };
+  const workspace = () => deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined;
+  let executable: LocalExecution | undefined;
+  let local: Promise<LocalContent> | undefined;
+  const getLocal = () => {
+    const { conversationSurfaceRuntime, skillStore, agentProfileStore, personaPromptStore } = deps;
+    if (!conversationSurfaceRuntime || !skillStore || !agentProfileStore || !personaPromptStore) {
+      throw new Error("Local content runtime is unavailable");
+    }
+    local ??= FilePolicySource.open().then(async (policy) => {
+      if (deps.mcpManager && deps.scriptHookManager) {
+        executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.publication, workspace);
+      }
+      const runtime = new LocalContent({ execution: executable, activity: conversationSurfaceRuntime.publication,
+        skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
+        checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
+        onPublished: () => broadcastPromptsUpdated(deps),
+        workspaceAllowed: (path) => isAuthorizedWorkspaceProjectRoot(path) && isHostWorkspaceConsumable(path),
+        studioGuard: (name) => () => store.bindCompletedWrite(name),
+      });
+      try {
+        await runtime.restore(join(homedir(), ".agents"));
+        registerShutdownHook("local-content", () => runtime.close());
+        return runtime;
+      } catch (error) {
+        runtime.close();
+        local = undefined;
+        throw error;
+      }
+    });
+    return local;
+  };
+  if (deps.conversationSurfaceRuntime && deps.skillStore && deps.agentProfileStore && deps.personaPromptStore) {
+    void getLocal().catch(() => createLogger("local-content").warn("Local content initialization failed"));
+  }
   const pending = new Map<string, PendingInstall>();
   const channels = CHANNELS.pluginStudio;
   const sources = { skillStore: deps.skillStore, agentProfileStore: deps.agentProfileStore,
@@ -104,8 +149,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
       components: structuredClone(staged.content.components),
       // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
       // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
-      hookConfinement: isPluginWorkerConfinementActive() || (process.platform !== "win32" && isMxcExtensionBackendSelected())
-        ? process.platform === "win32" ? "unavailable" : "sandboxed" : "user-permissions",
+      hookConfinement: localHookConfinement(),
       treeDigest: staged.contentSha256, expiresAt: new Date(expires).toISOString() };
   };
   const saveExport = async (files: Files): Promise<string | null> => {
@@ -195,7 +239,87 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     const local = await readLocalAgentPlugin(selection.filePaths[0]);
     return preview(local.files, local);
   });
-  handle(channels.previewInstallDraft, async (name) => preview(await store.installableFiles(string(name, "name"))));
+  handle(channels.runLocalDraft, async (value) => {
+    const name = string(value, "name");
+    const bind = () => store.bindCompletedWrite(name);
+    await bind();
+    return (await getLocal()).add(store.localPackagePath(name), "plugins", { studioGuard: bind, studioDraft: name });
+  });
+  handle(channels.listLocalContent, async () => (await getLocal()).list(workspace()));
+  handle(channels.reloadLocalContent, async () => {
+    const runtime = await getLocal();
+    return runtime.reload(workspace());
+  });
+  handle(channels.openLocalAuthoringDirectory, async () => {
+    const path = join(homedir(), ".agents");
+    const policy = await FilePolicySource.open();
+    if (!policy.load.ok || folderPolicyBlock(policy.load.policy, path)) throw new Error("Managed policy refused the authoring directory");
+    await mkdir(path, { recursive: true });
+    const folder = await openLocalFolder(path);
+    if (folderPolicyBlock(policy.load.policy, folder.root.path)) throw new Error("Managed policy refused the authoring directory");
+    if (await shell.openPath(folder.root.path)) throw new Error("Could not open the authoring directory");
+    return null;
+  });
+  handle(channels.approveLocalExecution, async (rawId, rawApprovals) => {
+    if (!Array.isArray(rawApprovals) || rawApprovals.length > 128) throw new Error("Component approvals are invalid");
+    const approvals = rawApprovals.map((value: unknown) => {
+      if (!value || typeof value !== "object" || !("digest" in value) || typeof value.digest !== "string") {
+        throw new Error("Component approval is invalid");
+      }
+      if ("kind" in value) {
+        if (value.kind !== "hook" || !("index" in value) || typeof value.index !== "number" || !Number.isInteger(value.index)) {
+          throw new Error("Hook approval is invalid");
+        }
+        return { kind: "hook" as const, index: value.index, digest: value.digest };
+      }
+      if (!("name" in value) || typeof value.name !== "string") throw new Error("MCP approval is invalid");
+      return { name: value.name, digest: value.digest };
+    });
+    return (await getLocal()).approveExecution(string(rawId, "id"), approvals, workspace());
+  });
+  handle(channels.unlinkLocalFolder, async (id) => {
+    const runtime = await getLocal();
+    const sourceId = string(id, "id");
+    if (!runtime.list(workspace()).some((source) => source.id === sourceId && !source.automatic)) {
+      throw new Error("Local content source is unavailable");
+    }
+    await runtime.detach(sourceId);
+    return runtime.list(workspace());
+  });
+  handle(channels.trustLocalProject, async () => {
+    const project = workspace();
+    if (!project) throw new Error("Open a project before trusting local customizations");
+    const runtime = await getLocal();
+    const answer = await showNativeMessage({ type: "question", message: t("pluginStudio.trustProjectConfirm"),
+      detail: project, buttons: [t("common.cancel"), t("pluginStudio.trustProjectAccept")], defaultId: 0, cancelId: 0 });
+    if (answer?.response === 1 && workspace() === project) {
+      for (const kind of ["skills", "plugins"] as const) {
+        await runtime.add(join(project, ".agents", kind), kind, { workspace: project, automatic: true });
+      }
+    }
+    return runtime.list(workspace());
+  });
+  handle(channels.linkLocalFolder, async (mode) => {
+    if (mode !== "plugins-and-skills" && mode !== "project-skills" && mode !== "profile-skills") {
+      throw new Error("Local folder scope is invalid");
+    }
+    const project = mode === "project-skills" ? workspace() : undefined;
+    if (mode === "project-skills" && !project) throw new Error("Open a project before registering its skill folder");
+    const kind = mode === "plugins-and-skills" ? "mixed" : "skills";
+    const selection = await pickNativeFiles({ properties: ["openDirectory"] });
+    const path = selection.filePaths[0];
+    if (selection.canceled || !path) return null;
+    if (project && workspace() !== project) throw new Error("Workspace changed while choosing a skill folder");
+    const runtime = await getLocal();
+    try {
+      return await runtime.add(path, kind, { workspace: project });
+    } catch (error) {
+      if (!(error instanceof ConfirmationRequiredError)) throw error;
+      const answer = await showNativeMessage({ type: "warning", message: t("pluginStudio.networkFolderConfirm"),
+        detail: path, buttons: [t("common.cancel"), t("pluginStudio.linkFolder")], defaultId: 0, cancelId: 0 });
+      return answer?.response === 1 ? runtime.add(path, kind, { networkConsented: true, workspace: project }) : null;
+    }
+  });
   handle(channels.installFromFile, async (rawId, rawApprovals) => {
     const previewId = string(rawId, "previewId");
     const selected = pending.get(previewId);
@@ -240,4 +364,12 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     await runtime.reload();
     return { name: staged.plan.name, version: staged.plan.version, sourceId: null };
   });
+  return {
+    forgetLocalReceipts: async (intent: Parameters<LocalContent["forgetWorkspaceReceipts"]>[0]): Promise<void> => {
+      if (local || executable) await (await getLocal()).forgetWorkspaceReceipts(intent);
+      else await forgetRemovedWorkspaceReceipts(intent);
+    },
+    revokeLocalComponent: async (...[pluginId, kind, localId]: Parameters<LocalContent["revokeComponent"]>) =>
+      (await getLocal()).revokeComponent(pluginId, kind, localId, workspace()),
+  };
 }

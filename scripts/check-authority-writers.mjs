@@ -60,7 +60,7 @@ const readOnlyFs = new Set(["accessSync", "closeSync", "constants", "existsSync"
 const adapterImports = new Map([
   ["atomic-file.js", new Set(["isCommittedAtomicWriteError", "isMissingPathError", "PRIVATE_DIR_MODE", "PRIVATE_FILE_MODE"])],
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
-  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf"])],
+  ["feature-namespace.js", new Set(["openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf", "writeNewNamespaceFile"])],
   ["with-file-lock.js", new Set(["createSerialQueue", "FileLockReleaseError", "withInProcessFileQueue"])],
   ["ave-home-trust.js", new Set(["approveAveHomeTrustItems", "assertAveHomeInputWritable", "aveHomeTreeDigest", "AVE_HOME_INPUT_MAX_BYTES", "AveHomeInputSizeLimitError", "AveHomeTrustReviewError", "batchAveHomeInputWritesSync", "evaluateAveHomeTrustAtBoot", "forgetAveHomeInputSync", "getAveHomeTrustReview", "isWindowsAveHomeAuthorityPath", "readAveHomeEntrySync", "readAveHomeInput", "readAveHomeInputSync", "readAveHomeTreeDigestSync", "removeAveHomeTrustItem", "writeAveHomeInputFileSync"])],
   ["transient-fs-lock-retry.js", new Set(["retryOnTransientFsLock", "scheduleTransientFsLockRetry", "isTransientFsLockError"])],

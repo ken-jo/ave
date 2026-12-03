@@ -117,13 +117,13 @@ function projection(files: readonly AgentPluginFile[]): AgentPluginFile[] {
   return projected;
 }
 
-function assertNoStoredCredentials(files: readonly AgentPluginFile[], storedCredentials: readonly string[]): void {
+export function assertNoStoredCredentials(files: readonly AgentPluginFile[], storedCredentials: readonly string[]): void {
   if (!storedCredentials.some(Boolean)) return;
   for (const file of files) {
     const text = file.data.toString("utf8");
     for (const credential of storedCredentials) {
       if (credential && (file.data.includes(Buffer.from(credential)) || containsStoredCredential(text, credential))) {
-        throw new Error(`Studio cannot export a stored credential in ${file.path}`);
+        throw new Error(`Package contains a stored credential in ${file.path}`);
       }
     }
     if (!file.path.endsWith(".json")) continue;
@@ -156,6 +156,7 @@ export function studioZip(files: readonly AgentPluginFile[]): Buffer {
 
 export async function openStudioFolder(path: string, selected: { dev: bigint; ino: bigint }): Promise<FolderTree> {
   const platform = process.platform;
+  if (platform === "win32") throw new Error("Windows Studio folders require ordinary capture");
   const fs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: true });
   const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
   if (root.dev !== selected.dev || root.ino !== selected.ino) throw new Error("Selected package folder changed before it was read");
@@ -224,7 +225,7 @@ async function requireLocalStudioFolder(...args: Parameters<typeof requireLocalF
 }
 
 function studioFolder({ fs, platform, backingName, backingPath, checkBindings }: Awaited<ReturnType<typeof bindStudioPath>>,
-  selected: Awaited<ReturnType<typeof resolveWindowsStudioSelection>>) {
+  selected: Awaited<ReturnType<typeof resolveWindowsStudioSelection>>, rejectLinks = false) {
   const root = { path: selected.path, dev: selected.stat.dev, ino: selected.stat.ino, ancestors: selected.chain };
   const recheckSelection = async () => {
     const current = await resolveWindowsStudioSelection(backingName, fs).catch((error: unknown) => {
@@ -238,8 +239,16 @@ function studioFolder({ fs, platform, backingName, backingPath, checkBindings }:
       })) throw new StudioCaptureError("capture-stale-object", "Selected package folder changed during capture");
   };
   return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
-    limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false,
+    limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks,
     studioWindows: { backingPath, admittedPath: backingName, recheckSelection, checkBindings } });
+}
+
+export async function openWindowsStudioFolder(path: string, { rejectLinks = false } = {}): Promise<FolderTree> {
+  const binding = await bindStudioPath(path);
+  await binding.checkBindings();
+  const selected = await resolveWindowsStudioSelection(binding.backingName, binding.fs);
+  if (selected.stat.kind !== "directory") throw new Error("Select a package directory");
+  return studioFolder(binding, selected, rejectLinks);
 }
 
 /** Install preview applies the metadata exclusion to the entered name and the held handle's on-disk name. */

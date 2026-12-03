@@ -1,30 +1,33 @@
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { resolveRuntimeMcp } from "../../mcp/agent-plugin-mcp.js";
 import type { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, type PreparedPluginMcpProjection } from "../../mcp/plugin-mcp-projection.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { assertCarriedApprovalsHold, carryApprovals } from "../../plugins/plugin-contribution-trust.js";
+import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { bundledCredentialDeclaration } from "../../mcp/bundled-credential.js";
 import type { McpComponentConsent } from "../../shared/git-marketplace.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
+import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX } from "./local-content-origin.js";
 import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
 
 const log = createLogger("agent-plugin-mcp-runtime");
 
 type BundledManager = Pick<McpManager,
   | "prepareBundledGeneration"
+  | "reconnectLocalBundledServer"
+  | "revokeLocalBundledServer"
   | "assertBundledGenerationAdmitted"
   | "publishBundledGeneration"
   | "discardBundledGeneration"
   | "disconnectBundledGeneration"
   | "stageBundledCredentialDrop"
   | "registerGenerationLeaseSource"
+  | "getBundledGenerationDegraded"
 >;
 
 interface ActivePackage {
@@ -42,37 +45,42 @@ interface ActivationLeases {
   leases: number;
   retired: boolean;
   drained: Array<() => void>;
+  projections: readonly PreparedPluginMcpProjection[];
+  disconnecting?: Promise<void>;
 }
 
 function credentialDeclarations(item: InstalledAgentPluginRuntime): Record<string, string> {
+  const definitions = item.localExecution && agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).mcpServers;
   return Object.fromEntries(Object.entries(item.content.components.mcpServers)
     .filter(([, server]) => server.auth === "api-key")
-    .map(([name, server]) => [name, bundledCredentialDeclaration(server)]));
+    .map(([name, server]) => [name, bundledCredentialDeclaration(server, definitions ? definitions[name] ?? undefined : undefined)]));
 }
 
 export interface AgentPluginMcpRuntimeOptions {
   trust?: PluginMcpTrustStore;
+  local?: true;
   dataDirForPackage?: (name: string) => Promise<string>;
 }
 
-const OWNER_PREFIX = "agent-plugin/";
-
 /** Calls lease the exact published activation; updates retire old servers only after their calls drain. */
 export class AgentPluginMcpRuntime {
+  private readonly ownerPrefix: string;
   private active = new Map<string, ActivePackage>();
   private readonly activations = new Map<string, ActivationLeases>();
   private trust: PluginMcpTrustStore | undefined;
   private queue: Promise<void> = Promise.resolve();
+  private queued = 0;
 
   constructor(private readonly manager: BundledManager, private readonly options: AgentPluginMcpRuntimeOptions = {}) {
     this.trust = options.trust;
-    manager.registerGenerationLeaseSource(OWNER_PREFIX, async (pluginId, activationId) => this.acquireExact(pluginId, activationId));
+    this.ownerPrefix = options.local ? LOCAL_AGENT_PLUGIN_OWNER_PREFIX : "agent-plugin/";
+    manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => this.acquireExact(pluginId, activationId));
   }
 
   /** A lease on the exact activation; throws for one that is retired or never published. */
   acquireExact(pluginId: string, activationId: string): { release(): void } {
     const record = this.activations.get(activationId);
-    if (!record || record.retired || `${OWNER_PREFIX}${record.name}` !== pluginId) {
+    if (!record || record.retired || `${this.ownerPrefix}${record.name}` !== pluginId) {
       throw new Error(`bundled MCP generation ${activationId} of ${pluginId} is retired`);
     }
     record.leases += 1;
@@ -98,6 +106,11 @@ export class AgentPluginMcpRuntime {
     return current !== undefined && (this.activations.get(current.activationId)?.leases ?? 0) > 0;
   }
 
+  degraded(name: string) {
+    const active = this.active.get(name);
+    return active ? this.manager.getBundledGenerationDegraded(this.ownerPrefix + name, active.activationId) : [];
+  }
+
   /** Approval digests are null when legacy approvals cannot be matched to running bytes. */
   async approvals(name: string): Promise<Array<{ name: string; approvalDigest: string | null; approved: boolean; recordDigest: string | null }>> {
     const current = this.active.get(name);
@@ -111,17 +124,38 @@ export class AgentPluginMcpRuntime {
 
   private async trustStore(): Promise<PluginMcpTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("mcp");
-    this.trust = new PluginMcpTrustStore(join(dir, "approvals.json"));
+    const path = await contributionTrustPath("mcpServer", this.options.local);
+    this.trust ??= new PluginMcpTrustStore(path);
     return this.trust;
   }
 
+  async reconcileLocalReceipts(keep: LocalReceiptSelector): Promise<void> {
+    if (!this.options.local) throw new Error("Receipt reconciliation requires a local trust store");
+    const trust = await this.trustStore();
+    trust.reconcileLocalReceipts((receipt) => receipt.pluginId.startsWith(this.ownerPrefix)
+      && keep({ ...receipt, pluginId: receipt.pluginId.slice(this.ownerPrefix.length) }));
+  }
+
+  async revokeLocal(name: string, localId: string): Promise<void> {
+    await this.serialize(async () => {
+      const projection = this.active.get(name)?.projections.find(({ owner }) => owner.localId === localId);
+      if (!projection?.owner.localExecution) throw new Error("Local MCP server is unavailable");
+      const trust = await this.trustStore();
+      trust.revoke(projection);
+      await this.manager.revokeLocalBundledServer(projection);
+    });
+  }
+
   private async dataDir(name: string): Promise<string> {
+    if (this.options.local && !this.options.dataDirForPackage) {
+      return openFeatureNamespace("plugins", undefined, { role: "authority" }).childDir(`local-data/${name}`);
+    }
     return agentPluginDataDir(name, this.options.dataDirForPackage);
   }
 
   private serialize<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(work, work);
+    this.queued += 1;
+    const next = this.queue.then(work, work).finally(() => { this.queued -= 1; });
     this.queue = next.then(() => undefined, () => undefined);
     return next;
   }
@@ -131,14 +165,30 @@ export class AgentPluginMcpRuntime {
     const record = this.activations.get(activationId);
     if (record) record.retired = true;
     await this.waitForDrain(activationId);
-    await this.manager.disconnectBundledGeneration(`${OWNER_PREFIX}${name}`, activationId);
+    await this.disconnect(name, activationId, record);
+
+    if (this.options.local && record && this.active.get(name)?.generationId !== record.projections[0]?.owner.generationId) {
+      const trust = await this.trustStore();
+      for (const projection of record.projections) trust.forgetLocalGeneration(projection);
+    }
     this.activations.delete(activationId);
   }
 
-  private async removeOne(name: string): Promise<void> {
+  private disconnect(name: string, activationId: string, record?: ActivationLeases): Promise<void> {
+    if (!record) return this.manager.disconnectBundledGeneration(this.ownerPrefix + name, activationId);
+    record.disconnecting ??= this.manager.disconnectBundledGeneration(this.ownerPrefix + name, activationId);
+    return record.disconnecting;
+  }
+
+  private async removeOne(name: string, revoke = false): Promise<void> {
     const previous = this.active.get(name);
     if (!previous) return;
     this.active.delete(name);
+    if (revoke) {
+      const retiring = [...this.activations].filter(([, record]) => record.name === name);
+      for (const [, record] of retiring) record.retired = true;
+      await Promise.all(retiring.map(([activationId, record]) => this.disconnect(name, activationId, record)));
+    }
     await this.retire(name, previous.activationId);
   }
 
@@ -151,7 +201,7 @@ export class AgentPluginMcpRuntime {
     };
     try {
       for (const serverName of new Set([...Object.keys(previous?.credentialDeclarations ?? {}), ...serverNames])) {
-        restores.push(await this.manager.stageBundledCredentialDrop({ kind: "agent-plugin", name }, serverName, next[serverName]));
+        restores.push(await this.manager.stageBundledCredentialDrop({ kind: this.options.local ? "local-agent-plugin" : "agent-plugin", name }, serverName, next[serverName]));
       }
     } catch (error) {
       try { await restore(); }
@@ -162,8 +212,9 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publication resolves first; retired resolves after the predecessor drains and disconnects. */
-  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined, deferConnections = false): Promise<{ retired: Promise<void> }> {
-    const pluginId = `${OWNER_PREFIX}${item.name}`;
+  private async publishOne(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], force = false, commit?: ContentProjectionCommit, stageCredentials = commit === undefined, options?: { deferConnections?: boolean; signal?: AbortSignal }): Promise<{ retired: Promise<void> }> {
+    const { deferConnections, signal } = options ?? {};
+    const pluginId = `${this.ownerPrefix}${item.name}`;
     const previous = this.active.get(item.name);
     const nextCredentials = credentialDeclarations(item);
     const selected = new Set<string>();
@@ -175,7 +226,8 @@ export class AgentPluginMcpRuntime {
       }
       selected.add(consent.name);
     }
-    if (Object.keys(item.content.components.mcpServers).length === 0) {
+    const serverIds = Object.keys(item.content.components.mcpServers);
+    if (serverIds.length === 0) {
       if (commit && !stageCredentials) return this.prepareRemoval(item.name, commit);
       const restoreCredentials = await this.stageChangedCredentials(item.name, previous, nextCredentials, []);
       const publish = () => {
@@ -206,12 +258,13 @@ export class AgentPluginMcpRuntime {
     const activationId = force && sameGeneration ? previous.activationId : randomUUID();
     const projections = resolveRuntimeMcp(item.content.components.mcpServers, {
       packageName: item.name,
+      localExecution: item.localExecution,
       version: item.version,
       generationRoot: item.dir,
       dataDir: await this.dataDir(item.name),
       activationId,
       generationId: item.generationId,
-      approvalDigests: agentPluginComponentDigests(item.content.components, item.content.files).mcpServers,
+      approvalDigests: agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).mcpServers,
     });
     const trust = await this.trustStore();
     // Bind legacy approvals to the exact running generation bytes.
@@ -219,17 +272,21 @@ export class AgentPluginMcpRuntime {
     const newApprovals = projections.filter((projection) => selected.has(projection.owner.localId) && !trust.isApproved(projection));
     // Reload prepares declaration-bound connections while leaving stored credentials intact.
     const restoreCredentials = stageCredentials
-      ? await this.stageChangedCredentials(item.name, previous, nextCredentials, Object.keys(item.content.components.mcpServers))
+      ? await this.stageChangedCredentials(item.name, previous, nextCredentials, serverIds)
       : undefined;
     const replacing = previous !== undefined && previous.activationId !== activationId;
-    if (!this.activations.has(activationId)) this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [] });
+    if (!this.activations.has(activationId)) {
+      this.activations.set(activationId, { name: item.name, leases: 0, retired: false, drained: [], projections });
+    }
     try {
       for (const projection of newApprovals) trust.approve(projection);
       // Carry approval only for identical active-generation server bytes.
-      const carried = carryApprovals(trust, previous?.projections ?? [], projections);
+      const carried = this.options.local ? [] : carryApprovals(trust, previous?.projections ?? [], projections);
       for (const { to } of carried) newApprovals.push(to);
       const prepared = await this.manager.prepareBundledGeneration(
-        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust,
+        { pluginId, generationId: activationId }, deferConnections ? [] : projections, trust, item.localExecution ? {
+          signal, retryLocalStart: (projection, turnSignal) => this.retryLocalStart(item.name, projection, turnSignal),
+        } : undefined,
       );
       try {
         // Revalidate carried approval before changing the active generation.
@@ -264,7 +321,7 @@ export class AgentPluginMcpRuntime {
       if (activationId !== previous?.activationId) this.activations.delete(activationId);
       const rollbackErrors: unknown[] = [];
       for (const projection of newApprovals) {
-        try { trust.revoke(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
+        try { trust.rollbackApproval(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       try { await restoreCredentials?.(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       if (rollbackErrors.length > 0) {
@@ -289,8 +346,9 @@ export class AgentPluginMcpRuntime {
   }
 
   /** Publish inside the store transaction so refusal rolls back the ledger; retirement waits for draining. */
-  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections: boolean }): Promise<{ retired: Promise<void> }> {
-    return this.serialize(() => this.publishOne(item, consents, false, commit, commit === undefined, options?.deferConnections));
+  async activate(item: InstalledAgentPluginRuntime, consents: readonly McpComponentConsent[] = [], commit?: ContentProjectionCommit, options?: { deferConnections?: boolean; signal?: AbortSignal }): Promise<{ retired: Promise<void> }> {
+    const stageCredentials = commit === undefined || item.localExecution !== undefined;
+    return this.serialize(() => this.publishOne(item, consents, false, commit, stageCredentials, options));
   }
 
   private async prepareRemoval(name: string, commit: ContentProjectionCommit): Promise<{ retired: Promise<void> }> {
@@ -300,7 +358,7 @@ export class AgentPluginMcpRuntime {
       return { retired: Promise.resolve() };
     }
     const prepared = await this.manager.prepareBundledGeneration(
-      { pluginId: OWNER_PREFIX + name, generationId: randomUUID() }, [], await this.trustStore(),
+      { pluginId: this.ownerPrefix + name, generationId: randomUUID() }, [], await this.trustStore(),
     );
     try {
       await commit({
@@ -321,6 +379,30 @@ export class AgentPluginMcpRuntime {
 
   async deactivate(name: string, commit?: ContentProjectionCommit): Promise<void | { retired: Promise<void> }> {
     return this.serialize(async () => commit ? this.prepareRemoval(name, commit) : this.removeOne(name));
+  }
+
+  async deactivateLocal(name: string, revoke: boolean): Promise<void> {
+    await this.serialize(() => this.removeOne(name, revoke));
+  }
+
+  private async retryLocalStart(name: string, projection: PreparedPluginMcpProjection, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
+    // An attended turn may be the lease a queued Reload is waiting for.
+    if (this.queued > 0) return false;
+    await this.reconnectLocal(name, projection.owner.localId, projection.serverId, signal);
+    return true;
+  }
+
+  async reconnectLocal(name: string, server: string, expectedServerId?: string, signal?: AbortSignal): Promise<void> {
+    await this.serialize(async () => {
+      signal?.throwIfAborted();
+      const projection = this.active.get(name)?.projections.find(({ owner }) => owner.localId === server);
+      if (!projection || (expectedServerId !== undefined && projection.serverId !== expectedServerId)) {
+        throw new Error("Local MCP generation changed; reload local content");
+      }
+      await this.manager.reconnectLocalBundledServer(projection, await this.trustStore(),
+        (next, turnSignal) => this.retryLocalStart(name, next, turnSignal), signal);
+    });
   }
 
   async reconnect(item: InstalledAgentPluginRuntime): Promise<void> {

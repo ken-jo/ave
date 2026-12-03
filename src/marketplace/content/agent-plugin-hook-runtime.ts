@@ -1,18 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PluginHookTrustStore, type PreparedPluginHookProjection } from "../../hooks/plugin-hook-projection.js";
 import { resolveBundledArgv } from "../../plugins/resolve-bundled-argv.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { assertCarriedApprovalsHold, carryApprovals } from "../../plugins/plugin-contribution-trust.js";
+import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import type { HookComponentConsent } from "../../shared/git-marketplace.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
 import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
+import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX } from "./local-content-origin.js";
 
 interface ActiveHooks {
   item: InstalledAgentPluginRuntime;
@@ -30,18 +30,21 @@ export interface HookActivation {
 
 export interface AgentPluginHookRuntimeOptions {
   trust?: PluginHookTrustStore;
+  local?: true;
   dataDirForPackage?: (name: string) => Promise<string>;
 }
 
 export class AgentPluginHookRuntime {
+  private readonly ownerPrefix: string;
   private readonly active = new Map<string, ActiveHooks>();
   private trust: PluginHookTrustStore | undefined;
   private queue: Promise<void> = Promise.resolve();
 
   constructor(private readonly manager: ScriptHookManager, private readonly options: AgentPluginHookRuntimeOptions = {}) {
     this.trust = options.trust;
-    manager.registerGenerationLeaseSource("agent-plugin/", async (pluginId, activationId) => {
-      const name = pluginId.slice("agent-plugin/".length);
+    this.ownerPrefix = options.local ? LOCAL_AGENT_PLUGIN_OWNER_PREFIX : "agent-plugin/";
+    manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => {
+      const name = pluginId.slice(this.ownerPrefix.length);
       const current = this.active.get(name);
       if (!current || current.activationId !== activationId) throw new Error(`hook generation ${activationId} is retired`);
       current.leases += 1;
@@ -57,12 +60,33 @@ export class AgentPluginHookRuntime {
 
   private async trustStore(): Promise<PluginHookTrustStore> {
     if (this.trust) return this.trust;
-    const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("hooks");
-    this.trust = new PluginHookTrustStore(join(dir, "approvals.json"));
+    const path = await contributionTrustPath("hook", this.options.local);
+    this.trust ??= new PluginHookTrustStore(path);
     return this.trust;
   }
 
+  async reconcileLocalReceipts(keep: LocalReceiptSelector): Promise<void> {
+    if (!this.options.local) throw new Error("Receipt reconciliation requires a local trust store");
+    const trust = await this.trustStore();
+    trust.reconcileLocalReceipts((receipt) => receipt.pluginId.startsWith(this.ownerPrefix)
+      && keep({ ...receipt, pluginId: receipt.pluginId.slice(this.ownerPrefix.length) }));
+  }
+
+  async revokeLocal(name: string, localId: string): Promise<void> {
+    await this.serialize(async () => {
+      const current = this.active.get(name);
+      const projection = current?.projections.find(({ owner }) => owner.localId === localId);
+      if (!current || !projection?.owner.localExecution) throw new Error("Local hook is unavailable");
+      const trust = await this.trustStore();
+      trust.revoke(projection);
+      this.manager.publishPluginGeneration(current.projections, trust);
+    });
+  }
+
   private async dataDir(name: string): Promise<string> {
+    if (this.options.local && !this.options.dataDirForPackage) {
+      return openFeatureNamespace("plugins", undefined, { role: "authority" }).childDir(`local-data/${name}`);
+    }
     return agentPluginDataDir(name, this.options.dataDirForPackage);
   }
 
@@ -73,14 +97,17 @@ export class AgentPluginHookRuntime {
   }
 
   private async waitForDrain(record: ActiveHooks): Promise<void> {
-    if (record.leases === 0) return;
-    await new Promise<void>((resolve) => record.drained.push(resolve));
+    if (record.leases !== 0) await new Promise<void>((resolve) => record.drained.push(resolve));
+    if (this.options.local && this.active.get(record.item.name)?.item.generationId !== record.item.generationId) {
+      const trust = await this.trustStore();
+      for (const projection of record.projections) trust.forgetLocalGeneration(projection);
+    }
   }
 
   private async removeOne(name: string): Promise<void> {
     const old = this.active.get(name);
     if (!old) return;
-    this.manager.removePluginGeneration(`agent-plugin/${name}`, old.activationId);
+    this.manager.removePluginGeneration(`${this.ownerPrefix}${name}`, old.activationId);
     this.active.delete(name);
     await this.waitForDrain(old);
   }
@@ -88,7 +115,7 @@ export class AgentPluginHookRuntime {
   private async restore(record: ActiveHooks): Promise<void> {
     const trust = await this.trustStore();
     const publication = this.manager.preparePluginGeneration(record.projections, trust,
-      { pluginId: `agent-plugin/${record.item.name}`, generationId: record.activationId });
+      { pluginId: `${this.ownerPrefix}${record.item.name}`, generationId: record.activationId });
     this.active.set(record.item.name, record);
     publication.publish();
   }
@@ -109,12 +136,13 @@ export class AgentPluginHookRuntime {
 
   private async projections(item: InstalledAgentPluginRuntime, activationId: string): Promise<PreparedPluginHookProjection[]> {
     const dataDir = await this.dataDir(item.name);
-    const pluginId = `agent-plugin/${item.name}`;
-    const configDir = realpathSync(item.dir);
-    const digests = agentPluginComponentDigests(item.content.components, item.content.files).hooks;
+    const pluginId = `${this.ownerPrefix}${item.name}`;
+    const digests = agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).hooks;
     return item.content.components.hooks.map((hook, index) => {
+      const generationRoot = item.localExecution?.componentDir("hook", String(index)) ?? item.dir;
+      const configDir = realpathSync(generationRoot);
       const envEntries = Object.entries(hook.env ?? {});
-      const resolved = hook.handlerType === "http" ? { argv: [] } : resolveBundledArgv({ generationRoot: item.dir, dataDir,
+      const resolved = hook.handlerType === "http" ? { argv: [] } : resolveBundledArgv({ generationRoot, dataDir,
         argv: [...hook.command, ...envEntries.map(([, value]) => value)],
         baseFingerprint: hook.digest, label: `hook ${item.name}#${index}`, policy: "hook" });
       const command = [...resolved.argv.slice(0, hook.command.length)];
@@ -126,18 +154,22 @@ export class AgentPluginHookRuntime {
       if (approvalDigest === undefined) throw new Error(`hook ${item.name}#${index} has no approval digest`);
       return {
         owner: { pluginId, pluginVersion: item.version,
+          ...(item.localExecution ? { localExecution: item.localExecution } : {}),
           activationId, generationId: item.generationId, localId: String(index), fingerprint },
         entries: [{ id: String(index), event: hook.event as PreparedPluginHookProjection["entries"][number]["event"],
           ...(hook.matcher ? { matcher: hook.matcher } : {}), command, configDir, reviewedHash: fingerprint,
-          ...(checked ? { fileDependencies: Object.freeze(checked.files), validateTrust: () => {
+          ...(checked ? { fileDependencies: Object.freeze(checked.files) } : {}),
+          ...(checked || item.localExecution ? { validateTrust: () => {
+            item.localExecution?.assertStart();
+            if (!checked) return true;
             const current = hashHookCommandFiles(command, configDir);
             return current.errors.length === 0 && current.hash === checked.hash;
           } } : {}),
           ...(hook.handlerType ? { handlerType: hook.handlerType, http: hook.http } : {}),
           ...(hook.env ? { env: Object.fromEntries(envEntries.map(([key], offset) => [key, resolved.argv[hook.command.length + offset]!])) } : {}),
           timeoutMs: hook.timeoutMs, source: "config" }],
-        confinement: { kind: "bundled" as const, pluginId, dataDir, generationRoot: item.dir },
-        approvalDigest: checked && approvalDigest !== null ? createHash("sha256").update(approvalDigest).update(fingerprint).digest("hex") : approvalDigest,
+        confinement: { kind: "bundled" as const, pluginId, dataDir, generationRoot },
+        approvalDigest: !item.localExecution && checked && approvalDigest !== null ? createHash("sha256").update(approvalDigest).update(fingerprint).digest("hex") : approvalDigest,
       };
     });
   }
@@ -156,7 +188,7 @@ export class AgentPluginHookRuntime {
       if (commit) return this.prepareRemoval(item.name, commit);
       if (!old) return { rollback: async () => undefined, retired: Promise.resolve() };
       // Close admission now; retain old files until its running hooks drain.
-      this.manager.removePluginGeneration(`agent-plugin/${item.name}`, old.activationId);
+      this.manager.removePluginGeneration(`${this.ownerPrefix}${item.name}`, old.activationId);
       this.active.delete(item.name);
       return { rollback: async () => { await this.restore(old); }, retired: this.waitForDrain(old) };
     }
@@ -174,15 +206,15 @@ export class AgentPluginHookRuntime {
     try {
       for (const projection of newlyApproved) trust.approve(projection);
       // Carry approval only when the active generation has identical hook bytes.
-      const carried = carryApprovals(trust, old?.projections ?? [], projections);
+      const carried = this.options.local ? [] : carryApprovals(trust, old?.projections ?? [], projections);
       for (const { to } of carried) newlyApproved.push(to);
       const publication = this.manager.preparePluginGeneration(projections, trust,
-        { pluginId: `agent-plugin/${item.name}`, generationId: activationId });
+        { pluginId: `${this.ownerPrefix}${item.name}`, generationId: activationId });
       const validate = () => assertCarriedApprovalsHold(trust, carried);
       const publish = () => {
         publication.publish();
         this.active.set(item.name, { item, activationId, projections, leases: 0, drained: [] });
-        if (old) this.manager.removePluginGeneration(`agent-plugin/${item.name}`, old.activationId);
+        if (old) this.manager.removePluginGeneration(`${this.ownerPrefix}${item.name}`, old.activationId);
       };
       if (commit) await commit({ validate, publish });
       else {
@@ -193,7 +225,7 @@ export class AgentPluginHookRuntime {
       if (old) this.active.set(item.name, old);
       else this.active.delete(item.name);
       for (const projection of newlyApproved) {
-        try { trust.revoke(projection); }
+        try { trust.rollbackApproval(projection); }
         catch (rollbackError) {
           if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw rollbackError;
         }
@@ -203,7 +235,7 @@ export class AgentPluginHookRuntime {
     return {
       rollback: async () => {
         await this.removeOne(item.name);
-        for (const projection of newlyApproved) trust.revoke(projection);
+        for (const projection of newlyApproved) trust.rollbackApproval(projection);
         if (old) await this.restore(old);
       },
       retired: old ? this.waitForDrain(old) : Promise.resolve(),
@@ -221,7 +253,7 @@ export class AgentPluginHookRuntime {
       validate() {},
       publish: () => {
         if (!old) return;
-        this.manager.removePluginGeneration(`agent-plugin/${name}`, old.activationId);
+        this.manager.removePluginGeneration(`${this.ownerPrefix}${name}`, old.activationId);
         this.active.delete(name);
       },
     });

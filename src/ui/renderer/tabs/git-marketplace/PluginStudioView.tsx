@@ -6,7 +6,7 @@ import { Input } from "../../../../components/ui/input.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { studioErrorText } from "./labels.js";
-import type { PluginStudioApi, StudioAvailableParts, StudioDraft, StudioDraftView, StudioLocalPreview, StudioDiagnostic, StudioConnectorCopyPreview } from "../../../../shared/plugin-studio.js";
+import type { PluginStudioApi, LocalExecutionReview, StudioAvailableParts, StudioDraft, StudioDraftView, StudioLocalPreview, StudioDiagnostic, StudioConnectorCopyPreview } from "../../../../shared/plugin-studio.js";
 import type { ComponentConsent } from "../../../../shared/git-marketplace.js";
 
 const COMPONENT = /^[a-z][a-z0-9-]{0,62}$/u;
@@ -17,9 +17,11 @@ function DiagnosticGroup({ title, diagnostics }: { title: string; diagnostics: S
 }
 
 export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: {
-  api: PluginStudioApi; preview: StudioLocalPreview | null; onClose: () => void; onInstalled: () => void;
+  api: PluginStudioApi; preview: StudioLocalPreview | LocalExecutionReview | null; onClose: () => void; onInstalled: () => void;
 }) {
   const { t } = useTranslation();
+  const local = preview && "scope" in preview ? preview : null;
+  const installed = preview && "files" in preview ? preview : null;
   const [approved, setApproved] = useState<Record<string, boolean>>({});
   const [approvedHooks, setApprovedHooks] = useState<Record<number, boolean>>({});
   const [busy, setBusy] = useState(false);
@@ -32,7 +34,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
       .filter(([name]) => approved[name]).map(([name, server]) => ({ name, digest: server.digest }));
     selected.push(...preview.components.hooks.flatMap((hook, index) => approvedHooks[index]
       ? [{ kind: "hook" as const, index, digest: hook.digest }] : []));
-    const result = await api.installFromFile(preview.previewId, selected);
+    const result = local ? await api.approveLocalExecution(preview.previewId, selected) : await api.installFromFile(preview.previewId, selected);
     setBusy(false);
     if (!result.ok) { setFailure(studioErrorText(t, result.code)); return; }
     onInstalled();
@@ -40,28 +42,29 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
   };
   return <Dialog open={preview !== null} onOpenChange={(open) => !open && onClose()}>
     <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto" data-testid="plugin-studio:package-sheet">
-      <DialogHeader><DialogTitle>{preview?.name} {preview?.authoredVersion}</DialogTitle><DialogDescription>{preview?.description}</DialogDescription></DialogHeader>
-      {preview && <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={preview.diagnostics} />}
-      {preview?.generatedReceipt && <p className="break-all text-xs text-muted-foreground">{t("gitMarketplace.version.generatedReceipt", { receipt: preview.generatedReceipt })}</p>}
-      {preview?.incompatible && <p role="alert" className="text-sm text-destructive">
-        {t("gitMarketplace.detail.incompatible", { version: preview.incompatible.minAppVersion, app: preview.incompatible.appVersion })}
+      <DialogHeader><DialogTitle>{preview?.name} {installed?.authoredVersion}</DialogTitle><DialogDescription>{local ? <>{t("pluginStudio.localDevelopment")} · {t(local.scope === "project" ? "pluginStudio.projectScope" : "pluginStudio.profileScope")} · {local.path}</> : installed?.description}</DialogDescription></DialogHeader>
+      {installed && <DiagnosticGroup title={t("pluginStudio.lost")} diagnostics={installed.diagnostics} />}
+      {installed?.generatedReceipt && <p className="break-all text-xs text-muted-foreground">{t("gitMarketplace.version.generatedReceipt", { receipt: installed.generatedReceipt })}</p>}
+      {installed?.incompatible && <p role="alert" className="text-sm text-destructive">
+        {t("gitMarketplace.detail.incompatible", { version: installed.incompatible.minAppVersion, app: installed.incompatible.appVersion })}
       </p>}
       {preview && <div className="space-y-3 text-sm">
-        <p className="text-xs text-muted-foreground">{t("pluginStudio.installNoSource")}</p>
-        <p className="text-xs text-muted-foreground">{t("pluginStudio.provenanceNotice")}</p>
-        {preview.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2">
+        {installed && <><p className="text-xs text-muted-foreground">{t("pluginStudio.installNoSource")}</p>
+        <p className="text-xs text-muted-foreground">{t("pluginStudio.provenanceNotice")}</p></>}
+        {installed?.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2">
           <h4 className="font-mono text-xs font-semibold">{file.path}</h4>
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{file.text ?? t("pluginStudio.binaryFile")}</pre>
         </section>)}
-        {Object.entries(preview.components.mcpServers).map(([name, server]) => <label key={name} className="flex items-start gap-2 rounded-md border p-2">
+        {Object.entries(preview.components.mcpServers).filter(([name]) => !local || local.pendingMcp.includes(name)).map(([name, server]) => <label key={name} className="flex items-start gap-2 rounded-md border p-2">
           <Checkbox checked={approved[name] === true} onCheckedChange={(checked) => setApproved((current) => ({ ...current, [name]: checked === true }))} />
-          <span className="text-xs"><strong>{name}</strong> · {server.transport === "stdio" ? `${server.command} ${(server.args ?? []).join(" ")}` : server.url}<br />{t("pluginStudio.mcpConsent")}</span>
+          <span className="text-xs"><strong>{local ? t("gitMarketplace.review.mcpConsent", { name }) : name}</strong> · {server.transport === "stdio" ? `${server.command} ${(server.args ?? []).join(" ")}` : server.url}
+            {!local && <><br />{t("pluginStudio.mcpConsent")}</>}</span>
         </label>)}
-        {preview.components.hooks.length > 0 && <section className="space-y-2 rounded-md border p-3">
+        {(local ? local.pendingHooks.length : preview.components.hooks.length) > 0 && <section className="space-y-2 rounded-md border p-3">
           <h4 className="font-semibold">{t("gitMarketplace.review.hookConsentTitle")}</h4>
           <p className="text-xs text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
           <p className="text-xs text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${preview.hookConfinement}`)}</p>
-          {preview.components.hooks.map((hook, index) => <label key={index} className="flex items-start gap-2" data-testid={`plugin-studio:hook-consent:${index}`}>
+          {preview.components.hooks.map((hook, index) => (!local || local.pendingHooks.includes(index)) && <label key={index} className="flex items-start gap-2" data-testid={`plugin-studio:hook-consent:${index}`}>
             <Checkbox checked={approvedHooks[index] === true} disabled={preview.hookConfinement === "unavailable"}
               onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
             <span className="text-xs"><strong>{t("gitMarketplace.review.hookConsent", { event: hook.event })}</strong>
@@ -72,9 +75,9 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
             </span>
           </label>)}
         </section>}
-        {preview.components.routineTemplates.length > 0 && <p className="text-xs text-muted-foreground">{t("pluginStudio.routineNotScheduled")}</p>}
+        {installed && installed.components.routineTemplates.length > 0 && <p className="text-xs text-muted-foreground">{t("pluginStudio.routineNotScheduled")}</p>}
         {failure && <p className="text-destructive" role="alert">{failure}</p>}
-        <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={busy || preview.incompatible !== null} onClick={() => void install()} data-testid="plugin-studio:install-confirm">{t("pluginStudio.install")}</Button></div>
+        <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button><Button disabled={busy || (installed !== null && installed.incompatible !== null)} onClick={() => void install()} data-testid="plugin-studio:install-confirm">{t(local ? "pluginStudio.applyLocalExecution" : "pluginStudio.install")}</Button></div>
       </div>}
     </DialogContent>
   </Dialog>;
@@ -105,6 +108,7 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
   const [adaptedHooksConfirmed, setAdaptedHooksConfirmed] = useState(false);
   const [failure, setFailure] = useState("");
   const [checkoutSteps, setCheckoutSteps] = useState<string[]>([]);
+  const [localDraft, setLocalDraft] = useState<{ name: string; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = async () => {
@@ -177,10 +181,18 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
     if (result.ok && result.value) setPreview(result.value);
     else if (!result.ok) setFailure(studioErrorText(t, result.code));
   };
-  const installDraft = async () => {
-    if (!view || view.reviewStatus !== "reviewed") return;
-    const result = await api.previewInstallDraft(view.draft.name);
-    if (result.ok) setPreview(result.value); else setFailure(studioErrorText(t, result.code));
+  const runLocal = async () => {
+    if (!view) return;
+    const name = view.draft.name;
+    const result = await api.runLocalDraft(name);
+    if (!result.ok) { setFailure(studioErrorText(t, result.code)); return; }
+    setLocalDraft({ name, id: result.value.id });
+    setFailure(result.value.warning ?? "");
+  };
+  const reloadLocal = async () => {
+    const result = await api.reloadLocalContent();
+    setFailure(result.ok ? result.value.find((source) => source.id === localDraft?.id)?.warning ?? ""
+      : studioErrorText(t, result.code));
   };
   const markReviewed = async () => {
     if (!view || !confirmed) return;
@@ -271,7 +283,9 @@ export function PluginStudioView({ api, onInstalled }: { api: PluginStudioApi; o
       {view.files.map((file) => <section key={file.path} className="space-y-1 border-t pt-2"><h4 className="font-mono text-xs font-semibold">{file.path}</h4>{file.text !== null && (/^skills\/[a-z][a-z0-9-]*\/SKILL\.md$/u.test(file.path) || /^ai\.agent-connector\.ave\/prompts\/[a-z][a-z0-9-]*\.md$/u.test(file.path) || file.path === "ai.agent-connector.ave/routines.json" || file.path === "mcp.json")
         ? <Textarea className="min-h-28 font-mono text-xs" value={fileEdits[file.path] ?? ""} onChange={(event) => setFileEdits((current) => ({ ...current, [file.path]: event.target.value }))} aria-label={file.path} />
         : <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{file.text ?? t("pluginStudio.binaryFile")}</pre>}</section>)}
-      <div className="flex flex-wrap items-center gap-3"><Button disabled={!reviewed} onClick={() => void installDraft()} data-testid="plugin-studio:install">{t("pluginStudio.install")}</Button>
+      <div className="flex flex-wrap items-center gap-3">{localDraft?.name === view.draft.name
+        ? <Button onClick={() => void reloadLocal()} data-testid="plugin-studio:reload-local">{t("pluginStudio.reloadLocalContent")}</Button>
+        : <Button disabled={view.errors.length > 0} onClick={() => void runLocal()} data-testid="plugin-studio:run-local">{t("pluginStudio.runLocal")}</Button>}
         <label className="flex items-center gap-2 text-xs"><Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />{t("pluginStudio.readConfirm")}</label>
         <Button size="sm" variant="outline" disabled={!confirmed || view.errors.length > 0 || reviewed} onClick={() => void markReviewed()} data-testid="plugin-studio:mark-reviewed">{t("pluginStudio.markReviewed")}</Button>
         <label className="flex items-center gap-2 text-xs"><Checkbox checked={projection} onCheckedChange={(value) => setProjection(value === true)} />{t("pluginStudio.legacyProjection")}</label>

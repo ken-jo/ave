@@ -559,6 +559,10 @@ export async function bootstrap(
   const rootReconciliation = await reconcileWorkspaceRoots({
     source: "boot",
     permissionManager,
+    onInactive: async (intent) => {
+      const { forgetRemovedWorkspaceReceipts } = await import("./marketplace/content/local-content.js");
+      await forgetRemovedWorkspaceReceipts(intent);
+    },
     beforeRemove: async (runtimeRoot, context) => {
       const pruneOptions = { preserveRoots: context.preserveRoots };
       const errors: unknown[] = [];
@@ -709,7 +713,7 @@ export async function bootstrap(
     memoryUsageLog,
     toolRegistry,
     pluginRuntime,
-    getAvailableSkills: () => ctx.skillStore.listCatalogSync(),
+    getAvailableSkills: (workspace) => ctx.skillStore.listCatalogSync(workspace),
     getAppModelContext: (sessionId) =>
       mcpAppModelContext.buildSection(sessionId),
     mcpServerGuidanceProvider: () =>

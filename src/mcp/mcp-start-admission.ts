@@ -15,7 +15,9 @@ export function getMcpStartAdmission(): (() => void) | undefined {
 
 /** Admit one synchronous effect start. Asynchronous preparation must take another turn before its effect. */
 export function runMcpAdmittedTurn<T>(effect: () => T, admit: AveHomeAuthorityEffect | undefined = getMcpStartAdmission()): T {
-  return admit ? publishAveHomeAuthority(admit, effect) : effect();
+  if (admit && process.platform === "win32") return publishAveHomeAuthority(admit, effect);
+  admit?.();
+  return effect();
 }
 
 export function dispatchMcpRequest(transport: typeof fetch & Partial<HostFetchTransport>, input: RequestInfo | URL,

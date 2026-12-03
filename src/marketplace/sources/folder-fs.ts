@@ -75,7 +75,9 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     dev: info.dev,
     ino: info.ino,
     size: Number(info.size),
-    ...(options.studioWindows && { mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, nlink: info.nlink }),
+    mtimeNs: info.mtimeNs,
+    ctimeNs: info.ctimeNs,
+    nlink: info.nlink,
     executable: executable(info.mode),
   });
   const bindings = () => options.windowsBindings?.() ?? [];

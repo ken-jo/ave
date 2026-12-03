@@ -1,5 +1,6 @@
 // Approval covers the declaration, anchored commands and whole package tree, normalizing only the top-level version value.
 // Unpinned or indeterminate execution closures return null and always require review.
+import { localComponentClosure } from "./local-component-closure.js";
 import { createHash } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { readdir, readFile } from "node:fs/promises";
@@ -18,7 +19,7 @@ export interface PayloadFile {
 }
 
 type ApprovalClosure =
-  | { kind: "package"; treeSha256: string }
+  | { kind: "package" | "reachable" | "whole-local-package"; treeSha256: string }
   | { kind: "launcher"; spec: string; treeSha256: string }
   | { kind: "remote" };
 
@@ -108,9 +109,9 @@ function comparedBytes(file: PayloadFile): Buffer {
 }
 
 /** Hash byte-sorted "<mode> <sha256> <path>\n" records with the same version normalization. */
-export function payloadTreeSha256(files: readonly PayloadFile[]): string {
+export function payloadTreeSha256(files: readonly PayloadFile[], normalizeVersion = true): string {
   const lines = files
-    .map((file) => ({ key: Buffer.from(file.path, "utf8"), line: `${file.executable === true ? "100755" : "100644"} ${sha256Hex(comparedBytes(file))} ${file.path}\n` }))
+    .map((file) => ({ key: Buffer.from(file.path, "utf8"), line: `${file.executable === true ? "100755" : "100644"} ${sha256Hex(normalizeVersion ? comparedBytes(file) : file.data)} ${file.path}\n` }))
     .sort((a, b) => Buffer.compare(a.key, b.key));
   const hash = createHash("sha256");
   for (const { line } of lines) hash.update(line, "utf8");
@@ -200,36 +201,53 @@ function anchoredPath(token: string, baseDir: string, files: ReadonlyMap<string,
 }
 
 export function approvalDigest(component: ApprovalComponent, files: readonly PayloadFile[]): string | null {
+  return componentApproval(component, files, false).digest;
+}
+
+function componentApproval(
+  component: ApprovalComponent, files: readonly PayloadFile[], local: boolean, allowReachable = true,
+): { digest: string | null; wholePackage?: boolean; reachable?: readonly PayloadFile[] } {
   const byPath = new Map(files.map((file) => [file.path, file]));
   let closure: ApprovalClosure;
   const anchored: string[] = [];
+  const paths: string[] = [];
+  let reachable: PayloadFile[] | undefined;
   if (component.transport === "http") {
     closure = { kind: "remote" };
   } else {
-    if (component.argvs.length === 0) return null;
-    const treeSha256 = payloadTreeSha256(files);
+    if (component.argvs.length === 0) return { digest: null };
+
     let launcher: string | null = null;
     for (const [entry, argv] of component.argvs.entries()) {
       const spec = launcherSpec(argv);
       if (spec !== null) {
-        if (spec.spec === null) return null;
+        if (spec.spec === null) return { digest: null };
         launcher = launcher === null ? spec.spec : `${launcher}\n${spec.spec}`;
       }
       for (const [index, token] of argv.entries()) {
         // The launcher's registry spec (`@scope/pkg@1.2.3`, `image@sha256:…`) names no package file.
         if (spec !== null && token === spec.spec) continue;
         const path = anchoredPath(token, component.baseDir, byPath);
-        if (path === undefined) return null;
+        if (path === undefined) return { digest: null };
         if (path === null) continue;
-        anchored.push(`${entry}:${index}\0${path}\0${sha256Hex(byPath.get(path)!.data)}`);
+        const file = byPath.get(path);
+        if (!file) throw new Error("Anchored approval file is missing");
+        paths.push(path);
+        anchored.push(`${entry}:${index}\0${path}\0${sha256Hex(file.data)}`);
       }
     }
-    if (launcher !== null) closure = { kind: "launcher", spec: launcher, treeSha256 };
+    const [argv] = component.argvs;
+    reachable = local && allowReachable && launcher === null && component.argvs.length === 1 && argv
+      ? localComponentClosure(argv, paths, byPath) : undefined;
+    if (reachable) closure = { kind: "reachable", treeSha256: payloadTreeSha256(reachable, false) };
+    else if (local && (anchored.length > 0 || launcher !== null)) closure = { kind: "whole-local-package", treeSha256: payloadTreeSha256(files, false) };
+    else if (launcher !== null) closure = { kind: "launcher", spec: launcher, treeSha256: payloadTreeSha256(files) };
     // A command that names no package file and is no launcher is a command type this digest does not name.
-    else if (anchored.length > 0) closure = { kind: "package", treeSha256 };
-    else return null;
+    else if (anchored.length > 0) closure = { kind: "package", treeSha256: payloadTreeSha256(files) };
+    else return { digest: null };
   }
-  return sha256Hex(canonicalStringify({ declaration: component.declaration, anchored: anchored.sort(), closure }));
+  return { digest: sha256Hex(canonicalStringify({ declaration: component.declaration, anchored: anchored.sort(), closure })),
+    wholePackage: closure.kind === "whole-local-package", reachable };
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -293,24 +311,34 @@ export function extensionComponentDigests(manifestDocument: unknown, files: read
 }
 
 export interface AgentPluginComponentInputs {
-  mcpServers: Readonly<Record<string, { transport: "stdio"; command: string; args?: string[]; digest: string } | { transport: "http"; digest: string }>>;
+  mcpServers: Readonly<Record<string, { transport: "stdio"; command: string; args?: string[]; env?: Record<string, string>; cwd?: string; digest: string } | { transport: "http"; digest: string }>>;
   hooks: ReadonlyArray<{ command: string[]; env?: Record<string, string>; digest: string; handlerType?: "http" }>;
 }
 
 /** Agent component paths resolve from the package root, keyed by server name or hook index. */
-export function agentPluginComponentDigests(components: AgentPluginComponentInputs, files: readonly PayloadFile[]): {
-  mcpServers: Record<string, string | null>;
-  hooks: Array<string | null>;
-} {
+export function agentPluginComponentDigests(components: AgentPluginComponentInputs, files: readonly PayloadFile[], local = false) {
   const mcpServers = Object.create(null) as Record<string, string | null>;
+  const wholePackageMcp: string[] = [];
+  const wholePackageHooks: number[] = [];
+  const reachableMcp = new Map<string, readonly PayloadFile[]>();
+  const reachableHooks = new Map<number, readonly PayloadFile[]>();
   for (const [name, server] of Object.entries(components.mcpServers)) {
-    mcpServers[name] = server.transport === "http"
-      ? approvalDigest({ declaration: server.digest, baseDir: "", transport: "http", argvs: [] }, files)
-      : approvalDigest({ declaration: server.digest, baseDir: "", transport: "stdio", argvs: [[server.command, ...(server.args ?? [])]] }, files);
+    const result = server.transport === "http"
+      ? componentApproval({ declaration: server.digest, baseDir: "", transport: "http", argvs: [] }, files, local)
+      : componentApproval({ declaration: server.digest, baseDir: "", transport: "stdio",
+        argvs: [[server.command, ...(server.args ?? []), ...(local ? Object.values(server.env ?? {}) : [])]] }, files, local, server.cwd === undefined || server.cwd === `\${PLUGIN_ROOT}`);
+    mcpServers[name] = result.digest;
+    if (result.wholePackage) wholePackageMcp.push(name);
+    if (result.reachable) reachableMcp.set(name, result.reachable);
   }
-  const hooks = components.hooks.map((hook) =>
-    approvalDigest({ declaration: hook.digest, baseDir: "", transport: hook.handlerType === "http" ? "http" : "stdio", argvs: hook.handlerType === "http" ? [] : [[...hook.command, ...Object.values(hook.env ?? {})]] }, files));
-  return { mcpServers, hooks };
+  const hooks = components.hooks.map((hook, index) => {
+    const result = componentApproval({ declaration: hook.digest, baseDir: "", transport: hook.handlerType === "http" ? "http" : "stdio",
+      argvs: hook.handlerType === "http" ? [] : [[...hook.command, ...Object.values(hook.env ?? {})]] }, files, local);
+    if (result.wholePackage) wholePackageHooks.push(index);
+    if (result.reachable) reachableHooks.set(index, result.reachable);
+    return result.digest;
+  });
+  return { mcpServers, hooks, wholePackageMcp, wholePackageHooks, reachableMcp, reachableHooks };
 }
 
 /** Hash payload files once without execute bits; retained generation sealing may add those bits. */

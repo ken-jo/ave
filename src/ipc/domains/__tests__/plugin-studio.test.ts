@@ -8,9 +8,9 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import AdmZip from "adm-zip";
-import { dialog } from "electron";
+import { dialog, shell } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
@@ -28,10 +28,12 @@ import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:os", { spy: true });
 
 const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>() }));
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => handlers.set(channel, fn) },
+  shell: { openPath: vi.fn(async () => "") },
   dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })), showSaveDialog: vi.fn(async () => ({ canceled: true })) },
 }));
 
@@ -80,6 +82,13 @@ async function invoke(channel: string, event: unknown, ...args: unknown[]): Prom
 }
 
 describe("plugin Studio IPC", () => {
+  it("requires link scope before opening the folder picker", async () => {
+    await expect(invoke(CHANNELS.pluginStudio.linkLocalFolder, hostFrameEvent())).resolves.toMatchObject({
+      ok: false, code: "invalid-request", message: "Local folder scope is invalid",
+    });
+    expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+  });
+
   async function selectPackage(manifest: Record<string, unknown>, archive = false, withDescriptor = false) {
     const bytes = Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", description: "Notes", ...manifest }));
     const path = join(root, archive ? "package.zip" : "selected");
@@ -189,12 +198,17 @@ describe("plugin Studio IPC", () => {
     await expect(selectPackage({ version: "winter edition" }))
       .resolves.toMatchObject({ ok: true, value: { authoredVersion: "winter edition", generatedReceipt: expect.stringMatching(/^0\.0\.0\+t/u) } });
   });
+  async function previewReviewedFolder(studio: PluginStudioStore) {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [studio.localPackagePath("team-kit")] });
+    return invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent());
+  }
+
   async function reviewedPreview(): Promise<string> {
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "skills/review/SKILL.md", text: "---\nname: review\ndescription: Review work\n---\nReview work.\n" }] });
     await studio.reviewDraft("team-kit", draft.treeDigest);
-    const preview = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as { value: { previewId: string } };
+    const preview = await previewReviewedFolder(studio) as { value: { previewId: string } };
     return preview.value.previewId;
   }
 
@@ -244,16 +258,15 @@ describe("plugin Studio IPC", () => {
     expect(await relaunch.request()).toEqual({ ok: true });
   });
 
-  it("previews a reviewed draft while home privacy refuses extension starts", async () => {
+  it("previews a local folder while home privacy refuses extension starts", async () => {
     const studio = new PluginStudioStore();
     const draft = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "skills/review/SKILL.md", text: "---\nname: review\ndescription: Review work\n---\nReview work.\n" }] });
     await studio.reviewDraft("team-kit", draft.treeDigest);
-    setProcessPlatform("win32");
     setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "none", home: root, category: "read-back-failed", reason: "fixture" });
-    expect(await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit"))
-      .toMatchObject({ ok: true, value: { name: "team-kit", hookConfinement: "user-permissions" } });
+    expect(await previewReviewedFolder(studio))
+      .toMatchObject({ ok: true, value: { name: "team-kit", hookConfinement: expect.stringMatching(/user-permissions|sandboxed/u) } });
   });
 
   it("registers every declared channel and refuses a plugin shell", async () => {
@@ -266,10 +279,9 @@ describe("plugin Studio IPC", () => {
     const studio = new PluginStudioStore();
     const created = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin",
       files: [{ path: "skills/review/SKILL.md", text: "---\nname: review\ndescription: Review work\n---\nReview work.\n" }] });
-    expect(await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit"))
-      .toMatchObject({ ok: false, code: "invalid-request" });
+    await expect(studio.reviewedFiles("team-kit")).rejects.toThrow("must be reviewed");
     await studio.reviewDraft("team-kit", created.treeDigest);
-    const previewResult = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as { ok: boolean; value: { previewId: string } };
+    const previewResult = await previewReviewedFolder(studio) as { ok: boolean; value: { previewId: string } };
     expect(previewResult.ok).toBe(true);
     const installed = await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), previewResult.value.previewId, []) as { ok: boolean; value: unknown };
     expect(installed).toMatchObject({ ok: true, value: { name: "team-kit", version: "1.0.0", sourceId: null } });
@@ -374,14 +386,14 @@ describe("plugin Studio IPC", () => {
     const adapted = await studio.writeDraft({ name: "team-kit", adaptedHooks: [{ index: 0, command: ["node", "./server/hook.js"] }] });
     expect(adapted.errors).toEqual([]);
     await studio.reviewDraft("team-kit", adapted.treeDigest);
-    const first = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as { ok: true; value: { previewId: string;
+    const first = await previewReviewedFolder(studio) as { ok: true; value: { previewId: string;
       components: { hooks: Array<{ digest: string }> }; hookConfinement: string } };
     expect(first.ok).toBe(true);
     expect(first.value.components.hooks).toHaveLength(1);
     expect(first.value.hookConfinement).toMatch(/sandboxed|user-permissions|unavailable/);
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), first.value.previewId,
       [{ kind: "hook", index: 0, digest: "0".repeat(64) }])).toMatchObject({ ok: false, code: "invalid-request" });
-    const second = await invoke(CHANNELS.pluginStudio.previewInstallDraft, hostFrameEvent(), "team-kit") as typeof first;
+    const second = await previewReviewedFolder(studio) as typeof first;
     const consent = { kind: "hook", index: 0, digest: second.value.components.hooks[0]!.digest };
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), second.value.previewId, [consent]))
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });
@@ -896,4 +908,21 @@ it.each([
   await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
     ok: false, message: expect.stringMatching(/Archive exceeds.*limit/u),
   });
+});
+
+it("opens the fixed user authoring directory only from the host renderer", async () => {
+  const userHome = join(root, "author");
+  await mkdir(userHome);
+  const homeDirectory = vi.mocked(homedir).mockReturnValue(userHome);
+  try {
+    const handler = handlers.get(CHANNELS.pluginStudio.openLocalAuthoringDirectory);
+    if (!handler) throw new Error("Authoring directory handler was not registered");
+    expect(await handler(isolatedAppFrameEvent(), "/other/path")).toMatchObject({ ok: false });
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(await handler(hostFrameEvent(), "/other/path")).toEqual({ ok: true, value: null });
+    expect(shell.openPath).toHaveBeenCalledWith(join(userHome, ".agents"));
+    expect((await fs.stat(join(userHome, ".agents"))).isDirectory()).toBe(true);
+  } finally {
+    homeDirectory.mockRestore();
+  }
 });

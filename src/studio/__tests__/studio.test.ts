@@ -472,7 +472,7 @@ describe("Studio drafts and package projections", () => {
     expect(imported.errors).toContain("Studio drafts cannot prepare executable hook files; use node or bun for the script, or install the package from file");
     expect(imported.draft.reviewed).toBeUndefined();
     await expect(store.reviewDraft("team-kit", imported.treeDigest)).rejects.toThrow("cannot prepare executable hook files");
-    await expect(store.installableFiles("team-kit")).rejects.toThrow("must be reviewed");
+    await expect(store.reviewedFiles("team-kit")).rejects.toThrow("must be reviewed");
   });
 
   it("maps blocking hook names back in the optional export projection", async () => {

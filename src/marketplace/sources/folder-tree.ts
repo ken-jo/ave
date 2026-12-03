@@ -93,6 +93,7 @@ interface CaptureScope {
 }
 
 interface PackageWalk {
+  agentPlugin?: true;
   base: Resolved;
   scope: CaptureScope;
   evidence: AgentPluginFolderEvidence;
@@ -134,6 +135,7 @@ export interface FolderTreeOptions {
   networkConsented: boolean;
   /** Keep host-selected archive and draft reads strict. Package captures have their own link fence. */
   rejectLinks?: boolean;
+  rejectHardLinks?: boolean;
   studioWindows?: {
     backingPath(path: ReturnType<typeof splitFolderPath>): ReturnType<typeof splitFolderPath>;
     admittedPath: string;
@@ -445,7 +447,9 @@ export class FolderTree implements SourceTree {
         if (stack.length < fence.length) throw this.changed(segments, "A directory on the way to the package fence became a link");
         links += 1;
         const shown = segments.join("/");
-        if (!scope && this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
+        if (this.options.rejectLinks && (studio || !scope)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
+        }
         if (!studio && scope && (entry.ino === 0n || entry.dev === 0n)) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown}: link identity cannot be proved on this filesystem`, {
             detail: { reason: "unproved-link", path: shown },
@@ -544,6 +548,12 @@ export class FolderTree implements SourceTree {
       && current.nlink !== undefined && current.nlink <= 1n && current.nlink === expected.nlink;
   }
 
+  private sameCapturedFile(current: FolderStat | null, expected: FolderStat): boolean {
+    return current !== null && this.sameFile(current, expected)
+      && current.size === expected.size && current.executable === expected.executable
+      && current.mtimeNs === expected.mtimeNs && current.ctimeNs === expected.ctimeNs && current.nlink === expected.nlink;
+  }
+
   private async readOpenedFile(segments: readonly string[], seen: FolderIdentity, maxBytes: number, shown: string): Promise<Buffer> {
     const at = this.abs(segments);
     const fs = this.fs;
@@ -608,7 +618,8 @@ export class FolderTree implements SourceTree {
       for (const { name, stat } of entries) {
         const child = [...segments, name];
         const current = await this.lstat(child);
-        if (!current || current.kind !== stat.kind || identity(current) !== identity(stat)) {
+        if (!current || current.kind !== stat.kind || identity(current) !== identity(stat)
+          || !this.options.studioWindows && stat.kind === "file" && !this.sameCapturedFile(current, stat)) {
           throw this.changed(child, "Directory entry changed during package capture");
         }
       }
@@ -658,9 +669,49 @@ export class FolderTree implements SourceTree {
     return this.readRegular(found.segments, found.stat, maxBytes, path);
   }
 
+  async localEntries(): Promise<Array<{ name: string; kind: FolderStat["kind"] }>> {
+    await this.recheckChain([]);
+    const names = [...await this.list([], true)].sort();
+    if (names.length > this.options.limits.maxFiles) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many local content entries");
+    }
+    const entries = [];
+    for (const name of names) {
+      if (isSkippedFolderEntry(name)) continue;
+      const stat = await this.lstat([name]);
+      if (!stat) throw this.changed([name], "Entry disappeared during discovery");
+      entries.push({ name, kind: stat.kind });
+    }
+    await this.verifyDirectoryNames([], names);
+    return entries;
+  }
+
+  async readStandaloneSkillFiles(): Promise<FolderFile[]> {
+    const { base } = await this.resolvePackageRoot("");
+    const scope: CaptureScope = { fence: base.segments, links: new Map() };
+    const bytes = new Map<string, CapturedBytes>();
+    const { files } = await this.walk("", null, this.options.limits, true, {
+      base, scope, evidence: { directories: [], omissions: [] }, directories: [], metadata: new Map(), bytes,
+    });
+    await this.verifyLinks(scope);
+    await this.verifyCapturedFiles(bytes);
+    return files;
+  }
+
   async readFiles(path: string, limits = this.options.limits): Promise<FolderFile[]> {
     const { files } = await this.walk(path, null, limits, true);
     return files;
+  }
+
+  private async verifyCapturedFiles(bytes: ReadonlyMap<string, CapturedBytes>): Promise<void> {
+    for (const [path, { stat }] of bytes) {
+      const segments = path.split("/");
+      await this.recheckChain(segments.slice(0, -1));
+      const current = await this.lstat(segments);
+      if (!this.sameCapturedFile(current, stat)) {
+        throw this.changed(segments, "File changed before capture finished");
+      }
+    }
   }
 
   private async studioLookup<T>(path: string, read: (found: Resolved, scope: CaptureScope) => Promise<T>): Promise<T | null> {
@@ -740,6 +791,9 @@ export class FolderTree implements SourceTree {
   }
 
   private async readCapturedFile(segments: readonly string[], stat: FolderStat, maxBytes: number, shown: string, bytes = this.metadataBytes, scope?: CaptureScope): Promise<Buffer> {
+    if (this.options.rejectHardLinks && stat.nlink !== undefined && stat.nlink > 1n) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} is a hard-linked file`);
+    }
     const studio = this.options.studioWindows;
     const physical = segments.join("/");
     const key = studio && stat.ino !== 0n && stat.dev !== 0n ? identity(stat) : physical;
@@ -749,7 +803,7 @@ export class FolderTree implements SourceTree {
     }
     const prior = bytes.get(key) ?? this.metadataBytes.get(key);
     if (prior) {
-      if (!this.sameFile(stat, prior.stat) || prior.stat.executable !== stat.executable || prior.stat.size !== stat.size) {
+      if (!this.sameCapturedFile(stat, prior.stat)) {
         throw this.changed(segments, "File changed during capture");
       }
       if (prior.data.length > maxBytes) {
@@ -768,6 +822,9 @@ export class FolderTree implements SourceTree {
     if (studio) {
       if (scope) await this.verifyLinks(scope);
       this.studioFiles.set(physical, stat);
+    } else {
+      const after = await this.lstat(segments);
+      if (!this.sameCapturedFile(after, stat)) throw this.changed(segments, "File changed during capture");
     }
     bytes.set(key, { stat, data });
     return data;
@@ -883,14 +940,16 @@ export class FolderTree implements SourceTree {
     }
     const directories: string[] = [];
     const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: true };
-    const { files } = await this.walk(path, null, limits, true, { base, scope, evidence, directories, metadata, bytes: new Map() });
+    const bytes = new Map<string, CapturedBytes>();
+    const { files } = await this.walk(path, null, limits, true, { agentPlugin: true, base, scope, evidence, directories, metadata, bytes });
     await this.verifyLinks(scope);
+    if (!this.options.studioWindows) await this.verifyCapturedFiles(bytes);
     for (const slot of retained) {
       if (!slot) continue;
       await this.verifyLinks(slot.scope);
       await this.recheckChain(slot.target.segments.slice(0, -1));
       const current = await this.lstat(slot.target.segments);
-      if (!this.sameFile(current, slot.target.stat) || current?.executable !== slot.executable) {
+      if (!this.sameCapturedFile(current, slot.target.stat)) {
         throw this.changed(slot.target.segments, "Metadata changed during capture");
       }
     }
@@ -1071,7 +1130,7 @@ export class FolderTree implements SourceTree {
         if (evidence && index && sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
         }
-        if (packageWalk && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
+        if (packageWalk?.agentPlugin && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
           throw this.changed(childSegments, "Package metadata appeared during capture");
         }
         if (metadataSlot) {
@@ -1105,7 +1164,7 @@ export class FolderTree implements SourceTree {
               denialReason = studioOmissionReason(error);
               if (!denialReason) throw error;
             } else {
-              if (!(error instanceof MarketplaceError) || error.code !== "CONTENT_RULE_VIOLATION") throw error;
+              if (!packageWalk?.agentPlugin || !(error instanceof MarketplaceError) || error.code !== "CONTENT_RULE_VIOLATION") throw error;
               if (error.detail?.reason === "case-collision") throw error;
               denialReason = error.detail?.reason ?? "unproved-target";
             }
@@ -1122,6 +1181,7 @@ export class FolderTree implements SourceTree {
         if (entry.kind === "special" && evidence) omission = "special";
         index?.add(logicalPath, omission ? "excluded" : entry.kind === "directory" ? "directory" : "file");
         if (omission && evidence) {
+          if (!studio && !packageWalk?.agentPlugin) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${logicalPath} is not a contained regular file or directory`);
           evidence.omissions.push({ path: logicalPath, kind: omission, ...(denialReason ? { reason: denialReason } : {}) });
           if (evidence.omissions.length > limits.maxFiles) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many excluded package entries");
           continue;

@@ -8,7 +8,7 @@ import {
   type SubAgentToolScope,
 } from "../engine/subagent-runner.js";
 import {
-  AGENT_NAME_ALLOWLIST,
+  AGENT_PROFILE_SELECTOR_ALLOWLIST,
   type LoadedAgentProfile,
 } from "../main/agent-profile-store.js";
 import { renderAgentProfilePrompt } from "../engine/agent-profile-prompt.js";
@@ -109,7 +109,7 @@ export type AgentSpawnEvent = SharedAgentSpawnEvent<ChatEntry>;
 
 export interface AgentSpawnToolDeps {
   getRunner: () => SubAgentRunner | undefined;
-  getAgentProfile?: (name: string) => Promise<LoadedAgentProfile | null>;
+  getAgentProfile?: (name: string, workspace: string) => Promise<LoadedAgentProfile | null>;
   emit: (event: AgentSpawnEvent) => void;
   /** Resolves after all background terminalization work, including parent delivery. */
   _onBackgroundCompletionForTest?: (completion: Promise<void>) => void;
@@ -189,11 +189,11 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
         return spawnFailure("agent_spawn runner not configured", "error");
       }
       const agentName = typeof a.agentName === "string" ? a.agentName.trim() : "";
-      if (agentName && !AGENT_NAME_ALLOWLIST.test(agentName)) {
-        return spawnFailure(`invalid agentName: must match ${AGENT_NAME_ALLOWLIST.source}`);
+      if (agentName && !AGENT_PROFILE_SELECTOR_ALLOWLIST.test(agentName)) {
+        return spawnFailure(`invalid agentName: must match ${AGENT_PROFILE_SELECTOR_ALLOWLIST.source}`);
       }
       const profile = agentName && deps.getAgentProfile
-        ? await deps.getAgentProfile(agentName)
+        ? await deps.getAgentProfile(agentName, ctx.cwd)
         : null;
       if (agentName && !profile) {
         return spawnFailure(`agent profile not found: ${agentName}`);

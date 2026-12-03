@@ -1,9 +1,11 @@
+import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { realpathSync } from "node:fs";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import type { McpServerApproval, McpServerConfig } from "./types.js";
 import { anchorBundledCommand } from "../plugins/plugin-bundled-command.js";
 import {
   PluginContributionTrustStore,
+  type LocalReceiptSelector,
   type PluginContributionTrustRecord,
   type ProjectionTrust,
 } from "../plugins/plugin-contribution-trust.js";
@@ -11,6 +13,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 
 export interface PluginMcpOwner {
   pluginId: string;
+  localExecution?: LocalExecutionAuthority;
   pluginVersion: string;
   /** Unique runtime activation identity; excluded from durable trust keys. */
   activationId: string;
@@ -36,23 +39,43 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
   }
 
   approve(projection: PreparedPluginMcpProjection, carriedFrom?: string): void {
-    this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+    if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest);
+    else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
   }
 
   isApproved(projection: PreparedPluginMcpProjection): boolean {
-    return this.store.isApproved(projection.owner);
+    return this.record(projection) !== undefined;
   }
 
   record(projection: PreparedPluginMcpProjection): Readonly<PluginContributionTrustRecord> | undefined {
-    return this.store.record(projection.owner);
+    return this.matchingRecord(projection);
   }
 
   recordDigest(projection: PreparedPluginMcpProjection): void {
-    this.store.recordDigest(projection.owner, projection.approvalDigest);
+    if (projection.owner.localExecution) this.store.bindLocalGeneration(projection.owner, projection.approvalDigest);
+    else this.store.recordDigest(projection.owner, projection.approvalDigest);
+  }
+
+  private matchingRecord(projection: Parameters<typeof this.record>[0]): Readonly<PluginContributionTrustRecord> | undefined {
+    return projection.owner.localExecution ? this.store.localRecord(projection.owner) : this.store.record(projection.owner);
+  }
+
+  forgetLocalGeneration(projection: Parameters<typeof this.record>[0]): void {
+    this.store.forgetLocalGeneration(projection.owner);
+  }
+
+  reconcileLocalReceipts(keep: LocalReceiptSelector): void {
+    this.store.reconcileLocalReceipts(keep);
   }
 
   revoke(projection: PreparedPluginMcpProjection): void {
-    this.store.revoke(projection.owner);
+    if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
+    else this.store.revoke(projection.owner);
+  }
+
+  rollbackApproval(projection: PreparedPluginMcpProjection): void {
+    if (projection.owner.localExecution) this.forgetLocalGeneration(projection);
+    else this.revoke(projection);
   }
 }
 
@@ -120,7 +143,16 @@ function parseStaticConfig(raw: unknown, label: string): Omit<McpServerConfig, "
   return Object.freeze({ ...raw }) as Omit<McpServerConfig, "id">;
 }
 
+export function bundledMcpPackageId(owner: PluginMcpOwner): string {
+  return owner.localExecution || owner.pluginId.startsWith("agent-plugin/") ? owner.pluginId : `plugin/${owner.pluginId}`;
+}
+
 function safePrefix(owner: PluginMcpOwner): string {
+  if (owner.localExecution) {
+    const name = owner.localId.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 24);
+    const identity = sha256Hex(`${owner.pluginId}\0${owner.localId}`).slice(0, 12);
+    return `local_${name}_${identity}`;
+  }
   return `${owner.pluginId}_${owner.localId}`.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 48);
 }
 
@@ -151,7 +183,7 @@ function buildProjection(
     name: `${owner.pluginId}:${owner.localId}`,
     status: "approved",
     provenance: "user",
-    bundled: { package: owner.pluginId.startsWith("agent-plugin/") ? owner.pluginId : `plugin/${owner.pluginId}`,
+    bundled: { package: bundledMcpPackageId(owner),
       server: owner.localId, fingerprint: owner.fingerprint },
     transport: config.transport,
     ...(config.transport === "stdio" ? { allowedCommands: [config.command] } : { allowedUrls: [new URL(config.url).hostname] }),

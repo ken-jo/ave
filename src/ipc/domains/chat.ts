@@ -609,7 +609,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         : undefined;
       const personaPromptId = personaPromptIdFromUserMessage(lastUser);
       if (!personaPromptId.ok) return { ok: false, error: personaPromptId.error };
-      const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId);
+      const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
       if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
       if (resumeInterrupted) {
         const result = await runStreamTurn(
@@ -684,6 +684,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
     loop: ConversationLoop;
     deps: IpcDeps;
     surfaceRuntime: ConversationSurfaceRuntime;
+    releasePublication?: () => void;
     commandPort: ConversationCommandPort;
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
@@ -793,6 +794,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       loop,
       deps: groupDeps,
       surfaceRuntime,
+      releasePublication: isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity),
       commandPort,
       buildSink: buildGroupSink,
       turns,
@@ -887,6 +889,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
         context.unsubscribeStream();
         updateApprovalSurface({ kind: "release", sessionId: context.loop.getSessionId() });
         groupContexts.delete(id);
+        context.releasePublication?.();
         deps.releaseChatGroupLoop?.(id);
         return true;
       });
@@ -1309,7 +1312,7 @@ export function registerChatHandlers(deps: IpcDeps): void {
       let replayEntered = false;
       try {
         transport.abortSignal?.throwIfAborted();
-        const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId);
+        const personaPrompt = await resolvePersonaRolePrompt(personaPromptStore, personaPromptId.personaPromptId, conversationLoop.getSessionProjectRoot?.() ?? undefined);
         if (!personaPrompt.ok) return { ok: false, error: personaPrompt.error };
         // Resolve fresh selectors before history mutation under the same cancellable turn admission.
         const expanded = await expandFileMentionContext(conversationLoop, newText, "user-keyboard", [], transport.abortSignal);

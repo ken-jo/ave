@@ -117,7 +117,7 @@ describe("skill_load — plugin skills obey the turn's plugin scope", () => {
     const result = await loadSkill(harness, "my-user-skill", new Set<string>());
 
     expect(result.is_error).toBeFalsy();
-    expect(harness.store.load).toHaveBeenCalledWith("my-user-skill");
+    expect(harness.store.load).toHaveBeenCalledWith("my-user-skill", process.cwd());
     expect(harness.acquirePluginGeneration).not.toHaveBeenCalled();
   });
 

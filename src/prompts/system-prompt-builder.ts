@@ -97,7 +97,7 @@ export interface SystemPromptBuilderDeps {
   /** Session allow-lists may expose disabled plugins for temporary activation only. */
   getActivatablePluginIds?: () => ReadonlySet<string>;
   /** Expose skill metadata only; bodies enter context through explicit skill_load results. */
-  getAvailableSkills?: () => SkillCatalogEntry[];
+  getAvailableSkills?: (workspace?: string) => SkillCatalogEntry[];
   /** Pull active-session card context at next prompt build; slot writes must never start turns. */
   getAppModelContext?: (sessionId: string) => string;
   getBrowserPaneGuidance?: (sessionId: string) => string;
@@ -494,7 +494,7 @@ export class SystemPromptBuilder {
         name: "Available Skills Catalog",
         refresh: "per-turn",
         build: () => {
-          const allSkills = getAvailableSkills();
+          const allSkills = getAvailableSkills(this.projectContext?.projectRoot);
           // Catalog only user skills and skills owned by plugins in current tool scope; see skill-loading-policy.md.
           const activePluginIds = this.toolScope?.activePluginIds ?? new Set<string>();
           const inScope = allSkills.filter(
