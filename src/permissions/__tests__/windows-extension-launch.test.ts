@@ -10,6 +10,7 @@ import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__te
 import { McpClient } from "../../mcp/mcp-client.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
+import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plugin-mcp-projection.js";
 import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -17,7 +18,7 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
 import type { WindowsBackendEvidence } from "../windows-confinement-evidence.js";
 import { configureWindowsNoRecordPolicy, registerMxcReleaseGateRefusal } from "../windows-extension-release-gate.js";
@@ -392,6 +393,39 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC hook start"));
     await expect(run("second session")).resolves.toMatchObject({ decision: "deny" });
     expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
+  });
+
+  it("blocks MXC for a new bundled MCP activation after the trusted startup report is lost", async () => {
+    const pluginId = "lost-mcp-start";
+    const project = (activationId: string) => prepareBundledMcpProjection({
+      pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId, localId: "notes", fingerprint: "b".repeat(64),
+    }, { transport: "stdio", command, cwd }, "d".repeat(64));
+    const first = project("first");
+    const second = project("second");
+    expect(first.serverId).not.toBe(second.serverId);
+    const manager = new McpManager(new McpGovernance(join(cwd, "policy.json")), new ToolRegistry(),
+      unusedNetworkFetch, join(cwd, "servers.json"));
+    const trust = new PluginMcpTrustStore(join(cwd, "trust.json"));
+    trust.approve(first);
+    const prepare = (projection: typeof first) => runWithWindowsExtensionDesktopOwner("local", signal.signal,
+      () => manager.prepareBundledGeneration({ pluginId, generationId: projection.owner.activationId }, [projection], trust));
+    answer("yes");
+    runtime.spawn.mockImplementationOnce(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      throw new MxcProcessCleanupError("Windows extension job cleanup was not confirmed");
+    });
+
+    manager.publishBundledGeneration(await prepare(first));
+    expect(runtime.spawn).toHaveBeenCalledOnce();
+
+    try {
+      runtime.ready = true;
+      runtime.spawnHolder.mockRejectedValue(new Error("Unexpected MXC MCP start"));
+      await manager.discardBundledGeneration(await prepare(second));
+      expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
+    } finally {
+      await manager.disconnectBundledGeneration(pluginId, "first");
+    }
   });
 
   it("reuses hook trust for a new session and activation of the same installed generation", async () => {

@@ -497,9 +497,13 @@ export class McpClient {
     try {
       const admit = this.admitStart;
       const admitSpawn = admit ? () => runMcpAdmittedTurn(() => undefined, admit) : undefined;
+      const bundled = process.platform === "win32" && this.config.transport === "stdio"
+        ? this.governance.getApproval(this.config.id)?.bundled : undefined;
       this.transport = this.transportOverride
         ?? (this.config.transport === "stdio"
-          ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, startup?.signal, () => {
+          ? new StdioTransport(this.config as McpStdioServerConfig,
+            windowsExtensionJobKey("mcp-stdio", bundled?.package ?? null, bundled?.server ?? this.config.id),
+            admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
             }, this.windowsProject, this.marketplacePackage, this.retireIncumbent, this.requiresIncumbentExit)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
@@ -1821,6 +1825,7 @@ class StdioTransport implements McpTransport {
 
   constructor(
     private readonly config: McpStdioServerConfig,
+    private readonly jobKey: string,
     private readonly admitStart?: AveHomeAuthorityEffect,
     private readonly startSignal?: AbortSignal,
     private readonly assertWindowsLaunchAllowed?: () => void,
@@ -1853,10 +1858,9 @@ class StdioTransport implements McpTransport {
         `[mcp-client] stdio MCP server '${this.config.id}' cannot start before the OS sandbox gate has decided this boot's confinement`,
       );
     }
-    const jobKey = windowsExtensionJobKey("mcp-stdio", null, this.config.id);
     if (process.platform === "win32") {
       this.assertContainedNotQuarantined();
-      assertWindowsExtensionStartAvailable(jobKey, this.requiresIncumbentExit && this.retireIncumbent !== undefined);
+      assertWindowsExtensionStartAvailable(this.jobKey, this.requiresIncumbentExit && this.retireIncumbent !== undefined);
     }
     const spawnCommand = resolveStdioSpawnCommand(this.config.command, this.config.args ?? []);
     if (isRelativeHostProgram(spawnCommand.command)) {
@@ -1920,7 +1924,7 @@ class StdioTransport implements McpTransport {
       const command = resolveHostProgram(spawnCommand.command, safeEnvironment);
       const identity = mcpStdioStartIdentity(this.config);
       const start = await startTrustedWindowsExtension({
-        kind: "mcp-stdio", componentId: this.config.id, jobKey, waitingKey: mcpStdioStartKey(this.config.id),
+        kind: "mcp-stdio", componentId: this.config.id, jobKey: this.jobKey, waitingKey: mcpStdioStartKey(this.config.id),
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
         generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
         ...(this.marketplacePackage ? { assertPackageCurrent: this.marketplacePackage.assertCurrent } : {}),
