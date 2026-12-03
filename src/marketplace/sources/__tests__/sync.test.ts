@@ -431,6 +431,49 @@ describe("SourceSyncer", () => {
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: (first as { pinnedCommit: string }).pinnedCommit });
   });
 
+  it("rebuilds the active repository and preserves retained bytes even when a download must be retried", async () => {
+    const { repo, name } = fixture();
+    const pin = repo.commit({ "marketplace.json": index("acme", []) }, "first");
+    const { registry, syncer } = await setup({ runner: git.runner, retained: [pin] });
+    await registry.add({ id: "acme", origin: "custom", url: server.url(name), auth: { kind: "none" } });
+    expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pin });
+    const active = join(root, "acme", "repo.git");
+    const snapshot = join(root, "acme", "snapshots", `${pin}.json`);
+    const snapshotBytes = readFileSync(snapshot);
+    await cleanupTmpDir(join(active, "objects"));
+    await cleanupTmpDir(join(active, "refs"));
+    const damaged = fixtureContents(active);
+    expect(await syncer.sync("acme")).toMatchObject({ detail: { reason: "repository-damaged" } });
+
+    await syncer.resetLocalData("acme");
+    expect(existsSync(active)).toBe(false);
+    expect(trashLeft()).toHaveLength(1);
+    const [archive] = trashLeft();
+    if (!archive) throw new Error("Repair did not archive the repository");
+    const archived = join(root, archive, "repo.git");
+    expect(fixtureContents(archived)).toBe(damaged);
+
+    const refs = `/${name}/info/refs`;
+    server.file(refs, Buffer.from("Unavailable"), 503);
+    try {
+      expect(await syncer.sync("acme")).toMatchObject({
+        status: "failed", pinnedCommit: pin, detail: { reason: "repair-download-failed", sourceId: "acme" },
+      });
+      expect(sourceStatus(await registry.readState("acme"), false, true, true)).toMatchObject({
+        state: "broken", detail: { reason: "repair-download-failed", sourceId: "acme" },
+      });
+      expect(fixtureContents(archived)).toBe(damaged);
+      expect(readFileSync(snapshot)).toEqual(snapshotBytes);
+    } finally {
+      server.file(refs, null);
+    }
+
+    expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pin });
+    await syncer.withRepository("acme", async ({ repo }) => expect(await repo.hasCommit(pin)).toBe(true));
+    expect(fixtureContents(archived)).toBe(damaged);
+    expect(readFileSync(snapshot)).toEqual(snapshotBytes);
+  });
+
   it("offers Repair, not a dead review, when a held rewrite sits on a half-removed repository", async () => {
     const { repo, name } = fixture();
     const base = repo.commit({ "marketplace.json": index("acme", []) }, "base");

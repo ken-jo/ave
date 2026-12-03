@@ -139,6 +139,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
     "repair-failed": { sourceId: "string" },
     "repair-failed-unpinned": { sourceId: "string" },
     "repair-write-failed": { sourceId: "string" },
+    "repair-download-failed": { sourceId: "string" },
   },
   /** Unreadable user registry data blocks mutations; repair must never silently replace it. */
   SOURCE_LIST_UNREADABLE: {

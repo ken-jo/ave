@@ -503,6 +503,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
         case "repository-damaged": return t("gitMarketplace.error.localDataDamaged.repositoryDamaged", { source });
         case "repair-failed": return t("gitMarketplace.error.localDataDamaged.repairFailed", { source });
         case "repair-failed-unpinned": return t("gitMarketplace.error.localDataDamaged.repairFailedUnpinned", { source });
+        case "repair-download-failed": return t("gitMarketplace.error.localDataDamaged.repairDownloadFailed", { source });
         case "repair-write-failed": return t("gitMarketplace.error.localDataDamaged.repairWriteFailed", { source });
       }
       return unhandled(detail);

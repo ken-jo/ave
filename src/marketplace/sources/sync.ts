@@ -300,6 +300,13 @@ export class SourceSyncer {
       fetched = await this.fetchCandidate(repo, source, signal);
     } catch (error) {
       if (!isMarketplaceError(error)) throw error;
+      if ((!state.lastSync || state.lastSync.result === "SOURCE_LOCAL_DATA_DAMAGED") && await this.options.registry.hasArchivedRepository(id)) {
+        return this.recordFailure(source, {
+          code: "SOURCE_LOCAL_DATA_DAMAGED",
+          message: `could not download a replacement repository for source ${id} (${error.code}); previous repository and snapshots were preserved`,
+          detail: { reason: "repair-download-failed", sourceId: id },
+        });
+      }
       return this.recordFailure(source, error);
     }
     const { candidate, remote } = fetched;

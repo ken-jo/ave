@@ -513,10 +513,20 @@ export class SourceRegistry {
     }
   }
 
+  /** A prior repair can leave an archived repository while its replacement is still being fetched. */
+  async hasArchivedRepository(id: string): Promise<boolean> {
+    const prefix = `${TRASH_PREFIX}${id}-`;
+    const names = await readdir(this.options.root);
+    return names.some((name) => name.startsWith(prefix) && /^[0-9a-f]{12}$/u.test(name.slice(prefix.length))
+      && lstatSync(join(this.options.root, name), { throwIfNoEntry: false })?.isDirectory()
+      && lstatSync(join(this.options.root, name, "repo.git"), { throwIfNoEntry: false }) !== undefined);
+  }
+
   /** Bind both paths before moving the admitted source copy aside. */
   protected async moveAside(from: string, to: string, check: () => Promise<boolean>): Promise<void> {
     const proof = await proveRemoval({ kind: "move", path: from, destination: to }, check);
-    if (proof) await removeContent(proof);
+    if (!proof) throw new Error("Source move evidence changed");
+    await removeContent(proof);
   }
 
   private get sourcesPath(): string {
@@ -842,7 +852,8 @@ export class SourceRegistry {
      * Failed moves or pin writes must not lose the readable history boundary. */
   async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder"> | null, retainedCommits?: RetainedCommits): Promise<void> {
     return this.exclusive(async () => {
-      if (!this.get(id)) throw new Error(`no source named ${id}`);
+      const source = this.get(id);
+      if (!source) throw new Error(`no source named ${id}`);
       await this.sweepTrash(retainedCommits);
       const unreachable = () => this.sourceUnreachable(id, retainedCommits);
       const dir = join(this.options.root, id);
@@ -873,21 +884,20 @@ export class SourceRegistry {
           throw damaged("repair-write-failed", error);
         }
       };
-      if (entry && !await unreachable()) {
-        // The reviewed repair may republish a missing pin. Retained source
-        // files are still needed if the new revision does not cover their pins.
-        if (entry.isDirectory() && !kept && !lstatSync(this.statePath(id), { throwIfNoEntry: false })) {
-          await this.writeState(id, { ...FRESH_STATE });
-        }
-        return;
-      }
       if (entry?.isDirectory()) {
         // Atomically preserve state.json before moving other entries so interruption cannot lose a readable pin.
         await writeKept();
         try {
-          await bindAveHomeFiles(trash).mkdir(trash);
-          for (const name of await readdir(dir)) {
-            if (name !== "snapshots" && (name !== "state.json" || !kept)) await this.moveAside(join(dir, name), join(trash, name), unreachable);
+          const retained = !await unreachable();
+          // Archiving a Git repository preserves its bytes without making it the next sync's active copy.
+          const canArchive = async () => this.get(id) === source;
+          const entries = (await readdir(dir)).filter((name) => {
+            if (name === "snapshots" || name === "state.json" && kept) return false;
+            return !retained || name === "state.json" || name === "repo.git" && source.transport === "git";
+          });
+          if (entries.length) await bindAveHomeFiles(trash).mkdir(trash);
+          for (const name of entries) {
+            await this.moveAside(join(dir, name), join(trash, name), retained ? canArchive : unreachable);
           }
         } catch (error) {
           throw damaged(moveReason, error);
