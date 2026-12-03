@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fileSystem from "node:fs/promises";
-import { mkdtemp, mkdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PluginStudioStore } from "../store.js";
@@ -231,23 +231,71 @@ describe("Studio drafts and package projections", () => {
     expect((await importStudioArchive(join(alias, "team-kit.zip"))).files).toEqual(files);
   });
 
+  it.skipIf(process.platform === "win32")("imports the draft ZIP reached by following a link before dot-dot", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
+    const files = await store.packageFiles("team-kit");
+    const selected = studioZip(studioExportFiles(files, false, []));
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Different plugin" });
+    const other = studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, []));
+    await mkdir(join(root, "archives"));
+    await mkdir(join(root, "other", "archives"), { recursive: true });
+    await mkdir(join(root, "other", "nested"));
+    await writeFile(join(root, "archives", "kit.zip"), other);
+    await writeFile(join(root, "other", "archives", "kit.zip"), selected);
+    await symlink("other/nested", join(root, "hop"));
+    await symlink("hop/../archives", join(root, "linked-archives"));
+
+    expect((await importStudioArchive(join(root, "linked-archives", "kit.zip"))).files).toEqual(files);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    { label: "search-only parent", ancestorMode: 0o700, parentMode: 0o311 },
+    { label: "execute-only ancestor", ancestorMode: 0o111, parentMode: 0o700 },
+  ])("imports a draft ZIP with a $label", async ({ ancestorMode, parentMode }) => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const ancestor = join(root, "ancestor");
+    const parent = join(ancestor, "archives");
+    const archive = join(parent, "kit.zip");
+    await mkdir(parent, { recursive: true });
+    await writeFile(archive, studioZip(studioExportFiles(files, false, [])));
+    try {
+      await chmod(parent, parentMode);
+      await chmod(ancestor, ancestorMode);
+      const unlistable = parentMode === 0o311 ? parent : ancestor;
+      await expect(fileSystem.readdir(unlistable)).rejects.toMatchObject({ code: "EACCES" });
+      expect((await importStudioArchive(archive)).files).toEqual(files);
+    } finally {
+      await chmod(ancestor, 0o700);
+      await chmod(parent, 0o700);
+    }
+  });
+
   it.skipIf(process.platform === "win32")("refuses a draft ZIP parent linked to an automount path", async () => {
     const alias = join(root, "linked-archives");
     await symlink("/net/ave-studio-test/archives", alias);
 
     const selected = join(alias, "team-kit.zip");
-    const { lstat } = await vi.importActual<typeof fileSystem>("node:fs/promises");
+    const { lstat, realpath } = await vi.importActual<typeof fileSystem>("node:fs/promises");
     const lookup = (...args: Parameters<typeof lstat>) => {
       if (args[0] === selected || String(args[0]).startsWith("/net/")) throw new Error("Unexpected source lookup");
       return lstat(...args);
     };
     const access = vi.mocked(fileSystem.lstat).mockImplementation(lookup as typeof lstat);
+    const canonicalize = (...args: Parameters<typeof realpath>) => {
+      if (args[0] === alias || String(args[0]).startsWith("/net/")) throw new Error("Unexpected automount resolution");
+      return realpath(...args);
+    };
+    const resolve = vi.mocked(fileSystem.realpath).mockImplementation(canonicalize as typeof realpath);
     try {
       await expect(importStudioArchive(selected)).rejects.toMatchObject({
         detail: { reason: "link-to-network", path: expect.stringContaining("linked-archives") },
       });
     } finally {
       access.mockRestore();
+      resolve.mockRestore();
     }
   });
 
@@ -264,7 +312,7 @@ describe("Studio drafts and package projections", () => {
       expect(selection.stat.kind).toBe("file");
       await rename(join(parent, "replacement.zip"), archive);
       return selection.readZip(1024);
-    })).rejects.toThrow("is not the file the walk saw");
+    })).rejects.toMatchObject({ code: "capture-stale-object" });
   });
 
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {

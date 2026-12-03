@@ -339,14 +339,6 @@ export class FolderTree implements SourceTree {
     return bytes;
   }
 
-  /** A host file selection supplies the identity the opened handle must match. */
-  async readSelectedFile(path: string, selected: FolderIdentity, maxBytes: number): Promise<Buffer> {
-    if (!this.options.rejectLinks) throw new Error("Selected file capture requires strict folder link policy");
-    const found = await this.resolve(path);
-    if (found?.stat.kind !== "file") throw this.changed(path.split("/"), "Selected file is no longer a regular file");
-    return this.readRegular(found.segments, selected, maxBytes, path);
-  }
-
   private async readOnce(path: string, maxBytes: number, directoryAsMissing = true): Promise<Buffer | null> {
     const found = await this.resolve(path);
     if (!found) return null;

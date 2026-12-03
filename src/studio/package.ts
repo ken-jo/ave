@@ -1,10 +1,12 @@
 import AdmZip from "adm-zip";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
 import { basename, posix, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
-import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
+import { createNodeFolderFs, nodeFolderStat, readBoundedFolderFile, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree } from "../marketplace/sources/folder-tree.js";
-import { type FolderRoot, normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
+import { type FolderRoot, isNetworkLinkText, MAX_LINKS_PER_RESOLUTION, normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
@@ -21,7 +23,7 @@ import type { AgentPluginFile } from "../marketplace/content/agent-plugin-compon
 import { parseHookConfig } from "#hooks/hook-config";
 import { exportLegacyHooks, exportPlaceholder } from "../hooks/hook-import-export.js";
 import { StudioCaptureError, type StudioDiagnostic } from "../shared/plugin-studio.js";
-import { ConfirmationRequiredError } from "../marketplace/errors.js";
+import { ConfirmationRequiredError, MarketplaceError } from "../marketplace/errors.js";
 import { containsStoredCredential } from "../mcp/studio-credential-guard.js";
 import { checkStudioEntryPathLimits, readStudioArchiveEntries } from "./archive.js";
 
@@ -207,6 +209,60 @@ function studioFolderTree({ fs, platform }: Awaited<ReturnType<typeof bindStudio
     limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
 }
 
+async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<typeof bindStudioPath>>): Promise<string> {
+  const parent = posix.dirname(path);
+  const absolute = posix.isAbsolute(parent) ? parent : `${process.cwd()}/${parent}`;
+  const pending = absolute.split("/").reverse();
+  const resolved: string[] = [];
+  let links = 0;
+  // Inspect link text before asking the OS for a canonical path: realpath alone
+  // would follow an automount link. Each lookup uses a known name and needs only search access.
+  while (pending.length > 0) {
+    const name = pending.pop();
+    if (!name || name === ".") continue;
+    if (name === "..") {
+      resolved.pop();
+      continue;
+    }
+    const candidate = `/${[...resolved, name].join("/")}`;
+    await requireLocalFolder(candidate, platform, fs, path);
+    const entry = await fs.lstat(candidate);
+    if (entry.kind === "directory") {
+      resolved.push(name);
+      continue;
+    }
+    if (entry.kind !== "link") throw new Error("Selected ZIP parent is not a directory");
+    if (++links > MAX_LINKS_PER_RESOLUTION) throw new Error("Selected ZIP parent has too many symbolic links");
+    const target = await fs.readlink(candidate);
+    if (await isNetworkLinkText(target, platform, fs)) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${candidate} links to a network location (${target})`, {
+        detail: { reason: "link-to-network", path: candidate, target },
+      });
+    }
+    if (posix.isAbsolute(target)) resolved.length = 0;
+    pending.push(...target.split("/").reverse());
+  }
+  const canonical = await realpath(`/${resolved.join("/")}`);
+  await requireLocalFolder(canonical, platform, fs, path);
+  return posix.join(canonical, posix.basename(path));
+}
+
+async function readPosixZip(path: string, selected: BigIntStats, maxBytes: number): Promise<Buffer> {
+  if (!selected.isFile()) throw new Error("Select a zip file");
+  // A replacement FIFO must not block the open before its type can be checked.
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== selected.dev || opened.ino !== selected.ino
+      || opened.size !== selected.size || opened.mtimeNs !== selected.mtimeNs) {
+      throw new StudioCaptureError("capture-stale-object", "Selected package file changed before it was read");
+    }
+    return await readBoundedFolderFile(file, maxBytes);
+  } finally {
+    await file.close();
+  }
+}
+
 export interface StudioSelection {
   path: string;
   stat: FolderStat;
@@ -221,17 +277,11 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   const held = platform === "win32" ? await holdWindowsFolderSelection(path, windowsBindings()) : undefined;
   let result: T;
   try {
-    // Walk only the parent of a POSIX ZIP spelling. The fenced walk admits
-    // local links and checks their targets before looking up the selected leaf.
-    const zipParent = platform !== "win32" && path.toLowerCase().endsWith(".zip")
-      ? await resolveFolderRoot(posix.dirname(path), platform, fs, false, { allowIndexFile: false })
+    const zipLeaf = platform !== "win32" && path.toLowerCase().endsWith(".zip")
+      ? await resolvePosixZipLeaf(binding)
       : undefined;
-    let selectedPath = path;
-    if (zipParent) {
-      await requireLocalFolder(zipParent.path, platform, fs, path);
-      selectedPath = posix.join(zipParent.path, posix.basename(path));
-    }
-    const stat = held?.stat ?? await fs.lstat(selectedPath);
+    const selectedZip = zipLeaf ? await lstat(zipLeaf, { bigint: true }) : undefined;
+    const stat = selectedZip ? nodeFolderStat(selectedZip, platform) : held?.stat ?? await fs.lstat(path);
     result = await capture({
       path, stat,
       openFolder: () => studioFolder(binding, path, stat),
@@ -239,8 +289,8 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
       async readZip(maxBytes) {
         if (held && stat.ino === 0n) return held.readFile(maxBytes);
         if (fs.readPinnedFile) return fs.readPinnedFile(path, stat, maxBytes);
-        if (!zipParent) throw new Error("Select a zip file");
-        return studioFolderTree(binding, zipParent).readSelectedFile(posix.basename(path), stat, maxBytes);
+        if (!zipLeaf || !selectedZip) throw new Error("Select a zip file");
+        return readPosixZip(zipLeaf, selectedZip, maxBytes);
       },
     });
     await held?.finish();

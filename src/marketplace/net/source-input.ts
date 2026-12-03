@@ -401,7 +401,7 @@ async function shortNameSpelling(entries: readonly string[], name: string, at: s
 
 /** Walk with fenced lstat calls to recover spelling and identity without ungated realpath access.
  * Network link targets are rejected before access; marketplace.json selects its parent directory. */
-export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink?: boolean; allowIndexFile?: boolean }): Promise<FolderRoot> {
+export async function resolveFolderRoot(path: string, platform: NodeJS.Platform, unfenced: FolderFs, networkConsented: boolean, options?: { rejectRootLink?: boolean }): Promise<FolderRoot> {
   const fs = fenceFolderFs(unfenced, platform, { consented: networkConsented, address: path });
   const start = splitFolderPath(path, platform);
   let current: SplitPath = { root: start.root, segments: [] };
@@ -462,7 +462,7 @@ export async function resolveFolderRoot(path: string, platform: NodeJS.Platform,
       chain = [...chain, entry];
       continue;
     }
-    if (options?.allowIndexFile !== false && entry.kind === "file" && queue.length === 0 && spelled === MARKETPLACE_INDEX_FILE) break;
+    if (entry.kind === "file" && queue.length === 0 && spelled === MARKETPLACE_INDEX_FILE) break;
     throw unreadable("not-a-directory", path, `${candidate} is not a folder`);
   }
   const identity = ({ dev, ino }: FolderIdentity): FolderIdentity => ({ dev, ino });
