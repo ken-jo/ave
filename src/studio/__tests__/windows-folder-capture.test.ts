@@ -267,3 +267,30 @@ windows.each(folderCaptures)("refuses a file that gains a second link after the 
     }
   });
 });
+
+windows.each(folderCaptures)("omits refused MCP references outside the draft walk in %s", async (_name, capture) => {
+  await withVolume(async volume => {
+    const auth = { auth: "api-key", apiKeyEnv: "EXAMPLE_API_KEY" };
+    volume.file(ROOT + "\\plugin.json", JSON.stringify({
+      ...JSON.parse(MANIFEST),
+      extensions: { [AVE_EXTENSION_NAMESPACE]: { mcpAuth: { deniedCommand: auth, deniedCwd: auth, healthy: auth } } },
+    })).file(ROOT + "\\mcp.json", JSON.stringify({
+      $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+      mcpServers: {
+        deniedCommand: { type: "stdio", command: "./bin/denied.cmd" },
+        deniedCwd: { type: "stdio", command: "./server/healthy.cmd", cwd: "${PLUGIN_ROOT}/data/denied" },
+        healthy: { type: "stdio", command: "./server/healthy.cmd" },
+      },
+    })).file(ROOT + "\\server\\healthy.cmd", "fixture")
+      .link(ROOT + "\\bin\\denied.cmd", "C:\\outside\\denied.cmd")
+      .dir(ROOT + "\\data\\denied")
+      .fail(ROOT + "\\data", "EACCES");
+    const result = await capture(ROOT);
+    const mcp = JSON.parse(result.files.find(file => file.path === "mcp.json")!.data.toString());
+    const manifest = JSON.parse(result.files.find(file => file.path === "plugin.json")!.data.toString());
+    expect(Object.keys(mcp.mcpServers)).toEqual(["healthy"]);
+    expect(manifest.extensions[AVE_EXTENSION_NAMESPACE].mcpAuth).toEqual({ healthy: auth });
+    expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
+    expect(volume.paths("lstat")).toContain(ROOT + "\\data");
+  });
+});

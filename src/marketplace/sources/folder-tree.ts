@@ -660,8 +660,14 @@ export class FolderTree implements SourceTree {
     }
   }
 
-  statStudioPath(path: string): Promise<FolderStat | null> {
-    return this.studioLookup(path, async found => found.stat);
+  statStudioPath(path: string, checkDirectoryReadable = false): Promise<FolderStat | null> {
+    return this.studioLookup(path, async found => {
+      if (checkDirectoryReadable && found.stat.kind === "directory") {
+        await this.recheckChain(found.segments);
+        await this.list(found.segments, true);
+      }
+      return found.stat;
+    });
   }
 
   get studioFolderEvidence(): AgentPluginFolderEvidence | undefined {

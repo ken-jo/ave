@@ -6,7 +6,8 @@ import { AGENT_PLUGINS_SCHEMA_URL } from "../plugins/public-contract.js";
 import { openStudioFolder, type StudioSelection, withStudioSelection } from "./package.js";
 import { readStudioArchiveEntries } from "./archive.js";
 import type { FolderTree } from "../marketplace/sources/folder-tree.js";
-import { projectWindowsStudioComponents } from "../marketplace/content/agent-plugin-components.js";
+import { projectWindowsStudioComponents, windowsStudioMcpPaths } from "../marketplace/content/agent-plugin-components.js";
+import { parsePortableMcp } from "../mcp/portable-mcp.js";
 import { parseAgentPluginManifest, readManifestDocument } from "../plugins/agent-plugin-manifest.js";
 import { parseStrictJson } from "../marketplace/catalog/strict-json.js";
 import { MARKETPLACE_DESCRIPTOR_FILE } from "../marketplace/catalog/types.js";
@@ -215,6 +216,21 @@ async function importStudioTree(tree: FolderTree, hasLegacySidePath: (path: stri
     }
     for (const prefix of ["skills", "ai.agent-connector.ave", "server"]) {
       for (const file of await filesBelow(tree, prefix)) files.set(file.path, file.data);
+    }
+    const mcp = files.get("mcp.json");
+    if (evidence && mcp) {
+      const commands = new Set<string>();
+      const directories = new Set<string>();
+      for (const server of Object.values(parsePortableMcp(mcp).mcpServers)) {
+        if (server.type !== "stdio") continue;
+        const { command, cwd } = windowsStudioMcpPaths(server);
+        if (command && !files.has(command)) commands.add(command);
+        if (cwd) directories.add(cwd);
+      }
+      if (commands.size + directories.size > MAX_FILES) throw new Error("Too many package MCP paths");
+      let remaining = MAX_BYTES;
+      for (const path of commands) remaining -= (await tree.readFile(path, remaining))?.length ?? 0;
+      for (const path of directories) await tree.statStudioPath(path, true);
     }
     const ignored = [];
     for (const path of LEGACY_SIDE_PATHS) if (await hasLegacySidePath(path)) ignored.push(path);

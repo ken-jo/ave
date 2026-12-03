@@ -311,6 +311,13 @@ export function deriveAgentPluginComponents(files: readonly AgentPluginFile[], e
   return result.components;
 }
 
+export function windowsStudioMcpPaths(server: { command: string; cwd?: string }) {
+  return {
+    command: server.command.startsWith("./") ? server.command.slice(2) : undefined,
+    cwd: /^(?:\.\/|\$\{PLUGIN_ROOT\}\/)(.+)$/u.exec(server.cwd ?? "")?.[1],
+  };
+}
+
 /** Remove only claims made unusable by a Windows Studio folder refusal. */
 export function projectWindowsStudioComponents<T extends AgentPluginFile>(files: readonly T[], evidence: AgentPluginFolderEvidence) {
   const omitted = evidence.omissions.filter(isScopedStudioFolderDenial);
@@ -337,9 +344,8 @@ export function projectWindowsStudioComponents<T extends AgentPluginFile>(files:
     if (auth) projectPortableMcp(document, auth);
     for (const [name, server] of Object.entries(document.mcpServers)) {
       if (server.type !== "stdio") continue;
-      const paths = [server.command.startsWith("./") ? server.command.slice(2) : "",
-        server.cwd?.replace(/^(?:\.\/|\$\{PLUGIN_ROOT\}\/)/u, "") ?? ""];
-      if (!paths.some(path => path && isDenied(path))) continue;
+      const { command, cwd } = windowsStudioMcpPaths(server);
+      if (!(command && isDenied(command)) && !(cwd && isDenied(cwd))) continue;
       removedServers.add(name);
       delete document.mcpServers[name];
     }
