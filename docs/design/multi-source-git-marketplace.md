@@ -1502,6 +1502,8 @@ adapter for every admitted local volume. They screen the complete drive
 binding and selection chain, follow contained links in filesystem order, and
 refuse network targets before lookup. Directory identity establishes
 containment where available. Volumes without IDs use the admitted on-disk path.
+A different spelling for an ordinary entry requires a lookup that proves the
+same identity. Reparse entries require their exact listed spelling.
 Each opened file is checked against its name for kind, size, modification time,
 change time, link count and available identity before and after the read. Files
 with more than one hard link are refused. Aliases reuse verified bytes

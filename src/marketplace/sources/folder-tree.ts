@@ -267,12 +267,19 @@ export class FolderTree implements SourceTree {
     const entry = await listedWindowsChild(this.fs, this.abs(parent), name);
     if (!entry) return null;
     if (entry.kind === "link" || entry.kind === "special") {
+      // A stat of a reparse entry can follow an opaque target. Only use the listed spelling.
+      if (entry.name !== name) return null;
       const stat: FolderStat = { kind: entry.kind, dev: 0n, ino: 0n, size: 0, executable: false };
       return { name: entry.name, stat };
     }
     const segments = [...parent, entry.name];
     const stat = await this.lstatAt(this.abs(segments));
     if (!stat || stat.kind !== entry.kind) throw this.changed(segments, "Listed entry changed during capture");
+    if (entry.name !== name) {
+      if (stat.dev === 0n || stat.ino === 0n) return null;
+      const alias = await this.lstatAt(this.abs([...parent, name]));
+      if (alias?.kind !== stat.kind || alias.dev !== stat.dev || alias.ino !== stat.ino) return null;
+    }
     return { name: entry.name, stat };
   }
 

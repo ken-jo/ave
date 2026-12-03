@@ -17,8 +17,8 @@ const MANIFEST = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "fold
 const windows = it.runIf(process.platform === "win32");
 withSourceHostResources();
 
-async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof native.holdWindowsFolderSelection>) => Promise<void>, noId = false) {
-  const volume = new FakeVolume("win32", { drives: {
+async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof native.holdWindowsFolderSelection>) => Promise<void>, noId = false, caseSensitive = false) {
+  const volume = new FakeVolume("win32", { caseSensitive, drives: {
     "C:": "\\Device\\HarddiskVolume1", "X:": "\\??\\Y:\\mapped", "Y:": "\\Device\\Mup\\host\\share",
   } });
   volume.file(`${ROOT}\\plugin.json`, MANIFEST).file(PAYLOAD, "payload");
@@ -293,4 +293,23 @@ windows.each(folderCaptures)("omits refused MCP references outside the draft wal
     expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
     expect(volume.paths("lstat")).toContain(ROOT + "\\data");
   });
+});
+
+const caseCases = [
+  { sample: "case-sensitive missing target", caseSensitive: true, noId: false, target: "NOTE.txt", follows: false },
+  { sample: "case-insensitive Windows alias", caseSensitive: false, noId: false, target: "NOTE.txt", follows: true },
+  { sample: "case-insensitive alias without identity", caseSensitive: false, noId: true, target: "NOTE.txt", follows: false },
+  { sample: "exact target without identity", caseSensitive: false, noId: true, target: "note.txt", follows: true },
+].flatMap(sample => folderCaptures.map(([entry, capture]) => ({ ...sample, entry, capture })));
+
+windows.each(caseCases)("checks $sample in $entry", async ({ capture, caseSensitive, noId, target, follows }) => {
+  await withVolume(async volume => {
+    const note = ROOT + "\\server\\note.txt";
+    volume.file(note, "fixture notes").link(ROOT + "\\server\\alias.txt", target);
+    const result = await capture(ROOT);
+    const alias = result.files.find(file => file.path === "server/alias.txt");
+    expect(alias?.data.toString()).toBe(follows ? "fixture notes" : undefined);
+    if (target !== "note.txt" && !noId) expect(volume.paths("lstat")).toContain(ROOT + "\\server\\" + target);
+    expect(volume.paths("read").filter(path => path === note)).toHaveLength(1);
+  }, noId, caseSensitive);
 });
