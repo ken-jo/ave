@@ -18,7 +18,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIf, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, hasContentPayloadSync, hasSettingsRepairIntent, readPendingSettingsContent, recordLegacySettingsSupersession, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, hasContentPayloadSync, hasSettingsRepairIntent, readPendingSettingsContent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -1174,34 +1174,42 @@ export class SettingsService {
     }
   }
 
-  prepareHeldSettingsRepair(key: string): void {
-    const recovery = this.settingsRecovery;
+  private readonly heldSettingsRepairProof = (key: string): string | undefined => {
     const pending = this.pendingMarketplaceContent;
     const pendingKey = pending && pending.kind !== "unavailable" ? `${pending.kind}:${pending.name}` : undefined;
-    const source = recovery ?? this.settingsSource;
+    const source = this.settingsRecovery ?? this.settingsSource;
     if (!this.managedMarketplace || (!this.contentRepair.has(key) && pendingKey !== key)
       || !source || !this.settingsRecoverySourceMatches(source.bytes)
-      || pending?.kind === "unavailable") {
+      || pending?.kind === "unavailable" || this.settingsRecovery?.absentLedger === "retained"
+      || updateRecoveryIdentities(marketplaceLedgerPath()) === undefined) return;
+    return settingsRepairProof(this.settingsPath, key);
+  };
+
+  prepareHeldSettingsRepair(key: string): void {
+    const proof = this.heldSettingsRepairProof(key);
+    if (!proof) {
       throw new Error("Marketplace content recovery required for selection");
     }
     this.recoveryRecord = updateRecoveryIdentities(marketplaceLedgerPath(), { add: [key] });
-    if (!this.recoveryRecord?.has(key) || !this.settingsRecoverySourceMatches(source.bytes)) {
+    if (!this.recoveryRecord?.has(key) || this.heldSettingsRepairProof(key) !== proof) {
       throw new Error("Marketplace content recovery required for selection");
     }
-    if (recovery) recovery.absentLedger = undefined;
+    if (this.settingsRecovery) this.settingsRecovery.absentLedger = undefined;
     this.marketplaceSelection = "verified";
   }
 
   getSavedMarketplaceContentSelection(): MarketplaceContentSelection {
     const pending = this.pendingMarketplaceContent;
     const hold = this.settingsRecovery?.absentLedger;
+    const repairProof = this.managedMarketplace && (pending && pending.kind !== "unavailable" || this.contentRepair.size > 0)
+      ? { repairProof: this.heldSettingsRepairProof } : {};
     if (this.managedMarketplace && this.recoveryRecord === undefined) return { status: "unavailable", repair: this.contentRepair };
     if (hold) return { status: "unavailable", ...(hold === "retained" && { retainedPayload: true }), repair: this.contentRepair };
     if (pending?.kind === "unavailable" || this.marketplaceSelection === "unavailable") return {
       status: "unavailable", retainedPayload: pending?.kind === "unavailable" ? pending.retainedPayload : undefined,
       ...(this.contentRepair.size > 0 || this.recoveryRecord === undefined && isWindows()
         ? { repair: this.contentRepair } : {}),
-      ...(this.settingsRecovery?.source && this.recoveryRecord !== undefined ? { repairSourceAvailable: true } : {}),
+      ...repairProof,
     };
     const selections = this.managedMarketplace ? this.#committedMarketplaceSelectors : this.saved.marketplace.contentSelections;
     if (!selections && this.marketplaceSelection === "missing") return { status: "missing", settingsPath: this.settingsPath };
@@ -1214,6 +1222,7 @@ export class SettingsService {
         ...this.saved.marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`),
       ],
       withheld: pending ? `${pending.kind}:${pending.name}` : undefined,
+      ...repairProof,
       ...(this.contentRepair.size > 0 || isWindows() && this.recoveryRecord === undefined
         ? { repair: this.contentRepair } : {}),
     };

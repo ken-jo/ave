@@ -30,7 +30,7 @@ import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplac
 import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
 import type { PackageLifecycle, RepairTarget } from "./package-lifecycle.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
-import { ContentLedger, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, settingsRepairProof, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
+import { ContentLedger, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
@@ -287,8 +287,7 @@ export class ContentStore {
       if (!repair || !state.target.canRepair || !this.options.activation.prepareHeldSettingsRepair) throw unavailable();
       await this.options.activation.prepareHeldSettingsRepair(key);
       snapshot = settingsSelections();
-      repairBasis = snapshot.status === "verified" && snapshot.settingsPath
-        ? settingsRepairProof(snapshot.settingsPath, key) : undefined;
+      repairBasis = snapshot.repairProof?.(key);
       if (!repairBasis) throw unavailable();
     } else if (state.state === "replacing" || state.state === "settled" && state.pendingRollback) throw unavailable();
     const validate = (prepared?: LedgerEntry) => {

@@ -98,3 +98,33 @@ it("keeps proved absence after refusing the first settings selection and permits
     await cleanupTmpDir(root);
   }
 });
+it("withholds repair controls when the purported repair source cannot supply proof", async () => {
+  const { writeFile, mkdir } = await import("node:fs/promises");
+  const { contentInstallRecords } = await import("../../app/ports.js");
+  const { EMPTY_MARKETPLACE_POLICY } = await import("../../sources/policy.js");
+  const root = await mkdtemp(join(tmpdir(), "review-repair-proof-"));
+  vi.stubEnv("AVE_HOME", root);
+  try {
+    const settingsPath = settingsFilePath(root);
+    const { dirname } = await import("node:path");
+    const packages = join(root, "packages");
+    await mkdir(dirname(settingsPath), { recursive: true });
+    await mkdir(packages, { recursive: true });
+    await writeFile(settingsPath, JSON.stringify({ marketplace: [] }));
+    await writeFile(join(packages, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
+    await writeFile(join(packages, "recovery-identities.json"), JSON.stringify({ version: 1, keys: ["messaging-connection:fixture-chat"] }));
+    const settings = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace: true });
+    const store = await ContentStore.open({
+      root: packages, settingsSelections: () => settings.getSavedMarketplaceContentSelection(), sharedAuthority: settings,
+      activation: createContentActivation({ settingsService: settings } as IpcDeps),
+    });
+    const [row] = contentInstallRecords(store);
+    expect.soft(row?.repairAllowed).not.toBe(true);
+    await expect(store.install(stagedMessaging(), { repair: true })).rejects.toThrow(/recovery requires an admitted repair|Marketplace content recovery required/);
+    await expect(store.uninstall("messaging-connection", "fixture-chat", EMPTY_MARKETPLACE_POLICY)).rejects.toThrow(/Content recovery prevents removal|Marketplace content recovery required/);
+    expect(readFileSync(settingsPath, "utf8")).toBe(JSON.stringify({ marketplace: [] }));
+  } finally {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(root);
+  }
+});

@@ -90,10 +90,11 @@ interface SettingsSelectionStage {
   identity: string;
 }
 
-export type MarketplaceContentSelection =
+export type MarketplaceContentSelection = (
   | { status: "verified"; selections: Readonly<Record<string, string | null>>; withheld?: string; repair?: ReadonlyMap<string, string | null>; settingsPath?: string; declaredKeys?: readonly string[] }
   | { status: "missing"; settingsPath?: string }
-  | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null>; repairSourceAvailable?: true };
+  | { status: "unavailable"; retainedPayload?: true; repair?: ReadonlyMap<string, string | null> }
+) & { repairProof?: (key: string) => string | undefined };
 type SettingsSelections = () => MarketplaceContentSelection;
 type LedgerSelection = { validate(): void; publish(): void };
 
@@ -921,7 +922,7 @@ export class ContentLedger {
       .filter((entry) => ledgerKey(entry.kind, entry.name) === key);
     const target: RepairTarget = {
       kind, name, version: journal?.previous?.version ?? row?.version,
-      canRepair: !this.pendingReview && (!owned || settings?.status !== "unavailable" || settings.repairSourceAvailable === true),
+      canRepair: !this.pendingReview && (owned ? settings?.repairProof?.(key) !== undefined : kind === "agent-plugin" && !!journal),
     };
     const unavailable = this.pendingReview || this.lostInventory || (owned && (settings?.status === "unavailable" && !held || settings?.status === "missing" && retained.length > 0))
       || (selector !== undefined && !selected && !held);
