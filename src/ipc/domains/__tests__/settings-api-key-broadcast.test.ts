@@ -3,14 +3,15 @@ import type { IpcDeps } from "../../types.js";
 import { writePermissionSettingsFixture } from "../../../__tests__/support/permission-settings-fixture.js";
 /** MAJOR-3 regression: all 4 secret-mutation handlers broadcast SETTINGS.updated to all app windows so the reviewer tab auto-unlocks without a full reload: -
  * ave:settings:set-api-key - ave:settings:delete-api-key - ave:settings:set-web-api-key - ave:settings:delete-web-api-key - ave:settings:marketplace:set-api-key - ave:settings:marketplace:delete-api-key */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { mkdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { SETTINGS } from "../../../shared/ipc-channels.js";
 import { makeAppIpcInvoker } from "./test-helpers.js";
 import { useTempPaths } from "../../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import { systemSubagentRouteIdentity } from "../../../shared/system-subagent-model.js";
 import { getLlmVendorSettings } from "../../../shared/llm-vendor-defaults.js";
@@ -18,6 +19,7 @@ import { llmModelListCacheKey, type LlmModelListCache } from "../../../shared/ll
 import type { MarketplaceInstalledProviderPreset } from "../../../shared/marketplace-package-assets.js";
 
 const homePath = useTempPaths("settings-broadcast-", ".ave");
+withSourceHostResources();
 
 async function createSettingsHome(): Promise<string> {
   const home = homePath();
@@ -127,8 +129,8 @@ beforeEach(async () => {
   listLlmModelsFromSettingsMock.mockReset();
   listLlmModelsFromSettingsMock.mockResolvedValue({ ok: true, models: [], endpoint: "", fetchedAt: "" });
   vi.resetModules();
-  const { configureHostResources } = await import("../../../main/host-resources.js");
-  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+  const { registerSourceHostResources } = await import("../../../__tests__/support/source-host-resources.js");
+  registerSourceHostResources();
 });
 
 describe("set-api-key broadcast (M3)", () => {
@@ -1474,21 +1476,40 @@ describe("the server marketplace's theme and language lists", () => {
 it.runIf(process.platform === "win32")("keeps the selected marketplace declaration and key when a renderer removes its preset", async () => {
   const home = await createSettingsHome();
   const { SettingsService } = await import("../../../data/settings-store.js");
+  const { ContentStore } = await import("../../../marketplace/content/store.js");
+  const { treeDigest } = await import("../../../marketplace/resolve/plugin-ladder.js");
+  const { createContentActivation } = await import("../marketplace-content.js");
   const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
   const { marketplaceProviderPresetSecretKey } = await import("../../../shared/marketplace-package-assets.js");
   const { setAveHomeConfigurationOwner } = await import("../../../shared/ave-home-configuration-access.js");
   setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+  onTestFinished(() => setAveHomeConfigurationOwner(undefined));
   const settings = new SettingsService({ userDataPath: home, encryption: unavailableSecretEncryption, secretPolicy: "development" });
   const preset = {
     providerId: "fixture-router", label: "Fixture Router", baseUrl: "https://router.example.test/v1",
     defaultModel: "fixture", modelOptions: ["fixture"], requiresApiKey: true,
   };
-  const selection = { "provider:fixture-router": "10000000-1000-4000-8000-100000000000" };
-  await settings.installMarketplaceProviderPreset(preset, selection);
+  const deps = { ...makeDeps([]), settingsService: settings } as unknown as IpcDeps;
+  const store = await ContentStore.open({
+    root: join(home, "packages"),
+    sharedAuthority: settings,
+    settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    activation: createContentActivation(deps),
+  });
+  const files = [{ path: "provider.json", data: Buffer.from(JSON.stringify(preset)), executable: false }];
+  const { entry } = await store.install({
+    plan: {
+      kind: "provider", name: preset.providerId, version: "1.0.0", sourceId: "fixture",
+      sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40),
+      minAppVersion: "0.0.0", packagePath: `providers/${preset.providerId}`,
+    },
+    content: { kind: "provider", preset }, files, contentSha256: treeDigest(files), minAppVersion: null, hostProtocol: null,
+  });
+  const selection = { "provider:fixture-router": requiredFixture(entry.origin.installId) };
   const credential = marketplaceProviderPresetSecretKey(preset.providerId);
   await settings.setSecret(credential, "fixture key");
   const { registerSettingsHandlers } = await import("../settings.js");
-  const unregister = registerSettingsHandlers({ ...makeDeps([]), settingsService: settings } as unknown as IpcDeps);
+  const unregister = registerSettingsHandlers(deps);
   try {
     const rejected = await invoke("ave:settings:update", { marketplace: { installedProviderPresets: [] } });
     expect(settings.getSaved("marketplace").contentSelections).toEqual(selection);
@@ -1502,7 +1523,6 @@ it.runIf(process.platform === "win32")("keeps the selected marketplace declarati
     expect(settings.getSaved("marketplace").updateCheckEnabled).toBe(false);
   } finally {
     unregister();
-    setAveHomeConfigurationOwner(undefined);
   }
 });
 

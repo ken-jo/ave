@@ -191,7 +191,7 @@ async function checkRecoverySource(
   const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(target)));
   const action = (boot: typeof first) => step === "remove"
     ? boot.content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)
-    : boot.content.install(target, { switchSource: true, assertConsent: consent });
+    : boot.content.install(target, { switchSource: true, repair: true, assertConsent: consent });
   const repair = step === "remove" || step === "reinstall";
   if (repair && keys.includes(targetKey) && payload !== "absent") {
     await expect(action(first)).rejects.toThrow("recovery");
@@ -216,13 +216,17 @@ async function checkRecoverySource(
     if (repair && keys.includes(targetKey)) {
       await action(next);
       const active = next.settings.getSavedMarketplaceContentSelection();
-      const { settingsRevisions: [revision] } = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      const { settingsRevisions: [revision], settingsRepairs } = JSON.parse(readFileSync(ledgerPath, "utf8"));
       expect(active).toMatchObject({ status: "verified", selections: { [targetKey]: revision.origin.installId } });
       expect(revision.settingsBinding?.removed).toBe(step === "remove" ? true : undefined);
       expect(revision.settingsBinding).not.toHaveProperty("predecessor");
       if (step === "reinstall") expect(consent).toHaveBeenCalled();
       if (source === "A") expect(next.settings.getSaved("features")?.onboardingCompleted).toBe(false);
-      assertRecord(keys.filter((key) => key !== targetKey));
+      // The repair fence retains the key while its exact selector resolves it.
+      expect(settingsRepairs[targetKey]).toMatchObject({ installId: revision.origin.installId });
+      assertRecord(keys);
+      const reopened = await reopenRecovery(options, packages);
+      expect(reopened.view.marketplaceRecoveryPackages?.toSorted() ?? []).toEqual(keys.filter((key) => key !== targetKey));
     } else assertRecord(keys);
   }
   if (movedPayload) expect(readFileSync(join(moved, "1.0.0", "provider.json"), "utf8")).toBe("retained evidence");
@@ -448,7 +452,7 @@ async function checkRecoveryMatrix(
   const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(target)));
   const repair = (content: storeModule.ContentStore) => step === "remove"
     ? content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)
-    : content.install(target, { switchSource: true, assertConsent: consent });
+    : content.install(target, { switchSource: true, repair: true, assertConsent: consent });
   const payloadProbe = vi.spyOn(ledgerModule.ContentLedger.prototype, "refreshMissingInventory");
   try {
     const mutating = step === "remove" || step === "reinstall";
@@ -474,7 +478,11 @@ async function checkRecoveryMatrix(
     }
     const ready = sameBoot || !held ? first : await reopenRecovery(options, packageRoot);
     if (ready !== first) await observe(ready, false);
-    if (step === "reinstall" && !sameBoot) await expect(ready.content.install(target)).rejects.toThrow("switches its source");
+    if (step === "reinstall" && !sameBoot) {
+      await expect(ready.content.install(target, { switchSource: true })).rejects.toMatchObject({
+        code: "PACKAGE_ID_CONFLICT", message: "Content recovery requires an admitted repair",
+      });
+    }
     payloadProbe.mockClear();
     const prepare = vi.spyOn(ready.settings, "prepareHeldSettingsRepair");
     try {
@@ -490,7 +498,10 @@ async function checkRecoveryMatrix(
     expect(payloadProbe).toHaveBeenCalledTimes(1);
     const repaired = ready === first ? await reopenRecovery(options, packageRoot)
       : await recoveryRuntime(ready.settings, packageRoot);
-    const { settingsRevisions } = JSON.parse(readFileSync(ledgerPath, "utf8")) as { settingsRevisions: ledgerModule.LedgerEntry[] };
+    const { settingsRevisions, settingsRepairs } = JSON.parse(readFileSync(ledgerPath, "utf8")) as {
+      settingsRevisions: ledgerModule.LedgerEntry[];
+      settingsRepairs: Record<string, { installId: string }>;
+    };
     expect(settingsRevisions).toHaveLength(1);
     const [revision] = settingsRevisions;
     const freshId = revision.origin.installId;
@@ -499,8 +510,9 @@ async function checkRecoveryMatrix(
     expect(revision.settingsBinding).not.toHaveProperty("predecessor");
     expect(revision.settingsBinding?.removed).toBe(step === "remove" ? true : undefined);
     expect(repaired.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [targetKey]: freshId } });
+    expect(settingsRepairs[targetKey]).toMatchObject({ installId: freshId });
     const remaining = keys.filter((key) => key !== targetKey);
-    expect(readRecord()).toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys: remaining })) });
+    expect(readRecord()).toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys })) });
     expect(repaired.view.marketplaceRecoveryPackages?.toSorted()).toEqual(remaining.length ? remaining : undefined);
     expect((await repaired.content.load()).loaded.map(({ entry }) => entry.name)).toEqual(step === "remove" ? [] : [name]);
     expect(await repaired.settings.getSecret(secretKey)).toBeNull();
