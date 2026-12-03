@@ -1,14 +1,14 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stubs.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
-import { configureHostResources } from "../../../main/host-resources.js";
 import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
@@ -71,6 +71,8 @@ let activity: ReturnType<typeof createConversationActivityCoordinator>;
 let secrets: Map<string, string>;
 let scopeAllowed: boolean;
 
+withSourceHostResources();
+
 beforeEach(async () => {
   vi.clearAllMocks();
   calls.connect.mockReset().mockResolvedValue(undefined);
@@ -80,7 +82,6 @@ beforeEach(async () => {
   vi.stubEnv("AVE_HOME", home);
   setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
   await mkdir(workspace);
-  configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   tools = new ToolRegistry();
   hooks = new ScriptHookManager();
   activity = createConversationActivityCoordinator();

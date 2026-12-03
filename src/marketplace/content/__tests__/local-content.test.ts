@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { captureLocalCandidate, openLocalFolder } from "../local-content-capture.js";
 import { LocalContent } from "../local-content.js";
 import { createConversationSurfaceRuntime } from "../../../engine/conversation-surface-runtime.js";
@@ -13,6 +14,8 @@ import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 let fixture: string;
+
+withSourceHostResources();
 
 beforeEach(async () => {
   fixture = await realpath(await mkdtemp(join(tmpdir(), "ave-local-content-")));
