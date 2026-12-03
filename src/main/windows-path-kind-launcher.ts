@@ -1,3 +1,4 @@
+import { StudioCaptureError } from "../shared/plugin-studio.js";
 import { execFile, spawnSync } from "node:child_process";
 import { accessSync, readFileSync } from "node:fs";
 import { access } from "node:fs/promises";
@@ -204,7 +205,10 @@ function parseCaptureStat(bytes: Buffer): WindowsFolderStat {
 }
 
 function captureError(code?: string | number | null): Error {
-  if (code === 3) return Object.assign(new Error("Windows folder entry no longer matches the pinned object"), { code: "ESTALE" });
+  if (code === 3) return new StudioCaptureError("capture-stale-object", "Windows folder entry no longer matches the pinned object");
+  if (code === 6) return new StudioCaptureError("capture-drive-changed", "Windows folder drive mapping changed");
+  if (code === 7) return new StudioCaptureError("capture-volume-evidence", "Windows folder volume lacks capture evidence");
+  if (code === 8) return new StudioCaptureError("capture-remote-target", "Windows folder target is remote");
   if (code === 5) return Object.assign(new Error("Folder entry does not exist"), { code: "ENOENT" });
   return new Error("Windows folder capture failed");
 }
@@ -224,10 +228,16 @@ function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-r
   })));
 }
 
-export function readWindowsFolderFile(path: string, expected: WindowsFolderIdentity, maxBytes: number, bindings: readonly string[] = []): Promise<Buffer> {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 16 * 1024 * 1024) {
+const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
+
+function checkCaptureLimit(maxBytes: number): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > MAX_CAPTURE_BYTES) {
     throw new RangeError("Windows folder read exceeds the native byte limit");
   }
+}
+
+export function readWindowsFolderFile(path: string, expected: WindowsFolderIdentity, maxBytes: number, bindings: readonly string[] = []): Promise<Buffer> {
+  checkCaptureLimit(maxBytes);
   return captureWindowsFolderEntry("--dir-capture-read", path, maxBytes + 1, [String(expected.dev), String(expected.ino), String(maxBytes), ...bindings]);
 }
 
@@ -237,6 +247,7 @@ export async function statWindowsFolderEntry(path: string, bindings: readonly st
 
 export function holdWindowsFolderSelection(path: string, bindings: readonly string[]): Promise<{
   stat: WindowsFolderStat;
+  readFile(maxBytes: number): Promise<Buffer>;
   finish(): Promise<void>;
   close(): Promise<void>;
 }> {
@@ -244,29 +255,70 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
     let exited: (error: Error | null) => void = () => {};
     const done = new Promise<Error | null>(resolve => { exited = resolve; });
     const child = execFile(helper, ["--dir-capture-hold", path, ...bindings], {
-      windowsHide: true, encoding: "buffer", maxBuffer: 4096,
+      windowsHide: true, encoding: "buffer", maxBuffer: MAX_CAPTURE_BYTES + 4096,
     }, (error) => {
       clearTimeout(timer);
       const failure = error ? captureError(error.code) : null;
       exited(failure);
       reject(failure ?? captureError());
     });
-    const timer = setTimeout(() => { child.kill(); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    const startTimer = () => setTimeout(() => { child.kill(); }, TOOL_TIMEOUT_POLICY.windowsAclRequestMs);
+    const end = async () => {
+      clearTimeout(timer);
+      timer = startTimer();
+      child.stdin?.end(Buffer.from([1]));
+      const failure = await done;
+      if (failure) throw failure;
+    };
+    let timer = startTimer();
+    let readStarted = false;
     child.stdin?.on("error", () => {}); // An exited helper reports the error via done.
     let reply = Buffer.alloc(0);
-    child.stdout?.on("data", (chunk: Buffer) => {
+    const onMetadata = (chunk: Buffer) => {
       reply = Buffer.concat([reply, chunk]);
       if (!reply.includes(10)) return;
+      child.stdout?.off("data", onMetadata);
       clearTimeout(timer);
       try {
         const stat = parseCaptureStat(reply);
         resolve({
           stat,
-          async finish() {
-            child.stdin?.end(Buffer.from([1]));
-            const failure = await done;
-            if (failure) throw failure;
+          async readFile(maxBytes) {
+            checkCaptureLimit(maxBytes);
+            if (stat.kind !== "file" || readStarted) throw captureError();
+            readStarted = true;
+            const bytes = new Promise<Buffer>((resolveBytes, rejectBytes) => {
+              const chunks: Buffer[] = [];
+              let received = 0;
+              let length: number | undefined;
+              const onBytes = (chunk: Buffer) => {
+                chunks.push(chunk);
+                received += chunk.length;
+                if (length === undefined && received >= 4) length = Buffer.concat(chunks).readUInt32LE();
+                if ((length !== undefined && length > maxBytes + 1) || received > maxBytes + 5) {
+                  child.stdout?.off("data", onBytes);
+                  child.kill();
+                  rejectBytes(captureError());
+                } else if (length !== undefined && received === length + 4) {
+                  child.stdout?.off("data", onBytes);
+                  resolveBytes(Buffer.concat(chunks, received).subarray(4));
+                }
+              };
+              child.stdout?.on("data", onBytes);
+              void done.then(failure => rejectBytes(failure ?? captureError()));
+              const command = Buffer.alloc(5);
+              command[0] = 2;
+              command.writeUInt32LE(maxBytes, 1);
+              timer = startTimer();
+              child.stdin?.write(command);
+            });
+            try {
+              return await bytes;
+            } finally {
+              clearTimeout(timer);
+            }
           },
+          finish: end,
           async close() {
             if (child.exitCode === null && child.signalCode === null) child.kill();
             await done;
@@ -276,7 +328,8 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
         child.kill();
         reject(error);
       }
-    });
+    };
+    child.stdout?.on("data", onMetadata);
   })));
 }
 

@@ -163,7 +163,7 @@ describe("plugin Studio IPC", () => {
       : vi.mocked(fs.lstat).mockImplementation(lookup as typeof lstat);
     try {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
-        ok: false, message: expect.stringContaining("is not the file the walk saw"),
+        ok: false, ...(process.platform === "win32" ? { code: "capture-stale-object", message: "Package capture failed" } : { message: expect.stringContaining("is not the file the walk saw") }),
       });
     } finally {
       probe.mockRestore();
@@ -630,6 +630,29 @@ it("rejects traversal in archive directory records before considering components
   expect(await invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).toMatchObject({ ok: false });
 });
 
+it.runIf(process.platform === "win32")("previews a ZIP using its held file when its cross-open ID is missing", async () => {
+  const path = join(root, "package.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  await writeFile(path, zip.toBuffer());
+  const hold = windowsPathKind.holdWindowsFolderSelection;
+  const selection = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+    const held = await hold(...args);
+    return { ...held, stat: { ...held.stat, ino: 0n } };
+  });
+  const reopen = vi.spyOn(windowsPathKind, "readWindowsFolderFile");
+  try {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
+      ok: true, value: { name: "team-kit" },
+    });
+    expect(reopen).not.toHaveBeenCalled();
+  } finally {
+    reopen.mockRestore();
+    selection.mockRestore();
+  }
+});
+
 it("refuses ZIP bytes when the selection and opened identities differ", async () => {
   const path = join(root, "package.zip");
   const other = join(root, "other.zip");
@@ -654,7 +677,7 @@ it("refuses ZIP bytes when the selection and opened identities differ", async ()
   try {
     vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
     await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toMatchObject({
-      ok: false, message: expect.stringContaining("is not the file the walk saw"),
+      ok: false, ...(process.platform === "win32" ? { code: "capture-stale-object", message: "Package capture failed" } : { message: expect.stringContaining("is not the file the walk saw") }),
     });
   } finally {
     probe.mockRestore();

@@ -89,7 +89,7 @@ it.runIf(process.platform === "win32").each([
   if ("holdWindowsFolderSelection" in pathKind) probes.push(vi.spyOn(pathKind, "holdWindowsFolderSelection").mockImplementation(fault));
   if ("statWindowsFolderEntry" in pathKind) probes.push(vi.spyOn(pathKind, "statWindowsFolderEntry").mockImplementation(fault));
   try {
-    await expect((operation === "preview" ? readLocalAgentPlugin : importStudioArchive)(source)).rejects.toThrow("needs the network-folder confirmation");
+    await expect((operation === "preview" ? readLocalAgentPlugin : importStudioArchive)(source)).rejects.toMatchObject({ code: "capture-remote-target" });
     for (const probe of probes) expect(probe).not.toHaveBeenCalled();
     expect(mapping.mock.calls).toEqual(source.startsWith("X:") ? [["X:"], ["Y:"]] : []);
   } finally {
@@ -105,7 +105,7 @@ it.runIf(process.platform === "win32")("refuses install preview through a repars
     await withDosDevice(redirect, async drive => {
       const stat = vi.spyOn(fs, "lstat").mockImplementation(() => { throw new Error("Unexpected raw source I/O"); });
       try {
-        await expect(readLocalAgentPlugin(join(`${drive}\\`, "selected"))).rejects.toMatchObject({ code: "ESTALE" });
+        await expect(readLocalAgentPlugin(join(`${drive}\\`, "selected"))).rejects.toMatchObject({ code: "capture-stale-object" });
         expect(stat).not.toHaveBeenCalled();
       } finally {
         stat.mockRestore();
@@ -132,7 +132,7 @@ it.runIf(process.platform === "win32")("discards a package at the final boundary
         return parsed;
       });
       try {
-        await expect(readLocalAgentPlugin(`${outer}\\`)).rejects.toThrow("Selected package drive mapping changed");
+        await expect(readLocalAgentPlugin(`${outer}\\`)).rejects.toMatchObject({ code: "capture-drive-changed" });
         expect(ready).toBe(true);
         expect(finalQueries).toEqual([outer, inner, root.slice(0, 2).toUpperCase()]);
       } finally {

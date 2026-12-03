@@ -220,6 +220,14 @@ fn main() -> std::process::ExitCode {
         run(Path::new(root));
         return 0.into();
     }
+    if let [fault, mode, operands @ ..] = args.as_slice()
+        && matches!(fault.to_str(), Some("capture-file-id-unavailable" | "capture-file-id-zero" | "capture-file-id-high"))
+        && let Some(mode @ ("--dir-capture-stat" | "--dir-capture-list" | "--dir-capture-read" | "--dir-capture-hold")) = mode.to_str()
+        && pin::capture_identity_fixture::configure(fault.to_str().unwrap())
+    {
+        let operands: Vec<_> = operands.iter().map(|value| value.encode_wide().collect()).collect();
+        return directory::run(mode, &operands).into();
+    }
     if args.len() >= 7 {
         if let Some(fault) = args[0].to_str() {
             let rest: Vec<Vec<u16>> = args[1..]

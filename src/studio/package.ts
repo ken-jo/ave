@@ -20,7 +20,8 @@ import { sanitizeZipEntryPath } from "../plugins/zip-entry-path.js";
 import type { AgentPluginFile } from "../marketplace/content/agent-plugin-components.js";
 import { parseHookConfig } from "#hooks/hook-config";
 import { exportLegacyHooks, exportPlaceholder } from "../hooks/hook-import-export.js";
-import type { StudioDiagnostic } from "../shared/plugin-studio.js";
+import { StudioCaptureError, type StudioDiagnostic } from "../shared/plugin-studio.js";
+import { ConfirmationRequiredError } from "../marketplace/errors.js";
 import { containsStoredCredential } from "../mcp/studio-credential-guard.js";
 import { checkStudioEntryPathLimits, readStudioArchiveEntries } from "./archive.js";
 
@@ -169,7 +170,7 @@ async function bindStudioPath(entered: string) {
       const mapping = bindings.get(drive);
       const target = mapping && windowsSubstTarget(mapping);
       if (!target) return resolved;
-      if (seen.has(drive)) throw new Error("Selected package drive mapping contains a loop");
+      if (seen.has(drive)) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping contains a loop");
       seen.add(drive);
       resolved = normalizeFolderPath(win32.join(`${target.drive}\\`, target.prefix, resolved.slice(3)), platform, "");
     }
@@ -180,17 +181,24 @@ async function bindStudioPath(entered: string) {
       const matches = await queryDosDevice(drive).then(current => current === mapping, () => false);
       if (!matches) changed = true;
     }
-    if (changed) throw new Error("Selected package drive mapping changed");
+    if (changed) throw new StudioCaptureError("capture-drive-changed", "Selected package drive mapping changed");
   };
-  await requireLocalFolder(path, platform, fs, path);
-  if (platform === "win32") await requireLocalFolder(resolvedPath(path), platform, fs, path);
+  try {
+    await requireLocalFolder(path, platform, fs, path);
+    if (platform === "win32") await requireLocalFolder(resolvedPath(path), platform, fs, path);
+  } catch (error) {
+    if (error instanceof ConfirmationRequiredError) {
+      throw new StudioCaptureError("capture-remote-target", "Selected package is on a network location", { cause: error });
+    }
+    throw error;
+  }
   return { fs, path, platform, windowsBindings, checkBindings };
 }
 
 async function studioFolder(binding: Awaited<ReturnType<typeof bindStudioPath>>, path: string, selected: { dev: bigint; ino: bigint }) {
   const { fs, platform } = binding;
   const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
-  if (root.dev !== selected.dev || root.ino !== selected.ino) throw new Error("Selected package folder changed before it was read");
+  if (root.dev !== selected.dev || root.ino !== selected.ino) throw new StudioCaptureError("capture-stale-object", "Selected package folder changed before it was read");
   return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
     limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
 }
@@ -215,16 +223,8 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
       openFolder: () => studioFolder(binding, path, stat),
       statEntry: (candidate) => fs.lstat(candidate),
       async readZip(maxBytes) {
-        if (fs.readPinnedFile) {
-          try {
-            return await fs.readPinnedFile(path, stat, maxBytes);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ESTALE") {
-              throw new Error("Selected archive is not the file the walk saw", { cause: error });
-            }
-            throw error;
-          }
-        }
+        if (held && stat.ino === 0n) return held.readFile(maxBytes);
+        if (fs.readPinnedFile) return fs.readPinnedFile(path, stat, maxBytes);
         const parent = dirname(path);
         const folder = await studioFolder(binding, parent, await fs.lstat(parent));
         return folder.readSelectedFile(basename(path), stat, maxBytes);
@@ -234,8 +234,8 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   } finally {
     await held?.close();
   }
-  // This final observation follows all reads and conversion. A transient
-  // rebind between observations cannot redirect the held native reads.
+  // Bytes stay pinned to the admitted volume handles during capture. A drive
+  // rebind after its last sample cannot redirect the bytes already read.
   await checkBindings();
   return result;
 }

@@ -283,7 +283,6 @@ it.runIf(windows)("enumerates a pinned Windows directory and refuses a junction 
   const { readPinnedFile } = fs;
   if (!readPinnedFile) throw new Error("Windows file capture requires the pinned reader");
   await expect(readPinnedFile(original, selected, 10)).resolves.toEqual(Buffer.from("notes"));
-  await expect(readPinnedFile(original, { ...selected, ino: selected.ino + 1n }, 10)).rejects.toMatchObject({ code: "ESTALE" });
-  await expect(readPinnedFile(original, { ...selected, ino: selected.ino ^ (1n << 100n) }, 10)).rejects.toMatchObject({ code: "ESTALE" });
-  await expect(readPinnedFile(join(junction, "notes.txt"), selected, 10)).rejects.toMatchObject({ code: "ESTALE" });
+  await expect(readPinnedFile(original, { ...selected, ino: selected.ino + 1n }, 10)).rejects.toMatchObject({ code: "capture-stale-object" });
+  await expect(readPinnedFile(join(junction, "notes.txt"), selected, 10)).rejects.toMatchObject({ code: "capture-stale-object" });
 });

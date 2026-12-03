@@ -1,3 +1,4 @@
+import type { StudioErrorCode } from "../../../../shared/plugin-studio.js";
 /** Keep labels as literal t calls so the used-keys gate can verify the catalog. */
 import type { TranslateFn as Translate } from "../../../../i18n/translate.js";
 import type { ClaudeDesktopImportFailure } from "../../../../mcp/claude-desktop-import.js";
@@ -927,4 +928,16 @@ export function relativeTime(iso: string, locale: string, now: number = Date.now
   if (abs < 3600) return format.format(Math.round(seconds / 60), "minute");
   if (abs < 86_400) return format.format(Math.round(seconds / 3600), "hour");
   return format.format(Math.round(seconds / 86_400), "day");
+}
+
+export function studioErrorText(t: Translate, code: StudioErrorCode): string {
+  switch (code) {
+    case "invalid-request": return t("pluginStudio.invalidRequest");
+    case "unavailable": return t("pluginStudio.unavailable");
+    case "connector-changed": return t("pluginStudio.connectorChanged");
+    case "capture-stale-object": return t("pluginStudio.captureStaleObject");
+    case "capture-drive-changed": return t("pluginStudio.captureDriveChanged");
+    case "capture-volume-evidence": return t("pluginStudio.captureVolumeEvidence");
+    case "capture-remote-target": return t("pluginStudio.captureRemoteTarget");
+  }
 }
