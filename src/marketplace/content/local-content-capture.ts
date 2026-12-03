@@ -32,7 +32,7 @@ function folderContains(parent: string, path: string): boolean {
 
 export async function openLocalFolder(path: string, options?: { networkConsented?: boolean; studio?: boolean }): Promise<FolderTree> {
   const platform = process.platform;
-  const folderFs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: true });
+  const folderFs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: options?.studio === true });
   const input = normalizeFolderPath(path, platform, aveHome());
   const networkConsented = options?.networkConsented === true;
   const links: RootLink[] = [];
@@ -50,7 +50,7 @@ export async function openLocalFolder(path: string, options?: { networkConsented
   }
   const tree = new FolderTree({ fs: folderFs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
     limits: CAPTURE_LIMITS, networkConsented, rejectLinks: options?.studio === true, rejectHardLinks: true });
-  const chain = platform === "win32" ? windowsFolderStatIdentities(root) : [...root.ancestors, root];
+  const chain = folderFs.proveWindowsVolume ? windowsFolderStatIdentities(root) : [...root.ancestors, root];
   folderObservations.set(tree, { links, chain });
   return tree;
 }
