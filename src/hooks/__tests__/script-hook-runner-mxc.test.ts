@@ -184,7 +184,7 @@ it("refuses a plugin hook with typed container absence and missing release evide
   }, "none"));
   state.selected = false;
   askExtensionStart.mockClear();
-  state.startAllowed.mockImplementation(() => { throw new ExtensionStartConsentRequiredError("backend-unavailable"); });
+  state.startAllowed.mockImplementation(() => { throw new ExtensionStartConsentRequiredError("no-backend"); });
   try {
     const result = await runOneHookScript(pluginHook(), PAYLOAD, { cwd: projectDir });
     expect(askExtensionStart).not.toHaveBeenCalled();

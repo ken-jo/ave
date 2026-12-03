@@ -343,9 +343,10 @@ it.runIf(process.platform === "win32")("refuses a plugin entry with typed contai
   const takeExtensionStart = vi.fn(() => undefined);
   try {
     const factory = createOutOfProcessPluginFactory(spec({ takeExtensionStart }));
-    const error = await factory(runtimeContext({
+    const context = runtimeContext({
       pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
-    })).catch((failure: unknown) => failure);
+    });
+    const error = await Promise.resolve(factory(context)).catch((failure: unknown) => failure);
 
     expect(takeExtensionStart).not.toHaveBeenCalled();
     expect(spawnConfinedChild).not.toHaveBeenCalled();
@@ -413,7 +414,7 @@ it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine 
     pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
   });
   const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild, registerSandboxEnvelope }));
-  const firstFailure = await factory(context).catch((error: unknown) => error);
+  const firstFailure = await Promise.resolve(factory(context)).catch((error: unknown) => error);
   await expect(factory(context)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
   expect(firstFailure).toMatchObject({ code: "plugin-child-termination-unverified", cause: failure });
   expect(holder.quarantine).toHaveBeenCalledOnce();
