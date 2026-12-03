@@ -40,7 +40,7 @@ export interface SourceSyncOptions {
 export type SyncResult =
   | { status: "ok"; pinnedCommit: string; changed: boolean }
   /** Persist details with codes so background failures retain their explanation. */
-  | { status: "failed"; code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail; pinnedCommit: string | null };
+  | { status: "failed"; code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail; pinnedCommit: string | null; retainedArchive?: true };
 
 const SNAPSHOT_FILE = /^(?:[0-9a-f]{40}|local-[0-9a-f]{64})\.json$/u;
 const CANDIDATE_REF = "candidate";
@@ -148,15 +148,17 @@ export class SourceSyncer {
     source: ResolvedSource,
     failure: { code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail | undefined },
     candidate?: string,
+    retainedArchive?: true,
   ): Promise<SyncResult> {
     const { code, message } = failure;
     // Scrub details before storing or returning them; remote text may quote credentials.
     const detail = failure.detail && scrubMarketplaceErrorDetail(code, failure.detail);
+    const archive = retainedArchive ? { retainedArchive } : {};
     const state = await this.options.registry.updateState(source.id, (current) => ({
       ...current,
-      lastSync: { at: this.now(), result: code, ...(detail ? { detail } : {}), ...(candidate ? { candidate } : {}) },
+      lastSync: { at: this.now(), result: code, ...(detail ? { detail } : {}), ...(candidate ? { candidate } : {}), ...archive },
     }));
-    return { status: "failed", code, message, ...(detail ? { detail } : {}), pinnedCommit: state.pinnedCommit };
+    return { status: "failed", code, message, ...(detail ? { detail } : {}), ...archive, pinnedCommit: state.pinnedCommit };
   }
 
   private async publish(
@@ -300,14 +302,10 @@ export class SourceSyncer {
       fetched = await this.fetchCandidate(repo, source, signal);
     } catch (error) {
       if (!isMarketplaceError(error)) throw error;
-      if ((!state.lastSync || state.lastSync.result === "SOURCE_LOCAL_DATA_DAMAGED") && await this.options.registry.hasArchivedRepository(id)) {
-        return this.recordFailure(source, {
-          code: "SOURCE_LOCAL_DATA_DAMAGED",
-          message: `could not download a replacement repository for source ${id} (${error.code}); previous repository and snapshots were preserved`,
-          detail: { reason: "repair-download-failed", sourceId: id },
-        });
-      }
-      return this.recordFailure(source, error);
+      const previous = state.lastSync;
+      const awaitingReplacement = !previous || previous.result === "SOURCE_LOCAL_DATA_DAMAGED" || previous.retainedArchive;
+      const retainedArchive = awaitingReplacement && await this.options.registry.hasArchivedRepository(id);
+      return this.recordFailure(source, error, undefined, retainedArchive ? true : undefined);
     }
     const { candidate, remote } = fetched;
 

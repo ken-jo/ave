@@ -3188,6 +3188,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.error.localDataDamaged.stateUnreadable": "Ave가 {source} 소스의 신뢰하는 버전 기록을 열 수 없습니다. 복구하면 소스를 다시 다운로드하고, 이전 버전과 대조하지 않은 채 지금 제공되는 버전을 신뢰합니다. 그 대조를 유지하려면 내 계정이 Ave 데이터 폴더를 읽고 쓸 수 있게 하세요. 그렇지 않다면 소스에서 복구를 누르세요.",
   "gitMarketplace.error.localDataDamaged.repairFailed": "Ave가 {source} 소스의 손상된 사본을 옮기지 못해 다시 다운로드하지 않았습니다. Ave가 신뢰하는 버전은 유지됩니다. 다른 Ave 창을 닫고 복구를 다시 누르세요. 계속 실패하면 세부 정보 복사로 내용을 복사해 관리자에게 보내세요.",
   "gitMarketplace.error.localDataDamaged.repairFailedUnpinned": "Ave가 {source} 소스의 손상된 사본을 옮기지 못해 다시 다운로드하지 않았습니다. 다른 Ave 창을 닫고 복구를 다시 누르세요. 계속 실패하면 세부 정보 복사로 내용을 복사해 관리자에게 보내세요.",
+  "gitMarketplace.sources.retainedArchive": "기존 저장소와 저장된 스냅샷을 보존했습니다.",
   "gitMarketplace.error.localDataDamaged.repairDownloadFailed": "Ave가 {source} 소스의 기존 저장소와 저장된 스냅샷을 보존했습니다. 원격에서 대체 저장소를 다운로드하지 못해 복구를 완료할 수 없습니다. 소스에 접근할 수 있는지 확인한 뒤 복구를 다시 누르세요.",
   "gitMarketplace.error.incompatible": "이 컴퓨터에 설치할 수 있는 버전이 없습니다. 각 버전이 제외된 이유는 버전 목록에서 확인하세요.",
   "gitMarketplace.error.incompatible.minAppVersion": "{name}에는 Ave {version} 이상이 필요합니다. Ave를 업데이트한 뒤 다시 시도하세요.",

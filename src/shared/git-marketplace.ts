@@ -42,8 +42,8 @@ export type SourceStatusView =
   | { state: "syncing" }
   | { state: "never-synced" }
   /** Cached means the pinned snapshot is still served after sync failure. */
-  | { state: "unreachable"; code: MarketplaceErrorCode; detail?: MarketplaceErrorDetail; cached: boolean }
-  | { state: "auth-required"; detail?: MarketplaceErrorDetail<"SOURCE_AUTH_REQUIRED">; cached: boolean }
+  | { state: "unreachable"; code: MarketplaceErrorCode; detail?: MarketplaceErrorDetail; cached: boolean; retainedArchive?: true }
+  | { state: "auth-required"; detail?: MarketplaceErrorDetail<"SOURCE_AUTH_REQUIRED">; cached: boolean; retainedArchive?: true }
   /** Custom and direct sources require review; official and managed sources retain the pin. */
   | { state: "history-rewritten"; candidate: string; reviewable: boolean }
   /** Unusable downloaded copies offer repair; scrubbed English diagnostics are copy-only. */

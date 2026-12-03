@@ -431,7 +431,10 @@ describe("SourceSyncer", () => {
     expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: (first as { pinnedCommit: string }).pinnedCommit });
   });
 
-  it("rebuilds the active repository and preserves retained bytes even when a download must be retried", async () => {
+  it.each([
+    { http: 503, code: "SOURCE_UNREACHABLE", state: "unreachable", detail: {} },
+    { http: 403, code: "SOURCE_AUTH_REQUIRED", state: "auth-required", detail: { detail: { reason: "token-unencrypted", host: "127.0.0.1" } } },
+  ])("preserves the retained archive and remote failure after HTTP $http", async ({ http, code, state, detail }) => {
     const { repo, name } = fixture();
     const pin = repo.commit({ "marketplace.json": index("acme", []) }, "first");
     const { registry, syncer } = await setup({ runner: git.runner, retained: [pin] });
@@ -454,14 +457,15 @@ describe("SourceSyncer", () => {
     expect(fixtureContents(archived)).toBe(damaged);
 
     const refs = `/${name}/info/refs`;
-    server.file(refs, Buffer.from("Unavailable"), 503);
+    server.file(refs, Buffer.from("Unavailable"), http);
     try {
       expect(await syncer.sync("acme")).toMatchObject({
-        status: "failed", pinnedCommit: pin, detail: { reason: "repair-download-failed", sourceId: "acme" },
+        status: "failed", code, pinnedCommit: pin, retainedArchive: true, ...detail,
       });
       expect(sourceStatus(await registry.readState("acme"), false, true, true)).toMatchObject({
-        state: "broken", detail: { reason: "repair-download-failed", sourceId: "acme" },
+        state, retainedArchive: true, ...detail,
       });
+      expect(await syncer.sync("acme")).toMatchObject({ status: "failed", code, retainedArchive: true, ...detail });
       expect(fixtureContents(archived)).toBe(damaged);
       expect(readFileSync(snapshot)).toEqual(snapshotBytes);
     } finally {

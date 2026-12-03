@@ -627,7 +627,7 @@ describe("confirmations, badges and Allow… (§18.5)", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("asks the full credential warning before Allow… lets a stored token travel over http", async () => {
+  it("shows the retained archive and offers Allow… with the full credential warning", async () => {
     const fake = fakeMarketplace();
     const held = source({
       id: "corp",
@@ -635,11 +635,12 @@ describe("confirmations, badges and Allow… (§18.5)", () => {
       auth: "token",
       tokenHost: "git.corp.example",
       acknowledged: ["unencrypted"],
-      status: { state: "auth-required", detail: { reason: "token-unencrypted", host: "git.corp.example" }, cached: true },
+      status: { state: "auth-required", detail: { reason: "token-unencrypted", host: "git.corp.example" }, cached: true, retainedArchive: true },
     });
     fake.market.acknowledgeSource.mockResolvedValue({ ok: true, value: { ...held, acknowledged: ["unencrypted", "token-unencrypted"], status: { state: "up-to-date" } } });
     sourcesView(fake, [held]);
 
+    expect(screen.getByText("기존 저장소와 저장된 스냅샷을 보존했습니다.")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("git-marketplace:source:corp:allow"));
     expect(await screen.findByText("git.corp.example 로그인 정보가 암호화되지 않은 채 전송되어 네트워크 경로에 있는 누구나 복사할 수 있습니다. 계속할까요?")).toBeInTheDocument();
     expect(fake.market.acknowledgeSource).not.toHaveBeenCalled();

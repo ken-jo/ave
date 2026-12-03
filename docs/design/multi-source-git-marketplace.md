@@ -73,7 +73,7 @@ interface SourceEntry {
 interface SourceState {       // marketplaces/<id>/state.json, every origin
   pinnedCommit: string | null;   // 40-hex for a git source, `local-<64 hex>` for a folder (§7.7); null until the first successful sync
   enabled: boolean;              // browsing and installing only (§7.3)
-  lastSync?: { at: string; result: "ok" | ErrorCode; candidate?: string };
+  lastSync?: { at: string; result: "ok" | ErrorCode; candidate?: string; retainedArchive?: true };
   pendingRewrite?: { candidate: string; seenAt: string };   // custom/direct awaiting review
   acknowledged?: StoredConfirmations;  // official and managed sources' confirmations (§7.4)
   folder?: { dev: string; ino: string };  // a folder source: the directory's identity when it was added (§7.7)

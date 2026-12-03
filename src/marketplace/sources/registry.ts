@@ -79,7 +79,7 @@ export interface SourceState {
   pinnedCommit: string | null;
   /** Hiding disables browsing and installs; bound packages keep syncing. */
   enabled: boolean;
-  lastSync?: { at: string; result: "ok" | MarketplaceErrorCode; detail?: MarketplaceErrorDetail; candidate?: string };
+  lastSync?: { at: string; result: "ok" | MarketplaceErrorCode; detail?: MarketplaceErrorDetail; candidate?: string; retainedArchive?: true };
   pendingRewrite?: { candidate: string; seenAt: string };
   /** Built-in sources store consent in state; custom and direct sources store it with their entry. */
   acknowledged?: StoredConfirmations;
@@ -288,10 +288,11 @@ function checkState(raw: unknown, platform: NodeJS.Platform): SourceState {
   if (raw.lastSync !== undefined) {
     const last = raw.lastSync;
     shape(isRecord(last), "lastSync must be an object");
-    knownKeys(last, new Set(["at", "result", "detail", "candidate"]), "lastSync");
+    knownKeys(last, new Set(["at", "result", "detail", "candidate", "retainedArchive"]), "lastSync");
     shape(isIsoTime(last.at), "lastSync.at must be an ISO-8601 time");
     shape(last.result === "ok" || MARKETPLACE_ERROR_CODES.includes(last.result as MarketplaceErrorCode), "lastSync.result is not a result code");
     shape(last.candidate === undefined || (typeof last.candidate === "string" && GIT_COMMIT_RE.test(last.candidate)), "lastSync.candidate must be a commit id");
+    shape(last.retainedArchive === undefined || (last.retainedArchive === true && last.result !== "ok"), "lastSync.retainedArchive requires a failed download");
     if (last.detail !== undefined) {
       // Drop unknown display details but preserve the failure code.
       const detail = last.result === "ok" ? undefined : parseMarketplaceErrorDetail(last.result as MarketplaceErrorCode, last.detail);
@@ -330,6 +331,7 @@ function transportProblem(source: Pick<ResolvedSource, "transport">, state: Sour
   if (source.transport === "folder") {
     if (state.pinnedCommit !== null && !FOLDER_REVISION_RE.test(state.pinnedCommit)) return "a folder source's pin must be a folder revision";
     if (state.pendingRewrite !== undefined || state.lastSync?.candidate !== undefined) return "a folder source has no history rule";
+    if (state.lastSync?.retainedArchive !== undefined) return "a folder source has no repository archive";
     return null;
   }
   if (state.pinnedCommit !== null && !GIT_COMMIT_RE.test(state.pinnedCommit)) return "a git source's pin must be a commit id";
