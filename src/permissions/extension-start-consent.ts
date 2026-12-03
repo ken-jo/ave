@@ -504,9 +504,9 @@ export async function settlePendingExtensionStarts(session?: ExtensionStartSessi
   if (signal?.aborted) return;
   const asked: { entry: Entry; answered: Promise<AskOutcome> }[] = [];
   const confined: Entry[] = [];
-  // Every waiting start is sorted before anything is awaited, so the ones that need a person all reach the same card.
+  // A trusted Windows takeover can yield before the next snapshot entry is reached.
   for (const waiting of [...entries.values()]) {
-    if (asking.has(waiting.key)) continue;
+    if (entries.get(waiting.key) !== waiting || asking.has(waiting.key)) continue;
     if (waiting.trustedWindowsTakeover !== undefined) {
       const now = waiting.recheck?.();
       const desktopOwner = session?.attended === true && trustedWindowsDesktopOwner.getStore()?.sessionId === session.sessionId;
