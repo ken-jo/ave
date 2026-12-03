@@ -1853,6 +1853,7 @@ class StdioTransport implements McpTransport {
         `[mcp-client] stdio MCP server '${this.config.id}' cannot start before the OS sandbox gate has decided this boot's confinement`,
       );
     }
+    if (process.platform === "win32") this.assertContainedNotQuarantined();
     const spawnCommand = resolveStdioSpawnCommand(this.config.command, this.config.args ?? []);
     if (isRelativeHostProgram(spawnCommand.command)) {
       throw new Error(`${MCP_COMMAND_RELATIVE_PATH}: ${HOST_PROGRAM_PATH_GUIDANCE}`);
@@ -1925,13 +1926,17 @@ class StdioTransport implements McpTransport {
         ...(this.startSignal ? { signal: this.startSignal } : {}),
         ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
         assertCurrent: () => {
+          this.assertContainedNotQuarantined();
           if (this.closedExternally) throw new Error("MCP transport is closing");
           this.startSignal?.throwIfAborted();
           this.admitStart?.();
         },
         ...(waitForIncumbent ? { retireIncumbent: waitForIncumbent } : {}),
         ...(limitation ? { limitation } : {}),
-      }, startMxc);
+      }, startMxc).catch((error: unknown) => {
+        if (error instanceof MxcProcessCleanupError) this.quarantineContained(error);
+        throw error;
+      });
       this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));
       if (start.route === "ordinary-windows" && this.closedExternally) {
         await this.close(true);
@@ -1973,6 +1978,7 @@ class StdioTransport implements McpTransport {
       this.startSignal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
+    if (process.platform === "win32") this.assertContainedNotQuarantined();
     this.admitStart?.();
     this.process = spawn(executable, spawnCommand.args, {
       stdio: ["pipe", "pipe", "pipe"],
@@ -2092,7 +2098,10 @@ class StdioTransport implements McpTransport {
       ],
       allowWrite,
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: this.config.id },
-      ...(this.admitStart ? { assertStillValid: this.admitStart } : {}),
+      assertStillValid: () => {
+        this.assertContainedNotQuarantined();
+        this.admitStart?.();
+      },
       ...(beforeCreate ? { refreshStillValid: async () => {
         await beforeCreate();
         if (this.closedExternally) throw new Error("MCP transport is closing");
@@ -2123,7 +2132,7 @@ class StdioTransport implements McpTransport {
     const id = this.config.id;
     const label = `mcp:${id}`;
     await terminatingContainedMcpServers.get(id);
-    if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(label);
+    this.assertContainedNotQuarantined();
     // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
     const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
@@ -2150,7 +2159,11 @@ class StdioTransport implements McpTransport {
   private async assertTrustedStdioAvailable(): Promise<void> {
     const id = this.config.id;
     await Promise.all([terminatingContainedMcpServers.get(id), ...(closingWindowsStdio.get(id) ?? [])]);
-    if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(`mcp:${id}`);
+    this.assertContainedNotQuarantined();
+  }
+
+  private assertContainedNotQuarantined(): void {
+    if (quarantinedContainedMcpServers.has(this.config.id)) throw new MxcHolderQuarantinedError(`mcp:${this.config.id}`);
   }
 
   private attachContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
@@ -2204,12 +2217,15 @@ class StdioTransport implements McpTransport {
     this.wrappedOwner = null;
   }
 
+  private quarantineContained(error: unknown): void {
+    const id = this.config.id;
+    quarantinedContainedMcpServers.add(id);
+    log.error(`${id} contained process termination is unverified; reconnect refused until restart: %s`, errorMessage(error));
+  }
+
   private releaseContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
     const id = this.config.id;
-    const pending = holder.release().catch((error: unknown) => {
-      quarantinedContainedMcpServers.add(id);
-      log.error(`${id} contained process termination is unverified; reconnect refused until restart: %s`, errorMessage(error));
-    });
+    const pending = holder.release().catch((error: unknown) => this.quarantineContained(error));
     terminatingContainedMcpServers.set(id, pending);
     void pending.finally(() => {
       if (terminatingContainedMcpServers.get(id) === pending) terminatingContainedMcpServers.delete(id);

@@ -1,6 +1,7 @@
 /** MCP stdio servers as extension container holders (design row 5): initialize over native pipes, calls, cancellation by
  * disconnect, reconnect after verified termination, quarantine after unverified termination, env parity with the legacy
  * route and the 0.0.80 fallback. The holder adapter is mocked; its layout has its own tests. */
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,15 +18,29 @@ const state = vi.hoisted(() => ({
   selected: true,
   accountConfinement: false,
   startTrusted: vi.fn(),
+  jobHelperSpawn: vi.fn(),
   gateActive: true,
   holderSpawn: vi.fn(),
   legacySpawn: vi.fn(),
   posixWrap: vi.fn(),
 }));
 
+vi.mock("../../main/managed-child-processes.js", async (original) => {
+  const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  return {
+    ...actual,
+    spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) => args[3]?.label === "windows:extension-job"
+      ? state.jobHelperSpawn(...args) : actual.spawnManaged(...args),
+  };
+});
+vi.mock("../../main/windows-job-launcher.js", async (original) => ({
+  ...await original<typeof import("../../main/windows-job-launcher.js")>(),
+  resolveWindowsJobLauncher: () => "ave-job.exe",
+}));
+
 vi.mock("../../permissions/windows-extension-launch.js", () => ({
   windowsExtensionPlatformCandidate: () => state.startTrusted.getMockImplementation() !== undefined,
-  startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
+  startTrustedWindowsExtension: async (...args: unknown[]) => state.startTrusted(...args),
 }));
 
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
@@ -111,6 +126,7 @@ beforeEach(() => {
   state.accountConfinement = false;
   state.gateActive = true;
   state.startTrusted.mockReset();
+  state.jobHelperSpawn.mockReset();
   state.holderSpawn.mockReset();
   state.legacySpawn.mockReset();
   state.posixWrap.mockReset();
@@ -249,6 +265,56 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     } finally {
       await current.disconnect();
       await next.disconnect();
+    }
+  });
+
+  it("refuses an MXC replacement when the trusted job loses its post-create report", async () => {
+    const { startWindowsExtensionJob } = await import("../../permissions/windows-extension-job.js");
+    const cwd = resolve("resources");
+    const mcp = client({ id: "fs-lost-job-report", command: process.execPath, cwd });
+    const owner = new PassThrough();
+    const report = new PassThrough();
+    const helper = Object.assign(new EventEmitter(), {
+      stdio: [owner, new PassThrough(), new PassThrough(), new PassThrough(), report],
+    });
+    const createTrustedTarget = vi.fn();
+    state.jobHelperSpawn.mockImplementationOnce(() => {
+      owner.once("data", (instruction: Buffer) => {
+        createTrustedTarget(instruction.toString());
+        report.end();
+        helper.emit("exit", 125);
+      });
+      const ready = Buffer.alloc(16);
+      ready.write("AVJ1");
+      ready.writeUInt32LE(3, 4);
+      report.write(ready);
+      return helper;
+    });
+    state.selected = false;
+    state.startTrusted.mockImplementationOnce(async () => ({
+      route: "ordinary-windows",
+      process: await startWindowsExtensionJob({
+        image: process.execPath, cwd, args: [], environment: {},
+        signal: new AbortController().signal, assertCreate: () => undefined,
+      }),
+    }));
+    await expect(mcp.connect()).rejects.toBeInstanceOf(MxcProcessCleanupError);
+    expect(createTrustedTarget).toHaveBeenCalledExactlyOnceWith("AVJC");
+
+    state.selected = true;
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    try {
+      await expect(mcp.connect()).rejects.toBeInstanceOf(MxcHolderQuarantinedError);
+      expect(mcp.getState().containedQuarantined).toBe(true);
+      expect(state.holderSpawn).not.toHaveBeenCalled();
+
+      state.selected = false;
+      state.legacySpawn.mockRejectedValueOnce(new Error("Unexpected account replacement"));
+      await expect(mcp.connect()).rejects.toBeInstanceOf(MxcHolderQuarantinedError);
+      expect(state.legacySpawn).not.toHaveBeenCalled();
+      expect(state.jobHelperSpawn).toHaveBeenCalledOnce();
+    } finally {
+      await mcp.disconnect();
     }
   });
 

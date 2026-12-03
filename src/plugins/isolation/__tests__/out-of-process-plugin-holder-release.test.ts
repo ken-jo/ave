@@ -14,7 +14,7 @@ const spawnConfinedChild = vi.hoisted(() => vi.fn());
 const startTrusted = vi.hoisted(() => vi.fn());
 vi.mock("../../../permissions/windows-extension-launch.js", async (original) => ({
   ...await original<typeof import("../../../permissions/windows-extension-launch.js")>(),
-  startTrustedWindowsExtension: (...args: unknown[]) => startTrusted(...args),
+  startTrustedWindowsExtension: async (...args: unknown[]) => startTrusted(...args),
 }));
 
 const spawnNativeChild = vi.hoisted(() => vi.fn());
@@ -389,6 +389,38 @@ it.runIf(process.platform === "win32")("uses the ordinary boundary and framed pr
     await runOutStopGrace();
     expect(await stopping.outcome).toBeUndefined();
   }
+});
+
+it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine after trusted startup cleanup is unverified", async () => {
+  const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
+  const denied = join(root, "protected");
+  const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
+    [{ denied, grant: root, kind: "required-protected-name", identities: [] }]);
+  const prepareMxcChild = vi.fn<NonNullable<OutOfProcessPluginSpec["prepareMxcChild"]>>()
+    .mockRejectedValueOnce(limitation)
+    .mockImplementation(async () => nativePluginLaunch());
+  const { holder, register } = registration();
+  const registerSandboxEnvelope = () => {
+    if (holder.quarantine.mock.calls.length > 0) throw Object.assign(new Error("Plugin lifecycle quarantined"), {
+      code: "plugin-lifecycle-quarantined",
+    });
+    return register();
+  };
+  const failure = new MxcProcessCleanupError("Windows extension job cleanup was not confirmed");
+  startTrusted.mockRejectedValueOnce(failure);
+  spawnNativeChild.mockRejectedValueOnce(new Error("Unexpected MXC replacement"));
+  const context = runtimeContext({
+    pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+  });
+  const factory = createOutOfProcessPluginFactory(spec({ prepareMxcChild, registerSandboxEnvelope }));
+  const firstFailure = await factory(context).catch((error: unknown) => error);
+  await expect(factory(context)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
+  expect(firstFailure).toMatchObject({ code: "plugin-child-termination-unverified", cause: failure });
+  expect(holder.quarantine).toHaveBeenCalledOnce();
+  expect(holder.dispose).not.toHaveBeenCalled();
+  expect(startTrusted).toHaveBeenCalledOnce();
+  expect(prepareMxcChild).toHaveBeenCalledOnce();
+  expect(spawnNativeChild).not.toHaveBeenCalled();
 });
 
 describe("a stopped native child whose exit cannot be verified", () => {

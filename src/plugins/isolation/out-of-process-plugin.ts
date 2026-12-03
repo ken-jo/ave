@@ -1,7 +1,7 @@
 import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
 import { getConfiguredHostResources } from "../../main/host-resources.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
-import { MxcProtectedNameLimitationError } from "../../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync } from "../../shared/ave-home-authority.js";
 /** Isolated factories preserve the runtime contract (docs/blueprints/plugin-process-isolation.md).
@@ -961,7 +961,12 @@ export function createOutOfProcessPluginFactory(
             cwd: intent.cwd, environment: intent.baseEnv,
             assertCurrent: () => registration?.assertCurrent(),
             ...(limitation ? { limitation } : {}),
-          }, startMxc);
+          }, startMxc).catch((error: unknown) => {
+            if (error instanceof MxcProcessCleanupError) {
+              throw new PluginChildTerminationUnverifiedError(pluginId, { cause: error });
+            }
+            throw error;
+          });
           if (start.route === "mxc") {
             native = start.process;
           } else {
