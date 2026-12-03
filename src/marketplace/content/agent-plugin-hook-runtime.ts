@@ -12,6 +12,7 @@ import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import type { HookComponentConsent } from "../../shared/git-marketplace.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
 import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
+import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX } from "./local-content-origin.js";
 
 interface ActiveHooks {
   item: InstalledAgentPluginRuntime;
@@ -41,7 +42,7 @@ export class AgentPluginHookRuntime {
 
   constructor(private readonly manager: ScriptHookManager, private readonly options: AgentPluginHookRuntimeOptions = {}) {
     this.trust = options.trust;
-    this.ownerPrefix = options.local ? "local-agent-plugin/" : "agent-plugin/";
+    this.ownerPrefix = options.local ? LOCAL_AGENT_PLUGIN_OWNER_PREFIX : "agent-plugin/";
     manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => {
       const name = pluginId.slice(this.ownerPrefix.length);
       const current = this.active.get(name);
@@ -69,6 +70,17 @@ export class AgentPluginHookRuntime {
     const trust = await this.trustStore();
     trust.reconcileLocalReceipts((receipt) => receipt.pluginId.startsWith(this.ownerPrefix)
       && keep({ ...receipt, pluginId: receipt.pluginId.slice(this.ownerPrefix.length) }));
+  }
+
+  async revokeLocal(name: string, localId: string): Promise<void> {
+    await this.serialize(async () => {
+      const current = this.active.get(name);
+      const projection = current?.projections.find(({ owner }) => owner.localId === localId);
+      if (!current || !projection?.owner.localExecution) throw new Error("Local hook is unavailable");
+      const trust = await this.trustStore();
+      trust.revoke(projection);
+      this.manager.publishPluginGeneration(current.projections, trust);
+    });
   }
 
   private async dataDir(name: string): Promise<string> {
@@ -213,7 +225,7 @@ export class AgentPluginHookRuntime {
       if (old) this.active.set(item.name, old);
       else this.active.delete(item.name);
       for (const projection of newlyApproved) {
-        try { trust.revoke(projection); }
+        try { trust.rollbackApproval(projection); }
         catch (rollbackError) {
           if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw rollbackError;
         }
@@ -223,7 +235,7 @@ export class AgentPluginHookRuntime {
     return {
       rollback: async () => {
         await this.removeOne(item.name);
-        for (const projection of newlyApproved) trust.revoke(projection);
+        for (const projection of newlyApproved) trust.rollbackApproval(projection);
         if (old) await this.restore(old);
       },
       retired: old ? this.waitForDrain(old) : Promise.resolve(),

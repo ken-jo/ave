@@ -6,6 +6,8 @@ import { isBackgroundE2eRuntime, showWindowForRuntime } from "../../main/e2e-win
 import { stripMcpErrorCode } from "../../shared/mcp-error-code.js";
 import { createPluginRetirementPort, type PluginConfigRetention } from "../../plugins/retired-config.js";
 import { ContributionTrustReviewStaleError } from "../../plugins/plugin-contribution-trust.js";
+import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX } from "../../marketplace/content/local-content-origin.js";
+import type { LocalContent } from "../../marketplace/content/local-content.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { ipcMain, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
@@ -274,7 +276,7 @@ export function pluginLifecycleServices(deps: IpcDeps) {
   return { ensureInstallStateReady, uninstall, retirement };
 }
 
-export function registerPluginsHandlers(deps: IpcDeps): void {
+export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: LocalContent["revokeComponent"]): void {
   const {
     pluginRuntime,
     pluginMarketplace,
@@ -442,9 +444,16 @@ export function registerPluginsHandlers(deps: IpcDeps): void {
       : generationId !== undefined || approvalDigest !== undefined) {
       return { ok: false, error: "invalid-contribution-trust-request" };
     }
+    const local = pluginId.startsWith(LOCAL_AGENT_PLUGIN_OWNER_PREFIX);
+    if (local && approved) return { ok: false, error: "invalid-contribution-trust-request" };
     const lifecycle = deps.pluginBundleLifecycle;
-    if (!lifecycle) return { ok: false, error: "plugin-bundle-lifecycle-unavailable" };
     try {
+      if (local) {
+        if (!revokeLocalComponent) return { ok: false, error: "contribution-trust-update-failed" };
+        await revokeLocalComponent(pluginId, kind, localId);
+        return { ok: true, pluginId, localId, kind, approved };
+      }
+      if (!lifecycle) return { ok: false, error: "plugin-bundle-lifecycle-unavailable" };
       const binding = approved ? { generationId: generationId as string, approvalDigest: approvalDigest as string | null } : null;
       if (kind === "hook") {
         if (binding) await lifecycle.approveHook(pluginId, localId, binding);

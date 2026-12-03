@@ -222,10 +222,11 @@ export class PluginContributionTrustStore {
   }
 
   revokeLocal(owner: LocalContributionOwner): void {
-    const current = this.localRecord(owner);
+    const source = owner.localExecution;
+    if (!source) throw new Error("Local component revocation requires a source");
+    this.reconcileLocalReceipts(({ sourceId, pluginId, localId }) =>
+      sourceId !== source.sourceId || pluginId !== owner.pluginId || localId !== owner.localId);
     this.forgetLocalGeneration(owner);
-    const identity = localContributionReceiptIdentity(owner);
-    if (current && this.record(identity)?.approvalDigest === current.approvalDigest) this.revoke(identity);
   }
 
   reconcileLocalReceipts(keep: LocalReceiptSelector): void {

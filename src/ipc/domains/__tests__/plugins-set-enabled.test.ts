@@ -43,7 +43,7 @@ function makeWindow() {
   };
 }
 
-async function setup() {
+async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins.js").registerPluginsHandlers>[1]) {
   handlers.clear();
   vi.clearAllMocks();
   const appWindows = [makeWindow(), makeWindow()];
@@ -126,7 +126,7 @@ async function setup() {
     pluginBackgroundEffects: new PluginBackgroundEffectApprovals(),
   };
   const { registerPluginsHandlers } = await import("../plugins.js");
-  registerPluginsHandlers(deps as never);
+  registerPluginsHandlers(deps as never, revokeLocalComponent);
   return {
     deps,
     appWindows,
@@ -204,6 +204,20 @@ describe("ave:plugins:call", () => {
 });
 
 describe("plugin bundled contribution trust IPC", () => {
+  it("routes local component revocation through the existing desktop handler", async () => {
+    const revokeLocal = vi.fn(async () => {});
+    const { pluginBundleLifecycle } = await setup(revokeLocal);
+    const request = { pluginId: "local-agent-plugin/fixture", localId: "0", kind: "hook" };
+    expect(await invoke("ave:plugins:contribution-trust:set", {
+      ...request, approved: true, generationId: "a".repeat(64), approvalDigest: null,
+    })).toEqual({ ok: false, error: "invalid-contribution-trust-request" });
+    expect(revokeLocal).not.toHaveBeenCalled();
+    expect(await invoke("ave:plugins:contribution-trust:set", { ...request, approved: false }))
+      .toEqual({ ok: true, ...request, approved: false });
+    expect(revokeLocal).toHaveBeenCalledExactlyOnceWith(request.pluginId, request.kind, request.localId);
+    expect(pluginBundleLifecycle.revokeHook).not.toHaveBeenCalled();
+  });
+
   it("fails closed when the required bundle lifecycle service is unavailable", async () => {
     const { deps } = await setup();
     deps.pluginBundleLifecycle = undefined as never;

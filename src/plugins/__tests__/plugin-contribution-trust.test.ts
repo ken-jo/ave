@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 
@@ -129,5 +129,27 @@ describe("PluginContributionTrustStore", () => {
       sourceId: "linked", pluginId: owner.pluginId, localId: owner.localId, digest, scope: owner.localExecution.receiptScope,
     }]);
     expect(new PluginContributionTrustStore("hook", path).record(receipt)).toBeUndefined();
+  });
+
+  it("reconciles an explicit local revoke even after its generation binding was retired", () => {
+    const path = trustFile({ version: 3, kind: "hook", approvals: [] });
+    const owner = {
+      ...approved, pluginId: "local-agent-plugin/package",
+      localExecution: { sourceId: "linked", receiptScope: { child: "", physicalPath: tmpdir() } },
+    };
+    const sibling = { ...owner, localId: "sibling" };
+    const digest = "c".repeat(64);
+    const store = new PluginContributionTrustStore("hook", path);
+    store.approveLocal(owner, digest);
+    store.approveLocal(sibling, digest);
+    store.forgetLocalGeneration(owner);
+    const reconcile = vi.spyOn(store, "reconcileLocalReceipts");
+    store.revokeLocal(owner);
+    expect(reconcile).toHaveBeenCalledOnce();
+    const reopened = new PluginContributionTrustStore("hook", path);
+    reopened.bindLocalGeneration(owner, digest);
+    reopened.bindLocalGeneration(sibling, digest);
+    expect(reopened.localRecord(owner)).toBeUndefined();
+    expect(reopened.localRecord(sibling)).toBeDefined();
   });
 });

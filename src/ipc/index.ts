@@ -131,7 +131,6 @@ export function registerIpcHandlers(
   registerTourHandlers(deps);
   registerChatHandlers(deps);
   registerSideChatHandlers(deps);
-  registerPluginsHandlers(deps);
   registerPromptHandlers(deps);
   registerHomeDocsHandlers(deps);
   registerUsageHandlers(deps);
@@ -139,7 +138,8 @@ export function registerIpcHandlers(
   // Bundled sign-in pruning waits while a package install, update or uninstall is open.
   deps.mcpManager.setPackageTransactionProbe(() => gitMarketplaceRegistration?.packageTransactionsIdle() ?? true);
   const installedContent = registerMarketplaceContentHandlers(deps);
-  const forgetLocalReceipts = registerPluginStudioHandlers(deps, installedContent);
+  const { forgetLocalReceipts, revokeLocalComponent } = registerPluginStudioHandlers(deps, installedContent);
+  registerPluginsHandlers(deps, revokeLocalComponent);
   const gitMarketplace = registerGitMarketplaceHandlers(deps, installedContent);
   gitMarketplaceRegistration = gitMarketplace;
   registerDiagnosticsHandlers(deps);

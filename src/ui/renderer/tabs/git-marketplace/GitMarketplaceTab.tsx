@@ -659,7 +659,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
             />
           </div>
         )}
-        {view === "local" && <LocalContentView api={api.pluginStudio} subscribe={api.onPersonaPromptsUpdated} />}
+        {view === "local" && <LocalContentView api={api.pluginStudio} setContributionTrust={api.setPluginContributionTrust} subscribe={api.onPersonaPromptsUpdated} />}
         {view === "studio" && <PluginStudioView api={api.pluginStudio} onInstalled={() => void loadCatalog()} />}
       </SettingsSection>
 

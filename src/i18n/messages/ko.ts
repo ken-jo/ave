@@ -4857,6 +4857,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginStudio.unlinkFolder": "연결 해제",
   "pluginStudio.profileScope": "이 프로필",
   "pluginStudio.localContentFailed": "로컬 콘텐츠를 업데이트할 수 없습니다.",
+  "pluginStudio.localHookNumber": "훅 {number}",
   "pluginStudio.title": "플러그인 스튜디오",
   "pluginStudio.createTitle": "플러그인 만들기",
   "pluginStudio.create": "초안 만들기",

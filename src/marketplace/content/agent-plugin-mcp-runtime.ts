@@ -12,6 +12,7 @@ import type { McpComponentConsent } from "../../shared/git-marketplace.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
+import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX } from "./local-content-origin.js";
 import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
 
 const log = createLogger("agent-plugin-mcp-runtime");
@@ -19,6 +20,7 @@ const log = createLogger("agent-plugin-mcp-runtime");
 type BundledManager = Pick<McpManager,
   | "prepareBundledGeneration"
   | "reconnectLocalBundledServer"
+  | "revokeLocalBundledServer"
   | "assertBundledGenerationAdmitted"
   | "publishBundledGeneration"
   | "discardBundledGeneration"
@@ -71,7 +73,7 @@ export class AgentPluginMcpRuntime {
 
   constructor(private readonly manager: BundledManager, private readonly options: AgentPluginMcpRuntimeOptions = {}) {
     this.trust = options.trust;
-    this.ownerPrefix = options.local ? "local-agent-plugin/" : "agent-plugin/";
+    this.ownerPrefix = options.local ? LOCAL_AGENT_PLUGIN_OWNER_PREFIX : "agent-plugin/";
     manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => this.acquireExact(pluginId, activationId));
   }
 
@@ -132,6 +134,16 @@ export class AgentPluginMcpRuntime {
     const trust = await this.trustStore();
     trust.reconcileLocalReceipts((receipt) => receipt.pluginId.startsWith(this.ownerPrefix)
       && keep({ ...receipt, pluginId: receipt.pluginId.slice(this.ownerPrefix.length) }));
+  }
+
+  async revokeLocal(name: string, localId: string): Promise<void> {
+    await this.serialize(async () => {
+      const projection = this.active.get(name)?.projections.find(({ owner }) => owner.localId === localId);
+      if (!projection?.owner.localExecution) throw new Error("Local MCP server is unavailable");
+      const trust = await this.trustStore();
+      trust.revoke(projection);
+      await this.manager.revokeLocalBundledServer(projection);
+    });
   }
 
   private async dataDir(name: string): Promise<string> {
@@ -308,7 +320,7 @@ export class AgentPluginMcpRuntime {
       if (activationId !== previous?.activationId) this.activations.delete(activationId);
       const rollbackErrors: unknown[] = [];
       for (const projection of newApprovals) {
-        try { trust.revoke(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
+        try { trust.rollbackApproval(projection); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       }
       try { await restoreCredentials?.(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
       if (rollbackErrors.length > 0) {

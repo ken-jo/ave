@@ -1,5 +1,6 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { assertInstalledMcpFilesIntact } from "../marketplace/app/mcp-installer.js";
+import { publishWithLocalPolicy } from "../marketplace/content/local-content-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput } from "../shared/ave-home-trust.js";
@@ -1092,6 +1093,7 @@ export class McpManager {
     await local.refreshPolicy();
     signal.throwIfAborted();
     local.assertReconnect();
+    if (!trust.isApproved(projection)) throw new Error("Local MCP approval is required");
     const stableId = bundledConfigId(this.packageRefFromApproval(bundled.package), bundled.server);
     const finalizations: Promise<Error | undefined>[] = [];
     const inherited = this.bundledReconnect.getStore();
@@ -1100,9 +1102,10 @@ export class McpManager {
       const prepared = await this.prepareBundledGeneration({ pluginId: owner.pluginId, generationId: owner.activationId },
         [projection], trust, { signal, retryLocalStart, localServerId: serverId });
       try {
-        signal.throwIfAborted();
-        local.assertReconnect();
-        this.publishBundledGeneration(prepared);
+        await publishWithLocalPolicy(local.refreshPolicy, signal, () => {
+          local.assertReconnect();
+          this.publishBundledGeneration(prepared);
+        });
       } catch (error) {
         await this.discardBundledGeneration(prepared);
         throw error;
@@ -1541,6 +1544,18 @@ export class McpManager {
       .map(([serverId]) => serverId);
     for (const serverId of ids) await this.disconnectBundledServer(serverId);
     this.bundledDegraded.delete(`${pluginId}\0${generationId}`);
+  }
+
+  async revokeLocalBundledServer({ owner, serverId }: PreparedPluginMcpProjection): Promise<void> {
+    if (!owner.localExecution) throw new Error("Local MCP execution authority is unavailable");
+    this.localStarts.get(serverId)?.drop();
+    const key = `${owner.pluginId}\0${owner.activationId}`;
+    const remaining = this.bundledDegraded.get(key)?.filter(({ localId }) => localId !== owner.localId);
+    if (remaining?.length) this.bundledDegraded.set(key, remaining);
+    else this.bundledDegraded.delete(key);
+    const client = this.clients.get(serverId);
+    if (client) this.retiredBundledClients.add(client);
+    if (this.bundledOwners.has(serverId)) await this.disconnectBundledServer(serverId);
   }
 
   async handlePolicyWithdrawal(serverIds: readonly string[]): Promise<void> {

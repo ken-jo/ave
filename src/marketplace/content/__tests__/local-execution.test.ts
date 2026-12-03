@@ -358,7 +358,9 @@ it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", asyn
       signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
     })]);
   });
-  const approving = runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, controller.signal);
+  const approving = runtime.approve(currentReview().previewId, [
+    { kind: "hook", index: 0, digest: HOOK_DIGEST }, { name: "review", digest: MCP_DIGEST },
+  ], workspace, controller.signal);
   const refused = approving.then(() => "published", () => "cancelled");
   try {
     await entered.promise;
@@ -368,6 +370,12 @@ it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", asyn
     expect(outcome).toBe("cancelled");
     await revoked;
     expect(calls.disconnect).toHaveBeenCalledOnce();
+    if (action === "cancel") {
+      expect(runtime.approvedComponents("source")).toEqual([]);
+      await runtime.replace(candidate("fixture"), reloadSignal);
+      expect(runtime.reviews("source")).toEqual([]);
+      expect(runtime.approvedComponents("source").map(({ kind }) => kind)).toEqual(["hook", "mcpServer"]);
+    }
   } finally {
     finish.resolve();
     await refused;
@@ -470,6 +478,30 @@ it("rotates one credential from its activated seal without starting another conn
   expect(tools.getModelVisibleTools(workspace)).toContain(other);
 });
 
+it("refreshes folder policy after reconnect preparation before publishing its MCP tools", async () => {
+  const item = candidate("fixture", "api-key");
+  const policy = policySource();
+  const pattern = parseSourcePattern(`path:${workspace}*`);
+  item.source.refreshPolicy = async () => {
+    const update = await policy.check();
+    if (update) {
+      policy.apply(update);
+      scopeAllowed = false;
+    }
+  };
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  calls.connect.mockImplementationOnce(async () => { policy.change(policyLoad({ block: [pattern] })); });
+
+  const ref = { kind: "local-agent-plugin", name: item.name } as const;
+  expect(await manager.setBundledApiKey(ref, "review", "local-fixture-value")).toMatchObject({ connected: false });
+  expect(policy.load).toEqual(policyLoad({ block: [pattern] }));
+  expect(calls.connect).toHaveBeenCalledOnce();
+  expect(calls.disconnect).toHaveBeenCalledOnce();
+  expect(manager.listServers()).toEqual([]);
+  expect(tools.getModelVisibleTools(workspace)).toEqual([]);
+});
+
 it("hashes transitive literal references and reports whole-package coverage for dynamic dependencies", () => {
   const item = candidate('console.log(require("./dependency.cjs"));');
   item.content.components.mcpServers.review = {
@@ -559,7 +591,7 @@ function localReceiptFixture() {
 
 const receiptCases = (["parent", "child", "project", "profile"] as const).flatMap((receipt) =>
   (["admitted", "denied"] as const).flatMap((admission) =>
-    (["never withdrawn", "transiently withdrawn and restored", "unlinked", "workspace removed"] as const).flatMap((history) =>
+    (["never withdrawn", "transiently withdrawn and restored", "explicitly revoked", "workspace removed"] as const).flatMap((history) =>
       (["identical", "changed", "failed"] as const).map((capture) => ({ receipt, admission, history, capture })))));
 
 it.each(receiptCases)("evaluates a $receipt receipt with $admission admission, $history history and $capture capture", async ({
@@ -573,7 +605,7 @@ it.each(receiptCases)("evaluates a $receipt receipt with $admission admission, $
   const fixture = localReceiptFixture();
   const denyPackage = () => fixture.policy.change(policyLoad({ block: [parseSourcePattern(`path:${plugin}*`)] }));
   try {
-    const linked = await fixture.content.add(source, "plugins", registration);
+    await fixture.content.add(source, "plugins", registration);
     await fixture.approve();
     expect(await fixture.receiptCount()).toBe(1);
     if (history === "transiently withdrawn and restored") {
@@ -585,9 +617,20 @@ it.each(receiptCases)("evaluates a $receipt receipt with $admission admission, $
       fixture.policy.change(policyLoad());
       scopeAllowed = true;
     }
-    if (history === "unlinked") {
-      await fixture.content.detach(linked.id);
-      await fixture.content.add(source, "plugins", registration);
+    if (history === "explicitly revoked") {
+      const [row] = fixture.content.list(workspace);
+      const hook = row?.approvedComponents.find(({ kind }) => kind === "hook");
+      const mcp = row?.approvedComponents.find(({ kind }) => kind === "mcpServer");
+      if (!hook || !mcp) throw new Error("Expected approved local components");
+      const [tool] = tools.getModelVisibleTools(workspace);
+      if (!tool) throw new Error("Expected approved local MCP tool");
+      await fixture.content.revokeComponent(hook.pluginId, hook.kind, hook.localId, workspace);
+      expect((await runHook(workspace)).results).toEqual([]);
+      expect(tools.getModelVisibleTools(workspace)).toEqual([tool]);
+      expect(fixture.content.list(workspace)[0]?.approvedComponents).toEqual([mcp]);
+      await fixture.content.revokeComponent(mcp.pluginId, mcp.kind, mcp.localId, workspace);
+      expect(tools.getModelVisibleTools(workspace)).toEqual([]);
+      await expect(tool.execute({}, { cwd: workspace, extraAllowedDirectories: [], metadata: {} })).rejects.toThrow(/retired/u);
     }
     if (history === "workspace removed") {
       const settingsPath = join(root, "workspace-settings.json");
@@ -614,7 +657,7 @@ it.each(receiptCases)("evaluates a $receipt receipt with $admission admission, $
       scopeAllowed = true;
     }
 
-    const explicitlyDeleted = history === "unlinked" || (history === "workspace removed" && projectBound);
+    const explicitlyDeleted = history === "explicitly revoked" || (history === "workspace removed" && projectBound);
     expect(await fixture.receiptCount()).toBe(explicitlyDeleted ? 0 : 1);
     if (admission === "denied") {
       if (receipt === "project") scopeAllowed = false;

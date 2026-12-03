@@ -68,6 +68,11 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     else this.store.revoke(projection.owner);
   }
 
+  rollbackApproval(projection: PreparedPluginHookProjection): void {
+    if (projection.owner.localExecution) this.forgetLocalGeneration(projection);
+    else this.revoke(projection);
+  }
+
   private definitionCurrent(projection: PreparedPluginHookProjection): boolean {
     let current = false;
     try {

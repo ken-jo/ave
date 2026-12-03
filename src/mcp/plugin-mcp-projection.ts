@@ -72,6 +72,11 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     if (projection.owner.localExecution) this.store.revokeLocal(projection.owner);
     else this.store.revoke(projection.owner);
   }
+
+  rollbackApproval(projection: PreparedPluginMcpProjection): void {
+    if (projection.owner.localExecution) this.forgetLocalGeneration(projection);
+    else this.revoke(projection);
+  }
 }
 
 function assertRecord(value: unknown, label: string): asserts value is Record<string, unknown> {

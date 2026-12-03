@@ -26,7 +26,7 @@ import { captureLocalCandidate, localFolderIsCurrent, openLocalFolder, type Loca
 import type { LocalContentOrigin } from "./local-content-origin.js";
 import type { InstalledAgentPlugin } from "./service.js";
 import { stageAgentPluginRecord } from "./store.js";
-import type { LocalContentSourceView } from "../../shared/plugin-studio.js";
+import type { LocalApprovedComponent, LocalContentSourceView } from "../../shared/plugin-studio.js";
 
 const WATCH_DELAY_MS = 200;
 const SOURCE_LIMIT = 32;
@@ -362,6 +362,17 @@ export class LocalContent {
     });
   }
 
+  revokeComponent(pluginId: string, kind: LocalApprovedComponent["kind"], localId: string, workspace?: string): Promise<void> {
+    return this.serialize(async () => {
+      if (!this.options.execution) throw new Error("Local execution is unavailable");
+      try {
+        await this.options.execution.revokeComponent(pluginId, kind, localId, workspace);
+      } finally {
+        this.options.onPublished();
+      }
+    });
+  }
+
   private beginExecutableReload(): AbortSignal {
     this.executableReload?.abort(new Error("Local reload was superseded"));
     this.options.execution?.invalidateReviews();
@@ -387,6 +398,7 @@ export class LocalContent {
       id: source.id, path: source.path, scope: source.registration?.workspace ? "project" : "profile", automatic: source.automatic === true && !source.registration,
       candidates: [...source.candidates.values()].map(({ capture }) => capture.kind === "plugin" ? capture.record.descriptor().name : capture.name),
       ...(warning ? { warning: message(new Error(warning)) } : {}),
+      approvedComponents: this.options.execution?.approvedComponents(source.id) ?? [],
       reviews: this.options.execution?.reviews(source.id) ?? [],
     };
   }

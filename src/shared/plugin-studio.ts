@@ -125,8 +125,16 @@ export interface LocalContentSourceView {
   path: string;
   automatic: boolean;
   candidates: string[];
+  approvedComponents: LocalApprovedComponent[];
   reviews: LocalExecutionReview[];
   warning?: string;
+}
+
+export interface LocalApprovedComponent {
+  pluginId: string;
+  packageName: string;
+  kind: "hook" | "mcpServer";
+  localId: string;
 }
 
 export interface PluginStudioApi {

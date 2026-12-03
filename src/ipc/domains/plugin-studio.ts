@@ -357,8 +357,12 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
     await runtime.reload();
     return { name: staged.plan.name, version: staged.plan.version, sourceId: null };
   });
-  return async (intent: Parameters<LocalContent["forgetWorkspaceReceipts"]>[0]): Promise<void> => {
-    if (local || executable) await (await getLocal()).forgetWorkspaceReceipts(intent);
-    else await forgetRemovedWorkspaceReceipts(intent);
+  return {
+    forgetLocalReceipts: async (intent: Parameters<LocalContent["forgetWorkspaceReceipts"]>[0]): Promise<void> => {
+      if (local || executable) await (await getLocal()).forgetWorkspaceReceipts(intent);
+      else await forgetRemovedWorkspaceReceipts(intent);
+    },
+    revokeLocalComponent: async (...[pluginId, kind, localId]: Parameters<LocalContent["revokeComponent"]>) =>
+      (await getLocal()).revokeComponent(pluginId, kind, localId, workspace()),
   };
 }

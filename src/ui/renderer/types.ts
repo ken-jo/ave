@@ -886,7 +886,7 @@ export type AvePreloadApi = {
     | { ok: false; error: string }
   >;
   /**
-   * Approve or revoke an installed bundled component. An approval carries the
+   * Approve an installed bundled component or revoke an installed or local component. An approval carries the
    * reviewed row's `generationId` and `approvalDigest` (design §18.7.5); a
    * revoke carries neither. A row that changed since it was listed answers
    * `contribution-trust-review-stale`.

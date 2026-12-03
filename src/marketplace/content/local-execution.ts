@@ -7,12 +7,14 @@ import type { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { createLogger } from "../../lib/logger.js";
 import { BundledMcpCleanupError, type McpManager } from "../../mcp/mcp-manager.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
+import { projectRootEquals } from "../../shared/project-identity.js";
 import type { LocalContributionReceipt } from "../../plugins/plugin-contribution-trust.js";
 import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
-import type { LocalExecutionReview } from "../../shared/plugin-studio.js";
+import type { LocalApprovedComponent, LocalExecutionReview } from "../../shared/plugin-studio.js";
 import { AgentPluginHookRuntime } from "./agent-plugin-hook-runtime.js";
 import { AgentPluginMcpRuntime } from "./agent-plugin-mcp-runtime.js";
 import { stageLocalGeneration, type LocalGeneration } from "./local-generation.js";
+import { LOCAL_AGENT_PLUGIN_OWNER_PREFIX, publishWithLocalPolicy } from "./local-content-origin.js";
 import { commitContentProjections, type ContentProjectionCommit } from "./projection-turn.js";
 import type { InstalledAgentPluginRuntime, LocalExecutionAuthority } from "./service.js";
 
@@ -39,6 +41,7 @@ interface LocalActivation {
   item: InstalledAgentPluginRuntime;
   revoked: AbortController;
   retirements: Promise<void>[];
+  approvedComponents: LocalApprovedComponent[];
   review?: LocalExecutionReview;
 }
 
@@ -79,6 +82,11 @@ export class LocalExecution {
 
   reviews(sourceId: string): LocalExecutionReview[] {
     return [...this.active.values()].flatMap(({ candidate, review }) => candidate.source.sourceId === sourceId && review ? [review] : []);
+  }
+
+  approvedComponents(sourceId: string): LocalApprovedComponent[] {
+    return [...this.active.values()].flatMap(({ candidate, approvedComponents }) =>
+      candidate.source.sourceId === sourceId ? approvedComponents : []);
   }
 
   warning(sourceId: string): string | undefined {
@@ -133,7 +141,7 @@ export class LocalExecution {
       },
     };
     const item = { ...candidate, dir: generation.dir, generationId: generation.generationId, localExecution };
-    const next: LocalActivation = { candidate, generation, item, revoked, retirements: [] };
+    const next: LocalActivation = { candidate, generation, item, revoked, retirements: [], approvedComponents: [] };
     const previous = this.active.get(candidate.name);
     this.staging.add(next);
     try {
@@ -178,16 +186,38 @@ export class LocalExecution {
     }
   }
 
+  async revokeComponent(pluginId: string, kind: LocalApprovedComponent["kind"], localId: string, workspace?: string): Promise<void> {
+    if (!pluginId.startsWith(LOCAL_AGENT_PLUGIN_OWNER_PREFIX)) throw new Error("Local plugin identity is invalid");
+    const name = pluginId.slice(LOCAL_AGENT_PLUGIN_OWNER_PREFIX.length);
+    const active = this.active.get(name);
+    const sourceWorkspace = active?.candidate.source.workspace;
+    if (!active || (sourceWorkspace && !projectRootEquals(sourceWorkspace, workspace))) throw new Error("Local component is unavailable");
+    try {
+      if (kind === "hook") await this.hooks.revokeLocal(name, localId);
+      else await this.mcp.revokeLocal(name, localId);
+    } finally {
+      await this.updateReview(active);
+    }
+  }
+
   private async updateReview(active: LocalActivation): Promise<void> {
     const { candidate, item } = active;
     const components = item.content.components;
     const digests = agentPluginComponentDigests(components, item.content.files, true);
     const mcp = await this.mcp.approvals(item.name);
     const hooks = await this.hooks.approvals(item.name);
+    const pluginId = LOCAL_AGENT_PLUGIN_OWNER_PREFIX + item.name;
+    const packageName = item.localOrigin?.label ?? item.name;
+    active.approvedComponents = [
+      ...hooks.filter(({ approved }) => approved).map(({ index }): LocalApprovedComponent =>
+        ({ pluginId, packageName, kind: "hook", localId: String(index) })),
+      ...mcp.filter(({ approved }) => approved).map(({ name }): LocalApprovedComponent =>
+        ({ pluginId, packageName, kind: "mcpServer", localId: name })),
+    ];
     const pendingMcp = mcp.filter(({ name, approved }) => !approved && digests.mcpServers[name] !== null).map(({ name }) => name);
     const pendingHooks = hooks.filter(({ index, approved }) => !approved && digests.hooks[index] !== null).map(({ index }) => index);
     active.review = pendingMcp.length || pendingHooks.length ? {
-      previewId: randomUUID(), name: item.localOrigin?.label ?? item.name, path: candidate.path, scope: candidate.source.scope,
+      previewId: randomUUID(), name: packageName, path: candidate.path, scope: candidate.source.scope,
       components, pendingMcp, pendingHooks, hookConfinement: localHookConfinement(),
     } : undefined;
   }
@@ -235,11 +265,17 @@ export class LocalExecution {
     for (;;) {
       signal.throwIfAborted();
       if (!this.activity.isBusy()) {
-        if (refresh) await refresh();
-        signal.throwIfAborted();
-        if (this.activity.isBusy()) continue;
-        publish();
-        return;
+        if (!refresh) {
+          publish();
+          return;
+        }
+        const published = await publishWithLocalPolicy(refresh, signal, () => {
+          if (this.activity.isBusy()) return false;
+          publish();
+          return true;
+        });
+        if (published) return;
+        continue;
       }
       await new Promise<void>((resolve, reject) => {
         const stop = () => { unsubscribe(); reject(signal.reason); };

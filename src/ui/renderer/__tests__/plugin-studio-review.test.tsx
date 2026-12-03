@@ -2,7 +2,8 @@ import "../../../../test/renderer/setup.js";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { t } from "../../../i18n/runtime.js";
-import type { LocalExecutionReview, PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../../../shared/plugin-studio.js";
+import type { LocalContentSourceView, LocalExecutionReview, PluginStudioApi, StudioDraftView, StudioLocalPreview } from "../../../shared/plugin-studio.js";
+import { LocalContentView } from "../tabs/git-marketplace/LocalContentView.js";
 import { LocalPluginPackageSheet, PluginStudioView } from "../tabs/git-marketplace/PluginStudioView.js";
 
 describe("Studio review page", () => {
@@ -71,4 +72,29 @@ it("shows the source and scope on the reused card and submits only pending local
   fireEvent.click(screen.getByRole("button", { name: t("pluginStudio.applyLocalExecution") }));
   await waitFor(() => expect(approveLocalExecution).toHaveBeenCalledWith("review-token", [{ kind: "hook", index: 1, digest }]));
   expect(installFromFile).not.toHaveBeenCalled();
+});
+
+it("revokes only the selected component and refreshes the local source row", async () => {
+  const pluginId = "local-agent-plugin/fixture";
+  const row: LocalContentSourceView = {
+    id: "fixture", path: "/example/project", automatic: false, scope: "project", candidates: ["fixture"], reviews: [],
+    approvedComponents: [
+      { pluginId, packageName: "fixture", kind: "hook", localId: "0" },
+      { pluginId, packageName: "fixture", kind: "mcpServer", localId: "notes" },
+    ],
+  };
+  const listLocalContent = vi.fn(async () => ({ ok: true as const, value: [row] }));
+  const setContributionTrust = vi.fn(async () => {
+    row.approvedComponents = row.approvedComponents.filter(({ kind }) => kind !== "hook");
+    return { ok: true as const, pluginId, kind: "hook" as const, localId: "0", approved: false };
+  });
+  render(<LocalContentView api={{ listLocalContent } as unknown as PluginStudioApi} setContributionTrust={setContributionTrust} />);
+  const hookLabel = `fixture · ${t("pluginStudio.localHookNumber", { number: 1 })}`;
+  const hook = await screen.findByText(hookLabel);
+  const rowElement = hook.parentElement;
+  if (!rowElement) throw new Error("Expected a component row");
+  fireEvent.click(within(rowElement).getByRole("button", { name: t("pluginConfigTab.contributionTrustRevoke") }));
+  await waitFor(() => expect(screen.queryByText(hookLabel)).not.toBeInTheDocument());
+  expect(setContributionTrust).toHaveBeenCalledExactlyOnceWith({ pluginId, kind: "hook", localId: "0", approved: false });
+  expect(screen.getByText("fixture · notes")).toBeInTheDocument();
 });
