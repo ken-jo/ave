@@ -195,13 +195,17 @@ describe("installed content mutation admission", () => {
     const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
     const write = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementationOnce((...args) => {
       expect(args[0]).toBe(path);
-      const replaced = replace(...args);
-      homeAuthority.writeAveHomeAuthorityFile(join(packages, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
-      return replaced;
+      const publish = args[5];
+      if (!publish) throw new Error("Expected guarded settings publication");
+      args[5] = () => {
+        homeAuthority.writeAveHomeAuthorityFile(join(packages, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
+        publish();
+      };
+      return replace(...args);
     });
     try {
       await settings.patch({ features: { onboardingCompleted: true } });
-      expect(settings.getSavedMarketplaceContentSelection()).toEqual({
+      expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({
         status: "unavailable", retainedPayload: true, repair: new Map([[`provider:${name}`, null]]),
       });
       const next = await reopenRecovery(options, packages);

@@ -2654,10 +2654,11 @@ export class SettingsService {
       throw new Error("Marketplace content repair selection could not be verified");
     }
     const bytes = Buffer.from(body);
-    const recoveredHold = recovery && hold && absentLedgerInventory(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection()) === false && this.recoveryRecord !== undefined
-      ? repair.size ? undefined : "unidentified" : hold;
     const committed = () => {
       if (recovery) {
+        // Promote a held selection only if the ledger is still absent at publication.
+        const recoveredHold = hold && absentLedgerInventory(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection()) === false
+          && this.recoveryRecord !== undefined ? repair.size ? undefined : "unidentified" : hold;
         if (hold) this.marketplaceSelection = recoveredHold ? "unavailable" : "verified";
         if (!recoveredHold && recovery.source && this.recoveryRecord !== undefined) this.marketplaceSelection = "verified";
         recovery.absentLedger = recoveredHold;
