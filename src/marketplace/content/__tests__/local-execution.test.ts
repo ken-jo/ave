@@ -40,6 +40,7 @@ import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
   connect: vi.fn<(config: McpServerConfig, signal?: AbortSignal, admitStart?: () => void) => Promise<void>>(async () => {}),
+  windowsProjects: vi.fn(),
   disconnect: vi.fn(),
   audit: vi.fn(),
 }));
@@ -50,7 +51,10 @@ vi.mock("../../../lib/permission-log.js", async (original) => ({
 vi.mock("../../../mcp/mcp-client.js", () => ({
   McpClient: class {
     constructor(private readonly config: McpServerConfig, _policy: unknown, private readonly registry: ToolRegistry,
-      _fetch?: unknown, _auth?: unknown, _inputs?: unknown, _secret?: unknown, private readonly admitStart?: () => void) {}
+      _fetch?: unknown, _auth?: unknown, _inputs?: unknown, _secret?: unknown, private readonly admitStart?: () => void,
+      windowsProject?: unknown) {
+      calls.windowsProjects(windowsProject);
+    }
     async connect(signal?: AbortSignal) {
       await calls.connect(this.config, signal, this.admitStart);
       signal?.throwIfAborted();
@@ -118,6 +122,7 @@ function candidate(hook: string, auth?: "api-key"): LocalExecutionCandidate {
     name: "local-fixture", path: workspace, version: "1.0.0",
     source: {
       sourceId: "source", scope: "project", source: "linked", workspace,
+      project: { id: "physical-project", root: workspace },
       receiptScope: { child: "", physicalPath: workspace },
       isCurrent: (cwd) => scopeAllowed && cwd === workspace,
       refreshPolicy: async () => {},
@@ -503,6 +508,17 @@ it.runIf(process.platform === "win32").each(["current", "stopped"] as const)("re
   expect(calls.connect).toHaveBeenCalledTimes(3);
   expect(nativeStart).toHaveBeenCalledTimes(state === "stopped" ? 0 : 1);
   expect(manager.listServers()).toHaveLength(state === "stopped" ? 0 : 1);
+});
+
+it.runIf(process.platform === "win32")("passes the admitted Windows project identity to the staged MCP client", async () => {
+  const item = candidate("fixture");
+  const project = { id: "physical-project", root: workspace };
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  await runtime.replace({ ...item, source: { ...item.source, project } }, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  expect(calls.windowsProjects).toHaveBeenLastCalledWith(project);
 });
 
 it("rotates one credential from its activated seal without starting another connector", async () => {

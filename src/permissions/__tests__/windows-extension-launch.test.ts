@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -48,6 +48,8 @@ const runtime = vi.hoisted(() => {
     account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn(),
     readiness: "unavailable", releaseRefused: false,
     bootstrap: undefined as { path: string; contents: string } | undefined,
+    projectIdentity: undefined as { root: string; fileId: string } | undefined,
+    revisions: new Map<string, string>(),
   };
 });
 vi.mock("node:fs", async original => {
@@ -84,7 +86,9 @@ vi.mock("../windows-confinement-evidence.js", () => ({
 vi.mock("../admitted-obligation.js", async original => ({
   ...await original<typeof import("../admitted-obligation.js")>(),
   admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
-    path, { target: path, kind: /\.(exe|asar|js)$/iu.test(path) ? "file" : "dir", identity: { volumeSerial: "fixture", fileId: path } },
+    path, { target: path, kind: /\.(exe|asar|js)$/iu.test(path) ? "file" : "dir", identity: {
+      volumeSerial: "fixture", fileId: runtime.projectIdentity?.root === path ? runtime.projectIdentity.fileId : path,
+    } },
   ])),
 }));
 vi.mock("../windows-extension-job.js", () => ({
@@ -92,7 +96,15 @@ vi.mock("../windows-extension-job.js", () => ({
 }));
 vi.mock("../windows-extension-trust.js", async (original) => ({
   ...await original<typeof import("../windows-extension-trust.js")>(),
-  WindowsExtensionTrust: class { epoch = 0; revision() { return undefined; } },
+  WindowsExtensionTrust: class {
+    epoch = 0;
+    revision(id: string) { return runtime.revisions.get(id); }
+    remember(id: string, isCurrent: () => boolean) {
+      if (!isCurrent()) throw new Error("Fixture trust became stale");
+      runtime.revisions.set(id, id);
+      return id;
+    }
+  },
   windowsExtensionFingerprintKey: () => Buffer.alloc(32, 7),
   prepareWindowsExtensionTrustStorage: async () => {},
 }));
@@ -121,6 +133,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.readiness = "unavailable";
     runtime.releaseRefused = false;
     runtime.bootstrap = undefined;
+    runtime.projectIdentity = undefined;
+    runtime.revisions.clear();
     runtime.spawn.mockReset();
     startMxc.mockClear();
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
@@ -153,6 +167,29 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin()).resolves.toEqual({ route: "mxc", process: "confined" });
     expect(startMxc).toHaveBeenCalledOnce();
     expect(runtime.spawn).not.toHaveBeenCalled();
+  });
+
+  it("asks again when only the physical project identity changes", async () => {
+    const root = join(cwd, "project");
+    mkdirSync(root);
+    runtime.projectIdentity = { root, fileId: "first-project" };
+    const start = { ...input(), project: { id: "project", root } };
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "trust-definition"]]))
+      .mockImplementationOnce(async ([request]) => new Map([[request!.key, "no"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      throw new Error("Fixture completed authorization");
+    });
+
+    await expect(begin(start)).rejects.toThrow("Fixture completed authorization");
+    await expect(begin(start)).rejects.toThrow("Fixture completed authorization");
+    expect(ask).toHaveBeenCalledOnce();
+    runtime.projectIdentity.fileId = "replacement-project";
+    await expect(begin(start)).rejects.toThrow();
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(runtime.spawn).toHaveBeenCalledTimes(2);
   });
 
   it.each(["checking", "rejected", "refused record"])("keeps a separate %s refusal ahead of platform absence", async blocker => {

@@ -18,6 +18,7 @@ import { revocationRegistry } from "../../plugins/revocation/revocation-registry
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
 import type { LocalReceiptScope } from "../../plugins/plugin-contribution-trust.js";
+import type { WindowsExtensionProject } from "../../permissions/windows-extension-launch.js";
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
 
@@ -56,6 +57,7 @@ export interface LocalExecutionAuthority {
   source: "linked" | "discovered" | "studio";
   scope: "profile" | "project";
   workspace?: string;
+  project?: WindowsExtensionProject;
   refreshPolicy(): Promise<void>;
   isCurrent(workspace?: string): boolean;
   assertStart(): void;

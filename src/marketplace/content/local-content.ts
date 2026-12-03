@@ -715,6 +715,7 @@ export class LocalContent {
           path: folder.root.path,
           source: {
             sourceId: source.id, scope: workspace ? "project" : "profile", workspace: workspace?.path,
+            ...(workspace ? { project: Object.freeze({ id: workspace.identity, root: workspace.physicalPath }) } : {}),
             receiptScope: { child: key, physicalPath: folder.root.path },
             source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked",
             refreshPolicy: this.checkPolicy,

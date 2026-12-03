@@ -1562,6 +1562,7 @@ export class McpManager {
           this.inputResolverFactory?.(projection.serverId),
           undefined,
           admitStart,
+          windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
         );
         try {
           await client.connect(signal);

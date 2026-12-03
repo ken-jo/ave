@@ -1,5 +1,5 @@
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -450,6 +450,7 @@ export class McpClient {
      * request so the advertised capabilities track the active turn. Omitted ⇒ a fixed sound default (elicitation form+url). */
     private readonly capabilityProvider?: McpClientCapabilityProvider,
     private readonly admitStart?: AveHomeAuthorityEffect,
+    private readonly windowsProject?: WindowsExtensionProject | null,
   ) {
     this.state = {
       id: config.id,
@@ -494,7 +495,7 @@ export class McpClient {
         ?? (this.config.transport === "stdio"
           ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            })
+            }, this.windowsProject)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
 
@@ -1811,6 +1812,7 @@ class StdioTransport implements McpTransport {
     private readonly admitStart?: AveHomeAuthorityEffect,
     private readonly startSignal?: AbortSignal,
     private readonly assertWindowsLaunchAllowed?: () => void,
+    private readonly windowsProject?: WindowsExtensionProject | null,
   ) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
@@ -1901,6 +1903,7 @@ class StdioTransport implements McpTransport {
       throw new Error("The deferred Windows MCP admission no longer stands");
     }
     if (limitation || platformCandidate) {
+      if (this.windowsProject === null) throw new Error("Windows stdio MCP project identity is unavailable");
       assertConfiguredLauncherEnvironment(holderEnv);
       const safeEnvironment = buildSafeChildEnv(holderEnv);
       const cwd = this.config.cwd === undefined ? this.config.sandboxRoot : this.config.cwd;
@@ -1913,6 +1916,7 @@ class StdioTransport implements McpTransport {
         generation: mcpStdioStartIdentity(this.config),
         command, args: spawnCommand.args, scripts: scripts ?? [], allowRememberedTrust: scripts !== undefined,
         cwd, environment: safeEnvironment,
+        ...(this.windowsProject ? { project: this.windowsProject } : {}),
         ...(this.startSignal ? { signal: this.startSignal } : {}),
         ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
         assertCurrent: () => {

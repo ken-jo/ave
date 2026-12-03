@@ -140,13 +140,18 @@ function displayArguments(args: readonly string[], display: (value: string) => s
   });
 }
 
+export interface WindowsExtensionProject {
+  readonly id: string;
+  readonly root: string;
+}
+
 interface WindowsExtensionStart {
   readonly kind: ExactLaunchDefinition["kind"];
   readonly componentId: string;
   readonly waitingKey?: string;
   readonly source: string;
   readonly generation: string;
-  readonly project?: { readonly id: string; readonly root: string };
+  readonly project?: WindowsExtensionProject;
   readonly command: string;
   readonly args: readonly string[];
   readonly scripts?: readonly string[];
