@@ -7,7 +7,7 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { maskSensitiveData } from "../shared/dlp.js";
+import { isCredentialKey, maskSensitiveData } from "../shared/dlp.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -131,10 +131,12 @@ function displayArguments(args: readonly string[], display: (value: string) => s
       redactNext = false;
       return "[redacted]";
     }
-    const option = /^(--?[\w-]*(?:token|secret|password|passphrase|credential|authorization|api[-_]?key|access[-_]?key)[\w-]*)(?:[=:].*)?$/iu.exec(argument);
-    if (!option) return display(argument);
-    redactNext = option[1] === argument;
-    return redactNext ? display(argument) : `${option[1]}=[redacted]`;
+    const option = /^(--?[\w-]+)([=:])?/u.exec(argument);
+    if (!option || (!option[2] && option[0] !== argument)) return display(argument);
+    const key = option[1]!;
+    if (!isCredentialKey(key) && !/authorization|passphrase/iu.test(key)) return display(argument);
+    redactNext = option[2] === undefined;
+    return redactNext ? display(key) : `${key}=[redacted]`;
   });
 }
 

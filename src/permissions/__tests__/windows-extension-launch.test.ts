@@ -189,9 +189,15 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   it("shows reviewed arguments while masking credential options", async () => {
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
-    await expect(begin({ ...input(), args: ["serve", "--mode=read", "--api-key", "fixture-secret", "--password=another-secret"] })).rejects.toThrow();
+    await expect(begin({ ...input(), args: [
+      "serve", "--mode=read", "--api-key", "fixture-secret", "--password=another-secret",
+      "--passwd", "multiple words", "--private-key", "--value-like-a-flag", "--port", "8000",
+    ] })).rejects.toThrow();
     expect(ask).toHaveBeenCalledWith([expect.objectContaining({
-      trustedWindows: expect.objectContaining({ argv: ["serve", "--mode=read", "--api-key", "[redacted]", "--password=[redacted]"] }),
+      trustedWindows: expect.objectContaining({ argv: [
+        "serve", "--mode=read", "--api-key", "[redacted]", "--password=[redacted]",
+        "--passwd", "[redacted]", "--private-key", "[redacted]", "--port", "8000",
+      ] }),
     })], expect.anything());
   });
 
