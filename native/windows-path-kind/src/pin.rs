@@ -241,6 +241,94 @@ pub fn pin_local(input: &[u16], content: bool) -> Option<PinnedPath> {
     pin_local_with(input, content, dos_device_mapping, open_volume_root)
 }
 
+const MAX_SUBST_DEPTH: usize = 8;
+
+pub struct CapturePath {
+    pub pinned: PinnedPath,
+    bindings: Vec<(Vec<u16>, Vec<u16>)>,
+}
+
+impl CapturePath {
+    pub fn still_bound(&self) -> bool {
+        self.still_bound_with(dos_device_mapping)
+    }
+
+    fn still_bound_with(&self, mapping: impl Fn(&[u16]) -> Result<Vec<u16>, u32>) -> bool {
+        self.bindings.iter().all(|(drive, device)| {
+            mapping(drive).is_ok_and(|current| current == *device)
+        })
+    }
+}
+
+pub fn pin_capture(input: &[u16]) -> Option<CapturePath> {
+    pin_capture_with(input, dos_device_mapping)
+}
+
+fn pin_capture_with(
+    input: &[u16],
+    mapping: impl Fn(&[u16]) -> Result<Vec<u16>, u32>,
+) -> Option<CapturePath> {
+    let entered = components(input)?;
+    let mut drive = entered.first()?.strip_suffix(&[SEPARATOR])?.to_vec();
+    let mut suffix = entered.last()?.get(3..)?.to_vec();
+    let mut bindings = Vec::<(Vec<u16>, Vec<u16>)>::new();
+    let device = loop {
+        if !matches!(drive.as_slice(), [65..=90 | 97..=122, 58]) {
+            return None;
+        }
+        drive[0] &= !32;
+        if bindings.iter().any(|(prior, _)| *prior == drive) {
+            return None;
+        }
+        let device = mapping(&drive).ok()?;
+        bindings.push((drive, device.clone()));
+        let Some(target) = device.strip_prefix(ascii(r"\??\").as_slice()) else {
+            break device;
+        };
+        if bindings.len() > MAX_SUBST_DEPTH || !matches!(target, [65..=90 | 97..=122, 58, ..]) {
+            return None;
+        }
+        drive = target[..2].to_vec();
+        let prefix = match &target[2..] {
+            [] => &[][..],
+            [SEPARATOR, prefix @ ..] => prefix.strip_suffix(&[SEPARATOR]).unwrap_or(prefix),
+            _ => return None,
+        };
+        if prefix.split(|unit| *unit == SEPARATOR).any(|name| {
+            (!prefix.is_empty() && name.is_empty())
+                || matches!(name, [46] | [46, 46])
+                || name.iter().any(|unit| matches!(unit, 0..=31 | 47 | 58))
+        }) {
+            return None;
+        }
+        if !prefix.is_empty() {
+            suffix = if suffix.is_empty() {
+                prefix.to_vec()
+            } else {
+                [prefix, &[SEPARATOR], &suffix].concat()
+            };
+        }
+    };
+    let mut path = bindings.last()?.0.clone();
+    path.push(SEPARATOR);
+    path.extend(suffix);
+    let resolved = components(&path)?;
+    // A device must belong to the local volume enumeration and the opened root
+    // must name that device. No open traverses the mutable drive letters.
+    let volume = volume_guid(&device)?;
+    let pinned = pin_components(&resolved, true, false, |_, access, share| {
+        let handle = open_volume_root(&volume, access, share)?;
+        if !volume_root_matches(handle.raw(), &device)
+            || !bindings.iter().all(|(drive, expected)| mapping(drive).is_ok_and(|now| now == *expected))
+        {
+            return Err(21);
+        }
+        Ok(handle)
+    })?;
+    let held = CapturePath { pinned, bindings };
+    held.still_bound_with(mapping).then_some(held)
+}
+
 fn pin_local_with(
     input: &[u16],
     content: bool,
@@ -416,6 +504,39 @@ mod tests {
             panic!("a remote mapping reached the root open")
         });
         assert!(pinned.is_none());
+    }
+
+    #[test]
+    fn capture_refuses_inner_rebind_after_pinning() {
+        let (path, device) = current_path_and_device();
+        let physical_drive = path[..2].to_vec();
+        let aliases: Vec<_> = (b'A'..=b'Z')
+            .map(|letter| vec![u16::from(letter), 58])
+            .filter(|drive| *drive != physical_drive)
+            .take(2)
+            .collect();
+        let inner = &aliases[0];
+        let outer = &aliases[1];
+        let inner_target = [ascii(r"\??\"), path].concat();
+        let outer_target = [ascii(r"\??\"), inner.clone(), vec![SEPARATOR]].concat();
+        let rebound = std::cell::Cell::new(false);
+        let mapping = |drive: &[u16]| {
+            if drive == physical_drive {
+                Ok(device.clone())
+            } else if drive == outer {
+                Ok(outer_target.clone())
+            } else if drive == inner && !rebound.get() {
+                Ok(inner_target.clone())
+            } else {
+                Err(2)
+            }
+        };
+        let input = [outer.clone(), vec![SEPARATOR]].concat();
+        let capture = pin_capture_with(&input, mapping).unwrap();
+        assert!(capture.still_bound_with(mapping));
+        rebound.set(true);
+        assert!(verify(&capture.pinned));
+        assert!(!capture.still_bound_with(mapping));
     }
 
     #[test]

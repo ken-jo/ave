@@ -24,6 +24,8 @@ export interface FolderFileHandle {
 }
 
 export interface FolderFs {
+  /** The native capture checks the mounted volume behind this DOS device. */
+  proveWindowsVolume?: boolean;
   lstat(path: string): Promise<FolderStat>;
   readlink(path: string): Promise<string>;
   readdir(path: string, expected?: FolderIdentity): Promise<string[]>;
@@ -71,6 +73,7 @@ export function createNodeFolderFs(options: { platform: NodeJS.Platform; proveWi
     executable: executable(info.mode),
   });
   return {
+    ...(guardedWindows && { proveWindowsVolume: true }),
     async lstat(path) {
       if (!guardedWindows) return stat(await lstat(path, { bigint: true }));
       const [facts] = pinWindowsPaths([path]);

@@ -3,7 +3,7 @@ mod recovery;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 
-use crate::pin::{child_name, components, pin_local, redirects, verify};
+use crate::pin::{child_name, components, pin_capture, redirects, verify};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -850,10 +850,10 @@ fn sweep(args: &[Arg]) -> Outcome<u8> {
 fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
     let volume = number(&args[1]).filter(|value| *value != 0).ok_or(2_u8)?;
     let index = number(&args[2]).filter(|value| *value != 0).ok_or(2_u8)?;
-    let pinned = pin_local(&args[0], true).ok_or_else(|| refused("capture path"))?;
+    let capture = pin_capture(&args[0]).ok_or_else(|| refused("capture path"))?;
+    let pinned = &capture.pinned;
     let facts = pinned.facts.last().ok_or_else(|| refused("capture path"))?;
     if facts.exists != Some(true)
-        || facts.filesystem != ascii("NTFS")
         || pinned
             .facts
             .iter()
@@ -895,7 +895,7 @@ fn capture(args: &[Arg], directory: bool) -> Outcome<u8> {
             bytes.extend_from_slice(&chunk[..count]);
         }
     }
-    if !verify(&pinned) {
+    if !verify(pinned) || !capture.still_bound() {
         return Err(refused("capture path"));
     }
     write_all(unsafe { GetStdHandle(STDOUT) }, &bytes).map_err(failed)?;

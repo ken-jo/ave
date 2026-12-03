@@ -211,6 +211,9 @@ function captureWindowsFolderEntry(mode: "--dir-capture-list" | "--dir-capture-r
 }
 
 export function readWindowsFolderFile(path: string, expected: WindowsFolderIdentity, maxBytes: number): Promise<Buffer> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 16 * 1024 * 1024) {
+    throw new RangeError("Windows folder read exceeds the native byte limit");
+  }
   return captureWindowsFolderEntry("--dir-capture-read", path, expected, maxBytes + 1, [String(maxBytes)]);
 }
 

@@ -184,9 +184,7 @@ async function mergedDefinition(tree: FolderTree, paths: readonly string[], decl
 }
 
 export async function importStudioPackage(root: string): Promise<ImportedStudioPackage> {
-  const stats = await lstat(root, { bigint: true });
-  if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("Import path must be a directory");
-  const tree = await openStudioFolder(root, stats);
+  const { tree, checkBindings, selectedStat } = await openStudioFolder(root);
   const diagnostics: StudioDiagnostic[] = [];
   const files = new Map<string, Buffer>();
   const pendingHooks: ImportedStudioPackage["pendingHooks"] = [];
@@ -204,9 +202,10 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
       for (const file of await filesBelow(tree, prefix)) files.set(file.path, file.data);
     }
     const ignored = [];
-    for (const path of LEGACY_SIDE_PATHS) if (await lstat(join(root, path)).then(() => true, () => false)) ignored.push(path);
+    for (const path of LEGACY_SIDE_PATHS) if (await selectedStat(join(root, path)).then(() => true, () => false)) ignored.push(path);
     if (ignored.length) diagnostics.push(diagnostic("rewritten", "plugin.json", `Ignored legacy projection: ${ignored.join(", ")}`));
     // Sort by listed path order so namespace directory names cannot affect reimport equality.
+    await checkBindings();
     return { files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({ path, data })), diagnostics, pendingHooks,
       name: String(manifest.name), version: typeof manifest.version === "string" ? manifest.version : undefined,
       description: typeof manifest.description === "string" ? manifest.description : undefined };
@@ -331,6 +330,7 @@ export async function importStudioPackage(root: string): Promise<ImportedStudioP
       )));
     }
   }
+  await checkBindings();
   return { files: [...files].map(([path, data]) => ({ path, data })), diagnostics, pendingHooks, name, ...(version ? { version } : {}), ...(description ? { description } : {}) };
 }
 
