@@ -1,6 +1,5 @@
 import AdmZip from "adm-zip";
-import { constants, realpath as callbackRealpath, type BigIntStats } from "node:fs";
-import { promisify } from "node:util";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readlink, realpath } from "node:fs/promises";
 import { basename, posix, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
@@ -236,8 +235,9 @@ function dirnameBytes(path: Buffer): Buffer {
   return at <= 0 ? Buffer.from("/") : path.subarray(0, at);
 }
 
-/** Draft import resolves a ZIP parent with kernel lookups; link text stays bytes so non-UTF-8 local names work. */
-async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<typeof bindStudioPath>>): Promise<Buffer> {
+/** Screens each ZIP parent component's link text without following unscreened links; returns the absolute parent.
+ * Link text stays bytes so non-UTF-8 local names work. */
+async function screenPosixZipParent({ fs, path, platform }: Awaited<ReturnType<typeof bindStudioPath>>): Promise<string> {
   const parent = posix.dirname(path);
   const absolute = posix.isAbsolute(parent) ? parent : `${process.cwd()}/${parent}`;
   const pending = splitBytes(Buffer.from(absolute)).reverse();
@@ -274,10 +274,18 @@ async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<ty
     if (bytes[0] === SLASH) resolved.length = 0;
     pending.push(...splitBytes(bytes).reverse());
   }
+  return absolute;
+}
+
+/** Draft import resolves a ZIP parent with kernel lookups after the link screen. */
+async function resolvePosixZipLeaf(binding: Awaited<ReturnType<typeof bindStudioPath>>): Promise<Buffer> {
+  const { fs, path, platform } = binding;
+  const absolute = await screenPosixZipParent(binding);
   // A lookup through the entered parent makes the kernel check search access
   // before dot-dot, even when canonicalization collapses those components.
-  // Known limit (owner-accepted): a same-user link flip between the screen above
+  // Known limit (owner-accepted): a same-user link flip between the link screen
   // and these lookups is followed by the kernel; the canonical result is classified below.
+  // Install preview has the same window between the screen and its leaf sample and strict walk.
   await lstat(`${absolute}/.`);
   const canonical = await realpath(absolute, { encoding: "buffer" });
   await requireLocalStudioFolder(canonical.toString(), platform, fs, path);
@@ -347,10 +355,9 @@ async function strictZipParent(binding: Awaited<ReturnType<typeof bindStudioPath
   }
 }
 
-/** Windows install preview applies the metadata exclusion to the held leaf's on-disk name. */
-async function requireWindowsPackageName(path: string): Promise<void> {
-  // The held handle denies delete sharing, so the leaf cannot be renamed while its name is read.
-  if (isSkippedFolderEntry(win32.basename(path)) || isSkippedFolderEntry(win32.basename(await promisify(callbackRealpath.native)(path)))) throw metadataFile();
+/** Windows install preview applies the metadata exclusion to the entered name and the held handle's on-disk name. */
+function requireWindowsPackageName(path: string, held: { name: string }): void {
+  if (isSkippedFolderEntry(win32.basename(path)) || isSkippedFolderEntry(held.name)) throw metadataFile();
 }
 
 export interface StudioSelection {
@@ -369,17 +376,20 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   let result: T;
   try {
     const posixZip = platform !== "win32" && path.toLowerCase().endsWith(".zip");
-    const strictParent = posixZip && strictZip ? await strictZipParent(binding, path) : undefined;
+    // Install preview screens links, then samples the leaf before the strict walk,
+    // so a replacement during the walk fails the descriptor and name checks.
+    const early = posixZip && strictZip ? await screenPosixZipParent(binding).then(() => fs.lstat(path), (error: unknown) => { throw captureRefusal(error); }) : undefined;
+    const strictParent = early ? await strictZipParent(binding, path) : undefined;
     const zipLeaf = posixZip && !strictZip ? await resolvePosixZipLeaf(binding) : undefined;
     const selectedZip = zipLeaf ? await lstat(zipLeaf, { bigint: true }) : undefined;
     const selectedParent = zipLeaf ? await lstat(dirnameBytes(zipLeaf), { bigint: true }) : undefined;
-    const stat = selectedZip ? nodeFolderStat(selectedZip, platform) : held?.stat ?? await fs.lstat(path);
+    const stat = selectedZip ? nodeFolderStat(selectedZip, platform) : early ?? held?.stat ?? await fs.lstat(path);
     result = await capture({
       path, stat,
       openFolder: () => studioFolder(binding, path, stat),
       statEntry: (candidate) => fs.lstat(candidate),
       async readZip(maxBytes) {
-        if (strictZip && held) await requireWindowsPackageName(path);
+        if (strictZip && held) requireWindowsPackageName(path, held);
         if (held && stat.ino === 0n) return held.readFile(maxBytes);
         if (fs.readPinnedFile) return fs.readPinnedFile(path, stat, maxBytes);
         if (strictParent) return strictParent.readSelectedFile(posix.basename(path), stat, maxBytes, metadataFile).catch((error: unknown) => { throw captureRefusal(error); });

@@ -3,7 +3,7 @@ mod recovery;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 
-use crate::pin::{CapturePath, CaptureRefusal, child_name, components, pin_capture, redirects, verify_capture};
+use crate::pin::{CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects, verify_capture};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -912,11 +912,15 @@ fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
     }
     let size = (u64::from(last.legacy.size_high) << 32) | u64::from(last.legacy.size_low);
     let index = u128::from_le_bytes(last.id.bytes);
-    let reply = format!("{kind} {} {index} {size}\n", last.id.volume);
-    publish_capture(&capture, reply.as_bytes())?;
     if !hold {
+        publish_capture(&capture, format!("{kind} {} {index} {size}\n", last.id.volume).as_bytes())?;
         return Ok(0);
     }
+    // A held selection also reports its on-disk name, read from the held handle.
+    let held = capture.pinned.handles.last().ok_or_else(stale_capture)?.raw();
+    let name: String = final_name(held).map_err(failed)?.iter()
+        .flat_map(|unit| unit.to_le_bytes()).map(|byte| format!("{byte:02x}")).collect();
+    publish_capture(&capture, format!("{kind} {} {index} {size} {name}\n", last.id.volume).as_bytes())?;
 
     // Keep the selection pinned without delete sharing until the parent
     // acknowledges it or asks for a bounded read on the held regular file.
@@ -1079,5 +1083,19 @@ mod capture_tests {
         rebound.set(true);
         assert_eq!(publish_checked(&capture, &bytes, resolve, |_| panic!("stale bytes emitted")), Err(6));
         assert_eq!(*final_queries.borrow(), [alias, terminal]);
+    }
+
+    #[test]
+    fn held_capture_reports_the_on_disk_leaf_name() {
+        let root = std::env::temp_dir().join(format!("ave-final-name-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("._kit.zip");
+        std::fs::write(&file, b"PK").unwrap();
+        let entered: Vec<_> = root.join("._KIT.ZIP").as_os_str().encode_wide().collect();
+        let name = pin_capture(&entered, &[])
+            .map(|capture| final_name(capture.pinned.handles.last().unwrap().raw()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        assert_eq!(String::from_utf16(&name.unwrap().unwrap()).unwrap(), "._kit.zip");
     }
 }

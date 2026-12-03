@@ -204,6 +204,14 @@ function parseCaptureStat(bytes: Buffer): WindowsFolderStat {
   return { kind: kind as WindowsFolderStat["kind"], dev: BigInt(dev), ino: BigInt(ino), size: Number(size), executable: false };
 }
 
+// A held selection appends its on-disk leaf name as UTF-16LE hex.
+function parseHeldStat(bytes: Buffer): { stat: WindowsFolderStat; name: string } {
+  const match = /^([a-z]+ \d+ \d+ \d+) ((?:[0-9a-f]{4})+)\n$/u.exec(bytes.toString("ascii"));
+  if (!match) throw new Error("Invalid Windows folder metadata");
+  const [, head = "", name = ""] = match;
+  return { stat: parseCaptureStat(Buffer.from(`${head}\n`, "ascii")), name: Buffer.from(name, "hex").toString("utf16le") };
+}
+
 function captureError(code?: string | number | null): Error {
   if (code === 3) return new StudioCaptureError("capture-stale-object", "Windows folder entry no longer matches the pinned object");
   if (code === 6) return new StudioCaptureError("capture-drive-changed", "Windows folder drive mapping changed");
@@ -247,6 +255,8 @@ export async function statWindowsFolderEntry(path: string, bindings: readonly st
 
 export function holdWindowsFolderSelection(path: string, bindings: readonly string[]): Promise<{
   stat: WindowsFolderStat;
+  /** On-disk leaf name read from the held handle, not from the entered path. */
+  name: string;
   readFile(maxBytes: number): Promise<Buffer>;
   finish(): Promise<void>;
   close(): Promise<void>;
@@ -280,9 +290,10 @@ export function holdWindowsFolderSelection(path: string, bindings: readonly stri
       child.stdout?.off("data", onMetadata);
       clearTimeout(timer);
       try {
-        const stat = parseCaptureStat(reply);
+        const { stat, name } = parseHeldStat(reply);
         resolve({
           stat,
+          name,
           async readFile(maxBytes) {
             checkCaptureLimit(maxBytes);
             if (stat.kind !== "file" || readStarted) throw captureError();

@@ -128,7 +128,8 @@ fn missing_identity_reads_bytes_on_the_held_handle() {
                 .iter()
                 .position(|byte| *byte == b'\n')
                 .unwrap();
-            assert!(output.stdout[..newline].ends_with(b" 0 5"));
+            // "selected" as UTF-16LE hex: the on-disk name of the held handle.
+            assert!(output.stdout[..newline].ends_with(b" 0 5 730065006c0065006300740065006400"));
             let expected = &contents[..contents.len().min(limit as usize + 1)];
             assert_eq!(
                 output.stdout[newline + 1..newline + 5],

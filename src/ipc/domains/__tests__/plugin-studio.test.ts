@@ -667,6 +667,29 @@ it.runIf(process.platform === "win32")("previews a ZIP using its held file when 
   }
 });
 
+it.runIf(process.platform === "win32")("refuses a ZIP preview when the held handle's on-disk name is filesystem metadata", async () => {
+  const path = join(root, "kit.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit" })));
+  await writeFile(path, zip.toBuffer());
+  const hold = windowsPathKind.holdWindowsFolderSelection;
+  const names: string[] = [];
+  const selection = vi.spyOn(windowsPathKind, "holdWindowsFolderSelection").mockImplementation(async (...args) => {
+    const held = await hold(...args);
+    names.push(held.name);
+    return { ...held, name: "._kit.zip" };
+  });
+  try {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path.toUpperCase()] });
+    await expect(invoke(CHANNELS.pluginStudio.previewInstallFromFile, hostFrameEvent())).resolves.toEqual({
+      ok: false, code: "capture-metadata-file", message: "Package capture failed",
+    });
+    expect(names).toEqual(["kit.zip"]);
+  } finally {
+    selection.mockRestore();
+  }
+});
+
 it("refuses ZIP bytes when the selection and opened identities differ", async () => {
   const path = join(root, "package.zip");
   const other = join(root, "other.zip");

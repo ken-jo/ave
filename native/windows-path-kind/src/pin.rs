@@ -256,6 +256,24 @@ fn verify_with(pinned: &PinnedPath, capture: bool) -> bool {
         })
 }
 
+/// The normalized on-disk name of the final component behind `handle`.
+pub fn final_name(handle: Raw) -> Result<Vec<u16>, u32> {
+    // VOLUME_NAME_NT with FILE_NAME_NORMALIZED expands short names without DOS drive letters.
+    let flags = 2;
+    let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, flags) };
+    if length == 0 || length > 32768 {
+        return Err(last_error());
+    }
+    let mut path = vec![0; length as usize + 1];
+    let written = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, flags) } as usize;
+    if written == 0 || written >= path.len() {
+        return Err(last_error());
+    }
+    path.truncate(written);
+    let start = path.iter().rposition(|unit| *unit == 92).map_or(0, |at| at + 1);
+    Ok(path.split_off(start))
+}
+
 pub fn redirects(tag: Tag) -> bool {
     tag.attributes & REPARSE != 0 && (tag.reparse == 0 || tag.reparse & 0x20000000 != 0)
 }

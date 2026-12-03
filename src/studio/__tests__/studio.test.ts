@@ -376,6 +376,30 @@ describe("Studio drafts and package projections", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("refuses a POSIX ZIP replaced during the install preview strict walk", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
+    const selected = join(root, "selected.zip");
+    const replacement = join(root, "replacement.zip");
+    await writeFile(selected, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Replacement plugin" });
+    await writeFile(replacement, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
+
+    // The strict walk's first listing is the root directory; the leaf sample must precede it.
+    const { readdir } = await vi.importActual<typeof fileSystem>("node:fs/promises");
+    const listing = vi.mocked(fileSystem.readdir).mockImplementationOnce((async (...args: Parameters<typeof readdir>) => {
+      const names = await readdir(...args);
+      await rename(replacement, selected);
+      return names;
+    }) as typeof readdir);
+    try {
+      await expect(readLocalAgentPlugin(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
+      expect(listing).toHaveBeenCalled();
+    } finally {
+      listing.mockRestore();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("refuses a POSIX ZIP whose parent is replaced during install preview capture", async () => {
     const store = new PluginStudioStore();
     await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
