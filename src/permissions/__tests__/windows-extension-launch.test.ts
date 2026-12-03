@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
@@ -187,6 +188,26 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     await expect(begin()).rejects.toThrow();
     expect(runtime.spawn).not.toHaveBeenCalled();
     expect(startMxc).not.toHaveBeenCalled();
+  });
+
+  it("creates no target when the installed MCP package changes while the card is open", async () => {
+    const tree = join(cwd, "server");
+    mkdirSync(tree);
+    const coveredFile = join(tree, "support.js");
+    writeFileSync(coveredFile, "original package support");
+    const digest = readAveHomeTreeDigestSync(tree);
+    const start = { ...input(), assertPackageCurrent: () => {
+      if (readAveHomeTreeDigestSync(tree) !== digest) throw new Error("Package files changed");
+    } };
+    answer("yes", () => writeFileSync(coveredFile, "changed package support"));
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+    await expect(begin(start)).rejects.toThrow();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("retires ordinary authority when MXC becomes ready during approval", async () => {

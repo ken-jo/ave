@@ -167,6 +167,7 @@ interface WindowsExtensionStart {
   readonly signal?: AbortSignal;
   readonly assertDenyRules?: () => void;
   readonly assertCurrent: () => void;
+  readonly assertPackageCurrent?: () => void;
   readonly limitation?: MxcProtectedNameLimitationError;
 }
 
@@ -365,6 +366,7 @@ export async function startTrustedWindowsExtension<T>(
         || (hookInvocation !== undefined && trustedWindowsDesktopOwner.getStore() !== session)
         || getMxcExtensionReleaseGateState()?.state === "unavailable") return false;
       input.assertCurrent();
+      input.assertPackageCurrent?.();
       assertManagedChildProcessAdmissionOpen(startKey);
       if (getAveHomePrivacyFailure() !== undefined
         || (cause.kind === "verified-mxc-limitation" && !protectedNameScopeIsCurrent(cause.scope))) return false;

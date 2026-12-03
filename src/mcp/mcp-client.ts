@@ -1,3 +1,4 @@
+import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
@@ -451,6 +452,7 @@ export class McpClient {
     private readonly capabilityProvider?: McpClientCapabilityProvider,
     private readonly admitStart?: AveHomeAuthorityEffect,
     private readonly windowsProject?: WindowsExtensionProject | null,
+    private readonly marketplacePackage?: VerifiedMcpPackage,
   ) {
     this.state = {
       id: config.id,
@@ -495,7 +497,7 @@ export class McpClient {
         ?? (this.config.transport === "stdio"
           ? new StdioTransport(this.config as McpStdioServerConfig, admitSpawn, startup?.signal, () => {
               if (!this.governance.validateServer(this.config).valid) throw new Error("MCP startup is refused by current policy");
-            }, this.windowsProject)
+            }, this.windowsProject, this.marketplacePackage)
           : new HttpTransport(this.config as McpHttpServerConfig, this.networkFetch,
             () => this.state.status === "connecting" ? admit : undefined, startup?.signal));
 
@@ -1813,6 +1815,7 @@ class StdioTransport implements McpTransport {
     private readonly startSignal?: AbortSignal,
     private readonly assertWindowsLaunchAllowed?: () => void,
     private readonly windowsProject?: WindowsExtensionProject | null,
+    private readonly marketplacePackage?: VerifiedMcpPackage,
   ) {}
 
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
@@ -1909,10 +1912,12 @@ class StdioTransport implements McpTransport {
       const cwd = this.config.cwd === undefined ? this.config.sandboxRoot : this.config.cwd;
       if (cwd === undefined) throw new Error("Windows stdio MCP start requires a working directory");
       const command = resolveHostProgram(spawnCommand.command, safeEnvironment);
+      const identity = mcpStdioStartIdentity(this.config);
       const start = await startTrustedWindowsExtension({
         kind: "mcp-stdio", componentId: this.config.id, waitingKey: mcpStdioStartKey(this.config.id),
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
-        generation: mcpStdioStartIdentity(this.config),
+        generation: this.marketplacePackage ? JSON.stringify([identity, this.marketplacePackage.digest]) : identity,
+        ...(this.marketplacePackage ? { assertPackageCurrent: this.marketplacePackage.assertCurrent } : {}),
         command, args: spawnCommand.args,
         cwd, environment: safeEnvironment,
         ...(this.windowsProject ? { project: this.windowsProject } : {}),

@@ -4,7 +4,7 @@ import { publishWithLocalPolicy } from "../marketplace/content/local-content-ori
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { assertInstalledMcpFilesIntact, prepareLegacyMcpPackages, retireLegacyMcpRecords } from "../marketplace/app/mcp-installer.js";
+import { assertInstalledMcpFilesIntact, prepareLegacyMcpPackages, retireLegacyMcpRecords, verifyInstalledMcpFiles } from "../marketplace/app/mcp-installer.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { join } from "node:path";
 import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput } from "../shared/ave-home-trust.js";
@@ -770,9 +770,10 @@ export class McpManager {
     // A marketplace-installed server's package files must still be the ones its install record vouches for.
     const launchFingerprint = windowsSelection ? mcpLaunchFingerprint(config) : undefined;
     const selected = windowsSelection ? await readMcpSelection(this.configPath, config) : undefined;
-    const marketplacePayloadRoot = config.transport === "stdio" || windowsSelection
-      ? await assertInstalledMcpFilesIntact(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected)
+    const marketplacePackage = config.transport === "stdio" || windowsSelection
+      ? await verifyInstalledMcpFiles(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected)
       : undefined;
+    const marketplacePayloadRoot = marketplacePackage?.root;
     if (needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
     if (selected && config.auth === "api-key") {
       const key = serverApiKeySecretId(config.id);
@@ -841,6 +842,8 @@ export class McpManager {
       this.inputResolverFactory?.(config.id),
       undefined,
       admitStart,
+      undefined,
+      marketplacePackage,
     );
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
