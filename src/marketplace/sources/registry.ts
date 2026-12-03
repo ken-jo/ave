@@ -411,7 +411,9 @@ export function fsErrorCode(error: unknown): string {
 }
 
 export class SourceRegistry {
+  private sourcesBytes: Buffer | null = null;
   private rawEntries: unknown[] = [];
+  private pendingReclamation: string[] = [];
   private stored: ResolvedSource[] = [];
   /** Preserve raw entries so removal touches only the selected served entry. */
   private storedRaw = new Map<string, unknown>();
@@ -473,7 +475,7 @@ export class SourceRegistry {
   static async open(options: SourceRegistryOptions): Promise<SourceRegistry> {
     const registry = new SourceRegistry(options);
     await registry.reload();
-    await registry.sweepTrash();
+    await registry.sweep();
     return registry;
   }
 
@@ -487,8 +489,8 @@ export class SourceRegistry {
     }
   }
 
-  /** Retry only trash with an attributable source and a fresh retention check. */
-  private async sweepTrash(retainedCommits?: RetainedCommits): Promise<void> {
+  private async sweep(retainedCommits?: RetainedCommits): Promise<void> {
+    await this.reclaimDetachedSources(retainedCommits);
     let names: string[];
     try {
       names = await readdir(this.options.root);
@@ -504,12 +506,37 @@ export class SourceRegistry {
     }
   }
 
-  private async reclaim(path: string, check: () => boolean | Promise<boolean>): Promise<void> {
+  private async reclaimDetachedSources(retainedCommits?: RetainedCommits): Promise<void> {
+    if (this.fileProblem || this.pendingReclamation.length === 0) return;
+    const pending = [];
+    for (const id of this.pendingReclamation) {
+      const collected = await this.reclaim(join(this.options.root, id), async () => {
+        if (!this.options.policy.load.ok || this.get(id) || this.hasStoredId(id)) return false;
+        if (!await this.sourceUnreachable(id, retainedCommits)) return false;
+        const input = readAveHomeInputSync(this.sourcesPath, { requireRegularFile: true });
+        return input.status === "trusted" && this.sourcesBytes !== null && input.bytes.equals(this.sourcesBytes)
+          && this.options.policy.load.ok && !this.get(id);
+      });
+      if (!collected) pending.push(id);
+    }
+    if (pending.length !== this.pendingReclamation.length) {
+      try {
+        await this.writeSources(this.rawEntries, pending);
+      } catch (error) {
+        log.warn({ error: fsErrorCode(error) }, "Could not clear source reclamation records");
+      }
+    }
+  }
+
+  private async reclaim(path: string, check: () => boolean | Promise<boolean>): Promise<boolean> {
     try {
       const proof = await proveRemoval({ kind: "tree", path }, check);
-      if (proof) await removeContent(proof);
+      if (!proof) return false;
+      await removeContent(proof);
+      return true;
     } catch (error) {
-      log.warn({ error: fsErrorCode(error) }, "Source repair trash retained");
+      log.warn({ error: fsErrorCode(error) }, "Source files retained");
+      return false;
     }
   }
 
@@ -546,14 +573,15 @@ export class SourceRegistry {
 
   async reload(): Promise<void> {
     this.fileProblem = null;
+    this.sourcesBytes = null;
     this.rawEntries = [];
-    let text: string | null = null;
+    this.pendingReclamation = [];
     try {
       const input = await readAveHomeInput(this.sourcesPath);
       if (input.status === "untrusted") {
         this.fileProblem = { message: "sources.json is waiting for review", detail: { reason: "unreadable", fsCode: "PENDING_REVIEW" } };
       } else if (input.status === "trusted") {
-        text = input.bytes.toString("utf8");
+        this.sourcesBytes = input.bytes;
       }
     } catch (error) {
       if (!isMissingPathError(error)) {
@@ -561,13 +589,18 @@ export class SourceRegistry {
         this.fileProblem = { message: `cannot read sources.json (${fsCode})`, detail: { reason: "unreadable", fsCode } };
       }
     }
-    if (text !== null) {
+    if (this.sourcesBytes !== null) {
       try {
-        const file = parseStrictJson(text);
+        const file = parseStrictJson(this.sourcesBytes.toString("utf8"));
         shape(isRecord(file), "sources.json must be an object");
-        knownKeys(file, new Set(["version", "sources"]), "sources.json");
+        knownKeys(file, new Set(["version", "sources", "pendingReclamation"]), "sources.json");
         shape(file.version === 1, "sources.json version must be 1");
         shape(Array.isArray(file.sources), "sources.json sources must be an array");
+        const pending = file.pendingReclamation === undefined ? [] : file.pendingReclamation;
+        shape(Array.isArray(pending) && pending.every((id): id is string => typeof id === "string" && SOURCE_ID_RE.test(id) && !isReservedSourceId(id)),
+          "sources.json pendingReclamation must contain source ids");
+        shape(new Set(pending).size === pending.length, "sources.json pendingReclamation must contain unique ids");
+        this.pendingReclamation = pending;
         this.rawEntries = file.sources;
       } catch (error) {
         this.fileProblem = { message: `sources.json is invalid: ${errorMessage(error)}`, detail: { reason: "invalid" } };
@@ -647,6 +680,10 @@ export class SourceRegistry {
     return this.loadDiagnostics;
   }
 
+  private hasStoredId(id: string): boolean {
+    return this.rawEntries.some((raw) => isRecord(raw) && raw.id === id);
+  }
+
   private checkNewId(id: string): void {
     if (!SOURCE_ID_RE.test(id)) {
       throw new MarketplaceError("SOURCE_ID_INVALID", `${id} is not a valid source id (2-63 lowercase letters, digits or -)`);
@@ -664,8 +701,7 @@ export class SourceRegistry {
       throw new MarketplaceError("SOURCE_NAME_RESERVED", `${id} is a reserved source id`);
     }
     // Unserved entries still reserve their ids and remain untouched in the file.
-    const unserved = this.rawEntries.some((raw) => isRecord(raw) && raw.id === id);
-    if (unserved || this.list().some((existing) => existing.id === id) || existsSync(join(this.options.root, id))) {
+    if (this.hasStoredId(id) || this.get(id) || this.pendingReclamation.includes(id) || existsSync(join(this.options.root, id))) {
       throw new MarketplaceError("SOURCE_ID_TAKEN", `a source named ${id} already exists`);
     }
   }
@@ -711,28 +747,32 @@ export class SourceRegistry {
     }
   }
 
-  private async publishDocument(path: string, body: string, create = false): Promise<void> {
-    const input = readAveHomeInputSync(path, { requireRegularFile: true });
-    if (input.status === "untrusted" || create && input.status !== "absent") {
-      throw new Error("Source document unavailable for publication");
+  private async publishDocument(path: string, body: string, create = false, previous?: Buffer | null): Promise<void> {
+    if (previous === undefined) {
+      const input = readAveHomeInputSync(path, { requireRegularFile: true });
+      if (input.status === "untrusted" || create && input.status !== "absent") {
+        throw new Error("Source document unavailable for publication");
+      }
+      previous = input.status === "trusted" ? input.bytes : null;
     }
-    const proof = await proveRemoval({
-      kind: "replace", path, body, previous: input.status === "trusted" ? input.bytes : null,
-    }, () => this.fileProblem === null);
+    const proof = await proveRemoval({ kind: "replace", path, body, previous }, () => this.fileProblem === null);
     if (!proof) throw new Error("Source document changed before publication");
     await removeContent(proof);
   }
 
-  private async writeSources(entries: unknown[]): Promise<void> {
-    const file = { version: 1, sources: entries };
+  private async writeSources(entries: unknown[], pendingReclamation = this.pendingReclamation): Promise<void> {
+    const file = { version: 1, sources: entries, ...(pendingReclamation.length ? { pendingReclamation } : {}) };
+    const body = `${JSON.stringify(file, null, 2)}\n`;
     let syncError: Error | undefined;
     try {
-      await this.publishDocument(this.sourcesPath, `${JSON.stringify(file, null, 2)}\n`);
+      await this.publishDocument(this.sourcesPath, body, false, this.sourcesBytes);
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;
       syncError = error;
     }
+    this.sourcesBytes = Buffer.from(body);
     this.rawEntries = entries;
+    this.pendingReclamation = pendingReclamation;
     this.resolveStored();
     if (syncError) throw syncError;
   }
@@ -843,8 +883,8 @@ export class SourceRegistry {
       this.assertWritable();
       const entry = this.storedRaw.get(id);
       const remaining = this.rawEntries.filter((raw) => raw !== entry);
-      await this.writeSources(remaining);
-      await this.reclaim(join(this.options.root, id), () => !this.get(id) && this.sourceUnreachable(id, retainedCommits));
+      await this.writeSources(remaining, [...new Set([...this.pendingReclamation, id])]);
+      await this.reclaimDetachedSources(retainedCommits);
     });
   }
 
@@ -852,9 +892,9 @@ export class SourceRegistry {
      * Failed moves or pin writes must not lose the readable history boundary. */
   async resetLocalData(id: string, kept: Pick<SourceState, "pinnedCommit" | "enabled" | "folder"> | null, retainedCommits?: RetainedCommits): Promise<void> {
     return this.exclusive(async () => {
+      await this.sweep(retainedCommits);
       const source = this.get(id);
       if (!source) throw new Error(`no source named ${id}`);
-      await this.sweepTrash(retainedCommits);
       const unreachable = () => this.sourceUnreachable(id, retainedCommits);
       const dir = join(this.options.root, id);
       const trash = join(this.options.root, `${TRASH_PREFIX}${id}-${randomBytes(6).toString("hex")}`);

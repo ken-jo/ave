@@ -138,8 +138,11 @@ type SourceWarning = "unencrypted" | "token-unencrypted" | "internal-network" | 
   install or unavailable inventory keeps the archived copy alongside the
   active repository and snapshots. If the remote cannot supply a replacement,
   `repair-download-failed` reports the download failure and the preserved files.
-  A source removed from registration also retains its files while an installed
-  origin still references them or retention cannot be verified.
+  Removing a source records its id in `sources.json` under
+  `pendingReclamation` in the same write that detaches it. Registry open and
+  sweep retry collection while the id is unregistered. A fresh retention check
+  must prove that no installed origin references the source. The record
+  reserves the id until collection succeeds.
 
   Source repair uses a `.trash-<id>-<random>` sibling for admitted moves.
   The sweep rechecks the identified source's retained origins before removing
