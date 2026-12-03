@@ -7,7 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if ($identity.IsSystem -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+# GitHub-hosted runners are disposable and always elevated; local runs must stay non-elevated.
+$disposableCi = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+$elevated = $identity.IsSystem -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($elevated -and -not $disposableCi) {
   throw 'DOS device fixtures require a non-elevated user'
 }
 
