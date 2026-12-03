@@ -7,8 +7,6 @@ import type { ContentFile } from "./kinds.js";
 const WINDOWS_JUNCTION_TAG = 0xa0000003;
 const WINDOWS_SYMLINK_TAG = 0xa000000c;
 
-export class InstalledDigestMismatchError extends Error {}
-
 export function digestOf(files: readonly ContentFile[]): string {
   return treeDigest(files.map((file) => ({ ...file, executable: file.executable === true })));
 }
@@ -57,8 +55,7 @@ async function assertInstalledDirectory(dir: string): Promise<void> {
   }
 }
 
-export async function readInstalledFiles(dir: string, expectedDigest: string): Promise<ContentFile[]> {
-  await assertInstalledDirectory(dir);
+async function scanInstalledTree(dir: string): Promise<{ files: ContentFile[]; directories: Set<string> }> {
   const files: ContentFile[] = [];
   const directories = new Set<string>();
   const walk = async (current: string, prefix: string): Promise<void> => {
@@ -70,12 +67,26 @@ export async function readInstalledFiles(dir: string, expectedDigest: string): P
       if (entry.isDirectory()) {
         directories.add(path);
         await walk(full, path);
-      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: installedExecutable((await lstat(full)).mode) });
+      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: ((await lstat(full)).mode & 0o111) !== 0 });
       else throw new Error(`${path} is not a regular file`);
     }
   };
   await walk(dir, "");
-  if (digestOf(files) !== expectedDigest) throw new InstalledDigestMismatchError("the installed files changed after install");
-  assertInstalledDirectoryLayout(files, directories);
-  return files;
+  return { files, directories };
+}
+
+export async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
+  if (!(await lstat(dir)).isDirectory()) throw new Error("Installed package root is not a directory");
+  return (await scanInstalledTree(dir)).files;
+}
+
+export async function readVerifiedInstalledFiles(dir: string, expectedDigest: string): Promise<ContentFile[]> {
+  await assertInstalledDirectory(dir);
+  const { files, directories } = await scanInstalledTree(dir);
+  const installed = process.platform === "win32"
+    ? files.map((file) => ({ ...file, executable: false }))
+    : files;
+  if (digestOf(installed) !== expectedDigest) throw new Error("the installed files changed after install");
+  assertInstalledDirectoryLayout(installed, directories);
+  return installed;
 }

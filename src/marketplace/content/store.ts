@@ -23,7 +23,7 @@ import type { AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.j
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
-import { digestOf, installedExecutable, installFileMode, readInstalledFiles } from "./installed-files.js";
+import { digestOf, installedExecutable, installFileMode, readVerifiedInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
 import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
@@ -354,7 +354,7 @@ export class ContentStore {
           await this.#files.mkdir(dirname(target), { recursive: true });
           await this.#files.write(target, file.data, { mode: installFileMode(file) });
         }
-        await readInstalledFiles(dir, readbackDigest);
+        await readVerifiedInstalledFiles(dir, readbackDigest);
         let activated: { retired: Promise<void> };
         if (process.platform === "win32") {
           if (validateSettingsSelection) await this.ledger.stageSettingsRevision(entry, validateSettingsSelection);
@@ -559,7 +559,7 @@ export class ContentStore {
     if (entry.origin.consent) return entry.origin.consent;
     const loaded = await this.serialize(() => this.loadOne(entry));
     if (!("content" in loaded)) return unknownConsent(kind);
-    const files = await readInstalledFiles(loaded.dir, entry.origin.contentSha256);
+    const files = await readVerifiedInstalledFiles(loaded.dir, entry.origin.contentSha256);
     const fields = await descriptor(entry);
     if (loaded.content.kind === "agent-plugin") {
       const consent = agentPluginConsent({ minAppVersion: fields?.minAppVersion ?? null, hostProtocol: fields?.hostProtocol ?? null, components: loaded.content.components, files });
@@ -609,7 +609,7 @@ export class ContentStore {
     if (!isDataContentKind(entry.kind)) return { entry, problem: `${entry.kind} packages are not applied by this build` };
     try {
       const dir = this.packageDir(entry);
-      const files = await readInstalledFiles(dir, entry.origin.contentSha256);
+      const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
       const local = entry.origin.sourceId === null
