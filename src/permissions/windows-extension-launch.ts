@@ -7,7 +7,7 @@ import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
-import { isCredentialKey, maskSensitiveData } from "../shared/dlp.js";
+import { isCredentialKey, maskSensitiveData, scrubDiagnosticSecrets } from "../shared/dlp.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
@@ -360,7 +360,7 @@ export async function startTrustedWindowsExtension<T>(
     const permit = await authorizeTrustedWindowsStart({
       start: { key: startKey, identity, kind: input.kind, label: display(input.componentId), cause: "no-backend",
         trustedWindows: { source: display(input.source), command: display(exact.image.path), cwd: display(exact.cwd.path),
-          argv: displayArguments(argv, display), reason: cause.code,
+          argv: displayArguments(argv, value => maskSensitiveData(scrubDiagnosticSecrets(value)).masked), reason: cause.code,
           ...(runOnceOnly ? { runOnceOnly: true } : {}) } },
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
     });

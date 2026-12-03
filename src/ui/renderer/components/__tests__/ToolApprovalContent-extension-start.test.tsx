@@ -212,6 +212,30 @@ describe("the shared extension-start approval card", () => {
     expect(within(row(1)).getByText('server.exe "A" "B" "" "say \\"hi\\"" "[redacted]"')).toBeInTheDocument();
   });
 
+  it("marks clipped Windows launch arguments and reveals each full value", () => {
+    const prefix = "a".repeat(500);
+    const argv = [prefix + "first", "short", prefix + "second"];
+    renderApproval(request([{
+      ...ROWS[1],
+      trustedWindows: { source: "fixture", command: "server.exe", cwd: "D:\\Work", reason: "mxc-base-container-unavailable", argv },
+    }]), vi.fn());
+
+    expect(within(row(0)).getByText(`server.exe "${prefix}"… "short" "${prefix}"…`)).toBeInTheDocument();
+    const expandFirst = within(row(0)).getByText(`${t("toolApprovalDialog.showFullInput")} (1)`);
+    const expandSecond = within(row(0)).getByText(`${t("toolApprovalDialog.showFullInput")} (3)`);
+    const first = expandFirst.closest("details");
+    const second = expandSecond.closest("details");
+    expect(first).not.toHaveAttribute("open");
+    expect(second).not.toHaveAttribute("open");
+    fireEvent.click(expandFirst);
+    expect(first).toHaveAttribute("open");
+    expect(first).toHaveTextContent(JSON.stringify(argv[0]));
+    expect(second).not.toHaveAttribute("open");
+    fireEvent.click(expandSecond);
+    expect(second).toHaveAttribute("open");
+    expect(second).toHaveTextContent(JSON.stringify(argv[2]));
+  });
+
   it("has every card string in both languages", () => {
     const keys = Object.keys(en).filter((key) => key.startsWith("extensionStartCard.") || key === "extensionStart.cardBatch");
     expect(keys).toHaveLength(26);

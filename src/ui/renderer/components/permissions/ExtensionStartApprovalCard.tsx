@@ -10,6 +10,12 @@ import {
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
 
+const ARGUMENT_PREVIEW_LENGTH = 500;
+
+function formatArgument(value: string): string {
+  return revealHiddenCharacters(JSON.stringify(value), { lineBreaks: true });
+}
+
 const KIND_KEYS: Readonly<Record<ExtensionStartApprovalRow["kind"], string>> = {
   "plugin-child": "extensionStartCard.kindPluginChild",
   "mcp-stdio": "extensionStartCard.kindMcpStdio",
@@ -91,8 +97,17 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                           <p className="break-all">{revealHiddenCharacters(trusted.source, { lineBreaks: true })}</p>
                           <p className="whitespace-pre-wrap break-all font-mono">
                             {revealHiddenCharacters(trusted.command, { lineBreaks: true })}
-                            {trusted.argv.map(value => ` ${revealHiddenCharacters(JSON.stringify(value), { lineBreaks: true })}`).join("")}
+                            {trusted.argv.map(value => value.length > ARGUMENT_PREVIEW_LENGTH
+                              ? " " + formatArgument(value.slice(0, ARGUMENT_PREVIEW_LENGTH)) + "…"
+                              : " " + formatArgument(value)).join("")}
                           </p>
+                          {trusted.argv.map((value, index) => value.length > ARGUMENT_PREVIEW_LENGTH && (
+                            // biome-ignore lint/suspicious/noArrayIndexKey: The sealed argv positions identify arguments, including repeated values.
+                            <details key={index}>
+                              <summary className="cursor-pointer">{t("toolApprovalDialog.showFullInput")} ({index + 1})</summary>
+                              <p className="whitespace-pre-wrap break-all font-mono">{formatArgument(value)}</p>
+                            </details>
+                          ))}
                           <p className="break-all font-mono">{t("extensionStartCard.windowsCwd", { cwd: revealHiddenCharacters(trusted.cwd, { lineBreaks: true }) })}</p>
                         </div>
                       )}

@@ -353,6 +353,25 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(serialized).toContain(JSON.stringify(["/client.secret", "[redacted]"]));
   });
 
+  it("passes distinct full redacted arguments to the desktop card", async () => {
+    const prefix = "a".repeat(510);
+    const secret = "opaqueFixtureValue42";
+    const argv = ["first", "second"].map(tail => JSON.stringify({ payload: prefix + tail, password: secret }));
+    const requestAndWait = vi.fn(async (request: ApprovalRequestInput) => ({ requestId: request.id, choice: "deny-once" as const }));
+    setExtensionStartAsker(createExtensionStartAsker({
+      approvalGate: { requestAndWait },
+      reason: () => "Windows extension start",
+      notify: () => {},
+    }));
+
+    await expect(begin({ ...input(), args: argv })).rejects.toThrow();
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(requestAndWait.mock.calls[0]?.[0].args);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).toContain(prefix + "first");
+    expect(serialized).toContain(prefix + "second");
+  });
+
   it("blocks a duplicate and quarantines an unconfirmed job", async () => {
     answer("yes");
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
