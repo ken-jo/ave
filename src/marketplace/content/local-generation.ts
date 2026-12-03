@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, readSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
-import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFileSync } from "../../shared/ave-home-authority.js";
 import type { ContentFile } from "./kinds.js";
 
 const GENERATIONS = "local-generations";
@@ -99,7 +99,7 @@ export async function stageLocalGeneration(
           const expected = members.get(path);
           if (!entry.isFile() || !expected) throw new Error("Local generation contains an unexpected member");
           const before = lstatSync(path, { bigint: true });
-          const fd = openSync(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
+          const fd = openReadOnlyFileSync(path, process.platform === "win32" ? undefined : { noFollow: true });
           try {
             const opened = fstatSync(fd, { bigint: true });
             if (!before.isFile() || !opened.isFile() || opened.nlink !== 1n || opened.size !== BigInt(expected.length)
