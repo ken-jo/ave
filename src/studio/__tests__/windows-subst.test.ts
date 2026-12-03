@@ -68,7 +68,10 @@ it.runIf(process.platform === "win32").each(["local", "chained"])("captures a pa
   });
 }, 60_000);
 
-it.runIf(process.platform === "win32")("captures a contained junction using the selected subst spelling", async () => {
+it.runIf(process.platform === "win32").each([
+  ["preview", readLocalAgentPlugin],
+  ["draft import", importStudioArchive],
+] as const)("captures a contained junction using the selected subst spelling in %s", async (_name, capture) => {
   await withFixturePackage(async root => {
     const selected = join(root, "selected");
     const content = join(selected, "server", "content");
@@ -85,15 +88,9 @@ it.runIf(process.platform === "win32")("captures a contained junction using the 
         if (!["EACCES", "EPERM", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
         hasSymlink = false;
       }
-      const preview = await readLocalAgentPlugin(alias);
-      expect(preview.files.find(({ path }) => path === "server/linked/note.txt")?.data.toString()).toBe("captured once");
-      const draft = await importStudioArchive(alias);
-      expect(draft.files.find(({ path }) => path === "server/linked/note.txt")?.data.toString()).toBe("captured once");
-      if (hasSymlink) {
-        for (const capture of [preview, draft]) {
-          expect(capture.files.find(({ path }) => path === "server/symlink.txt")?.data.toString()).toBe("captured once");
-        }
-      }
+      const result = await capture(alias);
+      expect(result.files.find(({ path }) => path === "server/linked/note.txt")?.data.toString()).toBe("captured once");
+      if (hasSymlink) expect(result.files.find(({ path }) => path === "server/symlink.txt")?.data.toString()).toBe("captured once");
     });
   });
 }, 60_000);

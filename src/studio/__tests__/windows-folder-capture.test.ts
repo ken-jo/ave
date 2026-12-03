@@ -17,6 +17,11 @@ const MANIFEST = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "fold
 const windows = it.runIf(process.platform === "win32");
 withSourceHostResources();
 
+const folderCaptures = [
+  ["preview", readLocalAgentPlugin],
+  ["draft import", importStudioPackage],
+] as const;
+
 async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof native.holdWindowsFolderSelection>) => Promise<void>, noId = false, caseSensitive = false) {
   const volume = new FakeVolume("win32", { caseSensitive, drives: {
     "C:": "\\Device\\HarddiskVolume1", "X:": "\\??\\Y:\\mapped", "Y:": "\\Device\\Mup\\host\\share",
@@ -67,18 +72,15 @@ async function withVolume(run: (volume: FakeVolume, hold: MockInstance<typeof na
   }
 }
 
-windows("follows contained links in filesystem order and reads aliases once in each capture", async () => {
+windows.each(folderCaptures)("follows contained links in filesystem order and reads aliases once in %s", async (_name, capture) => {
   await withVolume(async volume => {
     volume.dir(`${ROOT}\\server\\deep\\child`)
       .file(`${ROOT}\\server\\deep\\note.txt`, "resolved")
       .link(`${ROOT}\\server\\hop`, "deep\\child")
       .link(`${ROOT}\\server\\alias.txt`, "hop\\..\\note.txt");
-    for (const capture of [readLocalAgentPlugin, importStudioPackage]) {
-      volume.calls.length = 0;
-      const result = await capture(ROOT);
-      expect(result.files.find(({ path }) => path === "server/alias.txt")?.data.toString()).toBe("resolved");
-      expect(volume.paths("read").filter(path => path.endsWith("\\note.txt"))).toHaveLength(1);
-    }
+    const result = await capture(ROOT);
+    expect(result.files.find(({ path }) => path === "server/alias.txt")?.data.toString()).toBe("resolved");
+    expect(volume.paths("read").filter(path => path.endsWith("\\note.txt"))).toHaveLength(1);
   });
 });
 
@@ -104,6 +106,9 @@ windows("omits escape and unreadable link targets without probing outside the pa
     expect(result.files.some(({ path }) => path === "README.md")).toBe(true);
     expect(volume.paths().some(path => /^C:\\outside/u.test(path))).toBe(false);
   });
+});
+
+windows.each(folderCaptures)("projects refused component paths in %s", async (_name, capture) => {
   await withVolume(async volume => {
     const manifest = Buffer.from(JSON.stringify({
       ...JSON.parse(MANIFEST),
@@ -131,42 +136,41 @@ windows("omits escape and unreadable link targets without probing outside the pa
       .link(`${ROOT}\\server\\denied-cwd`, "C:\\outside\\cwd")
       .link(`${ROOT}\\skills\\denied\\SKILL.md`, "C:\\outside\\SKILL.md")
       .file(`${ROOT}\\skills\\denied\\references\\notes.md`, "skip with the skill");
-    for (const capture of [readLocalAgentPlugin, importStudioPackage]) {
-      const result = await capture(ROOT);
-      const paths = result.files.map(file => file.path);
-      expect(paths).toContain("skills/surviving/SKILL.md");
-      expect(paths.some(path => path.startsWith("skills/denied/"))).toBe(false);
-      const capturedMcp = result.files.find(file => file.path === "mcp.json")?.data.toString();
-      expect(capturedMcp && Object.keys(JSON.parse(capturedMcp).mcpServers)).toEqual(["surviving"]);
-      expect(result.files.find(file => file.path === "plugin.json")?.data.toString()).not.toContain("mcpAuth");
-    }
+    const result = await capture(ROOT);
+    const paths = result.files.map(file => file.path);
+    expect(paths).toContain("skills/surviving/SKILL.md");
+    expect(paths.some(path => path.startsWith("skills/denied/"))).toBe(false);
+    const capturedMcp = result.files.find(file => file.path === "mcp.json")?.data.toString();
+    expect(capturedMcp && Object.keys(JSON.parse(capturedMcp).mcpServers)).toEqual(["surviving"]);
+    expect(result.files.find(file => file.path === "plugin.json")?.data.toString()).not.toContain("mcpAuth");
     volume.link(`${ROOT}\\mcp.json`, "C:\\outside\\mcp.json");
-    const preview = await readLocalAgentPlugin(ROOT);
-    expect(preview.descriptor.payload.components).toMatchObject({ mcpServers: {} });
-    expect(preview.files.some(file => file.path === "mcp.json")).toBe(false);
+    const withoutMcp = await capture(ROOT);
+    if ("descriptor" in withoutMcp) expect(withoutMcp.descriptor.payload.components).toMatchObject({ mcpServers: {} });
+    expect(withoutMcp.files.some(file => file.path === "mcp.json")).toBe(false);
 
     volume.link(`${ROOT}\\plugin.json`, "C:\\outside\\plugin.json")
       .file(`${ROOT}\\.claude-plugin\\plugin.json`, JSON.stringify({ name: "legacy" }));
-    for (const capture of [readLocalAgentPlugin, importStudioPackage]) {
-      await expect(capture(ROOT)).rejects.toMatchObject({ detail: { reason: "link-outside-folder" } });
-    }
+    await expect(capture(ROOT)).rejects.toMatchObject({ detail: { reason: "link-outside-folder" } });
     expect(volume.paths().some(path => path.startsWith("C:\\outside"))).toBe(false);
   });
 });
 
-windows("classifies network link text before probing any target", async () => {
+windows.each(folderCaptures)("classifies network link text before probing any target in %s", async (_name, capture) => {
   await withVolume(async volume => {
     for (const [name, target] of Object.entries({
       forward: "//host/share/payload", unc: "\\\\host\\share\\payload", mapped: "Y:\\payload", chained: "X:\\payload",
-    })) volume.link(`${ROOT}\\${name}`, target);
+    })) volume.link(ROOT + "\\server\\" + name, target);
     // An opaque reparse entry can look like a directory if the OS follows it during lstat.
     const originalStat = volume.lstat.bind(volume);
-    const forward = `${ROOT}\\forward`;
+    const forward = ROOT + "\\server\\forward";
     const probe = vi.spyOn(volume, "lstat").mockImplementation(path =>
       path === forward ? Promise.resolve({ kind: "directory", dev: 7n, ino: 1n, size: 0, executable: false }) : originalStat(path));
-    const result = await readLocalAgentPlugin(ROOT);
-    expect(result.evidence.omissions).toEqual(["chained", "forward", "mapped", "unc"].map(path => ({
-      path, kind: "link", reason: "link-to-network",
+    const result = await capture(ROOT);
+    const omissions = "evidence" in result
+      ? result.evidence.omissions.map(({ path, reason }) => ({ path, reason }))
+      : result.diagnostics.filter(({ group }) => group === "lost").map(({ path, message }) => ({ path, reason: message }));
+    expect(omissions).toEqual(["chained", "forward", "mapped", "unc"].map(name => ({
+      path: "server/" + name, reason: "link-to-network",
     })));
     expect(volume.paths("queryDosDevice")).toEqual(expect.arrayContaining(["X:", "Y:"]));
     expect(volume.calls.filter(({ op, path }) => op !== "queryDosDevice" && !path.startsWith("C:\\"))).toEqual([]);
@@ -174,22 +178,14 @@ windows("classifies network link text before probing any target", async () => {
   });
 });
 
-windows("captures a volume without a usable file identity through the ordinary adapter", async () => {
+windows.each(folderCaptures)("captures a volume without a usable file identity through the ordinary adapter in %s", async (_name, capture) => {
   await withVolume(async (volume, hold) => {
-    for (const capture of [readLocalAgentPlugin, importStudioPackage]) {
-      volume.calls.length = 0;
-      const result = await capture(ROOT);
-      expect(result.files.find(({ path }) => path === "README.md")?.data.toString()).toBe("payload");
-      expect(volume.paths("read").filter(path => path === PAYLOAD)).toHaveLength(1);
-    }
+    const result = await capture(ROOT);
+    expect(result.files.find(({ path }) => path === "README.md")?.data.toString()).toBe("payload");
+    expect(volume.paths("read").filter(path => path === PAYLOAD)).toHaveLength(1);
     expect(hold).not.toHaveBeenCalled();
   }, true);
 });
-
-const folderCaptures = [
-  ["preview", readLocalAgentPlugin],
-  ["draft import", importStudioPackage],
-] as const;
 
 const mutationCases = ["size", "mtime", "identity", "ctime"].flatMap(field =>
   folderCaptures.map(([entry, capture]) => ({ field, entry, capture })));

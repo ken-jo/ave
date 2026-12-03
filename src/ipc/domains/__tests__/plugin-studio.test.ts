@@ -178,6 +178,7 @@ describe("plugin Studio IPC", () => {
       await expect(selectPackage({ version: "1.0.0" })).resolves.toMatchObject({
         ok: false, code: "capture-stale-object", message: "Package capture failed",
       });
+      expect(replaced).toBe(true);
     } finally {
       vi.mocked(fs.lstat).mockReset();
     }
