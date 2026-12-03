@@ -181,6 +181,7 @@ Notes that are part of the contract:
 
   - account/legacy "verified exit" means the direct child closed
   - a second invocation of a hook, or of another hook of the same plugin and event, is refused while a trusted-host invocation of either is live or waiting on its card
+  - Sole-blocker proofs are re-proved synchronously at the final owner create gate for the enumerated inputs listed in the PR; any other change between preflight and create is point-in-time.
 - 질문† (ask-human) triggers, listed once here: protected paths (files the host runs later outside confinement: .git .vscode .idea .husky .cargo .devcontainer .yarn
   .mvn .config/git .bashrc .zshrc .zprofile .profile .envrc .gitconfig .npmrc .mcp.json; of agent folders only .agents
   and Ave's own config/home dirs, not other agents' folders such as .claude or .codex — owner decision 2026-11-25), critical delete, project escape, other-principal turn, the no-confinement floor, and the shell analysis-limit floor.
