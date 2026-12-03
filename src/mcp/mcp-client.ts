@@ -409,7 +409,6 @@ interface PendingRequest extends PendingJsonRpcRequest<NodeJS.Timeout | null> {
 interface WindowsStdioLifecycle {
   readonly credential?: WindowsExtensionCredentialBinding;
   readonly retire: () => Promise<void>;
-  readonly checkCredential?: () => Promise<void>;
 }
 
 export class McpClient {
@@ -1934,7 +1933,6 @@ class StdioTransport implements McpTransport {
           this.startSignal?.throwIfAborted();
           this.admitStart?.();
         },
-        ...(this.windowsLifecycle?.checkCredential ? { checkCredential: this.windowsLifecycle.checkCredential } : {}),
         ...(limitation ? { limitation } : {}),
       }, startMxc);
       this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));

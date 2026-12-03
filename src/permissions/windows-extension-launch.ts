@@ -181,7 +181,6 @@ interface WindowsExtensionStart {
   readonly assertDenyRules?: () => void;
   readonly assertCurrent: () => void;
   readonly assertPackageCurrent?: () => void;
-  readonly checkCredential?: () => Promise<void>;
   readonly limitation?: MxcProtectedNameLimitationError;
 }
 
@@ -441,7 +440,6 @@ export async function startTrustedWindowsExtension<T>(
         beforeCreate: async () => {
           if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
           if (attempt.needsHandoff("host")) await attempt.handoff("host");
-          await input.checkCredential?.();
         },
         assertCreate: () => {
           attempt.assertCreate("host");

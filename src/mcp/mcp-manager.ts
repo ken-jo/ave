@@ -1,3 +1,4 @@
+import { noteWindowsExtensionCredentialWrite, windowsExtensionCredentialRevision, type WindowsExtensionCredentialBinding } from "../permissions/windows-extension-lifecycle.js";
 import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { publishWithLocalPolicy } from "../marketplace/content/local-content-origin.js";
@@ -107,6 +108,24 @@ function preserveUnmatchedOAuthGrant(index: Record<string, string>, serverId: st
 }
 
 const MCP_API_KEY_PREFIX = "mcp.server.apiKey.";
+
+async function withCredentialWrite<T>(keys: readonly string[], write: () => Promise<T>): Promise<T> {
+  for (const key of keys) noteWindowsExtensionCredentialWrite(key, "begin");
+  try {
+    return await write();
+  } finally {
+    for (const key of keys) noteWindowsExtensionCredentialWrite(key, "end");
+  }
+}
+
+function trackCredentialWrites(store: BundledSecretStore): BundledSecretStore {
+  return {
+    getSecret: key => store.getSecret(key),
+    ...(store.getEncryptedSecret ? { getEncryptedSecret: store.getEncryptedSecret.bind(store) } : {}),
+    setSecret: (key, value, options) => withCredentialWrite([key], () => store.setSecret(key, value, options)),
+    deleteSecret: key => withCredentialWrite([key], () => store.deleteSecret(key)),
+  };
+}
 
 function serverApiKeySecretId(serverId: string): string {
   return `${MCP_API_KEY_PREFIX}${encodeURIComponent(serverId)}`;
@@ -269,6 +288,8 @@ export class McpManager {
     return withAveHomeAuthorityLock(this.configLockPath, fn);
   }
 
+  private readonly bundledSecrets: BundledSecretStore | undefined;
+
   constructor(
     private readonly governance: McpGovernance,
     private readonly toolRegistry: ToolRegistry,
@@ -277,9 +298,10 @@ export class McpManager {
     private readonly inputResolverFactory?: (serverId: string) => McpInputRequestResolver,
     /** Emit once for permanent retirement, never reconnect; consumers disable cards and clear partitions. */
     private readonly onServerDisconnected?: (serverId: string) => void,
-    private readonly bundledSecrets?: BundledSecretStore,
+    bundledSecrets?: BundledSecretStore,
     private readonly oauthPresentation?: Omit<McpOAuthDependencies, "networkFetch">,
   ) {
+    this.bundledSecrets = bundledSecrets && process.platform === "win32" ? trackCredentialWrites(bundledSecrets) : bundledSecrets;
     this.configPath = configPath ?? defaultConfigPath();
     this.configLockPath = `${this.configPath}.guard`;
     this.configFiles = bindAveHomeFiles(this.configPath);
@@ -581,6 +603,16 @@ export class McpManager {
     packageUpdate?: { id: string; revision: McpPackageRevision },
     migration?: { recordsDigest?: string; keysToRetire: ReadonlySet<string> },
   ): Promise<McpSelection> {
+    // A selected credential has a new storage key on each write. Track the logical key until its selection commits.
+    return withCredentialWrite([...changes.keys()], async () => {
+      return await this.writeMcpSelection(servers, previous, changes, packageUpdate, migration);
+    });
+  }
+  private async writeMcpSelection(
+    servers: McpServerConfig[], previous: McpSelection, changes: ReadonlyMap<string, string | null>,
+    packageUpdate?: { id: string; revision: McpPackageRevision },
+    migration?: { recordsDigest?: string; keysToRetire: ReadonlySet<string> },
+  ): Promise<McpSelection> {
     const ids = new Set(servers.map(({ id }) => id));
     const credentials = { ...previous.credentials };
     const packages = Object.fromEntries(Object.entries(previous.packages).filter(([id]) => ids.has(id)));
@@ -754,6 +786,10 @@ export class McpManager {
     const needsKey = config.auth === "api-key" && !config.apiKey;
     if (!windowsSelection && needsKey) throw new Error("mcp-api-key-required: Add an API key before starting this server");
     const stageWindows = process.platform === "win32";
+    const credentialKey = stageWindows && config.transport === "stdio" && config.auth === "api-key"
+      ? serverApiKeySecretId(config.id) : undefined;
+    const credential = credentialKey === undefined ? undefined
+      : { key: credentialKey, revision: windowsExtensionCredentialRevision(credentialKey) };
     const approval = await this.installUserServerApproval(config, stageWindows);
     const epoch = this.oauthEpoch(config.id);
     let existing = this.clients.get(config.id);
@@ -833,11 +869,14 @@ export class McpManager {
     } : this.networkFetch;
     const registry = stageWindows ? new ToolRegistry() : this.toolRegistry;
     const candidateGovernance = approval ? this.governance.scopedRuntimeApproval(approval) : this.governance;
-    const windowsLifecycle = stageWindows && config.transport === "stdio" ? { retire: async (): Promise<void> => {
-      if (this.clients.get(config.id) !== client) throw new Error("MCP connection retired");
-      await client.disconnect(true);
-      if (this.clients.get(config.id) === client) this.clients.delete(config.id);
-    } } : undefined;
+    const windowsLifecycle = stageWindows && config.transport === "stdio" ? {
+      ...(credential ? { credential } : {}),
+      retire: async (): Promise<void> => {
+        if (this.clients.get(config.id) !== client) throw new Error("MCP connection retired");
+        await client.disconnect(true);
+        if (this.clients.get(config.id) === client) this.clients.delete(config.id);
+      },
+    } : undefined;
     const client = new McpClient(
       connectConfig,
       candidateGovernance,
@@ -1502,7 +1541,7 @@ export class McpManager {
           }
         }
         let credential: string | null = null;
-        let assertCredentialCurrent: (() => Promise<void>) | undefined;
+        let credentialBinding: WindowsExtensionCredentialBinding | undefined;
         if (projection.config.auth === "api-key") {
           const secrets = this.bundledSecrets;
           if (!secrets) throw new Error("bundled MCP credential store is unavailable");
@@ -1510,6 +1549,9 @@ export class McpManager {
           if (!bundled) throw new Error("bundled MCP approval is missing its package identity");
           const packageRef = this.packageRefFromApproval(bundled.package);
           const key = bundledCredentialKey(packageRef, bundled.server);
+          if (process.platform === "win32" && projection.config.transport === "stdio") {
+            credentialBinding = { key, revision: windowsExtensionCredentialRevision(key) };
+          }
           const stored = await secrets.getSecret(key);
           const bound = packageRef.kind !== "plugin" ? readBoundBundledCredential(stored) : null;
           credential = packageRef.kind !== "plugin"
@@ -1522,11 +1564,6 @@ export class McpManager {
               localId: projection.owner.localId, code: "credential_required", message: "credential required",
               retryable: true, lastAttemptAt: new Date().toISOString() }));
             continue;
-          }
-          if (process.platform === "win32" && projection.config.transport === "stdio") {
-            assertCredentialCurrent = async () => {
-              if (await secrets.getSecret(key) !== stored) throw new Error("Bundled MCP credential changed");
-            };
           }
         }
         if (reuse) {
@@ -1561,7 +1598,7 @@ export class McpManager {
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
         const windowsLifecycle = windowsStdio ? {
-          ...(assertCredentialCurrent ? { checkCredential: assertCredentialCurrent } : {}),
+          ...(credentialBinding ? { credential: credentialBinding } : {}),
           retire: async (): Promise<void> => {
             this.retiredBundledClients.add(client);
             await client.disconnect(true);
