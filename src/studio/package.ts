@@ -1,10 +1,10 @@
 import AdmZip from "adm-zip";
-import { basename, dirname, win32 } from "node:path";
+import { basename, posix, win32 } from "node:path";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { holdWindowsFolderSelection, queryDosDevice } from "../main/windows-path-kind-launcher.js";
 import { createNodeFolderFs, type FolderStat } from "../marketplace/sources/folder-fs.js";
 import { FolderTree } from "../marketplace/sources/folder-tree.js";
-import { normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
+import { type FolderRoot, normalizeFolderPath, requireLocalFolder, resolveFolderRoot, windowsSubstTarget } from "../marketplace/net/source-input.js";
 import { checkContentFiles } from "../marketplace/content/rules.js";
 import { agentPluginDiagnosticMessage, deriveAgentPluginComponents, discoverAgentPluginComponents } from "../marketplace/content/agent-plugin-components.js";
 import { AVE_EXTENSION_NAMESPACE } from "../plugins/public-contract.js";
@@ -199,6 +199,10 @@ async function studioFolder(binding: Awaited<ReturnType<typeof bindStudioPath>>,
   const { fs, platform } = binding;
   const root = await resolveFolderRoot(path, platform, fs, false, { rejectRootLink: true });
   if (root.dev !== selected.dev || root.ino !== selected.ino) throw new StudioCaptureError("capture-stale-object", "Selected package folder changed before it was read");
+  return studioFolderTree(binding, root);
+}
+
+function studioFolderTree({ fs, platform }: Awaited<ReturnType<typeof bindStudioPath>>, root: FolderRoot) {
   return new FolderTree({ fs, platform, root, readAt: new Date().toISOString(),
     limits: { maxFiles: MAX_FILES, maxBytes: MAX_BYTES }, networkConsented: false, rejectLinks: true });
 }
@@ -217,7 +221,17 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
   const held = platform === "win32" ? await holdWindowsFolderSelection(path, windowsBindings()) : undefined;
   let result: T;
   try {
-    const stat = held?.stat ?? await fs.lstat(path);
+    // Walk only the parent of a POSIX ZIP spelling. The fenced walk admits
+    // local links and checks their targets before looking up the selected leaf.
+    const zipParent = platform !== "win32" && path.toLowerCase().endsWith(".zip")
+      ? await resolveFolderRoot(posix.dirname(path), platform, fs, false, { allowIndexFile: false })
+      : undefined;
+    let selectedPath = path;
+    if (zipParent) {
+      await requireLocalFolder(zipParent.path, platform, fs, path);
+      selectedPath = posix.join(zipParent.path, posix.basename(path));
+    }
+    const stat = held?.stat ?? await fs.lstat(selectedPath);
     result = await capture({
       path, stat,
       openFolder: () => studioFolder(binding, path, stat),
@@ -225,9 +239,8 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
       async readZip(maxBytes) {
         if (held && stat.ino === 0n) return held.readFile(maxBytes);
         if (fs.readPinnedFile) return fs.readPinnedFile(path, stat, maxBytes);
-        const parent = dirname(path);
-        const folder = await studioFolder(binding, parent, await fs.lstat(parent));
-        return folder.readSelectedFile(basename(path), stat, maxBytes);
+        if (!zipParent) throw new Error("Select a zip file");
+        return studioFolderTree(binding, zipParent).readSelectedFile(posix.basename(path), stat, maxBytes);
       },
     });
     await held?.finish();

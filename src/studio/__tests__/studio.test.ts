@@ -1,16 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fileSystem from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PluginStudioStore } from "../store.js";
 import { importStudioArchive, importStudioPackage } from "../import.js";
-import { readLocalAgentPlugin, studioExportFiles, studioZip } from "../package.js";
+import { readLocalAgentPlugin, studioExportFiles, studioZip, withStudioSelection } from "../package.js";
 import { lintStudioFiles } from "../lint.js";
 import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { parseFrontmatter } from "../../main/skill-store.js";
 import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const originalHome = process.env.AVE_HOME;
 let root: string;
@@ -213,6 +216,55 @@ describe("Studio drafts and package projections", () => {
       expect(await importedStore.packageFiles("team-kit")).toEqual(files);
       process.env.AVE_HOME = home;
     }
+  });
+
+  it.skipIf(process.platform === "win32")("imports a draft ZIP through a local symlinked parent", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const parent = join(root, "archives");
+    const alias = join(root, "linked-archives");
+    await mkdir(parent);
+    await writeFile(join(parent, "team-kit.zip"), studioZip(studioExportFiles(files, false, [])));
+    await symlink("archives", alias);
+
+    expect((await importStudioArchive(join(alias, "team-kit.zip"))).files).toEqual(files);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a draft ZIP parent linked to an automount path", async () => {
+    const alias = join(root, "linked-archives");
+    await symlink("/net/ave-studio-test/archives", alias);
+
+    const selected = join(alias, "team-kit.zip");
+    const { lstat } = await vi.importActual<typeof fileSystem>("node:fs/promises");
+    const lookup = (...args: Parameters<typeof lstat>) => {
+      if (args[0] === selected || String(args[0]).startsWith("/net/")) throw new Error("Unexpected source lookup");
+      return lstat(...args);
+    };
+    const access = vi.mocked(fileSystem.lstat).mockImplementation(lookup as typeof lstat);
+    try {
+      await expect(importStudioArchive(selected)).rejects.toMatchObject({
+        detail: { reason: "link-to-network", path: expect.stringContaining("linked-archives") },
+      });
+    } finally {
+      access.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a draft ZIP replaced after selection through a local parent link", async () => {
+    const parent = join(root, "archives");
+    const alias = join(root, "linked-archives");
+    const archive = join(parent, "team-kit.zip");
+    await mkdir(parent);
+    await writeFile(archive, "selected archive");
+    await writeFile(join(parent, "replacement.zip"), "replacement archive");
+    await symlink("archives", alias);
+
+    await expect(withStudioSelection(join(alias, "team-kit.zip"), async (selection) => {
+      expect(selection.stat.kind).toBe("file");
+      await rename(join(parent, "replacement.zip"), archive);
+      return selection.readZip(1024);
+    })).rejects.toThrow("is not the file the walk saw");
   });
 
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {
