@@ -109,9 +109,14 @@ async function approveReviewedBuild(app: ElectronApplication, count: number, fol
   }
 }
 
-async function expectGreeting(page: Page, expected: "v1" | "v2" | "installed"): Promise<void> {
+async function expectGreeting(page: Page, expected: "v1" | "v2" | "installed", t: TestT): Promise<void> {
   const done = "Finished checking the active extension.";
-  const model = await startScriptedModel([{ tool: LINKED_EXTENSION_TOOL, args: {} }, { text: done }]);
+  // Each new chat uses normal model activation for either build.
+  const model = await startScriptedModel([
+    { tool: "request_plugin", args: { pluginId: LINKED_EXTENSION_ID } },
+    { tool: LINKED_EXTENSION_TOOL, args: {} },
+    { text: done },
+  ]);
   try {
     const settings = await page.evaluate(({ model, baseUrl }) => window.aveApi.updateSettings({
       llm: {
@@ -128,12 +133,13 @@ async function expectGreeting(page: Page, expected: "v1" | "v2" | "installed"): 
     await page.getByTestId("sidebar-new-chat").click();
     const composer = page.getByTestId("composer-textarea").first();
     await expect(composer).toBeEnabled();
-    await composer.fill(`Call ${LINKED_EXTENSION_TOOL} once.`);
+    await composer.fill(`Activate ${LINKED_EXTENSION_ID} and call ${LINKED_EXTENSION_TOOL} once.`);
     await page.getByTestId("composer-send-button").first().click();
     await expect(page.getByText(done, { exact: true })).toBeVisible({ timeout: 30_000 });
     const results = model.toolResults();
-    expect(results).toHaveLength(1);
-    expect(results[0]).toMatch(new RegExp(`"greeting"\\s*:\\s*"${expected}"`, "u"));
+    expect(results).toHaveLength(2);
+    expect(results[0]).toContain(t("be_pluginExpansion.activated", { pluginId: LINKED_EXTENSION_ID }));
+    expect(results[1]).toMatch(new RegExp(`"greeting"\\s*:\\s*"${expected}"`, "u"));
   } finally {
     await model.close();
   }
@@ -213,7 +219,7 @@ admittedTest("a linked extension reloads and switches with an installed build of
   const reload = mainWindow.getByRole("button", { name: t("pluginStudio.reloadLocalContent"), exact: true });
   const runGreeting = async (expected: "v1" | "v2" | "installed") => {
     await closeInlineSettings(app, mainWindow);
-    await expectGreeting(mainWindow, expected);
+    await expectGreeting(mainWindow, expected, t);
   };
 
   expect(await mainWindow.evaluate(() => window.aveApi.setApiKey("openai-compatible", "fixture-loopback-key"))).toEqual({ ok: true });
