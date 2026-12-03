@@ -203,6 +203,59 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
       await connection.disconnect();
     }
   });
+  it.each(["code", "signal"] as const)("finishes account startup cleanup after exit by %s and gates host create until close", async exit => {
+    const config = { id: `account-startup-exit-${exit}`, command: process.execPath, cwd: resolve("resources") };
+    const { holder } = containedServer({});
+    const { stdin, stdout, stderr } = holder.process;
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4321, stdin, stdout, stderr, kill: vi.fn(),
+      exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+    });
+    const handshake = deferred<void>();
+    stdin.once("data", () => handshake.resolve());
+    state.selected = false;
+    state.legacySpawn.mockImplementation(({ assertStillValid }: { assertStillValid(phase: "create"): void }) => {
+      assertStillValid("create");
+      return { child, stdin, stdout, releaseHold: vi.fn() };
+    });
+    const connection = client(config);
+    const successor = client(config);
+    const startup = new AbortController();
+    const result = vi.fn();
+    const connecting = connection.connect(startup.signal).then(() => result(undefined), result);
+    const finishClose = () => {
+      stdout.end();
+      stderr.end();
+      child.emit("close", child.exitCode, child.signalCode);
+    };
+    try {
+      await Promise.race([handshake.promise, connecting]);
+      expect(result).not.toHaveBeenCalled();
+      child.exitCode = exit === "code" ? 1 : null;
+      child.signalCode = exit === "signal" ? "SIGTERM" : null;
+      // The direct child has exited, but an inherited stdio pipe remains open.
+      child.emit("exit", child.exitCode, child.signalCode);
+      await vi.waitFor(() => expect(result).toHaveBeenCalledWith(expect.any(Error)));
+
+      const create = vi.fn(() => { throw new Error("Fixture reached host create"); });
+      state.startTrusted.mockImplementation(async ({ attempt }: { attempt: WindowsExtensionAttempt }) => {
+        enterMockHost(attempt);
+        attempt.assertCreate("host");
+        return create();
+      });
+      await expect(successor.connect()).rejects.toThrow("Trusted Windows extension start was refused");
+      expect(create).not.toHaveBeenCalled();
+
+      finishClose();
+      await expect(successor.connect()).rejects.toThrow("Fixture reached host create");
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      if (!stdout.writableEnded) finishClose();
+      await connecting;
+      await successor.disconnect();
+    }
+  });
+
   it("does not start a staged server when policy is withdrawn during the approval card", async () => {
     const { McpManager } = await import("../mcp-manager.js");
     const { McpGovernance } = await import("../mcp-governance.js");

@@ -1806,7 +1806,6 @@ class StdioTransport implements McpTransport {
   private nativeEnded = false;
   private hostRelease: Promise<void> | undefined;
   private hostReleaseUnconfirmed = false;
-  private windowsExit: Promise<void> | undefined;
   private launched = false;
   private process: ChildProcess | null = null;
   private inputBuffer = Buffer.alloc(0);
@@ -2315,13 +2314,13 @@ class StdioTransport implements McpTransport {
       // A broken stdin must not suppress process termination below.
     }
     this.attempt.closing();
-    const exited = this.windowsExit ?? (waitForExit && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
-      ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined);
+    const exited = waitForExit && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null
+      ? new Promise<void>((resolve) => { proc.once("close", resolve); }) : undefined;
     const forceKillTimer = terminateChildProcess(proc, 3_000, { processGroup: wrappedGroup });
     const clearForceKill = (): void => clearTimeout(forceKillTimer);
     proc.once("exit", clearForceKill);
     proc.once("close", clearForceKill);
-    await (waitForExit ? exited : undefined);
+    await exited;
   }
 
   isAlive(): boolean {
@@ -2335,17 +2334,12 @@ class StdioTransport implements McpTransport {
     this.launched = true;
     if (process.platform === "win32") {
       this.attempt.live(this.windowsLifecycle?.retire);
-      this.windowsExit = new Promise<void>((resolve) => {
-        proc.once("close", () => {
-          this.attempt.closing();
-          this.attempt.settle("verified");
-          resolve();
-        });
-        proc.once("error", () => {
-          if (proc.pid !== undefined) return;
-          this.attempt.settle("not-created");
-          resolve();
-        });
+      proc.once("close", () => {
+        this.attempt.closing();
+        this.attempt.settle("verified");
+      });
+      proc.once("error", () => {
+        if (proc.pid === undefined) this.attempt.settle("not-created");
       });
     }
     this.processStdout?.on("data", (chunk: Buffer) => {
