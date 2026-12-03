@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import * as permissionLog from "../../lib/permission-log.js";
 import { readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import { PluginHookTrustStore } from "../../hooks/plugin-hook-projection.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -611,6 +612,38 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       expect(runtime.spawnHolder.mock.calls).toHaveLength(0);
     } finally {
       await manager.disconnectBundledGeneration(pluginId, "first");
+    }
+  });
+
+  it("audits a stable component identifier on each trusted hook launch", async () => {
+    const { run, publish } = pluginHookFixture();
+    const other = pluginHookFixture("another-hook-owner");
+    answer("yes");
+    const log = vi.spyOn(permissionLog, "logPermissionEvent");
+    const stop = async () => ({ kind: "verified" as const, code: 0 });
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      return { pid: 5, stdin: new PassThrough(), stdout: new PassThrough().end(), stderr: new PassThrough().end(),
+        exit: stop(), stop };
+    });
+
+    try {
+      await run("first session");
+      publish("new activation");
+      await run("second session");
+      await other.run("second session");
+      const launches = log.mock.calls.filter(([event, fields]) => event === "windows_extension_launch"
+        && fields.componentKind === "plugin-hook" && fields.disposition === "started");
+      expect(launches).toHaveLength(3);
+      const components = launches.map(([, fields]) => fields.component);
+      expect(components[0]).toEqual(expect.stringMatching(/^[a-zA-Z0-9_-]+$/u));
+      expect(permissionLog.permissionLogId(components[0])).toBe(components[0]);
+      expect(components[1]).toBe(components[0]);
+      expect(components[2]).toEqual(expect.stringMatching(/^[a-zA-Z0-9_-]+$/u));
+      expect(components[2]).not.toBe(components[0]);
+      expect(launches.every(([, fields]) => fields.isolation === "unconfined")).toBe(true);
+    } finally {
+      log.mockRestore();
     }
   });
 

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isStructuralUuid } from "../shared/dlp-safe-id.js";
 import { maskSensitiveData } from "../shared/dlp.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
@@ -62,6 +62,12 @@ export function permissionLogId(value: unknown, format?: PermissionLogIdFormat):
   if (!structural && !LOG_ID_TOKEN_PATTERN.test(value)) return undefined;
   // Bound identifiers can contain incidental PII matches. Credentials still require scanning.
   return maskSensitiveData(value, { pii: !structural }).detections.length === 0 ? value : undefined;
+}
+
+export function permissionLogDigestId(value: string): string | undefined {
+  const digest = createHash("sha256").update(value).digest("hex");
+  // Encode the decimal digits outside the hex alphabet to avoid incidental PII matches.
+  return permissionLogId(digest.replace(/\d/g, digit => CORRELATION_ID_DIGITS.charAt(Number(digit))));
 }
 
 export function permissionLogReasonCode(value: string): string | undefined {

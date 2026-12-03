@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { win32 } from "node:path";
 import { readFileSync } from "node:fs";
-import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
+import { logPermissionEvent, permissionLogDigestId, permissionLogId } from "../lib/permission-log.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { assertManagedChildProcessAdmissionOpen } from "../main/managed-child-processes.js";
@@ -321,6 +321,7 @@ export async function startTrustedWindowsExtension<T>(
   };
   configuredDenies();
   input.assertCurrent();
+  const auditComponent = input.kind === "plugin-hook" ? permissionLogDigestId(input.componentId) : permissionLogId(input.componentId);
   pendingStarts.add(jobKey);
   try {
     resolveWindowsJobLauncher();
@@ -471,7 +472,7 @@ export async function startTrustedWindowsExtension<T>(
         ownedStarts.delete(jobKey);
       });
       logPermissionEvent("windows_extension_launch", {
-        componentKind: input.kind, component: permissionLogId(input.componentId),
+        componentKind: input.kind, component: auditComponent,
         reasonCode: cause.code, isolation: "unconfined", disposition: "started",
       });
       return { route: "ordinary-windows", process: launched };
@@ -481,7 +482,7 @@ export async function startTrustedWindowsExtension<T>(
   } catch (error) {
     if (error instanceof MxcProcessCleanupError) quarantinedStarts.add(jobKey);
     logPermissionEvent("windows_extension_launch", {
-      componentKind: input.kind, component: permissionLogId(input.componentId), isolation: "unconfined",
+      componentKind: input.kind, component: auditComponent, isolation: "unconfined",
       disposition: signal.aborted ? "cancelled" : "refused",
     });
     throw error;
