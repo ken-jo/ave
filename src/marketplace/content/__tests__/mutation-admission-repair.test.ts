@@ -112,7 +112,11 @@ describe("installed content mutation admission", () => {
         expect.soft(content.list()).toEqual([]);
         expect.soft(settings.get("marketplace").installedProviderPresets).toEqual([]);
         const selection = settings.getSavedMarketplaceContentSelection();
-        expect.soft(selection.status === "verified" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
+        expect.soft(selection.status).toBe(hasPayload ? "unavailable" : "verified");
+        expect.soft(selection.status !== "missing" && [...selection.repair?.keys() ?? []]).toEqual([selectionKey]);
+        expect.soft(content.lifecycle()).toContainEqual(expect.objectContaining({
+          state: "withheld-ambiguous", target: expect.objectContaining({ kind: "provider", name, canRepair: false }),
+        }));
         if (turn === 1) {
           expect.soft(settings.get("features")?.onboardingCompleted).toBe(true);
           continue;
@@ -462,7 +466,7 @@ describe("installed content mutation admission", () => {
     const { secretStore } = settings as unknown as {
       secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
     };
-    const cleanup = vi.spyOn(secretStore, "deleteMany").mockRejectedValueOnce(new Error("fixture cleanup refused"));
+    const cleanup = vi.spyOn(secretStore, "deleteMany");
     const moved = { ...PROVIDER_PRESET, baseUrl: "https://new-router.example.test/v1" };
     await selected.install(stagedProvider(moved, "2.0.0", "b"));
     expect(cleanup).not.toHaveBeenCalledWith([`${key}.${first.origin.installId}`]);
@@ -480,13 +484,15 @@ describe("installed content mutation admission", () => {
   it("keeps settings admission through rollback after preset secret deletion fails", async () => {
     const service = new SettingsService({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await service.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    const key = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
+    await service.setSecret(key, "fixture-prior-key");
     const before = readFileSync(settingsFilePath(fixture.root), "utf8");
     const snapshot = service.getAll();
     const internals = service as unknown as {
       secretStore: { deleteMany(keys: readonly string[]): Promise<void> };
       saveSettings(settings: AppSettings): Promise<void>;
     };
-    vi.spyOn(internals.secretStore, "deleteMany").mockRejectedValueOnce(new Error("secret-delete-failed"));
+    const cleanup = vi.spyOn(internals.secretStore, "deleteMany").mockRejectedValueOnce(new Error("secret-delete-failed"));
     const started = deferred<void>();
     const held = deferred<void>();
     const save = internals.saveSettings.bind(service);
@@ -507,6 +513,8 @@ describe("installed content mutation admission", () => {
       await failed;
     }
     expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe(before);
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith([key]);
+    expect(await service.getSecret(key)).toBe("fixture-prior-key");
     expect(hasMarketplaceInstallInFlight()).toBe(false);
   });
 
@@ -547,7 +555,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "selectionDurable", "stageSettingsRevision", "settingsPredecessor", "discardRefusedFirstRevision", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "shared", "current", "settingsSnapshot", "lifecycle", "states", "selectionDurable", "stageSettingsRevision", "settingsPredecessor", "discardRefusedFirstRevision", "recoverPendingInstall", "sweepRetired", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);

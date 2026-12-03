@@ -8,7 +8,7 @@ import { isFolderRevision } from "../sources/source-tree.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createMarketplaceLogger } from "../log.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -33,7 +33,7 @@ import type { ContentProjectionCommit, PreparedContentProjection } from "./proje
 import { ContentLedger, installPayloadDir, isSettingsOwnedContent, requiresAgentPluginReceipt, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { CONTENT_KINDS, CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
+import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES, checkContentFiles, isContentKind, type ContentKind } from "./rules.js";
 
 const log = createMarketplaceLogger("marketplace-content-store");
 
@@ -251,6 +251,7 @@ export class ContentStore {
     const path = join(options.root, "ledger.json");
     const ledger = options.sharedAuthority && options.settingsSelections
       ? await ContentLedger.shared(path, options.settingsSelections, options.sharedAuthority) : await ContentLedger.open(path, options.settingsSelections);
+    if (options.hasRetainedInventory) await ledger.refreshMissingInventory(options.hasRetainedInventory);
     try { await ledger.recoverPendingInstall(); }
     catch (error) {
       if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
@@ -502,47 +503,9 @@ export class ContentStore {
       .catch((error: unknown) => log.warn({ dir, err: errorMessage(error) }, "the replaced package's files could not be retired"));
   }
 
-  /** Collect retired payloads before activation. */
+  /** Collect payloads whose verified boot rollback has committed durably. */
   async sweep(): Promise<string[]> {
-    return this.mutate(async () => {
-      // A ledger pending review names nothing it can vouch for; sweeping by it would delete every installed package before the
-      // user has reviewed anything. Nothing is swept until the ledger is approved.
-      if (this.hasRecoveryHold() || this.lifecycle().some((state) => state.state === "settled" ? state.pendingRollback : state.state !== "removed")) {
-        log.warn("Content sweep awaits ledger review or recovery");
-        return [];
-      }
-      if (process.platform === "win32" || this.ledger.missing || !this.ledger.selectionDurable) return [];
-      await this.syncDirectory(this.options.root);
-      const removed: string[] = [];
-      const retained = this.ledger.list(undefined, undefined, "retained");
-      const named = new Set(retained.map((entry) => this.packageDir(entry)));
-      const known = new Set(retained.map(({ kind, name }) => `${kind}:${name}`));
-      const entries = async (dir: string) => readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return [];
-        throw error;
-      });
-      for (const kind of await entries(this.options.root)) {
-        // Preserve legacy language payloads, including directories no ledger entry names.
-        if (kind.name === "language") continue;
-        if (!kind.isDirectory() || !(CONTENT_KINDS as readonly string[]).includes(kind.name)) continue;
-        for (const name of await entries(join(this.options.root, kind.name))) {
-          if (!name.isDirectory() || !known.has(`${kind.name}:${name.name}`)) continue;
-          const packageRoot = join(this.options.root, kind.name, name.name);
-          for (const child of await entries(packageRoot)) {
-            if (!child.isDirectory()) continue;
-            const candidates = child.name === ".installs"
-              ? (await entries(join(packageRoot, ".installs"))).filter((item) => item.isDirectory()).map((item) => join(packageRoot, ".installs", item.name))
-              : SAFE_VERSION.test(child.name) ? [join(packageRoot, child.name)] : [];
-            for (const candidate of candidates) {
-              if (named.has(candidate)) continue;
-              await this.#files.remove(candidate, { recursive: true, force: true });
-              removed.push(candidate);
-            }
-          }
-        }
-      }
-      return removed;
-    });
+    return this.mutate(() => this.ledger.sweepRetired());
   }
 
   /** Font-family providers must be unique so removing one cannot clear another selection. */
@@ -614,7 +577,7 @@ export class ContentStore {
       else {
         const directory = this.packageDir(entry);
         try { await this.#files.remove(directory, { recursive: true, force: true }); }
-        catch (error) { log.warn({ err: errorMessage(error) }, "Removed payload awaits sweep"); }
+        catch (error) { log.warn({ err: errorMessage(error) }, "Removed payload could not be retired"); }
       }
       return entry;
     });

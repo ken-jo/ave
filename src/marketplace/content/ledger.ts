@@ -657,6 +657,9 @@ export function collectRecoveryIdentities(
 const PAYLOAD_KINDS = [...CONTENT_KINDS, "theme"] as const;
 
 export function hasContentPayloadSync(root: string): boolean {
+  const namespace = lstatSync(root, { throwIfNoEntry: false });
+  if (!namespace) return false;
+  if (!namespace.isDirectory()) return true;
   for (const kind of PAYLOAD_KINDS) {
     try {
       const path = join(root, kind);
@@ -671,6 +674,12 @@ export function hasContentPayloadSync(root: string): boolean {
 /** Paths identify recovery targets without proving that a generation was selected. */
 function retainedPayloadKeys(root: string): string[] {
   const keys: string[] = [];
+  try {
+    if (!lstatSync(root).isDirectory()) return keys;
+  } catch (error) {
+    if (!isMissingPathError(error)) log.warn({ err: error }, "Content namespace unavailable");
+    return keys;
+  }
   for (const kind of PAYLOAD_KINDS) {
     try {
       const path = join(root, kind);
@@ -731,9 +740,9 @@ async function verifyRetiredPayloads(root: string, payloads: readonly RetiredPay
   return existing;
 }
 
-async function removeRetiredPayloads(root: string, payloads: readonly RetiredPayload[]): Promise<string[]> {
+async function removeRetiredPayloads(root: string, payloads: readonly RetiredPayload[], verifyDigest?: boolean): Promise<string[]> {
   const files = bindAveHomeFiles(root);
-  const existing = await verifyRetiredPayloads(root, payloads);
+  const existing = await verifyRetiredPayloads(root, payloads, verifyDigest);
   const parents = new Set<string>();
   for (const { relative } of payloads) {
     const parent = dirname(relative);
@@ -811,6 +820,8 @@ export class ContentLedger {
   #payloadKeys: string[] = [];
   #selectionDurable = process.platform !== "win32";
   #unsyncedEntries: LedgerEntry[] = [];
+  #sweepCandidates: RetiredPayload[] = [];
+  #stagedFromAbsence = new Set<string>();
 
   get selectionDurable(): boolean {
     return this.#selectionDurable;
@@ -846,13 +857,13 @@ export class ContentLedger {
   get lostInventory(): boolean { return this.#lostInventory; }
 
   async refreshMissingInventory(hasRetainedInventory?: () => Promise<boolean>): Promise<void> {
-    if (!this.missing || this.#lostInventory) return;
+    if (!this.missing) return;
     try {
       this.#lostInventory = hasContentPayloadSync(dirname(this.path)) || await hasRetainedInventory?.() === true;
     } catch {
       this.#lostInventory = true;
     }
-    if (this.#lostInventory) this.#payloadKeys = retainedPayloadKeys(dirname(this.path));
+    this.#payloadKeys = this.#lostInventory ? retainedPayloadKeys(dirname(this.path)) : [];
   }
 
   hasRecoveryHold(settings = this.selections?.()): boolean {
@@ -920,7 +931,7 @@ export class ContentLedger {
     };
     const unavailable = this.pendingReview || this.lostInventory || (owned && (settings?.status === "unavailable" && !held
       || settings?.status === "missing" && retained.some((entry) => entry.origin.installId === undefined
-        || entry.origin.installId !== prepared?.origin.installId)))
+        || entry.origin.installId !== prepared?.origin.installId && !this.#stagedFromAbsence.has(entry.origin.installId))))
       || (selector !== undefined && !selected && !held);
     return resolvePackageLifecycle({
       target, retained, unavailable, held, selected,
@@ -1025,7 +1036,11 @@ export class ContentLedger {
       const repairs = repairBasis ? { ...this.settingsRepairs, [key]: {
         installId, journalId: this.pendingCandidate()?.[0] === key ? this.pendingInstall?.installId ?? null : null, before: repairBasis,
       } } : this.settingsRepairs;
-      await this.write(this.entries, { validate, publish() {} }, [...this.settingsRevisions, entry],
+      const settings = this.selections?.();
+      const fromAbsence = !repairBasis && settings?.status === "missing" && this.lifecycle(entry.kind, entry.name, settings).state === "removed";
+      await this.write(this.entries, { validate, publish: () => {
+        if (fromAbsence) this.#stagedFromAbsence.add(installId);
+      } }, [...this.settingsRevisions, entry],
         this.pendingInstall ?? null, this.retainedEntries, repairs);
     });
   }
@@ -1034,16 +1049,17 @@ export class ContentLedger {
   async discardRefusedFirstRevision(entry: LedgerEntry): Promise<boolean> {
     const settings = this.selections?.();
     const key = ledgerKey(entry.kind, entry.name);
-    if (settings?.status !== "missing" || !settings.settingsPath || this.settingsRepairs[key]
-      || this.entries.has(key) || this.legacySettings?.[key] !== undefined || entry.settingsBinding?.predecessor
-      || !this.settingsRevisions.includes(entry)) return false;
+    const installId = entry.origin.installId;
+    const settingsPath = settings?.status === "missing" ? settings.settingsPath : undefined;
+    if (!settingsPath || !installId || !this.#stagedFromAbsence.has(installId) || !this.settingsRevisions.includes(entry)) return false;
     const validate = () => {
       if (this.selections?.().status !== "missing"
-        || readAveHomeInputSync(settings.settingsPath!, { requireRegularFile: true }).status !== "absent"
+        || readAveHomeInputSync(settingsPath, { requireRegularFile: true }).status !== "absent"
         || updateRecoveryIdentities(this.path)?.has(key) !== false) throw new Error("First settings selection no longer absent");
-      this.assertSettingsSelectionCurrent(entry.kind, entry.name, settings, entry);
+      this.assertSettingsSelectionCurrent(entry.kind, entry.name, { status: "missing", settingsPath }, entry);
     };
-    await this.write(this.entries, { validate, publish() {} }, this.settingsRevisions.filter((revision) => revision !== entry));
+    await this.write(this.entries, { validate, publish: () => this.#stagedFromAbsence.delete(installId) },
+      this.settingsRevisions.filter((revision) => revision !== entry));
     return true;
   }
 
@@ -1070,7 +1086,24 @@ export class ContentLedger {
       if (state.state === "settled" && state.generation) next.set(key, state.generation);
       else next.delete(key);
       await this.write(next, undefined, this.settingsRevisions, null, this.retainForRollback(entry));
+      if (this.selectionDurable && !pendingMayHaveActivated(entry.kind) && payloadDir) {
+        this.#sweepCandidates.push({ relative: payloadDir, digest: contentSha256 });
+      }
     });
+  }
+
+  async sweepRetired(): Promise<string[]> {
+    if (this.#sweepCandidates.length === 0 || !this.selectionDurable || this.hasRecoveryHold()) return [];
+    const settings = this.selections?.();
+    const disk = ContentLedger.readSnapshot(this.path);
+    if (disk.missing || disk.hasRecoveryHold(settings)) return [];
+    const states = [...this.states(settings), ...disk.states(settings)];
+    if (states.some((state) => state.state === "settled" ? state.pendingRollback : state.state !== "removed")) return [];
+    const retained = new Set(states.flatMap(({ retained }) => retained.map((entry) => entry.origin.payloadDir)));
+    const unreachable = this.#sweepCandidates.filter(({ relative }) => !retained.has(relative));
+    const removed = await removeRetiredPayloads(dirname(this.path), unreachable, true);
+    this.#sweepCandidates = this.#sweepCandidates.filter((entry) => !unreachable.includes(entry));
+    return removed;
   }
 
   private pendingCandidate(): [string, LedgerEntry] | undefined {

@@ -1178,10 +1178,11 @@ export class SettingsService {
     const pending = this.pendingMarketplaceContent;
     const pendingKey = pending && pending.kind !== "unavailable" ? `${pending.kind}:${pending.name}` : undefined;
     const source = this.settingsRecovery ?? this.settingsSource;
+    const path = marketplaceLedgerPath();
     if (!this.managedMarketplace || (!this.contentRepair.has(key) && pendingKey !== key)
       || !source || !this.settingsRecoverySourceMatches(source.bytes)
-      || pending?.kind === "unavailable" || this.settingsRecovery?.absentLedger === "retained"
-      || updateRecoveryIdentities(marketplaceLedgerPath()) === undefined) return;
+      || pending?.kind === "unavailable" || this.settingsRecovery?.absentLedger === "retained" && absentLedgerPayload(path) !== false
+      || updateRecoveryIdentities(path) === undefined) return;
     return settingsRepairProof(this.settingsPath, key);
   };
 
@@ -1190,8 +1191,10 @@ export class SettingsService {
     if (!proof) {
       throw new Error("Marketplace content recovery required for selection");
     }
-    this.recoveryRecord = updateRecoveryIdentities(marketplaceLedgerPath(), { add: [key] });
-    if (!this.recoveryRecord?.has(key) || this.heldSettingsRepairProof(key) !== proof) {
+    const path = marketplaceLedgerPath();
+    const written = updateRecoveryIdentities(path, { add: [key] });
+    this.recoveryRecord = written ?? updateRecoveryIdentities(path);
+    if (!written?.has(key) || this.heldSettingsRepairProof(key) !== proof) {
       throw new Error("Marketplace content recovery required for selection");
     }
     if (this.settingsRecovery) this.settingsRecovery.absentLedger = undefined;
@@ -1204,7 +1207,7 @@ export class SettingsService {
     const repairProof = this.managedMarketplace && (pending && pending.kind !== "unavailable" || this.contentRepair.size > 0)
       ? { repairProof: this.heldSettingsRepairProof } : {};
     if (this.managedMarketplace && this.recoveryRecord === undefined) return { status: "unavailable", repair: this.contentRepair };
-    if (hold) return { status: "unavailable", ...(hold === "retained" && { retainedPayload: true }), repair: this.contentRepair };
+    if (hold) return { status: "unavailable", ...(hold === "retained" && { retainedPayload: true }), repair: this.contentRepair, ...repairProof };
     if (pending?.kind === "unavailable" || this.marketplaceSelection === "unavailable") return {
       status: "unavailable", retainedPayload: pending?.kind === "unavailable" ? pending.retainedPayload : undefined,
       ...(this.contentRepair.size > 0 || this.recoveryRecord === undefined && isWindows()
@@ -2228,7 +2231,7 @@ export class SettingsService {
           sealLegacyMarketplace && !hasRecoveryMarker && this.recoveryRecord !== undefined,
           absentRecovery ? [...derived.keys()] : repair && Object.keys(repair), this.recoveryRecord)
         : undefined;
-      if (hold || pending?.kind === "unavailable" && !pending.retainedPayload || invalidMetadata || invalid === null || hasRecoveryMarker && (!repair && !absentRecovery || !invalid)) {
+      if (hold || invalidMetadata || invalid === null || hasRecoveryMarker && (!repair && !absentRecovery || !invalid)) {
         marketplaceSelection = "unavailable";
       }
       let loadedRepair = derived;
@@ -2371,7 +2374,7 @@ export class SettingsService {
       resolvedRecordKeys = resolvedRecordKeys.filter((key) => !hasSettingsRepairIntent(path, key));
       if (resolvedRecordKeys.length && Buffer.isBuffer(raw)) {
         if (!this.settingsRecoverySourceMatches(raw)) return unreadable();
-        this.recoveryRecord = updateRecoveryIdentities(path, { clear: resolvedRecordKeys });
+        this.recoveryRecord = updateRecoveryIdentities(path, { clear: resolvedRecordKeys }) ?? updateRecoveryIdentities(path);
       }
       this.contentRepair = loadedRepair;
       return loaded;

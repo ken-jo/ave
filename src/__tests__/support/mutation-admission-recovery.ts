@@ -383,7 +383,7 @@ async function checkRecoveryMatrix(
     if (missingFileAction) {
       expect((await readdir(root)).filter((name) => name.endsWith(".bak"))).toEqual([]);
       expect(existsSync(ledgerPath)).toBe(false);
-      const probe = vi.spyOn(ledgerModule, "hasContentPayloadSync");
+      const probe = vi.spyOn(ledgerModule.ContentLedger.prototype, "refreshMissingInventory");
       try {
         const { kind, name } = provider.plan;
         if (missingFileAction === "remove") {
@@ -395,7 +395,7 @@ async function checkRecoveryMatrix(
           await restarted.content.install(provider, { switchSource: true, assertConsent: consent });
           expect(consent).toHaveBeenCalled();
         }
-        expect(probe.mock.calls.filter(([dir, kinds]) => dir === packageRoot && kinds !== undefined)).toHaveLength(1);
+        expect(probe.mock.calls).toHaveLength(1);
         const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
         expect(ledger.settingsRevisions).toHaveLength(1);
         expect(ledger.settingsRevisions[0].settingsBinding).not.toHaveProperty("predecessor");
@@ -449,13 +449,12 @@ async function checkRecoveryMatrix(
   const repair = (content: storeModule.ContentStore) => step === "remove"
     ? content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY)
     : content.install(target, { switchSource: true, assertConsent: consent });
-  const payloadProbe = vi.spyOn(ledgerModule, "hasContentPayloadSync");
-  const explicitProbes = () => payloadProbe.mock.calls.filter(([dir, kinds]) => dir === packageRoot && kinds !== undefined);
+  const payloadProbe = vi.spyOn(ledgerModule.ContentLedger.prototype, "refreshMissingInventory");
   try {
     const mutating = step === "remove" || step === "reinstall";
     if (held && mutating) {
       await expect(repair(first.content)).rejects.toThrow("recovery");
-      expect(explicitProbes()).toHaveLength(keys.length ? 1 : 0);
+      expect(payloadProbe).toHaveBeenCalledTimes(1);
       expect(consent).not.toHaveBeenCalled();
       expect(existsSync(ledgerPath)).toBe(false);
       expect(readFileSync(join(packageDir, evidenceFile))).toEqual(file.data);
@@ -484,12 +483,11 @@ async function checkRecoveryMatrix(
         expect(prepare.mock.calls).toEqual([[targetKey]]);
         const orders = payloadProbe.mock.invocationCallOrder;
         expect(orders[0]).toBeLessThan(prepare.mock.invocationCallOrder[0]);
-        expect(orders[1]).toBeGreaterThan(prepare.mock.invocationCallOrder[0]);
       }
     } finally {
       prepare.mockRestore();
     }
-    expect(explicitProbes()).toHaveLength(sameBoot ? 2 : 1);
+    expect(payloadProbe).toHaveBeenCalledTimes(1);
     const repaired = ready === first ? await reopenRecovery(options, packageRoot)
       : await recoveryRuntime(ready.settings, packageRoot);
     const { settingsRevisions } = JSON.parse(readFileSync(ledgerPath, "utf8")) as { settingsRevisions: ledgerModule.LedgerEntry[] };

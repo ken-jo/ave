@@ -599,9 +599,9 @@ describe("content package store", () => {
     expect((await (await openStore()).load()).loaded[0]!.content).toMatchObject({ name: "harbor", description: "Harbor Two instructions." });
   });
 
-  it("preserves unrecorded install directories during Windows boot sweep", async () => {
+  it("preserves install directories without a retirement proof during boot sweep", async () => {
     const { commit, syncer, store } = await openHarborMarket();
-    const first = await store.install(await stage(syncer, (await rows(syncer))[0]!));
+    await store.install(await stage(syncer, (await rows(syncer))[0]!));
     commit({ "skills/harbor/ave-package.json": descriptor("skill", "harbor", "1.1.0", { entry: "SKILL.md" }) });
     retirement = new Promise<void>(() => undefined);
     const second = await store.install(await stage(syncer, (await rows(syncer))[0]!));
@@ -610,19 +610,9 @@ describe("content package store", () => {
     expect(installs("skill", "harbor")).toHaveLength(3);
 
     const reopened = await openStore();
-    const removed = await reopened.sweep();
-    if (process.platform === "win32") {
-      expect(removed).toEqual([]);
-      expect(installs("skill", "harbor")).toHaveLength(3);
-      expect(existsSync(join(root, "packages", "skill", "harbor", "0.9.0"))).toBe(true);
-    } else {
-      expect(removed.sort()).toEqual([
-        reopened.packageDir(first.entry),
-        join(root, "packages", "skill", "harbor", ".installs", "00000000-0000-4000-8000-000000000000"),
-        join(root, "packages", "skill", "harbor", "0.9.0"),
-      ].sort());
-      expect(installs("skill", "harbor")).toEqual([second.entry.origin.installId]);
-    }
+    expect(await reopened.sweep()).toEqual([]);
+    expect(installs("skill", "harbor")).toHaveLength(3);
+    expect(existsSync(join(root, "packages", "skill", "harbor", "0.9.0"))).toBe(true);
     expect((await reopened.load()).loaded.map((item) => item.entry)).toEqual([second.entry]);
     expect(await reopened.sweep()).toEqual([]);
   });

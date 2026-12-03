@@ -76,7 +76,10 @@ it("keeps proved absence after refusing the first settings selection and permits
     expect(existsSync(settingsPath)).toBe(false);
     const replace = settingsFiles.replaceAveHomeAuthorityFileIf;
     const writer = vi.spyOn(settingsFiles, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
-      if (args[0] === settingsPath) throw new Error("injected selector refusal");
+      if (args[0] === settingsPath) {
+        expect(store.lifecycle()).toMatchObject([{ state: "removed" }]);
+        throw new Error("injected selector refusal");
+      }
       return replace(...args);
     });
     try {
