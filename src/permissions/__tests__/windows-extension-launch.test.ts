@@ -538,6 +538,93 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     }
   });
 
+  function hostJobFixture(onVerifiedExit = () => {}) {
+    const outcome = { kind: "verified", code: 0 } as const;
+    const exit = deferred<typeof outcome>();
+    const stopping = deferred<void>();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const verifyExit = () => {
+      onVerifiedExit();
+      exit.resolve(outcome);
+    };
+    const stop = vi.fn(() => {
+      stopping.resolve();
+      return exit.promise;
+    });
+    return { job: { pid: 5, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop }, stopping, verifyExit };
+  }
+
+  it.each(["MXC", "host"] as const)("blocks plugin-child host-to-%s activation until verified exit", async route => {
+    const { run, registration } = pluginChildFixture(`plugin-host-to-${route.toLowerCase()}`);
+    const incumbent = hostJobFixture(() => service.hostGone());
+    const service = servePluginChild(consumePluginChildInput(incumbent.job.stdin, incumbent.job.stdout), incumbent.job.stdout);
+    runtime.spawn.mockImplementationOnce(({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      return incumbent.job;
+    });
+    answer("yes");
+    const first = await run("1.0.0");
+    const createReplacement = vi.fn();
+    const replacement = hostJobFixture(() => replacementService.hostGone());
+    const replacementService = servePluginChild(consumePluginChildInput(replacement.job.stdin, replacement.job.stdout), replacement.job.stdout);
+    const finishReplacement = () => {
+      createReplacement();
+      replacement.job.stop.mockImplementation(() => {
+        replacement.verifyExit();
+        return replacement.job.exit;
+      });
+    };
+    runtime.spawn.mockImplementation(({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      finishReplacement();
+      return replacement.job;
+    });
+    runtime.spawnPluginChild.mockImplementation(async (spec: MxcConfinedChildSpec) => {
+      spec.assertStillValid?.("create");
+      finishReplacement();
+      return admittedMxcChild({
+        id: 6, stdin: replacement.job.stdin, stdout: replacement.job.stdout, stderr: replacement.job.stderr,
+        completion: replacement.job.exit.then(({ code }) => ({ exitCode: code, timedOut: false })),
+        dispose: async () => { await replacement.job.stop(); },
+        diagnostics: { nodeVersion: "", nativeModules: [], nativeModuleCount: 0, nativeModulesTruncated: false, ownerHandle: "" },
+        startEvidence: undefined, fenceInput() {},
+      });
+    });
+    const replace = () => run("2.0.0", route === "MXC" ? async () => nativePluginLaunch() : undefined);
+    try {
+      runtime.ready = route === "MXC";
+      await expect(replace()).rejects.toThrow("Trusted Windows extension start was refused");
+      expect(createReplacement).not.toHaveBeenCalled();
+      expect(incumbent.job.stop).not.toHaveBeenCalled();
+
+      const stopped = Promise.resolve(first.stop?.());
+      try {
+        await Promise.race([incumbent.stopping.promise, stopped]);
+        expect(incumbent.job.stop).toHaveBeenCalledOnce();
+        expect(registration.terminating).toHaveBeenCalledOnce();
+        await expect(replace()).rejects.toThrow("Trusted Windows extension start was refused");
+        expect(createReplacement).not.toHaveBeenCalled();
+      } finally {
+        incumbent.verifyExit();
+        await stopped;
+      }
+
+      const second = await replace();
+      try {
+        expect(createReplacement).toHaveBeenCalledOnce();
+        expect(runtime.spawn).toHaveBeenCalledTimes(route === "host" ? 2 : 1);
+        expect(runtime.spawnPluginChild).toHaveBeenCalledTimes(route === "MXC" ? 1 : 0);
+      } finally {
+        await second.stop?.();
+      }
+    } finally {
+      incumbent.verifyExit();
+      await first.stop?.();
+      replacement.verifyExit();
+    }
+  });
+
   function pluginHookFixture(pluginId = "fixture") {
     const manager = new ScriptHookManager();
     const trust = new PluginHookTrustStore();
@@ -556,6 +643,63 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     publish("first activation");
     return { manager, publish, run };
   }
+
+  it.each(["MXC", "host"] as const)("blocks plugin-hook host-to-%s activation until verified exit", async route => {
+    const pluginId = `hook-host-to-${route.toLowerCase()}`;
+    const { manager, run, publish } = pluginHookFixture(pluginId);
+    const incumbent = hostJobFixture();
+    const started = deferred<void>();
+    incumbent.job.stdin.once("data", () => started.resolve());
+    runtime.spawn.mockImplementationOnce(({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      return incumbent.job;
+    });
+    answer("yes");
+    const first = run("first session");
+    const createReplacement = vi.fn();
+    runtime.spawn.mockImplementation(({ assertCreate }: { assertCreate(): void }) => {
+      assertCreate();
+      createReplacement();
+      const replacement = hostJobFixture();
+      replacement.job.stdout.end("{}");
+      replacement.verifyExit();
+      return replacement.job;
+    });
+    runtime.spawnHolder.mockImplementation(({ assertStillValid }: { assertStillValid(phase: "create"): void }) => {
+      assertStillValid("create");
+      createReplacement();
+      const stdout = new PassThrough();
+      stdout.end("{}");
+      return { confinement: "windows-mxc", release: async () => {},
+        process: { stdin: new PassThrough(), stdout, stderr: new PassThrough(),
+          completion: Promise.resolve({ exitCode: 0, timedOut: false }) } };
+    });
+    try {
+      await Promise.race([started.promise, first]);
+      expect(runtime.spawn).toHaveBeenCalledOnce();
+      runtime.ready = route === "MXC";
+      publish("second activation", "second generation", "strict", "PreToolUse#1.0");
+      manager.removePluginGeneration(pluginId, "first activation");
+      await expect(run("second session")).resolves.toMatchObject({
+        decision: "deny", reason: expect.stringContaining("Trusted Windows extension start was refused"),
+      });
+      expect(createReplacement).not.toHaveBeenCalled();
+      expect(incumbent.job.stop).not.toHaveBeenCalled();
+
+      incumbent.job.stdout.end("{}");
+      incumbent.verifyExit();
+      await expect(first).resolves.toMatchObject({ decision: "allow" });
+      await expect(run("second session")).resolves.toMatchObject({ decision: "allow" });
+      expect(createReplacement).toHaveBeenCalledOnce();
+      expect(runtime.spawn).toHaveBeenCalledTimes(route === "host" ? 2 : 1);
+      expect(runtime.spawnHolder).toHaveBeenCalledTimes(route === "MXC" ? 1 : 0);
+      expect(incumbent.job.stop).toHaveBeenCalledOnce();
+    } finally {
+      incumbent.job.stdout.end();
+      incumbent.verifyExit();
+      await first;
+    }
+  });
 
   it("keeps a reordered hook quarantined after a trusted job loses the exit report", async () => {
     const { run, publish } = pluginHookFixture("lost-hook-exit");
