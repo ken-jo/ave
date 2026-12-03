@@ -3,11 +3,12 @@
 import { assertAveHomeAcceptsInstalls, AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { aveHomeTreeDigest, readAveHomeInput, readAveHomeTreeDigestSync } from "../../shared/ave-home-trust.js";
 import AdmZip from "adm-zip";
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
-import { readdir, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { lstat, readdir, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isMissingPathError } from "../../lib/atomic-file.js";
-import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import type { McpServerConfig, ValidationResult } from "../../mcp/types.js";
 import { parseMcpRuntimeSpec } from "../../plugins/mcp-runtime-spec.js";
@@ -25,6 +26,11 @@ import type { InstalledRecord, McpInstallerPort } from "./ports.js";
 import { mcpConsent } from "../updates/consent.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
+import { bindAveHomeFiles } from "../../shared/ave-home-authority.js";
+import {
+  MCP_PAYLOAD_PREFIX, isMcpPayloadRevision, mcpPackageLaunchFingerprint, mcpSelectionPath, readMcpSelection,
+  selectedMcpPackageMatchesLaunch, usesWindowsMcpSelection, type McpPackageRevision, type McpSelection,
+} from "../../mcp/windows-mcp-selection.js";
 
 interface McpOrigin {
   sourceId: string;
@@ -110,15 +116,179 @@ function parseRecords(text: string, path: string): McpRecord[] {
   });
 }
 
-async function readRecords(path: string): Promise<McpRecord[]> {
+async function readRecords(path: string, configPath = mcpSelectionPath(dirname(dirname(path)))): Promise<McpRecord[]> {
+  if (usesWindowsMcpSelection(configPath)) {
+    const selection = await readMcpSelection(configPath);
+    if (selection) return selectedRecords(selection, configPath);
+    if ((await readAveHomeInput(configPath)).status === "absent") return [];
+    // Boot revocation import precedes MCP initialization. McpManager owns conversion at its first config load.
+    // The version-2 selector ends this read path immediately, even if retiring the former record file was interrupted.
+  }
+  return readLegacyRecords(path);
+}
+
+async function readLegacyRecords(path: string): Promise<McpRecord[]> {
+  const bytes = await readLegacyMcpRecordBytes(path);
+  return bytes ? parseRecords(bytes.toString("utf8"), path) : [];
+}
+
+async function readLegacyMcpRecordBytes(path: string): Promise<Buffer | undefined> {
   // Install records bind installed MCP artifacts: a file pending review in the home content trust manifest is refused.
   const input = await readAveHomeInput(path);
-  if (input.status === "absent") return [];
+  if (input.status === "absent") return;
   if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(path, "use the MCP install records", "pending");
-  return parseRecords(input.bytes.toString("utf8"), path);
+  return input.bytes;
+}
+
+function legacyMcpRecordsPath(home: string): string {
+  return join(home, "packages", "mcp-installs.json");
+}
+
+function recordsDigest(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+export async function retireLegacyMcpRecords(home: string, expectedDigest: string): Promise<void> {
+  const path = legacyMcpRecordsPath(home);
+  const bytes = await readLegacyMcpRecordBytes(path);
+  if (bytes && recordsDigest(bytes) === expectedDigest) await bindAveHomeFiles(path).remove(path, { force: true });
 }
 
 const SERVER_FILES_DIRECTORY = "server";
+
+function isParkedLegacyPayload(name: string, id: string): boolean {
+  const prefix = `.${id}.old-`;
+  return name.toLowerCase().startsWith(prefix.toLowerCase())
+    && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(name.slice(prefix.length));
+}
+
+async function hasCanonicalLegacyPayload(root: string, id: string): Promise<boolean> {
+  const dir = join(root, id);
+  try {
+    if (!(await lstat(dir)).isDirectory()) return true;
+    await lstat(join(dir, SERVER_FILES_DIRECTORY));
+    return true;
+  } catch (error) {
+    if (isMissingPathError(error)) return false;
+    throw error;
+  }
+}
+
+/** Inspect the actual launch paths, even if a user renamed the configuration's server ID. */
+async function managedLaunchPayloads(root: string, config?: McpServerConfig): Promise<Set<string>> {
+  const payloads = new Set<string>();
+  if (config?.transport !== "stdio") return payloads;
+  const physicalPath = async (path: string) => realpath(path).catch((error: unknown) => {
+    if (isMissingPathError(error) || (error as NodeJS.ErrnoException).code === "ENAMETOOLONG") return undefined;
+    throw error;
+  });
+  const physicalRoot = await physicalPath(root);
+  const collect = async (base: string, path: string) => {
+    const inside = relative(base, path);
+    if (!inside || isAbsolute(inside) || inside === ".." || inside.startsWith(`..${sep}`)) return;
+    const [name, child] = inside.toLowerCase().split(sep);
+    if (!name) return;
+    const parkedId = name.slice(1, name.lastIndexOf(".old-"));
+    if (child === SERVER_FILES_DIRECTORY || isMcpPayloadRevision(name)
+      || (name.startsWith(".") && isParkedLegacyPayload(name, parkedId))
+      || await hasCanonicalLegacyPayload(base, name)) payloads.add(name);
+  };
+  const cwd = config.cwd ? resolve(config.cwd) : process.cwd();
+  const fields = [config.command, ...config.args ?? [], ...Object.values(config.env ?? {}), cwd];
+  for (const part of new Set(fields.flatMap((field) => [field, ...field.split(";")]))) {
+    const value = part.replace(/^--[^=]+=/u, "").replace(/^"(.*)"$/u, "$1");
+    if (!value || value.includes("\0")) continue;
+    const candidate = resolve(cwd, value);
+    await collect(root, candidate);
+    // The same file can be named through a junction outside the managed root.
+    if (!physicalRoot || /["<>|?*]/u.test(value) || value.replace(/^[a-z]:/iu, "").includes(":")) continue;
+    const path = await physicalPath(candidate);
+    if (path) await collect(physicalRoot, path);
+  }
+  return payloads;
+}
+
+async function assertManagedLaunchMatches(root: string, config: McpServerConfig | undefined, selectedTree: string | undefined): Promise<void> {
+  if (!config) return;
+  const owned = selectedTree?.toLowerCase();
+  const payloads = await managedLaunchPayloads(root, config);
+  if ((owned !== undefined && !payloads.has(owned)) || [...payloads].some((payload) => payload !== owned)) {
+    throw new McpInstalledFilesError(config.id, "a managed launch path has no matching install record");
+  }
+}
+
+function selectedRecords(selection: McpSelection, path: string): McpRecord[] {
+  return parseRecords(JSON.stringify({ version: 1, servers: Object.values(selection.packages).map(({ record }) => record) }), path);
+}
+
+export async function prepareLegacyMcpPackages(home: string, servers: McpServerConfig[]): Promise<{
+  packages: McpSelection["packages"];
+  recordsDigest?: string;
+}> {
+  const path = legacyMcpRecordsPath(home);
+  const bytes = await readLegacyMcpRecordBytes(path);
+  const legacy = bytes ? parseRecords(bytes.toString("utf8"), path) : [];
+  const packages = Object.create(null) as McpSelection["packages"];
+  const root = join(home, "mcp");
+  const dirs = await readdir(root).catch((error: unknown) => {
+    if (isMissingPathError(error)) return [];
+    throw error;
+  });
+  const recordsByName = new Map(legacy.map((record) => [record.name, record]));
+  for (const config of servers) {
+    const { id } = config;
+    if (!recordsByName.get(id)?.hasFiles) await assertManagedLaunchMatches(root, config, undefined);
+    try { assertSafeArtifactSlug(id); }
+    catch { continue; }
+    if (recordsByName.get(id)?.hasFiles) continue;
+    if (dirs.some((name) => isParkedLegacyPayload(name, id)) || await hasCanonicalLegacyPayload(root, id)) {
+      throw new McpInstalledFilesError(id, "its legacy package files have no matching install record");
+    }
+  }
+  for (const record of legacy) {
+    const config = servers.find(({ id }) => id === record.name);
+    if (!config) throw new McpInstalledFilesError(record.name, "the legacy record has no matching server configuration");
+    const canonical = join(root, record.name);
+    const dataDir = join(home, "mcp-data", record.name);
+    const configAt = (installDir: string) => mcpRuntimeConfig(record.name, record.runtime, { installDir, dataDir, nodePath: process.execPath });
+    const { apiKey, ...launch } = config;
+    const expectedLaunch = configAt(canonical);
+    if (!isDeepStrictEqual(JSON.parse(JSON.stringify({ ...launch, auth: launch.auth ?? "none" })), JSON.parse(JSON.stringify(expectedLaunch)))
+      || (apiKey !== undefined && expectedLaunch.auth !== "api-key")) {
+      throw new McpInstalledFilesError(record.name, "the legacy configuration disagrees with its install record");
+    }
+    const packageRevision: McpPackageRevision = { record, launchFingerprint: mcpPackageLaunchFingerprint(config, { record }) };
+    packages[record.name] = packageRevision;
+    const expected = record.origin?.filesTree;
+    if (!record.hasFiles) {
+      if (record.origin?.filesDigest || expected) {
+        throw new McpInstalledFilesError(record.name, "a config-only legacy install has package file evidence");
+      }
+      continue;
+    }
+    if (config.transport !== "stdio" || record.runtime.transport !== "stdio" || typeof expected !== "string") {
+      throw new McpInstalledFilesError(record.name, "the legacy install has no verifiable launch record");
+    }
+    const matches = async (name: string) => await hasCanonicalLegacyPayload(root, name)
+      && readAveHomeTreeDigestSync(join(root, name, SERVER_FILES_DIRECTORY)) === expected;
+    if (await matches(record.name)) {
+      await assertManagedLaunchMatches(root, config, record.name);
+      await assertSelectedTree(record.name, canonical, expected);
+      continue;
+    }
+    const backups: string[] = [];
+    for (const name of dirs) if (isParkedLegacyPayload(name, record.name) && await matches(name)) backups.push(name);
+    const [backup] = backups;
+    if (backups.length !== 1 || !backup) throw new McpInstalledFilesError(record.name, "no unique legacy payload matches its install record");
+    await assertSelectedTree(record.name, join(root, backup), expected);
+    packageRevision.payload = backup;
+    const selected = { ...configAt(join(root, backup)), ...(apiKey === undefined ? {} : { apiKey }) };
+    await assertManagedLaunchMatches(root, selected, backup);
+    packageRevision.launchFingerprint = mcpPackageLaunchFingerprint(selected, packageRevision);
+    servers[servers.indexOf(config)] = selected;
+  }
+  return { packages, recordsDigest: bytes && recordsDigest(bytes) };
+}
 
 /** The home content tree digest of the archive's `server/` files, keyed relative to `server/`: what the install puts on disk. */
 function mcpServerFilesTree(zipBuffer: Buffer): string {
@@ -152,9 +322,25 @@ class McpInstalledFilesError extends Error {
  * Anything else in `mcp/<id>/` besides `server` and the host's own `sandbox` refuses too, since a launch could load it. A server
  * with no install record, or one installed without files, is vouched for by its configuration alone.
  */
-export async function assertInstalledMcpFilesIntact(home: string, serverId: string): Promise<void> {
+export async function assertInstalledMcpFilesIntact(
+  home: string, serverId: string, config?: McpServerConfig, configPath = mcpSelectionPath(home), selected?: McpSelection,
+): Promise<string | undefined> {
+  const root = join(home, "mcp");
+  const selection = usesWindowsMcpSelection(configPath) ? selected ?? await readMcpSelection(configPath, config) : undefined;
+  if (selection) {
+    if (config && !selectedMcpPackageMatchesLaunch(selection, config)) {
+      throw new McpInstalledFilesError(serverId, "the selected launch disagrees with its install record");
+    }
+    const record = selectedRecords(selection, configPath).find((candidate) => candidate.name === serverId);
+    const payload = record?.hasFiles ? selection.packages[serverId]?.payload ?? record.name : undefined;
+    await assertManagedLaunchMatches(root, config, payload);
+    if (!record?.hasFiles) return;
+    const installDir = join(root, payload ?? record.name);
+    await assertSelectedTree(serverId, installDir, record.origin?.filesTree);
+    return installDir;
+  }
   let installDir: string;
-  try { installDir = join(home, "mcp", assertSafeArtifactSlug(serverId)); }
+  try { installDir = join(root, assertSafeArtifactSlug(serverId)); }
   catch { return; }
   const serverFiles = join(installDir, SERVER_FILES_DIRECTORY);
   const recordsPath = join(home, "packages", "mcp-installs.json");
@@ -189,6 +375,17 @@ export async function assertInstalledMcpFilesIntact(home: string, serverId: stri
   if (actual !== expected && actual !== installingTrees.get(serverId)) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
 }
 
+async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {
+  if (typeof expected !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
+  let actual: string;
+  try { actual = readAveHomeTreeDigestSync(join(installDir, SERVER_FILES_DIRECTORY)); }
+  catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }
+  if (actual !== expected) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
+  for (const name of await readdir(installDir)) {
+    if (name !== SERVER_FILES_DIRECTORY && name !== "sandbox") throw new McpInstalledFilesError(serverId, "unexpected file in its install folder");
+  }
+}
+
 export function mcpInstallOrigins(recordsPath: string): OriginReader {
   return async () => (await readRecords(recordsPath)).flatMap((record) => (record.origin ? [{ kind: "mcp" as const, name: record.name, sourceId: record.origin.sourceId, commit: record.origin.commit }] : []));
 }
@@ -204,8 +401,9 @@ export interface McpInstallerDeps {
   };
   manager: {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
+    getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision }): Promise<{ connected: boolean; warning?: string }>;
     removeConfig(id: string): Promise<void>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig): ValidationResult;
@@ -235,8 +433,11 @@ async function exists(path: string): Promise<boolean> {
 export class McpInstaller implements McpInstallerPort {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly files: ReturnType<typeof bindAveHomeFiles>;
+  private readonly configPath: string;
 
   constructor(private readonly deps: McpInstallerDeps) {
+    this.configPath = deps.manager.getConfigPath();
+    if (!this.configPath) throw new Error("MCP configuration path is required");
     this.files = bindAveHomeFiles(deps.recordsPath);
   }
 
@@ -252,9 +453,9 @@ export class McpInstaller implements McpInstallerPort {
     return join(this.deps.dataRoot, assertSafeArtifactSlug(name));
   }
 
-  private configFor(record: Pick<McpRecord, "name" | "runtime">): McpServerConfig {
+  private configFor(record: Pick<McpRecord, "name" | "runtime">, payload?: string): McpServerConfig {
     return mcpRuntimeConfig(record.name, record.runtime, {
-      installDir: this.deps.files.installDirFor(record.name),
+      installDir: this.deps.files.installDirFor(payload ?? record.name),
       dataDir: this.dataDir(record.name),
       nodePath: this.deps.nodePath,
     });
@@ -262,7 +463,7 @@ export class McpInstaller implements McpInstallerPort {
 
   /** Uses stored consent or reconstructs it from the recorded runtime; null for unowned servers. */
   async baseline(name: string): Promise<ConsentFingerprint | null> {
-    const record = (await readRecords(this.deps.recordsPath)).find((item) => item.name === name);
+    const record = (await readRecords(this.deps.recordsPath, this.configPath)).find((item) => item.name === name);
     if (!record) return null;
     return record.consent ?? mcpConsent(record.runtime);
   }
@@ -281,7 +482,7 @@ export class McpInstaller implements McpInstallerPort {
 
   /** The record for `name`; PACKAGE_ID_CONFLICT when the MCP config holds a server by that name this installer did not install. */
   private async owned(name: string): Promise<{ records: McpRecord[]; current: McpRecord | null }> {
-    const records = await readRecords(this.deps.recordsPath);
+    const records = await readRecords(this.deps.recordsPath, this.configPath);
     const current = records.find((record) => record.name === name) ?? null;
     if (!current && (await this.deps.manager.getConfigs()).some((config) => config.id === name)) {
       throw new MarketplaceError("PACKAGE_ID_CONFLICT", `an MCP server named ${name} is already configured; remove it in MCP settings first`);
@@ -327,6 +528,25 @@ export class McpInstaller implements McpInstallerPort {
   }
 
   private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null): Promise<string | null> {
+    if (usesWindowsMcpSelection(this.configPath)) {
+      const publish = async (payload?: string) => {
+        const config = this.configFor(record, payload);
+        const revision = { record, payload };
+        const result = await this.deps.manager.addConfig(config, {
+          replaceExisting: previous !== null,
+          packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
+        });
+        return result.connected ? null : result.warning ?? "the server did not connect";
+      };
+      if (!zipBuffer) return publish();
+      const payload = `${MCP_PAYLOAD_PREFIX}${randomUUID()}`;
+      // Extraction completes at an unselected generation path. The config replacement is the only selection.
+      const { result } = await this.deps.files.extractZipWithCommit(payload, zipBuffer, async (installDir) => {
+        await assertSelectedTree(record.name, installDir, record.origin?.filesTree);
+        return publish(payload);
+      });
+      return result;
+    }
     const next = records.filter((item) => item.name !== record.name).concat(record);
     const register = async (): Promise<string | null> => {
       const tree = record.origin?.filesTree;
@@ -369,7 +589,7 @@ export class McpInstaller implements McpInstallerPort {
   }
 
   list(): Promise<InstalledRecord[]> {
-    return readRecords(this.deps.recordsPath).then((records) =>
+    return readRecords(this.deps.recordsPath, this.configPath).then((records) =>
       records.map((record) => ({
         kind: "mcp" as const,
         name: record.name,
@@ -424,10 +644,17 @@ export class McpInstaller implements McpInstallerPort {
 
   uninstall(name: string, options: { removeData: boolean }): Promise<{ keptDataDir: string | null }> {
     return this.serial(async () => {
-      const records = await readRecords(this.deps.recordsPath);
+      const records = await readRecords(this.deps.recordsPath, this.configPath);
       const current = records.find((record) => record.name === name);
       if (!current) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `MCP server ${name} was not installed from the marketplace`);
       await this.deps.manager.removeConfig(name);
+      if (usesWindowsMcpSelection(this.configPath)) {
+        const dataDir = this.dataDir(name);
+        if (options.removeData) {
+          await bindAveHomeFiles(dataDir).remove(dataDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+        return { keptDataDir: await exists(dataDir) ? dataDir : null };
+      }
       try {
         await this.write(records.filter((record) => record !== current));
       } catch (error) {

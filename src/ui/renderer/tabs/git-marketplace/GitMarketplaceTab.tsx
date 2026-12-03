@@ -102,6 +102,9 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
         )}
         <SourceBadges badges={entry.sourceBadges} testId={`git-marketplace:card:${entry.key.sourceId ?? "unbound"}:${entry.key.name}:badge`} />
         {!bound && entry.key.kind === "agent-plugin" && <Badge variant="outline" className="h-5 px-1.5 text-tiny">{t("pluginStudio.createdHere")}</Badge>}
+        {!bound && (entry.key.kind === "provider" || entry.key.kind === "messaging-connection") && (
+          <Badge variant="outline" className="h-5 px-1.5 text-tiny">{t("gitMarketplace.state.sourceUnverified")}</Badge>
+        )}
         <Badge variant="secondary" className="h-5 px-1.5 text-tiny">{kindLabel(t, entry.key.kind)}</Badge>
         {entry.key.kind === "agent-plugin" && ["installed", "unbound", "update", "installed-elsewhere", "source-removed"].includes(entry.state.state)
           && <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="h-6 px-2 text-dense"
@@ -117,6 +120,8 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
+        ) : entry.state.state === "unavailable" ? (
+          <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
         ) : (
           <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-dense" onClick={onUninstallUnbound}>
             {t("gitMarketplace.uninstall.button")}

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { mcpInstallOrigins } from "../../marketplace/app/mcp-installer.js";
 import { revocationFeed } from "../../marketplace/app/revocations.js";
-import { contentLedgerOrigins } from "../../marketplace/content/ledger.js";
+import { contentLedgerOrigins, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
 import { pluginRegistryOrigins, type InstalledOrigin, type OriginReader } from "../../marketplace/sources/retained.js";
 import { readPinnedRevocations } from "../../marketplace/sources/sync.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
@@ -16,6 +16,7 @@ export interface RevocationBootstrapInput {
   home: string;
   appVersion: string;
   pluginRegistryPath: string;
+  contentSelections?: () => MarketplaceContentSelection;
 }
 
 /** Unreadable snapshots leave covered packages without revocations until sync; log errors and continue boot. */
@@ -23,7 +24,7 @@ export async function feedRevocationsFromSnapshots(input: RevocationBootstrapInp
   const packagesRoot = join(input.home, "packages");
   const readers: Array<[string, OriginReader]> = [
     ["plugins", pluginRegistryOrigins(input.pluginRegistryPath)],
-    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"))],
+    ["content", contentLedgerOrigins(join(packagesRoot, "ledger.json"), input.contentSelections)],
     ["mcp", mcpInstallOrigins(join(packagesRoot, "mcp-installs.json"))],
   ];
   const installed: InstalledOrigin[] = [];

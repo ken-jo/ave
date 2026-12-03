@@ -2825,10 +2825,12 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.state.yanked": "철회됨",
   "gitMarketplace.state.revoked": "폐기됨",
   "gitMarketplace.state.unavailable": "사용할 수 없음",
+  "gitMarketplace.contentRecovery": "설치된 버전을 확인할 수 없어 일부 마켓플레이스 콘텐츠를 비활성화했습니다. 마켓플레이스에서 해당 패키지를 다시 설치하거나 제거하세요.",
   "gitMarketplace.state.installedFrom": "{source}에서 설치됨",
   "gitMarketplace.state.installedWithoutSource": "소스 없이 설치됨",
   "gitMarketplace.state.sourceRemoved": "소스 제거됨",
   "gitMarketplace.state.unbound": "설치됨 · 소스 없음",
+  "gitMarketplace.state.sourceUnverified": "출처를 확인할 수 없음",
   "gitMarketplace.state.required": "조직에서 필수로 지정",
   "gitMarketplace.state.requiredHint": "조직의 정책 파일이 이 패키지를 필수로 지정해 여기서는 제거하거나 끌 수 없습니다.",
   "gitMarketplace.detail.provenance": "출처",
@@ -4840,7 +4842,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginPromptOrigin.confirmBeforeAction": "쓰기, 셸 또는 네트워크 도구를 사용하기 전에 실행할 작업을 설명하고 사용자 확인을 받으세요. 이 출처의 도구 호출에는 호스트의 승인도 필요합니다.",
 
   // pluginStudio
-  "pluginStudio.checkLocalSources": "플러그인 설정에서 로컬 소스를 확인하세요.",
+  "pluginStudio.checkLocalSources": "익스텐션 설정에서 로컬 소스를 확인하세요.",
   "pluginStudio.trustProjectConfirm": "이 프로젝트의 로컬 설정을 신뢰하시겠습니까?",
   "pluginStudio.trustProjectAccept": "로컬 설정 신뢰",
   "pluginStudio.networkFolderConfirm": "다른 컴퓨터의 폴더를 연결하시겠습니까?",

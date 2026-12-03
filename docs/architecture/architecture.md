@@ -4620,6 +4620,11 @@ with its own owner rule:
   root takes the inspection-only path. Trusted writes recheck the boot object's
   strict root grant shape and refuse if the evidence changed or is unavailable.
   An external DACL restamp can still occur within one admitted syscall or synchronous commit turn, and the next turn checks the root again.
+  Windows marketplace content prepares immutable payloads before selection. The ledger selects passive and agent content with its prepared projections. The saved settings file selects provider and messaging revisions together with their declarations and provider key references. Recovery preserves payloads with unavailable or unmatched selection evidence.
+  The protected `packages/recovery-identities.json` file holds a versioned list
+  of provider and messaging package keys for repair. Windows records known keys
+  before attempting a settings write. A key provides a management target.
+  An exact committed settings revision allows Ave to clear the corresponding key.
   The existing configuration and manifest checks still decide which files are
   trusted.
   Each boundary's parent is opened without creating it or accepting a reparse
@@ -4761,7 +4766,8 @@ with its own owner rule:
   plugin contribution and agent-plugin trust approvals, `skill-approvals.json`,
   `routine/routines.json`, `work-board/templates.json` and
   `work-board/workflow-runs.json`, the marketplace sources, states and snapshots,
-  `packages/ledger.json` and `packages/mcp-installs.json`, `AGENTS.md`,
+  `packages/ledger.json`, `packages/recovery-identities.json` on Windows,
+  and `packages/mcp-installs.json`, `AGENTS.md`,
   `agents.custom.md`, `user-preferences.md`, `memories/MEMORY.md`, and each
   first-level entry of `skills/`, `agents/` and `commands/` (a file hashed as
   `sha256("ave-file-v1\n" + sha256(bytes))`, or a tree hashed as

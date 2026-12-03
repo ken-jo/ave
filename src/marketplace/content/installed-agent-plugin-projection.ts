@@ -8,6 +8,7 @@ import { isAgentPluginComponentProjection } from "../catalog/validate.js";
 import type { AgentPluginEntryReferences } from "../sources/agent-plugin-package-record.js";
 import type { ContentFile } from "./kinds.js";
 import type { LedgerEntry } from "./ledger.js";
+import { readVerifiedInstalledFiles } from "./installed-files.js";
 
 export interface InstalledAgentPluginProjection {
   format: 1;
@@ -67,6 +68,13 @@ export function readFolderAgentPluginProjection(entry: LedgerEntry): InstalledAg
     throw new Error("Invalid installed Agent Plugin projection or binding");
   }
   return receipt.projection;
+}
+
+export async function readVerifiedFolderAgentPlugin(entry: LedgerEntry, dir: string) {
+  const projection = readFolderAgentPluginProjection(entry);
+  const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, projection.executablePaths);
+  verifyAgentPluginProjectionFiles(projection, files);
+  return { projection, files };
 }
 
 function checkNamedReferences(

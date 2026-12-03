@@ -248,7 +248,7 @@ export class LocalExecution {
     };
     await commitContentProjections([
       async (commit) => { retired.push((await this.hooks.activate(item, hooks, prepare(commit))).retired); },
-      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit), preparationSignal)).retired); },
+      async (commit) => { retired.push((await this.mcp.activate(item, mcp, prepare(commit), { signal: preparationSignal })).retired); },
     ], async (publication) => {
       await this.atIdle(preparationSignal, () => {
         localExecution.assertStart();
@@ -358,7 +358,7 @@ export class LocalExecution {
     const active = this.active.get(name);
     if (!active) return Promise.resolve();
     this.active.delete(name);
-    const retirement = Promise.all([this.mcp.deactivate(name, revoke), this.hooks.deactivate(name)]).then(() => undefined);
+    const retirement = Promise.all([this.mcp.deactivateLocal(name, revoke), this.hooks.deactivate(name)]).then(() => undefined);
     const removal = retirement.finally(() => this.removals.delete(name));
     this.removals.set(name, removal);
     if (!revoke) this.cleanAfter(active, [retirement]);

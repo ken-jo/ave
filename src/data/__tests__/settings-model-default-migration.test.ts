@@ -259,9 +259,20 @@ describe("stored built-in default model migration", () => {
       if (contents) writeFileSync(path, contents);
       const service = load();
       expect(service.get("appliedMigrations")).toContain(MIGRATION);
-      await service.patch({ llm: { vendors: { openai: { model: "gpt-5.4-mini" } } } });
+      const choice = { llm: { vendors: { openai: { model: "gpt-5.4-mini" } } } };
+      await service.patch(choice);
       expect(load().get("llm").vendors.openai?.model).toBe("gpt-5.4-mini");
     }
+  });
+
+  it.each([undefined, "[]"])("persists startup settings when the settings file is %s", async (contents) => {
+    if (contents !== undefined) writeFileSync(path, contents);
+    const service = load();
+    await service.set("alerts", { ...service.get("alerts"), osNotificationsEnabled: false });
+    await service.patch({ features: { onboardingCompleted: true } });
+    const reopened = load();
+    expect(reopened.get("alerts").osNotificationsEnabled).toBe(false);
+    expect(reopened.get("features")?.onboardingCompleted).toBe(true);
   });
 
   it("makes a cleared active route unconfigured and never dispatches an empty model", async () => {

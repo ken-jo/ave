@@ -736,14 +736,16 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     if (partial && typeof partial === "object" && Object.prototype.hasOwnProperty.call(partial, "appliedMigrations")) {
       return { ok: false, error: "applied-migrations-main-owned" };
     }
-    // The legacy language activation list is main-owned and inert.
+    // Marketplace activation lists and selector fields are written by their owning transactions.
     const marketplacePatch = (partial as Record<string, unknown> | null | undefined)?.marketplace;
-    if (
-      marketplacePatch
-      && typeof marketplacePatch === "object"
-      && ["installedThemeBundleIds", "installedLanguagePacks"].some((field) => Object.prototype.hasOwnProperty.call(marketplacePatch, field))
-    ) {
-      return { ok: false, error: "legacy-marketplace-lists-main-owned" };
+    if (marketplacePatch && typeof marketplacePatch === "object") {
+      const mainOwned = ["installedThemeBundleIds", "installedLanguagePacks", "contentSelections", "contentProviderKeyRevisions"];
+      if (process.platform === "win32") {
+        mainOwned.push("installedProviderIds", "installedProviderPresets", "installedMessagingConnections");
+      }
+      if (mainOwned.some((field) => Object.hasOwn(marketplacePatch, field))) {
+        return { ok: false, error: "legacy-marketplace-lists-main-owned" };
+      }
     }
     const appearancePatch = (partial as Record<string, unknown> | null | undefined)?.appearance as Record<string, unknown> | undefined;
     const terminalFontPatch = appearancePatch?.terminalFont as Record<string, unknown> | undefined;

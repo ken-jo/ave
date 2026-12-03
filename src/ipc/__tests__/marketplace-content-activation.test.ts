@@ -5,7 +5,7 @@ useConfigurationOwner();
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
@@ -165,18 +165,32 @@ describe("createContentActivation", () => {
   });
 
   it("keeps settings inactive when a feed revokes a package during install preparation", async () => {
-    const activation = createContentActivation(deps);
-    const selected = entry("messaging-connection", "harbor-chat");
-    const release = deferred<void>();
-    const install = activation.activate({ kind: "messaging-connection", connection }, selected, null, false, undefined, [], () => release.promise);
-    const rejected = expect(install).rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+    const { name, version } = entry("messaging-connection", "harbor-chat");
+    const pin = "c".repeat(40);
+    const plan = { kind: "messaging-connection", name, version, sourceId: "acme", sourceOrigin: "custom", snapshotCommit: pin, versionCommit: pin, packagePath: `connections/${name}`, minAppVersion: "0.1.0" } as const;
+    const files = [{ path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false }];
+    const store = await ContentStore.open({
+      root: join(userDataPath, "packages"), activation: createContentActivation(deps),
+      settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
+    });
+    const { stageSettingsRevision, put } = ContentLedger.prototype;
+    const staging = process.platform === "win32"
+      ? vi.spyOn(ContentLedger.prototype, "stageSettingsRevision").mockImplementationOnce(async function (this: ContentLedger, candidate, validate) {
+        await stageSettingsRevision.call(this, candidate, validate);
+        revokeDuringPreparation(candidate);
+      })
+      : vi.spyOn(ContentLedger.prototype, "put").mockImplementationOnce(async function (this: ContentLedger, candidate, selector) {
+        await put.call(this, candidate, selector);
+        revokeDuringPreparation(candidate);
+      });
     try {
-      revokeDuringPreparation(selected);
-      release.resolve();
-      await rejected;
+      await expect(store.install({ plan, files, contentSha256: treeDigest(files), content: { kind: "messaging-connection", connection }, minAppVersion: "0.1.0", hostProtocol: null }))
+        .rejects.toMatchObject({ code: "PACKAGE_REVOKED" });
+      expect(store.list()).toEqual([]);
       expect(settingsService.get("marketplace").installedMessagingConnections).toEqual([]);
       expect(sent).toEqual([]);
     } finally {
+      staging.mockRestore();
       revocationRegistry.resetForTesting();
     }
   });
@@ -273,7 +287,7 @@ describe("createContentActivation", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("preserves the installed generation when staged MCP OAuth becomes stale", async () => {
+  it.runIf(process.platform === "win32")("preserves the installed generation when staged MCP OAuth becomes stale during component approval", async () => {
     const name = "team-kit";
     const digest = "a".repeat(64);
     const pin = "c".repeat(40);
@@ -309,13 +323,14 @@ describe("createContentActivation", () => {
     vi.spyOn(McpOAuthSession.prototype, "getStatus").mockReturnValue("authenticated");
     const prepare = manager.prepareBundledGeneration.bind(manager);
     const stale = new Error("Staged OAuth credentials are stale");
+    let refuseOAuth = false;
     const preparations = vi.spyOn(manager, "prepareBundledGeneration").mockImplementation(async (owner, projections, trust) => {
       // Supply OAuth at the manager boundary without extending the marketplace manifest schema.
       const oauthProjections = projections.map(({ owner: serverOwner, approvalDigest }) => prepareBundledMcpProjection(
         serverOwner, { transport: "http", url: "https://mcp.example.test", auth: "oauth", oauth: {} }, approvalDigest,
       ));
       const candidate = await prepare(owner, oauthProjections, trust);
-      if (projections[0]?.owner.pluginVersion === "2.0.0") {
+      if (refuseOAuth && projections.length > 0) {
         const staged = candidate.records[0]?.stagedOAuth;
         if (!staged) throw new Error("Expected a staged OAuth session");
         vi.spyOn(staged.entry.session, "assertCandidateCurrent").mockImplementation(() => { throw stale; });
@@ -324,13 +339,22 @@ describe("createContentActivation", () => {
     });
     try {
       const { entry: predecessor } = await store.install(stage("1.0.0"), options);
-      const previous = await preparations.mock.results[0]?.value;
+      expect(preparations.mock.calls[0]?.[1]).toEqual([]);
+      const content = stage(predecessor.version).content;
+      if (content.kind !== "agent-plugin") throw new Error("Expected an installed agent plugin");
+      const dir = store.packageDir(predecessor);
+      await mcp.reconnect({ name, version: predecessor.version, generationId: predecessor.origin.contentSha256, dir, content });
+      const previous = await preparations.mock.results.at(-1)?.value;
       if (!previous) throw new Error("Expected an installed MCP generation");
       const previousHooks = hookManager.hooksOfType("pre");
       const previousServers = manager.listServers();
       expect(previousHooks).toHaveLength(1);
       expect(previousServers).toHaveLength(1);
-      await expect(store.install(stage("2.0.0"), options)).rejects.toBe(stale);
+      refuseOAuth = true;
+      const replacement = stage("2.0.0");
+      if (replacement.content.kind !== "agent-plugin") throw new Error("Expected an agent plugin candidate");
+      const candidate = { ...predecessor, version: "2.0.0", origin: { ...predecessor.origin, contentSha256: replacement.contentSha256 } };
+      await expect(createContentActivation(deps, mcp, hooks).approveComponents(candidate, replacement.content, dir, options.componentConsents)).rejects.toBe(stale);
 
       expect(hookManager.hooksOfType("pre")).toEqual(previousHooks);
       expect(store.list()).toEqual([predecessor]);
@@ -343,7 +367,13 @@ describe("createContentActivation", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("keeps the previous messaging connection when clearing the install marker fails", async () => {
+  it.runIf(process.platform === "win32")("keeps the previous messaging connection when the settings selector write fails", async () => {
+    const savedHome = process.env.AVE_HOME;
+    process.env.AVE_HOME = userDataPath;
+    onTestFinished(() => {
+      if (savedHome === undefined) delete process.env.AVE_HOME;
+      else process.env.AVE_HOME = savedHome;
+    });
     const kind = "messaging-connection";
     const name = connection.connectionId;
     const pin = "c".repeat(40);
@@ -355,16 +385,19 @@ describe("createContentActivation", () => {
         files, contentSha256: treeDigest(files), content: { kind, connection: declaration }, minAppVersion: "0.1.0", hostProtocol: null,
       };
     };
-    const options = { root: join(userDataPath, "packages"), activation: createContentActivation(deps) };
+    const options = {
+      root: join(userDataPath, "packages"), activation: createContentActivation(deps),
+      settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
+    };
     const store = await ContentStore.open(options);
     const first = await store.install(stage("1.0.0", connection.label));
     sent.length = 0;
-    const clearMarker = vi.spyOn(ContentLedger.prototype, "finishPendingInstall").mockRejectedValueOnce(new Error("marker clearance failed"));
+    const save = vi.spyOn(settingsService, "patch").mockRejectedValueOnce(new Error("settings write failed"));
     try {
-      await expect(store.install(stage("2.0.0", "Harbor Chat 2"))).rejects.toThrow("marker clearance failed");
-      expect(clearMarker).toHaveBeenCalledOnce();
+      await expect(store.install(stage("2.0.0", "Harbor Chat 2"))).rejects.toThrow("settings write failed");
+      expect(save).toHaveBeenCalledOnce();
     } finally {
-      clearMarker.mockRestore();
+      save.mockRestore();
     }
 
     const ledgerBeforeReopen = JSON.parse(readFileSync(join(options.root, "ledger.json"), "utf8"));
@@ -382,7 +415,8 @@ describe("createContentActivation", () => {
       persisted: [connection],
       notifications: [],
       liveEntries: [first.entry],
-      ledgerBeforeReopen: { version: 1, packages: [first.entry] },
+      ledgerBeforeReopen: { version: 1, packages: [],
+        settingsRevisions: [first.entry, expect.objectContaining({ version: "2.0.0" })] },
       reopenedEntries: [first.entry],
     });
   });

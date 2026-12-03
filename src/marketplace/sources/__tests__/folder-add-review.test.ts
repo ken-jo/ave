@@ -1,15 +1,20 @@
 import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { promises as fsPromises } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readLocalAgentPlugin } from "../../../studio/package.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { readLocalAgentPlugin, studioZip } from "../../../studio/package.js";
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
+import { contentInstallRecords } from "../../app/ports.js";
 
-import { ContentStore, stagedConsent, type ContentActivation } from "../../content/store.js";
-import { ContentLedger } from "../../content/ledger.js";
+import { ContentStore, stageContentPackage, stageLocalAgentPlugin, stagedConsent, type ContentActivation, type StagedContent } from "../../content/store.js";
+import { ContentLedger, installPayloadDir } from "../../content/ledger.js";
+import { bindFolderAgentPluginProjection } from "../../content/installed-agent-plugin-projection.js";
+import { EMPTY_MARKETPLACE_POLICY } from "../policy.js";
 import { InstalledContentService } from "../../content/service.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
@@ -19,6 +24,10 @@ import { agentPluginComponentDigests } from "../../../plugins/contribution-appro
 import { deriveAgentPluginComponents } from "../../content/agent-plugin-components.js";
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+
+vi.mock("../../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const MANIFEST = JSON.stringify({
   $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
@@ -39,6 +48,8 @@ function expectedPayloadDigest(files: Array<{ path: string; data: Buffer; execut
 
 let root: string;
 let harness: FolderServiceHarness;
+
+withSourceHostResources();
 
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "ave-folder-add-review-")); });
 afterEach(async () => {
@@ -706,7 +717,7 @@ const OMITTED = "---\nname: omitted\ndescription: Unavailable notes\n---\nUnavai
 const HOOKS_PATH = "ai.agent-connector.ave/hooks.json";
 const HOOKS = JSON.stringify({ version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/run.js"], timeoutMs: 5000 }] }] } });
 
-function recordFixture(route: "portable" | "authored" | "indexed") {
+function recordFixture(route: "portable" | "authored" | "indexed", { executable = true } = {}) {
   const base = route === "indexed" ? "/market/packages/bundle" : "/bundle";
   const expected = [
     { path: "ai.agent-connector.ave/agents/review/AGENTS.md", data: Buffer.from("---\nname: review\ndescription: Review notes\n---\nReview the package.\n"), executable: false },
@@ -718,7 +729,7 @@ function recordFixture(route: "portable" | "authored" | "indexed") {
     ] })), executable: false },
     { path: "plugin.json", data: Buffer.from(MANIFEST), executable: false },
     { path: "server/.note", data: Buffer.from("Hidden"), executable: false },
-    { path: "server/run.js", data: Buffer.from("process.stdout.write('ready');\n"), executable: true },
+    { path: "server/run.js", data: Buffer.from("process.stdout.write('ready');\n"), executable },
     { path: "skills/healthy/SKILL.md", data: Buffer.from(HEALTHY), executable: false },
     { path: "skills/healthy/references/readme.md", data: Buffer.from("Reviewed resource"), executable: false },
   ];
@@ -760,6 +771,7 @@ async function useInstalledStore(fs: FakeVolume) {
   const open = () => ContentStore.open({ root: packages, activation });
   const store = await open();
   installers.content.install = (staged, options) => store.install(staged, options);
+  installers.content.selected = async () => store.list();
   installers.content.list = async () => store.list().map(({ kind, name, version, origin }) => ({
     kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
   }));
@@ -900,7 +912,8 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
 );
 
 it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload", async () => {
-  const { fs } = recordFixture("portable");
+  // Windows v1 digests were captured without executable bits.
+  const { fs } = recordFixture("portable", { executable: process.platform !== "win32" });
   const { service, open, store, packages } = await useInstalledStore(fs);
   const reviewed = await preview();
   const added = await service.addSource({ previewId: reviewed.previewId });
@@ -948,6 +961,276 @@ it("recovers the previous folder projection from an interrupted install journal"
   expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 2, packages: [previous] });
   const reopened = await open();
   expect((await reopened.load()).loaded).toHaveLength(1);
+});
+
+it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder replacement", async (action) => {
+  const { fs } = recordFixture("portable");
+  const { service, open, store, packages, activation, installers } = await useInstalledStore(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  const key = { sourceId: added.id, kind: "agent-plugin" as const, name: "bundle" };
+  await service.executeInstall((await service.planInstall(key)).planId);
+  const [previous] = store.list();
+  const receipt = previous?.origin.agentPluginReceipt;
+  if (!previous || receipt?.provenance !== "folder-record") throw new Error("Expected an installed folder projection");
+  const installId = randomUUID();
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(key.kind, key.name, installId) } };
+  candidate.origin.agentPluginReceipt = bindFolderAgentPluginProjection(candidate, receipt.projection);
+  await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+  await writeFile(join(store.packageDir(previous), "plugin.json"), "Changed after install");
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    const reopened = await open();
+    expect(reopened.list()).toEqual([]);
+    expect(reopened.list("management")).toEqual([previous]);
+    expect(reopened.heldInstall).toEqual(previous);
+    expect(reopened.list("admission")).toEqual([]);
+    expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
+    const runtime = new InstalledContentService(reopened, "fixture", () => null);
+    (await runtime.prepareReload()).publish();
+    expect(runtime.installedAgentPlugins()).toEqual([]);
+    expect(activation.activate).toHaveBeenCalledTimes(1);
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+    expect(await reopened.sweep()).toEqual([]);
+    expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).not.toBe("Changed after install");
+
+    installers.content.list = async (purpose) => contentInstallRecords(reopened, purpose);
+    installers.content.install = (staged, options) => reopened.install(staged, options);
+    const catalogRow = { key, state: { state: "unavailable" } };
+    expect((await service.catalog({})).entries).toContainEqual(expect.objectContaining(catalogRow));
+    expect((await service.catalog({ installedOnly: true })).entries).toContainEqual(expect.objectContaining(catalogRow));
+    await expect(service.detail(key)).resolves.toMatchObject({ entry: catalogRow, versions: [] });
+    const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+    if (action === "reinstall") {
+      const unattended = await service.planInstall(key);
+      await expect(service.executeInstall(unattended.planId)).rejects.toMatchObject(refused);
+      const reviewed = await service.planInstall(key);
+      await expect(service.executeInstall(reviewed.planId, [], true)).rejects.toMatchObject(refused);
+    } else {
+      await expect(service.uninstall(key)).rejects.toMatchObject({
+        code: "PACKAGE_ID_CONFLICT", message: `agent-plugin bundle is not installed from ${key.sourceId}`,
+      });
+      await expect(reopened.uninstall(key.kind, key.name, EMPTY_MARKETPLACE_POLICY)).rejects.toMatchObject(refused);
+    }
+    expect(activation.activate).toHaveBeenCalledTimes(1);
+    expect(activation.deactivate).not.toHaveBeenCalled();
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+    const restarted = await open();
+    expect(restarted.heldInstall).toEqual(previous);
+    expect(restarted.list("admission")).toEqual([]);
+    expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
+  } finally {
+    platform.mockRestore();
+  }
+});
+
+describe.each([1, 2] as const)("v%i replacement journal", (version) => {
+  describe.each(["folder", "git", "zip"] as const)("%s Agent Plugin source", (source) => {
+    const actions = source === "folder" && version === 2
+      ? ["reinstall", "uninstall", "recover"] as const : ["reinstall", "uninstall"] as const;
+    it.each(actions)("preserves journal safety during %s", async (action) => {
+      const { fs } = recordFixture("portable");
+      const { service, open, store, packages, activation, installers, workRoot } = await useInstalledStore(fs);
+      const files = [{ path: "plugin.json", data: Buffer.from(MANIFEST) }];
+      let staged: StagedContent | undefined;
+      let sourceId: string | null = null;
+      if (source === "folder") {
+        sourceId = (await service.addSource({ previewId: (await preview()).previewId })).id;
+        installers.content.install = async (captured) => {
+          staged = captured;
+          return store.install(captured);
+        };
+        await service.executeInstall((await service.planInstall({ sourceId, kind: "agent-plugin", name: "bundle" })).planId);
+      } else if (source === "git") {
+        sourceId = "fixture-git";
+        const commit = "a".repeat(40);
+        const tree = {
+          ensure: async () => {},
+          readFile: async () => Buffer.from(DESCRIPTOR),
+          exportPath: async (_path: string, dest: string) => {
+            await writeFile(join(dest, "plugin.json"), MANIFEST);
+            return [{ path: "plugin.json", size: Buffer.byteLength(MANIFEST), executable: false }];
+          },
+          revisionTime: async () => "2026-01-01T00:00:00Z",
+          synthesizedVersion: async () => "1.0.0",
+        };
+        staged = await stageContentPackage({
+          sourceId, sourceOrigin: "custom", snapshotCommit: commit, versionCommit: commit, packagePath: "packages/bundle",
+          kind: "agent-plugin", name: "bundle", version: "1.0.0", minAppVersion: "0.12.0",
+          components: deriveAgentPluginComponents(files),
+        }, { treeAt: () => tree, direct: false, rootName: "fixture" }, { workRoot });
+        await store.install(staged);
+      } else {
+        const archive = join(root, "bundle.zip");
+        await writeFile(archive, studioZip(files));
+        staged = stageLocalAgentPlugin((await readLocalAgentPlugin(archive)).files);
+        await store.install(staged);
+      }
+
+      const [previous] = store.list();
+      if (!staged || !previous) throw new Error("Expected staged and installed generations");
+      const installId = randomUUID();
+      const { agentPluginReceipt, ...origin } = previous.origin;
+      const candidate: typeof previous = { ...previous, origin: { ...origin, installId, payloadDir: installPayloadDir(previous.kind, previous.name, installId) } };
+      const predecessor: typeof previous = { ...previous, origin: { ...origin } };
+      if (version === 2) {
+        predecessor.origin.agentPluginReceipt = agentPluginReceipt;
+        candidate.origin.agentPluginReceipt = agentPluginReceipt?.provenance === "folder-record"
+          ? bindFolderAgentPluginProjection(candidate, agentPluginReceipt.projection) : agentPluginReceipt;
+      }
+      await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+      if (source === "folder" && version === 2 && action !== "recover") {
+        await writeFile(join(store.packageDir(previous), "plugin.json"), "Changed after install");
+      }
+      const ledgerPath = join(packages, "ledger.json");
+      const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous: predecessor } });
+      await writeFile(ledgerPath, journal);
+
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const reopened = await open();
+      if (action === "recover") {
+        expect(reopened.list()).toEqual([previous]);
+        expect(reopened.heldInstall).toBeUndefined();
+        expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual([previous]);
+        expect(activation.activate).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version, packages: [previous] });
+        return;
+      }
+      expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
+      expect(reopened.list()).toEqual([]);
+      expect(reopened.list("management")).toMatchObject([{ kind: "agent-plugin", name: "bundle", origin: { sourceId } }]);
+      expect(reopened.heldInstall).toMatchObject({
+        kind: predecessor.kind, name: predecessor.name, origin: { sourceId, installId: predecessor.origin.installId },
+      });
+      expect(reopened.list("admission")).toEqual([]);
+      installers.content.list = async (purpose) => contentInstallRecords(reopened, purpose);
+      expect((await service.catalog({ installedOnly: true })).entries).toMatchObject([
+        { key: { kind: "agent-plugin", name: "bundle", sourceId }, state: { state: "unavailable" } },
+      ]);
+      expect(await reopened.sweep()).toEqual([]);
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+      expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).toBe(MANIFEST);
+      expect(activation.activate).toHaveBeenCalledTimes(1);
+      const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+      if (action === "reinstall") {
+        await expect(reopened.install(staged)).rejects.toMatchObject(refused);
+      } else {
+        await expect(reopened.uninstall("agent-plugin", "bundle", EMPTY_MARKETPLACE_POLICY)).rejects.toMatchObject(refused);
+      }
+      expect(activation.activate).toHaveBeenCalledTimes(1);
+      expect(activation.deactivate).not.toHaveBeenCalled();
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+      const restarted = await open();
+      expect(restarted.heldInstall).toEqual(reopened.heldInstall);
+      expect(restarted.list("admission")).toEqual([]);
+      expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
+    });
+  });
+});
+
+it.each(([1, 2] as const).flatMap((version) =>
+  (["revocation feed", "revocation recheck", "revocation removal"] as const).map((action) => ({ version, action })),
+))("keeps a v$version settings-owned journal withheld through $action", async ({ version, action }) => {
+  const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
+  const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
+  const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
+  const packages = join(root, "packages");
+  const profile = join(root, "profile");
+  const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
+  const connection = { connectionId: "fixture-chat", label: "Fixture", summary: "Messaging fixture", pairing: "one-time-code" as const,
+    credentials: [{ key: "token", label: "Token", secret: true }] };
+  const connectionFile = { path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false };
+  const files = [connectionFile];
+  const staged: StagedContent = {
+    plan: { kind: "messaging-connection", name: connection.connectionId, version: "1.0.0", sourceId: "fixture",
+      sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: "packages/fixture-chat",
+      minAppVersion: "0.12.0" },
+    content: { kind: "messaging-connection", connection }, files, contentSha256: expectedPayloadDigest(files),
+    minAppVersion: "0.12.0", hostProtocol: null,
+  };
+  const store = await ContentStore.open({ root: packages, activation: {
+    activate: async () => ({ retired: Promise.resolve() }), deactivate: async () => {}, approveComponents: async () => {},
+  } });
+  const { entry: previous } = await store.install(staged);
+  const installId = randomUUID();
+  const { kind, name } = previous;
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(kind, name, installId) } };
+  await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+  await mkdir(profile);
+  const path = settingsFilePath(profile);
+  const original = JSON.stringify({
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    marketplace: { installedMessagingConnections: [connection] },
+  });
+  await writeFile(path, original);
+  const key = `${kind}:${name}`;
+
+  vi.stubEnv("AVE_HOME", root);
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    const makeSettings = () => new SettingsService(options);
+    const open = (settings: InstanceType<typeof SettingsService>) => ContentStore.open({ root: packages,
+      activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as Parameters<typeof createContentActivation>[0]),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    });
+    const expectWithheld = (settings: InstanceType<typeof SettingsService>, store: ContentStore) => {
+      for (const marketplace of [settings.get("marketplace"), settings.getSaved("marketplace"), settings.getAll().marketplace]) {
+        expect.soft(marketplace.installedMessagingConnections).toEqual([]);
+        expect(marketplace.contentSelections?.[key]).toBeUndefined();
+      }
+      expect(store.list()).toEqual([]);
+      expect(store.list("management")).toMatchObject([{ kind, name }]);
+      const selection = settings.getSavedMarketplaceContentSelection();
+      expect(selection.status).toBe("verified");
+      if (selection.status !== "verified") throw new Error("Expected a verified settings selection view");
+      expect(selection.selections[key]).toBeUndefined();
+      expect(selection.withheld === key || selection.repair?.has(key)).toBe(true);
+    };
+    const settings = makeSettings();
+    const pending = await open(settings);
+    expectWithheld(settings, pending);
+    expect(pending.heldInstall).toEqual(previous);
+    expect(pending.list("admission")).toEqual([]);
+    // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
+    const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
+    installers.content.list = async (purpose) => contentInstallRecords(pending, purpose);
+    const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
+    let reads = 0;
+    installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
+    const uninstall = vi.fn<typeof installers.content.uninstall>(async (_kind, _name, options) => {
+      await pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY, options?.expectedSelection);
+    });
+    installers.content.uninstall = uninstall;
+    const feed = vi.spyOn(syncer, "readRevocations").mockResolvedValue([
+      { kind, name, versions: "*", action: "uninstall", reason: "Fixture", at: "2026-01-01T00:00:00Z" },
+    ]);
+    await service.enforceRevocations();
+    expect.soft(feed).toHaveBeenCalledTimes(selectedReads);
+    if (action === "revocation removal") {
+      expect.soft(uninstall).toHaveBeenCalledWith(kind, name, { removeData: false, expectedSelection: previous });
+      expect.soft(service.takeRevocationNotice()?.revoked).toMatchObject([{ outcome: "failed", message: "Content selection changed before removal" }]);
+    } else {
+      expect.soft(uninstall).not.toHaveBeenCalled();
+      expect.soft(service.takeRevocationNotice()).toBeNull();
+    }
+    expect.soft(pending.heldInstall).toEqual(previous);
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+    const restartedSettings = makeSettings();
+    const restarted = await open(restartedSettings);
+    expectWithheld(restartedSettings, restarted);
+    expect(restarted.heldInstall).toEqual(previous);
+    expect(restarted.list("admission")).toEqual([]);
+  } finally {
+    platform.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 it("executes an update from its reviewed projection after the source disconnects", async () => {

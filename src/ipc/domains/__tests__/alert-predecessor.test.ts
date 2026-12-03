@@ -45,7 +45,7 @@ function harness(sourceId = "trusted", viewId = sourceId) {
     ] }), readRevocations: async () => [] },
     versionContext: () => ({ appVersion: "0.12.0" }), policy, previewTokens: new Map(),
     installers: { plugin: { list: async () => structuredClone(installed), uninstall },
-      mcp: { list: async () => [] }, content: { list: async () => [] } },
+      mcp: { list: async () => [] }, content: { list: async () => [], selected: async () => [] } },
     revocations: { apply: async () => {} }, log: { warn: () => {} },
   } as never);
   const listKinds = vi.fn(async () => [structuredClone(row)]);

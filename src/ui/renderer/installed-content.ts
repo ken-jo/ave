@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import {
   fontAlias,
   isContentAssetUrl,
+  parseInstalledContentResult,
   type InstalledContentApi,
   type InstalledContentView,
   type InstalledFontView,
@@ -14,6 +15,7 @@ const FONT_STYLE_ID = "ave-installed-fonts";
 
 let current: InstalledContentView = EMPTY;
 let pending: Promise<void> | null = null;
+let offInstalledContentChanged: (() => void) | null = null;
 let offCatalogChanged: (() => void) | null = null;
 let offPromptsUpdated: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -62,10 +64,12 @@ export function ensureInstalledContent(
   const bridge = api?.installedContent;
   if (!bridge) return Promise.resolve();
   const read = () =>
-    bridge.installed().then((result) => {
-      if (result.ok) applyInstalledContent(result.content);
+    bridge.installed().then((value) => {
+      const result = parseInstalledContentResult(value);
+      if (result?.ok) applyInstalledContent(result.content);
     });
   pending = read();
+  offInstalledContentChanged = bridge.onChanged(() => void read());
   // A package installed or removed in the marketplace changes what this window lists.
   offCatalogChanged = api?.gitMarketplace?.onCatalogChanged(() => void read()) ?? null;
   offPromptsUpdated = api?.onPersonaPromptsUpdated?.(() => void read()) ?? null;
@@ -82,10 +86,16 @@ export function useInstalledContent(): InstalledContentView {
   return useSyncExternalStore(subscribeInstalledContent, () => current, () => current);
 }
 
+export function useMarketplaceContentRecoveryRequired(): boolean {
+  return useSyncExternalStore(subscribeInstalledContent, () => current.marketplaceRecoveryPackages !== undefined, () => false);
+}
+
 /** @internal test-only reset. */
 export function resetInstalledContentForTests(): void {
   current = EMPTY;
   pending = null;
+  offInstalledContentChanged?.();
+  offInstalledContentChanged = null;
   offCatalogChanged?.();
   offCatalogChanged = null;
   offPromptsUpdated?.();

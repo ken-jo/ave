@@ -570,6 +570,7 @@ describe("preload contextBridge world shape lock", () => {
           "installLocalPlugin": "function",
           "installedContent": [
             "installed",
+            "onChanged",
           ],
           "listAgentProfiles": "function",
           "listLlmModels": "function",

@@ -2,6 +2,7 @@
 import { HOST_FONT_STACK } from "./host-font-stack.js";
 import type { AgentPluginRoutineTemplate } from "./agent-plugin-routine-template.js";
 import { isRecord } from "./is-record.js";
+import { isSettingsContentKey } from "./marketplace-content-key.js";
 
 export const CONTENT_ASSET_SCHEME = "ave-content";
 
@@ -55,6 +56,8 @@ export interface InstalledContentView {
   fonts: InstalledFontView[];
   routineTemplates: AgentPluginRoutineTemplate[];
   broken: BrokenContentView[];
+  /** Package keys awaiting explicit repair. An empty list denotes a marketplace-wide recovery hold. */
+  marketplaceRecoveryPackages?: string[];
 }
 
 /** Derive CSS family aliases from package names so packages cannot shadow system or sibling fonts. */
@@ -74,6 +77,7 @@ export type InstalledContentResult =
 /** `window.aveApi.installedContent` (host renderer only). */
 export interface InstalledContentApi {
   installed(): Promise<InstalledContentResult>;
+  onChanged(listener: () => void): () => void;
 }
 
 /** Malformed IPC projections return null. */
@@ -84,5 +88,7 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   if (value.ok !== true || !isRecord(content)) return null;
   const lists = ["fonts", "routineTemplates", "broken"] as const;
   if (!lists.every((key) => Array.isArray(content[key]))) return null;
+  const recovery = content.marketplaceRecoveryPackages;
+  if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every(isSettingsContentKey))) return null;
   return { ok: true, content: content as unknown as InstalledContentView };
 }

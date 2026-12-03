@@ -7,17 +7,19 @@ import * as fs from "node:fs/promises";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import AdmZip from "adm-zip";
 import { dialog, shell } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
+import { installPayloadDir } from "../../../marketplace/content/ledger.js";
 import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
-import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { AveHomeConfigurationRefusedWriteError, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
@@ -369,8 +371,9 @@ describe("plugin Studio IPC", () => {
     const consent = { kind: "hook", index: 0, digest: second.value.components.hooks[0]!.digest };
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), second.value.previewId, [consent]))
       .toMatchObject({ ok: true, value: { name: "team-kit", sourceId: null } });
-    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
-      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function)] : []));
+    // Windows selects agent plugins through the ledger; only settings-owned content gets a settings validator.
+    expect(activate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent-plugin" }), expect.anything(), null, false,
+      expect.any(String), [consent], ...(process.platform === "win32" ? [expect.any(Function), undefined] : []));
     const zipPath = join(root, "installed-export.zip");
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: zipPath } as never);
     expect(await invoke(CHANNELS.pluginStudio.exportInstalled, hostFrameEvent(), "team-kit", true))
@@ -431,6 +434,46 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   });
   expect(loaded[0]?.content.kind === "agent-plugin" && loaded[0].content.files.map(({ path }) => path))
     .toEqual(["plugin.json", "skills/z-valid/SKILL.md"]);
+});
+
+it("refuses a reviewed Studio reinstall while a folder journal is withheld", async () => {
+  const path = join(root, "source");
+  const name = "team-kit";
+  await mkdir(path);
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name, version: "1.0.0" }));
+  const channels = CHANNELS.pluginStudio;
+  const review = async () => {
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+    const result = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+    expect(result.ok).toBe(true);
+    return result.value.previewId;
+  };
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), await review(), [])).toMatchObject({ ok: true });
+  const [previous] = content.list();
+  if (!previous) throw new Error("Expected an installed folder projection");
+  const previewId = await review();
+  const installId = randomUUID();
+  const candidate = { ...previous, origin: { ...previous.origin, installId, payloadDir: installPayloadDir(previous.kind, name, installId) } };
+  await writeFile(join(content.packageDir(previous), "plugin.json"), "Changed after install");
+  const packages = join(root, "packages");
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version: 2, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+
+  setProcessPlatform("win32");
+  content = await ContentStore.open({ root: packages, activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  expect(content.heldInstall).toEqual(previous);
+  expect((await content.load()).loaded).toEqual([]);
+  const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), previewId, []))
+    .toEqual({ ok: false, code: "unavailable", message: refusal.message });
+  expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+  expect(content.heldInstall).toEqual(previous);
+  expect(await content.load()).toEqual({ loaded: [], broken: [] });
+  expect(activate).toHaveBeenCalledTimes(1);
+  expect(reload).toHaveBeenCalledTimes(1);
 });
 
 it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {

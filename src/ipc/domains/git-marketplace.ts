@@ -14,18 +14,18 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { t } from "../../i18n/index.js";
 import { createMarketplaceLogger } from "../../marketplace/log.js";
 import { getBootInstallNotice, getMarketplaceLifetime, setBootInstallNotice, takePendingGitMarketplaceLink } from "../../main/app-state.js";
-import { isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
+import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
-import { McpInstaller, mcpInstallOrigins } from "../../marketplace/app/mcp-installer.js";
-import type { ContentInstallerPort, InstallerPorts, PluginInstallerPort, TokenStore } from "../../marketplace/app/ports.js";
+import { contentInstallRecords, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
 import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
 import { contentLedgerOrigins } from "../../marketplace/content/ledger.js";
+import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { MarketplaceError, scrubMarketplaceErrorDetail, scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
 import { migrateLegacyContent } from "../../marketplace/migration/legacy-content.js";
@@ -190,16 +190,8 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     return loaded;
   };
   return {
-    list: async () =>
-      (await runtime()).store.list().map((entry) => ({
-        kind: entry.kind,
-        name: entry.name,
-        version: entry.version,
-        sourceId: entry.origin.sourceId,
-        originCommit: entry.origin.commit,
-        authoredVersion: entry.origin.authoredVersion,
-        digest: entry.origin.contentSha256,
-      })),
+    list: async (purpose) => contentInstallRecords((await runtime()).store, purpose),
+    selected: async () => (await runtime()).store.list(),
     baseline: async (kind, name, descriptor) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
       return (await runtime()).store.installedConsent(kind, name, (entry) =>
@@ -214,7 +206,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     },
     installId: async (kind, name) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
-      return (await runtime()).store.list().find((entry) => entry.kind === kind && entry.name === name)?.origin.installId ?? null;
+      return (await runtime()).store.list("management").find((entry) => entry.kind === kind && entry.name === name)?.origin.installId ?? null;
     },
     componentApprovals: async (name) => {
       const approvals = await (await runtime()).componentApprovals(name);
@@ -245,7 +237,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const loaded = await runtime();
       const installed = options?.removeData && kind === "agent-plugin" ? (await loaded.store.load()).loaded : [];
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
-      await loaded.store.uninstall(kind, name, policy());
+      await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection);
       await loaded.reload();
       if (options?.removeData && kind === "agent-plugin") {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);
@@ -328,6 +320,7 @@ async function createGitMarketplaceService(
   });
 
   const packagesRoot = join(home, "packages");
+  const { McpInstaller, mcpInstallOrigins } = await import("../../marketplace/app/mcp-installer.js");
   const mcpRecordsPath = join(packagesRoot, "mcp-installs.json");
   const artifacts = new PluginArtifactStore({
     installRoot: join(home, "mcp"),
@@ -352,7 +345,7 @@ async function createGitMarketplaceService(
     root,
     retainedCommits: retainedCommitsFrom([
       pluginRegistryOrigins(pluginPaths.registryPath),
-      contentLedgerOrigins(join(packagesRoot, "ledger.json")),
+      contentLedgerOrigins(join(packagesRoot, "ledger.json"), process.platform === "win32" ? () => deps.settingsService.getSavedMarketplaceContentSelection() : undefined, "retained"),
       mcpInstallOrigins(mcpRecordsPath),
     ]),
     onCatalogChanged: events.onCatalogChanged,
@@ -503,7 +496,10 @@ function packageKey(value: unknown): PackageKeyView {
 function installedKey(value: unknown): InstalledKeyView {
   const key = record(value, "the package key");
   if (!isPackageKind(key.kind)) throw new InvalidRequest("kind is not a package kind");
-  return { sourceId: key.sourceId === null ? null : text(key.sourceId, "sourceId", 64), kind: key.kind, name: packageName(key.name, key.kind) };
+  const sourceId = key.sourceId === null ? null : text(key.sourceId, "sourceId", 64);
+  const name = process.platform === "win32" && sourceId === null && typeof key.name === "string"
+    && isSettingsContentKey(`${key.kind}:${key.name}`) ? key.name : packageName(key.name, key.kind);
+  return { sourceId, kind: key.kind, name };
 }
 
 function warnings(value: unknown, what: string): SourceWarning[] {

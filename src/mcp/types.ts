@@ -122,6 +122,8 @@ export interface McpStdioServerConfig extends McpServerConfigBase {
   /** HOST-POPULATED: the retained generation payload a plugin-bundled server runs from. Every wrapped stdio server is refused the plugins root, where that payload lives, so this is the one
    * directory under it a bundled server reads. Set only by `preparePluginMcpGeneration`; a value from any other source is dropped at connect (`McpManager.connectServer`) and never crosses to the renderer. */
   bundledPayloadRoot?: string;
+  /** Windows-only runtime read root selected by the marketplace install record. */
+  marketplacePayloadRoot?: string;
   /** Safe env var name that receives apiKey at process launch. */
   apiKeyEnv?: string;
   /** Only the host may derive this worker write jail; never accept it from plugin, renderer, marketplace, or persisted configuration.
@@ -161,7 +163,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** Renderer-safe config DTO. Secret-bearing fields remain write-only in the main process and never cross the IPC boundary back to the renderer. */
 export type McpServerConfigDto = DistributiveOmit<
   McpServerConfig,
-  "apiKey" | "headers" | "env" | "args" | "sandboxRoot" | "cwd" | "pluginDataDir" | "bundledPayloadRoot"
+  "apiKey" | "headers" | "env" | "args" | "sandboxRoot" | "cwd" | "pluginDataDir" | "bundledPayloadRoot" | "marketplacePayloadRoot"
 > & { bundled?: { kind: import("./bundled-credential.js").BundledPackageRef["kind"]; name: string; server: string } };
 
 /** MCP Apps spec `McpUiToolVisibility`; WHO may call a tool. - `"model"`: the agent may call it. - `"app"`: the tool's OWN app (this server's `ui://` card) may call it. ONE declaration: this is an alias of {@link ToolSurface} (`plugins/runtime/

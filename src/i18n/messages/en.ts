@@ -2823,10 +2823,12 @@ export const en = {
   "gitMarketplace.state.yanked": "Yanked",
   "gitMarketplace.state.revoked": "Revoked",
   "gitMarketplace.state.unavailable": "Unavailable",
+  "gitMarketplace.contentRecovery": "Some marketplace content was withheld because its installed version could not be verified. Reinstall or remove the affected packages in Marketplace.",
   "gitMarketplace.state.installedFrom": "Installed from {source}",
   "gitMarketplace.state.installedWithoutSource": "Installed without a source",
   "gitMarketplace.state.sourceRemoved": "Source removed",
   "gitMarketplace.state.unbound": "Installed · no source",
+  "gitMarketplace.state.sourceUnverified": "Source could not be verified",
   "gitMarketplace.state.required": "Required by your organization",
   "gitMarketplace.state.requiredHint": "Your organization's policy file requires this package, so it cannot be uninstalled or disabled here.",
   "gitMarketplace.detail.provenance": "Provenance",
@@ -4838,7 +4840,7 @@ export const en = {
   "pluginPromptOrigin.confirmBeforeAction": "Explain consequential actions and ask the user to confirm before using write, shell, or network tools. The host also requires foreground approval for this origin.",
 
   // pluginStudio
-  "pluginStudio.checkLocalSources": "Check local sources in Plugins settings.",
+  "pluginStudio.checkLocalSources": "Check local sources in Extensions settings.",
   "pluginStudio.trustProjectConfirm": "Trust local customizations in this project?",
   "pluginStudio.trustProjectAccept": "Trust local customizations",
   "pluginStudio.networkFolderConfirm": "Link a folder on another computer?",
