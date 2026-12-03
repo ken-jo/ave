@@ -3,7 +3,10 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, writeFile } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
+import { useConfigurationOwner as registerConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
+import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stubs.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
@@ -30,7 +33,7 @@ import { parseSourcePattern } from "../../net/source-url.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { addAllowedDirectoryPersist } from "../../../permissions/permission-settings-store.js";
 import { reconcileWorkspaceRoots, removeWorkspaceRootWithIntent } from "../../../permissions/workspace-root-reconciler.js";
-import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
+import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 const calls = vi.hoisted(() => ({
@@ -72,6 +75,7 @@ let secrets: Map<string, string>;
 let scopeAllowed: boolean;
 
 withSourceHostResources();
+registerConfigurationOwner();
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -80,7 +84,8 @@ beforeEach(async () => {
   home = join(root, "profile");
   workspace = join(root, "project");
   vi.stubEnv("AVE_HOME", home);
-  setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+  setFixtureOwner(root);
+  await initializeAveHomeFixture(home);
   await mkdir(workspace);
   tools = new ToolRegistry();
   hooks = new ScriptHookManager();
@@ -140,12 +145,12 @@ const runHook = (cwd: string) => hooks.runPreToolUse({
 }, { cwd });
 
 afterEach(async () => {
-  setAveHomeConfigurationOwner(undefined);
   runtime.close();
   await vi.waitFor(async () => {
     if (existsSync(generationRoot())) expect(await readdir(generationRoot())).toEqual([]);
   });
   await manager.disconnectAll();
+  _resetAveHomePrivacyForTest();
   __resetExtensionStartsForTest();
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
