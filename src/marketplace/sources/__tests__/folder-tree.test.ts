@@ -382,6 +382,44 @@ describe("Agent Plugin package capture", () => {
     expect(volume.calls.filter(({ op, path }) => path.startsWith("/outside") && op !== "lstat")).toEqual([]);
   });
 
+  it.each([
+    ["direct", "", "EACCES"],
+    ["indexed", "bundle", "EACCES"],
+    ["direct", "", "EPERM"],
+    ["indexed", "bundle", "EIO"],
+  ])("keeps healthy %s payload (package %s, target error %s)", async (_kind, path, code) => {
+    const pkg = path ? `/m/${path}` : "/m";
+    const volume = new FakeVolume("linux")
+      .file(`${pkg}/plugin.json`, "{}")
+      .file(`${pkg}/server/healthy.md`, "healthy")
+      .file("/unreadable/leaf.md", "outside")
+      .fail("/unreadable", code)
+      .link(`${pkg}/server/alias.md`, "/unreadable/leaf.md");
+    const capture = await (await packageTree(volume, "/m")).readAgentPluginPackage(path);
+    expect(capture.evidence.omissions).toEqual([{ path: "server/alias.md", kind: "link", reason: "link-outside-folder" }]);
+    expect(text(capture.files)).toEqual({ "plugin.json": "{}", "server/healthy.md": "healthy" });
+    expect(volume.calls.filter(({ path }) => path.startsWith("/unreadable"))).toEqual([{ op: "lstat", path: "/unreadable" }]);
+  });
+
+  it.each(["/m/ave-package.json", "/m/plugin.json"])("refuses an unreadable target for metadata at %s", async (slot) => {
+    const volume = new FakeVolume("linux")
+      .file("/unreadable/metadata.json", "{}")
+      .fail("/unreadable", "EACCES")
+      .link(slot, "/unreadable/metadata.json");
+    await expect((await packageTree(volume, "/m")).readAgentPluginPackage("")).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "permission", path: "/unreadable" },
+    });
+  });
+
+  it.each(["/m", "/m/server/ordinary.md"])("refuses a package when its source entry %s is unreadable", async (path) => {
+    const volume = new FakeVolume("linux").file("/m/server/ordinary.md", "ordinary");
+    const tree = await packageTree(volume, "/m");
+    volume.fail(path, "EACCES");
+    await expect(tree.readAgentPluginPackage("")).rejects.toMatchObject({
+      code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "permission", path },
+    });
+  });
+
   it.each([false, true])("proves the indexed package directory identity (case sensitive: %s)", async (caseSensitive) => {
     const volume = new FakeVolume("win32", { caseSensitive, drives: { "C:": "\\Device\\HarddiskVolume3" } })
       .file("C:\\Market\\Bundle\\plugin.json", "{}")

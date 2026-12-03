@@ -491,6 +491,24 @@ it("keeps the last good policy when a present sidecar is denied", async () => {
   expect(fs.paths("lstat")).not.toContain("/outside.json");
 });
 
+it("keeps the last good rules when a present sidecar has an unreadable absolute link target", async () => {
+  const slot = "/bundle/policy/revocations.json";
+  const rule = { kind: "skill", name: "retired", versions: "*", reason: "Retired", at: "2026-10-02T00:00:00.000Z", action: "disable" };
+  const fs = new FakeVolume("linux").file("/bundle/plugin.json", MANIFEST)
+    .file(slot, JSON.stringify({ schemaVersion: 1, revocations: [rule] }));
+  const { service, syncer } = await useVolume(fs);
+  const reviewed = await preview();
+  const added = await service.addSource({ previewId: reviewed.previewId });
+  fs.remove(slot).file("/unreadable/rules.json", EMPTY_REVOCATIONS)
+    .fail("/unreadable", "EACCES").link(slot, "/unreadable/rules.json");
+
+  await expect(syncer.sync(added.id)).resolves.toMatchObject({
+    status: "failed", code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "permission", path: "/unreadable" },
+    pinnedCommit: reviewed.commit,
+  });
+  await expect(syncer.readSnapshot(added.id)).resolves.toMatchObject({ commit: reviewed.commit, revocations: [rule] });
+});
+
 it("excludes an indexed descriptor that escapes to a sibling package", async () => {
   const fs = new FakeVolume("linux").file("/market/marketplace.json", JSON.stringify({
     schemaVersion: 2, name: "team", displayName: "Team", packages: [{ kind: "agent-plugin", name: "bundle", path: "packages/bundle" }],

@@ -86,6 +86,7 @@ interface LinkObservation {
 interface CaptureScope {
   fence: readonly string[];
   links: Map<string, LinkObservation>;
+  omitUnreadableLinkTarget?: boolean;
 }
 
 interface PackageWalk {
@@ -172,8 +173,9 @@ export class FolderTree implements SourceTree {
 
   /** Walk absolute target ancestors without following links before the owning directory is proved.
    * Hand the remaining components to the fenced resolver using the recorded directory's path. */
-  private async enterLinkFence(link: LinkTarget, stack: string[], fence: readonly string[]): Promise<{ stack: string[]; remaining: string[] }> {
+  private async enterLinkFence(link: LinkTarget, stack: string[], scope?: CaptureScope): Promise<{ stack: string[]; remaining: string[] }> {
     const { platform } = this.options;
+    const fence = scope?.fence ?? [];
     const target = splitLinkTarget(link.dir, link.text, platform);
     if (await isNetworkLinkText(link.text, platform, this.fs) ||
       (target !== null && await isNetworkLinkText(joinFolderPath(target, platform), platform, this.fs))) {
@@ -194,7 +196,12 @@ export class FolderTree implements SourceTree {
     for (let depth = 0; depth <= target.segments.length; depth += 1) {
       const at = joinFolderPath({ root: target.root, segments: ancestors }, platform);
       if (platform !== "win32" && await isNetworkLinkText(at, platform, this.fs)) refuseNetworkLink(link);
-      const found = await this.lstatAt(at);
+      const found = await this.lstatAt(at).catch((error: unknown) => {
+        if (scope?.omitUnreadableLinkTarget && at !== this.root.path &&
+          error instanceof MarketplaceError && error.code === "SOURCE_LOCAL_UNREADABLE" &&
+          (error.detail?.reason === "permission" || error.detail?.reason === "io")) return null;
+        throw error;
+      });
       if (found?.kind !== "directory") break;
       if (found.dev === owner.dev && found.ino === owner.ino) {
         return { stack: [...fence], remaining: target.segments.slice(depth) };
@@ -362,7 +369,7 @@ export class FolderTree implements SourceTree {
         scope?.links.set(shown, { segments, stat: entry, text });
         const dir = this.abs(stack);
         const link = { path: shown, dir, text };
-        const entered = await this.enterLinkFence(link, stack, fence);
+        const entered = await this.enterLinkFence(link, stack, scope);
         stack = entered.stack;
         queue = [...entered.remaining.map((name) => ({ name, linked: link })), ...queue];
         stat = this.recordedDirectory(stack);
@@ -637,7 +644,7 @@ export class FolderTree implements SourceTree {
     };
     const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
     const directories: string[] = [];
-    const scope: CaptureScope = { fence: base.segments, links: new Map() };
+    const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: true };
     const { files } = await this.walk(path, null, limits, true, { base, scope, evidence, directories, metadata, bytes: new Map() });
     await this.verifyLinks(scope);
     for (const slot of retained) {
