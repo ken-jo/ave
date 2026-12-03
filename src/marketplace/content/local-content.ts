@@ -146,48 +146,58 @@ export class LocalContent {
     return this.policyCheck;
   };
 
-  private async reconcileAdmission(): Promise<void> {
+  private async reconcileAdmission(capture?: { source: LocalSource; observed: ReadonlyMap<string, CapturedExecution> }): Promise<void> {
     const execution = this.options.execution;
     if (!execution) return;
-    const reconciliations: Promise<void>[] = [];
     for (const source of this.sources.values()) {
-      const root = source.root;
-      const physicalPath = root?.root.path ?? source.registration?.physicalPath;
-      const binding = source.registration?.workspace;
-      if (this.revoking.has(source.id) || !this.policyAllows(source.path)
-        || (physicalPath && !this.policyAllows(physicalPath))
-        || (binding && (!this.options.workspaceAllowed?.(binding.path)
-          || (source.workspaceRoot && !localFolderIsCurrent(source.workspaceRoot))))
-        || (root && !localFolderIsCurrent(root))) {
-        source.admitted = false;
-        reconciliations.push(execution.reconcileReceipts(source.id, () => undefined));
-      } else if (root) {
-        const withdrawn = new Set([...source.candidates].flatMap(([key, { folder }]) =>
-          this.candidateIsAdmitted(source, key, folder) ? [] : [this.executionName(source, key, root, folder)]));
-        if (withdrawn.size) {
-          reconciliations.push(execution.reconcileReceipts(source.id, (name) => withdrawn.has(name) ? undefined : "unobserved"));
-        }
-      }
+      if (!this.sourceIsAdmitted(source)) source.admitted = false;
     }
-    await Promise.all([...reconciliations, execution.revokeUnavailable()]);
+    execution.revokeUnavailable();
+    await execution.reconcileReceipts(({ sourceId, pluginId, scope }) => {
+      const source = this.sources.get(sourceId);
+      if (!source || !this.sourceIsAdmitted(source) || !this.packagePolicyAllows(source, scope.child, scope.physicalPath)) return;
+      if (capture?.source !== source || source.captureFailed || source.failedCandidates?.has(scope.child)) return "unobserved";
+      return capture.observed.get(pluginId);
+    });
+  }
+
+  private sourceIsAdmitted(source: LocalSource): boolean {
+    const root = source.root;
+    const physicalPath = root?.root.path ?? source.registration?.physicalPath;
+    const workspace = source.registration?.workspace;
+    return source.admitted !== false && !this.revoking.has(source.id)
+      && this.policyAllows(source.path) && (!physicalPath || this.policyAllows(physicalPath))
+      && (!workspace || (this.options.workspaceAllowed?.(workspace.path) === true
+        && this.options.workspaceAllowed(workspace.physicalPath)
+        && (!source.workspaceRoot || localFolderIsCurrent(source.workspaceRoot))))
+      && (!root || localFolderIsCurrent(root));
+  }
+
+  private packagePolicyAllows(source: LocalSource, child: string, physicalPath: string): boolean {
+    return this.policyAllows(child ? join(source.path, child) : source.path) && this.policyAllows(physicalPath);
   }
 
   private candidateIsAdmitted(source: LocalSource, key: string, folder: FolderTree): boolean {
-    return this.policyAllows(key ? join(source.path, key) : source.path)
-      && this.policyAllows(folder.root.path) && localFolderIsCurrent(folder);
+    return this.packagePolicyAllows(source, key, folder.root.path) && localFolderIsCurrent(folder);
   }
 
-  async restore(): Promise<void> {
+  async restore(discoveryRoot?: string): Promise<void> {
     const stored = readAveHomeInputSync(join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE), { requireRegularFile: true });
-    if (stored.status !== "trusted") {
-      if (stored.status === "absent") return;
+    if (stored.status !== "trusted" && stored.status !== "absent") {
       throw new Error("Local content registry needs Home Trust review");
     }
-    for (const entry of parseRegistrations(stored.bytes)) {
+    for (const entry of stored.status === "trusted" ? parseRegistrations(stored.bytes) : []) {
       const id = this.sourceId(entry.kind, entry.path, entry.workspace?.path);
       const studioGuard = entry.studioDraft === undefined ? undefined : this.options.studioGuard?.(entry.studioDraft);
       if (entry.studioDraft !== undefined && !studioGuard) throw new Error("Studio source has no completed-write guard");
       this.sources.set(id, { ...entry, id, candidates: new Map(), registration: entry, studioGuard, automatic: entry.physicalPath === null });
+    }
+    if (discoveryRoot) for (const kind of ["skills", "plugins"] as const) {
+      const path = join(discoveryRoot, kind);
+      const id = this.sourceId(kind, path);
+      if (this.sources.has(id)) continue;
+      if (this.sources.size >= SOURCE_LIMIT) throw new Error("Too many local content roots");
+      this.sources.set(id, { id, path, kind, candidates: new Map(), networkConsented: false, automatic: true });
     }
     await this.serialize(() => this.refresh());
   }
@@ -253,8 +263,8 @@ export class LocalContent {
     }
     this.executableReload?.abort(new Error("Local source was unlinked"));
     this.pending = undefined;
-    const revoked = source && this.options.execution?.revokeSource(id);
-    void revoked?.catch(() => undefined);
+    const revoked = Promise.all([this.options.execution?.withdraw(id), this.reconcileAdmission()]);
+    void revoked.catch(() => undefined);
     return this.serialize(async () => {
       await revoked;
       this.sources.delete(id);
@@ -291,7 +301,7 @@ export class LocalContent {
           }
         }
         const present = new Set(candidates.map(({ item }) => item.name));
-        await execution.revokeUnavailable();
+        await this.reconcileAdmission();
         await execution.removeMissing(present, workspace, signal);
         this.options.onPublished();
       }
@@ -417,7 +427,7 @@ export class LocalContent {
           throw new Error("Local folder identity changed; reload automatic content or relink the folder");
         }
         source.admitted = false;
-        await this.options.execution?.revokeSource(source.id);
+        await Promise.all([this.options.execution?.withdraw(source.id), this.reconcileAdmission()]);
         await this.checkPolicy();
         if (binding && (!this.options.workspaceAllowed?.(binding.path) || !source.workspaceRoot || !localFolderIsCurrent(source.workspaceRoot))) {
           throw new Error("Workspace admission changed during local reload");
@@ -431,7 +441,7 @@ export class LocalContent {
     } catch (error) {
       source.admitted = false;
       source.candidates.clear();
-      await this.options.execution?.reconcileReceipts(source.id, () => undefined);
+      await this.reconcileAdmission();
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
         if (parent) this.watchDirectory(parent.root.path, watched);
@@ -448,7 +458,7 @@ export class LocalContent {
     this.watchDirectory(root.root.path, watched);
     if (!source.studioGuard && source.path !== root.root.path) this.watchDirectory(dirname(source.path), watched);
     if (source.studioGuard) this.watchDirectory(dirname(root.root.path), watched);
-    const observed = new Map<string, CapturedExecution | "unobserved">();
+    const observed = new Map<string, CapturedExecution>();
     try {
       const stillComplete = await source.studioGuard?.();
       const direct = await captureLocalCandidate(root, source.kind);
@@ -462,14 +472,13 @@ export class LocalContent {
     } catch (error) {
       source.warning = message(error);
       source.captureFailed = true;
-      return;
     }
-    await this.options.execution?.reconcileReceipts(source.id, (name) => observed.get(name));
+    await this.reconcileAdmission({ source, observed });
   }
 
   private async captureChildren(
     source: LocalSource, root: FolderTree, watched: Set<string>,
-    observed: Map<string, CapturedExecution | "unobserved">, failedCandidates: Set<string>,
+    observed: Map<string, CapturedExecution>, failedCandidates: Set<string>,
   ): Promise<void> {
     const children = (await root.localEntries()).filter(({ kind }) => kind === "directory" || kind === "link");
     if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
@@ -477,19 +486,16 @@ export class LocalContent {
     const present = new Set(children.map(({ name }) => name));
     for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
     for (const { name } of children) {
-      let executionName: string | undefined;
       try {
         const folder = await this.open(source, join(source.path, name));
-        executionName = this.executionName(source, name, root, folder);
         const previous = source.candidates.get(name);
         if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
         this.watchDirectory(folder.root.path, watched);
         const content = await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
-        if (content) observed.set(executionName, content);
+        if (content) observed.set(this.executionName(source, name, root, folder), content);
       } catch (error) {
         source.warning = message(error);
         failedCandidates.add(name);
-        if (executionName) observed.set(executionName, "unobserved");
       }
     }
   }
@@ -542,12 +548,11 @@ export class LocalContent {
         id: localId(`${source.id}\0${key}`),
         label: capture.kind === "plugin" ? capture.record.descriptor().name : basename(folder.root.path),
         refreshPolicy: this.checkPolicy,
-        isCurrent: (workspace) => this.sources.get(source.id) === source && !this.revoking.has(source.id)
+        isCurrent: (workspace) => this.sources.get(source.id) === source
           && (!source.registration?.workspace || (projectRootEquals(workspace, source.registration.workspace.path)
-            && !!source.workspaceRoot && localFolderIsCurrent(source.workspaceRoot)
-            && this.options.workspaceAllowed?.(source.registration.workspace.path) === true))
+            && !!source.workspaceRoot))
           && source.admitted === true && source.root !== undefined && sameRoot(source.root, root)
-          && this.policyAllows(source.path) && this.policyAllows(root.root.path) && localFolderIsCurrent(root)
+          && this.sourceIsAdmitted(source)
           && this.candidateIsAdmitted(source, key, folder),
       };
       if (capture.kind === "skill") {
@@ -563,6 +568,7 @@ export class LocalContent {
           path: folder.root.path,
           source: {
             sourceId: source.id, scope: workspace ? "project" : "profile", workspace: workspace?.path,
+            receiptScope: { child: key, physicalPath: folder.root.path },
             source: source.studioGuard ? "studio" : source.automatic ? "discovered" : "linked",
             refreshPolicy: this.checkPolicy,
             isCurrent: origin.isCurrent,

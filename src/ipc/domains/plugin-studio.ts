@@ -93,10 +93,7 @@ export function registerPluginStudioHandlers(deps: IpcDeps, content: () => Promi
         studioGuard: (name) => () => store.bindCompletedWrite(name),
       });
       try {
-        await runtime.restore();
-        for (const kind of ["skills", "plugins"] as const) {
-          await runtime.add(join(homedir(), ".agents", kind), kind, { automatic: true });
-        }
+        await runtime.restore(join(homedir(), ".agents"));
         registerShutdownHook("local-content", () => runtime.close());
         return runtime;
       } catch (error) {

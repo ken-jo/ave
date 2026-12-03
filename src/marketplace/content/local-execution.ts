@@ -7,6 +7,7 @@ import type { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { createLogger } from "../../lib/logger.js";
 import { BundledMcpCleanupError, type McpManager } from "../../mcp/mcp-manager.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
+import type { LocalContributionReceipt } from "../../plugins/plugin-contribution-trust.js";
 import type { HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import type { LocalExecutionReview } from "../../shared/plugin-studio.js";
 import { AgentPluginHookRuntime } from "./agent-plugin-hook-runtime.js";
@@ -99,7 +100,6 @@ export class LocalExecution {
   async replace(candidate: LocalExecutionCandidate, signal: AbortSignal): Promise<void> {
     await this.removals.get(candidate.name);
     signal.throwIfAborted();
-    await this.reconcileReceipts(candidate.source.sourceId, (name) => name === candidate.name ? candidate.content : "unobserved");
     if (!Object.keys(candidate.content.components.mcpServers).length && !candidate.content.components.hooks.length) {
       if (this.active.has(candidate.name)) await this.removeAtIdle(candidate.name, signal);
       return;
@@ -261,48 +261,43 @@ export class LocalExecution {
   }
 
   private async removeAtIdle(name: string, signal: AbortSignal): Promise<void> {
-    const active = this.active.get(name);
-    if (!active) return;
+    if (!this.active.has(name)) return;
     let removed: Promise<void> | undefined;
     await this.atIdle(signal, () => { removed = this.remove(name); });
-    await Promise.all([removed, this.reconcileReceipts(active.candidate.source.sourceId, (other) => other === name ? undefined : "unobserved")]);
+    await removed;
   }
 
-  async reconcileReceipts(sourceId: string, observed: (name: string) => ObservedContent): Promise<void> {
+  async reconcileReceipts(observed: (receipt: LocalContributionReceipt) => ObservedContent): Promise<void> {
     const digests = new Map<string, ReturnType<typeof agentPluginComponentDigests>>();
-    const keep = (kind: "hooks" | "mcpServers", name: string, id: string, digest: string | null): boolean => {
-      const content = observed(name);
+    const keep = (kind: "hooks" | "mcpServers", receipt: LocalContributionReceipt): boolean => {
+      const { pluginId, localId, digest } = receipt;
+      const content = observed(receipt);
       if (content === "unobserved") return true;
       if (!content || digest === null) return false;
-      let current = digests.get(name);
+      let current = digests.get(pluginId);
       if (!current) {
         current = agentPluginComponentDigests(content.components, content.files, true);
-        digests.set(name, current);
+        digests.set(pluginId, current);
       }
-      return digest === (kind === "hooks" ? current.hooks[Number(id)] : current.mcpServers[id]);
+      return digest === (kind === "hooks" ? current.hooks[Number(localId)] : current.mcpServers[localId]);
     };
     await Promise.all([
-      this.mcp.reconcileLocalReceipts(sourceId, (name, id, digest) => keep("mcpServers", name, id, digest)),
-      this.hooks.reconcileLocalReceipts(sourceId, (name, id, digest) => keep("hooks", name, id, digest)),
+      this.mcp.reconcileLocalReceipts((receipt) => keep("mcpServers", receipt)),
+      this.hooks.reconcileLocalReceipts((receipt) => keep("hooks", receipt)),
     ]);
   }
 
-  async revokeUnavailable(): Promise<void> {
+  revokeUnavailable(): void {
     const unavailable = [...this.active.values(), ...this.staging].filter(({ candidate }) =>
       !candidate.source.isCurrent(candidate.source.workspace));
-    await Promise.all(unavailable.map(({ candidate }) => {
+    for (const { candidate } of unavailable) {
       const { sourceId } = candidate.source;
       // Close admission immediately. Retirement can wait on the start that is refreshing policy.
       void this.withdraw(sourceId, candidate.name).catch((err: unknown) => log.warn({ err }, "Local generation withdrawal failed"));
-      return this.reconcileReceipts(sourceId, (name) => name === candidate.name ? undefined : "unobserved");
-    }));
+    }
   }
 
-  async revokeSource(sourceId: string): Promise<void> {
-    await Promise.all([this.withdraw(sourceId), this.reconcileReceipts(sourceId, () => undefined)]);
-  }
-
-  private async withdraw(sourceId: string, name?: string): Promise<void> {
+  async withdraw(sourceId: string, name?: string): Promise<void> {
     const matches = ({ candidate }: LocalActivation) => candidate.source.sourceId === sourceId && (name === undefined || candidate.name === name);
     for (const active of [...this.staging, ...this.retiring]) {
       if (matches(active)) active.revoked.abort(new Error("Local execution source is unavailable"));

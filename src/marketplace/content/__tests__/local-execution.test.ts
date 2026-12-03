@@ -26,6 +26,7 @@ import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
+import { parseSourcePattern } from "../../net/source-url.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 const calls = vi.hoisted(() => ({
@@ -104,6 +105,7 @@ function candidate(hook: string, auth?: "api-key"): LocalExecutionCandidate {
     name: "local-fixture", path: workspace, version: "1.0.0",
     source: {
       sourceId: "source", scope: "project", source: "linked", workspace,
+      receiptScope: { child: "", physicalPath: workspace },
       isCurrent: (cwd) => scopeAllowed && cwd === workspace,
       refreshPolicy: async () => {},
     },
@@ -193,7 +195,7 @@ it("drains old MCP calls and rejects stale calls and revoked workspace dispatch"
   await vi.waitFor(async () => expect(await readdir(generationRoot())).toHaveLength(1));
   const [successor] = tools.getModelVisibleTools(workspace);
   if (!successor) throw new Error("Expected successor MCP tool");
-  const revoked = runtime.revokeSource("source");
+  const revoked = runtime.withdraw("source");
   await expect(successor.execute({}, context)).rejects.toThrow(/unavailable/u);
   await revoked;
 });
@@ -242,7 +244,7 @@ it("cancels a running local hook when its source is revoked", async () => {
   try {
     await vi.waitFor(() => expect(calls.audit).toHaveBeenCalledWith("local_component_started", expect.objectContaining({ component: "hook" })));
   } finally {
-    void runtime.revokeSource("source");
+    void runtime.withdraw("source");
   }
   const result = await running;
   expect(result.results[0]?.reason).toMatch(/cancelled/iu);
@@ -354,7 +356,7 @@ it.each(["cancel", "unlink"])("interrupts in-flight MCP preparation on %s", asyn
   const refused = approving.then(() => "published", () => "cancelled");
   try {
     await entered.promise;
-    const revoked = action === "unlink" ? runtime.revokeSource("source") : undefined;
+    const revoked = action === "unlink" ? runtime.withdraw("source") : undefined;
     if (action === "cancel") controller.abort(new Error("cancelled"));
     const outcome = await Promise.race([refused, new Promise<string>((resolve) => setTimeout(() => resolve("still connecting"), 120))]);
     expect(outcome).toBe("cancelled");
@@ -388,7 +390,8 @@ it("carries reviewed definitions across restart and drops receipts on revocation
   await restart();
   await runtime.replace(candidate(original), reloadSignal);
   expect(currentReview()).toMatchObject({ pendingHooks: [0], pendingMcp: [] });
-  await runtime.revokeSource("source");
+  await runtime.reconcileReceipts(() => undefined);
+  await runtime.withdraw("source");
   await restart();
   await runtime.replace(candidate(original), reloadSignal);
   expect(currentReview()).toMatchObject({ pendingHooks: [0], pendingMcp: ["review"] });
@@ -425,7 +428,7 @@ it("uses an attended one-start answer for local stdio and withdraws the question
   expect(manager.listServers()).toHaveLength(1);
   await runtime.replace(item, reloadSignal);
   expect(listPendingExtensionStarts()).toHaveLength(1);
-  await runtime.revokeSource("source");
+  await runtime.withdraw("source");
   expect(listPendingExtensionStarts()).toEqual([]);
 });
 
@@ -483,6 +486,7 @@ it("hashes transitive literal references and reports whole-package coverage for 
 
 it.each([
   "managed revocation", "managed block at restore", "unlink", "definition removal", "failed capture", "warning", "fallback only",
+  "workspace withdrawal", "discovered profile",
 ])("reconciles local component review after %s", async (variant) => {
   const source = join(workspace, ".agents", "plugins");
   const plugin = join(source, "review");
@@ -501,17 +505,19 @@ it.each([
     : 'process.stdout.write(JSON.stringify({action:"allow", reason:"original"}));');
   const policy = policySource();
   let captureInterrupted = false;
+  let workspaceAllowed = true;
+  const discovered = variant === "discovered profile";
   const startContent = () => new LocalContent({
     activity, execution: runtime, policy,
     skills: new SkillStore({ userDir: join(home, "skills") }),
     agents: new AgentProfileStore({ userDir: join(home, "agents") }),
     prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
     checkFiles: async () => { if (captureInterrupted) throw new Error("Capture interrupted"); },
-    onPublished: () => {}, workspaceAllowed: (path) => path === workspace,
+    onPublished: () => {}, workspaceAllowed: (path) => workspaceAllowed && path === workspace,
   });
   let content = startContent();
   try {
-    const linked = await content.add(source, "plugins", { workspace });
+    const linked = await content.add(source, "plugins", discovered ? { automatic: true } : { workspace });
     const [row] = await content.reload(workspace);
     const review = row?.reviews[0];
     const hook = review?.components.hooks[0];
@@ -529,7 +535,7 @@ it.each([
     startRuntime();
     content = startContent();
     if (variant === "managed block at restore") policy.change(policyLoad({ allowLocalSources: false }));
-    await content.restore();
+    await content.restore(discovered ? join(workspace, ".agents") : undefined);
     if (variant === "unlink") {
       expect(await content.detach(linked.id)).toEqual([]);
       await content.add(source, "plugins", { workspace });
@@ -543,7 +549,11 @@ it.each([
       captureInterrupted = true;
       expect((await content.reload(workspace))[0]?.warning).toBe("Capture interrupted");
       captureInterrupted = false;
-    } else {
+    } else if (variant === "workspace withdrawal") {
+      workspaceAllowed = false;
+      expect((await content.reload(workspace))[0]?.warning).toMatch(/workspace admission/iu);
+      workspaceAllowed = true;
+    } else if (!discovered) {
       policy.change(policyLoad({ allowLocalSources: false }));
       const [blocked] = await content.reload(workspace);
       expect(blocked?.warning).toMatch(/policy/iu);
@@ -551,8 +561,96 @@ it.each([
       policy.change(policyLoad());
     }
     const [opened] = await content.reload(workspace);
-    if (variant === "failed capture") expect(opened?.reviews).toEqual([]);
+    if (variant === "failed capture" || discovered) expect(opened?.reviews).toEqual([]);
     else expect(opened?.reviews[0]?.pendingHooks).toEqual([0]);
+  } finally {
+    content.close();
+  }
+});
+
+const receiptCases = (["parent", "child"] as const).flatMap((receipt) =>
+  (["success", "failed", "not attempted"] as const).flatMap((capture) =>
+    (["admitted", "parent withdrawn", "child withdrawn", "unlinked"] as const).map((admission) =>
+      ({ receipt, capture, admission }))));
+
+it.each(receiptCases)("reconciles a $receipt receipt after $capture capture with $admission policy", async ({ receipt, capture, admission }) => {
+  const source = join(workspace, "packages");
+  const child = join(source, "review");
+  const plugin = receipt === "parent" ? source : child;
+  const files = join(plugin, "ai.agent-connector.ave");
+  const manifest = join(plugin, "plugin.json");
+  const manifestBytes = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "review", version: "1.0.0" });
+  await mkdir(child, { recursive: true });
+  await mkdir(files, { recursive: true });
+  await mkdir(join(plugin, "server"));
+  await writeFile(manifest, manifestBytes);
+  await writeFile(join(files, "hooks.json"), JSON.stringify({
+    version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/check.cjs"] }] }] },
+  }));
+  await writeFile(join(plugin, "server", "check.cjs"), 'process.stdout.write(JSON.stringify({action:"allow", reason:"verified"}));');
+  const policy = policySource();
+  const checkFiles = vi.fn(async () => {});
+  const receiptFile = join(home, "agent-plugin-trust", "hooks", "local-approvals.json");
+  const savedReceipts = async () => JSON.parse(await readFile(receiptFile, "utf8")).approvals;
+  const startContent = () => new LocalContent({
+    activity, execution: runtime, policy,
+    skills: new SkillStore({ userDir: join(home, "skills") }),
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    checkFiles, onPublished: () => {}, workspaceAllowed: (path) => path === workspace,
+  });
+  let content = startContent();
+  const restart = async () => {
+    content.close();
+    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+    await manager.disconnectAll();
+    hooks = new ScriptHookManager();
+    startRuntime();
+    content = startContent();
+    await content.restore();
+  };
+  try {
+    const linked = await content.add(source, "plugins", { workspace });
+    const [row] = await content.reload(workspace);
+    const review = row?.reviews[0];
+    const hook = review?.components.hooks[0];
+    if (!hook || !review) throw new Error("Expected a pending hook review");
+    await content.approveExecution(review.previewId, [{ kind: "hook", index: 0, digest: hook.digest }], workspace);
+    expect(await savedReceipts()).toHaveLength(1);
+
+    if (capture !== "not attempted") {
+      if (capture === "failed") await writeFile(manifest, "{");
+      await restart();
+      expect(content.list(workspace)[0]?.candidates).toEqual(capture === "success" ? ["review"] : []);
+      expect((await runHook(workspace)).results).toEqual([]);
+    }
+
+    if (admission === "unlinked") {
+      await content.detach(linked.id);
+    } else {
+      const blocked = admission === "parent withdrawn" ? source : child;
+      if (admission !== "admitted") policy.change(policyLoad({ block: [parseSourcePattern(`path:${blocked}*`)] }));
+      checkFiles.mockClear();
+      // Observe policy without recapturing the registered source.
+      const missing = join(blocked, "missing");
+      await expect(content.add(missing, "plugins")).rejects.toThrow(admission === "admitted" ? /does not exist/iu : /managed policy/iu);
+      expect(checkFiles).not.toHaveBeenCalled();
+      policy.change(policyLoad());
+    }
+    const retained = admission === "admitted" || (admission === "child withdrawn" && receipt === "parent");
+    expect(await savedReceipts()).toHaveLength(retained ? 1 : 0);
+    if (capture === "failed") {
+      if (admission !== "unlinked") {
+        const [failed] = await content.reload(workspace);
+        expect(failed?.candidates).toEqual([]);
+        expect((await runHook(workspace)).results).toEqual([]);
+      }
+      await writeFile(manifest, manifestBytes);
+    }
+    if (admission === "unlinked") await content.add(source, "plugins", { workspace });
+    const [reloaded] = await content.reload(workspace);
+    expect(reloaded?.reviews.flatMap(({ pendingHooks }) => pendingHooks)).toEqual(retained ? [] : [0]);
+    expect((await runHook(workspace)).results.map(({ reason }) => reason)).toEqual(retained ? ["verified"] : []);
   } finally {
     content.close();
   }

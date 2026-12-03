@@ -17,6 +17,7 @@ import type { ContentStore, LoadedContent } from "./store.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import { parseAgentPluginRoutineTemplates } from "./agent-plugin-components.js";
 import type { AgentPluginRoutineTemplate } from "../../shared/agent-plugin-routine-template.js";
+import type { LocalReceiptScope } from "../../plugins/plugin-contribution-trust.js";
 
 const FONT_TYPES: Readonly<Record<string, string>> = { woff2: "font/woff2", woff: "font/woff", truetype: "font/ttf", opentype: "font/otf" };
 
@@ -49,6 +50,7 @@ export interface InstalledAgentPlugin {
 
 export interface LocalExecutionAuthority {
   sourceId: string;
+  receiptScope: LocalReceiptScope;
   signal: AbortSignal;
   launchReason: "reload" | "component-approval";
   source: "linked" | "discovered" | "studio";

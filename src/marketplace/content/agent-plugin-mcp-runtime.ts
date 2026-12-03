@@ -128,10 +128,11 @@ export class AgentPluginMcpRuntime {
     return this.trust;
   }
 
-  async reconcileLocalReceipts(sourceId: string, keep: LocalReceiptSelector): Promise<void> {
+  async reconcileLocalReceipts(keep: LocalReceiptSelector): Promise<void> {
+    if (!this.options.local) throw new Error("Receipt reconciliation requires a local trust store");
     const trust = await this.trustStore();
-    trust.reconcileLocalReceipts(sourceId, (pluginId, localId, digest) =>
-      keep(pluginId.slice(this.ownerPrefix.length), localId, digest));
+    trust.reconcileLocalReceipts((receipt) => receipt.pluginId.startsWith(this.ownerPrefix)
+      && keep({ ...receipt, pluginId: receipt.pluginId.slice(this.ownerPrefix.length) }));
   }
 
   private async dataDir(name: string): Promise<string> {
