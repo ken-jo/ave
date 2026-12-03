@@ -383,6 +383,32 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
     }
   });
 
+  it.each(["idle", "reload"] as const)("checks a redirected discovery parent before probing its missing roots at %s", async (trigger) => {
+    const activity = createConversationActivityCoordinator();
+    const runtime = createRuntime(activity);
+    try {
+      await fs.mkdir(fixturePath(PROFILE_DISCOVERY), { recursive: true });
+      await runtime.restore(PROFILE_DISCOVERY);
+      await fs.rename(PROFILE_DISCOVERY, `${PROFILE_DISCOVERY}-moved`);
+      await fs.symlink("\\\\remote\\share", fixturePath(PROFILE_DISCOVERY), "junction");
+      accessed = [];
+
+      if (trigger === "idle") await activity.trackTurn(async () => {});
+      else await runtime.reload();
+      await vi.waitFor(() => {
+        expect(accessed).not.toContain(join(PROFILE_DISCOVERY, "skills"));
+        expect(accessed).not.toContain(join(PROFILE_DISCOVERY, "plugins"));
+        expect(runtime.list().map((source) => source.warning)).toEqual([
+          expect.stringMatching(/network location/u), expect.stringMatching(/network location/u),
+        ]);
+      });
+      expect(accessed.some((path) => path.startsWith("\\\\remote"))).toBe(false);
+      expect(openWatches.size).toBe(0);
+    } finally {
+      runtime.close();
+    }
+  });
+
   it.each(["idle", "reload"] as const)("discovers new profile and project roots at %s", async (trigger) => {
     const activity = createConversationActivityCoordinator();
     const runtime = createRuntime(activity);
@@ -394,10 +420,10 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       for (const kind of ["skills", "plugins"] as const) {
         await runtime.add(join(DISCOVERY, kind), kind, { workspace: WORKSPACE, automatic: true });
       }
+      const missingRoots = parents.flatMap((parent) => ["skills", "plugins"].map((kind) => join(parent, kind)));
       accessed = [];
       await activity.trackTurn(async () => {});
-      await vi.waitFor(() => expect(accessed).toEqual(parents.flatMap((parent) =>
-        ["skills", "plugins"].map((kind) => join(parent, kind)))));
+      await vi.waitFor(() => expect(accessed?.filter((path) => missingRoots.includes(path))).toEqual(missingRoots));
       accessed = undefined;
 
       for (const root of roots) {

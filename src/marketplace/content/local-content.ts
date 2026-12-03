@@ -8,7 +8,6 @@ import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { isRecord } from "../../shared/is-record.js";
 import { watch, type FSWatcher } from "node:fs";
-import { lstat } from "node:fs/promises";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
@@ -463,14 +462,6 @@ export class LocalContent {
     }
   }
 
-  private async shouldRefreshMissingRoot(source: LocalSource): Promise<boolean> {
-    const workspace = source.registration?.workspace;
-    if (!this.policyAllows(source.path) || (workspace && (!this.options.workspaceAllowed?.(workspace.path)
-      || !this.options.workspaceAllowed(workspace.physicalPath)))) return true;
-    // Probe the root entry only. Capture still validates the full path and any links.
-    return lstat(source.path).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
-  }
-
   private reloadWhenIdle(discoverMissing = false): void {
     if (this.closed || this.options.activity.isBusy()) return;
     if (!discoverMissing && (this.timer || !this.dirtySources.size)) return;
@@ -483,10 +474,7 @@ export class LocalContent {
       }
       if (discoverMissing) {
         for (const source of this.sources.values()) {
-          if (this.closed || this.options.activity.isBusy()) break;
-          if (source.missingRoot && !this.revoking.has(source.id) && await this.shouldRefreshMissingRoot(source)) {
-            dirty.add(source.id);
-          }
+          if (source.missingRoot) dirty.add(source.id);
         }
       }
       if (dirty.size) await this.refresh(false, dirty);
@@ -511,7 +499,6 @@ export class LocalContent {
       }
       const watched = new Set<string>();
       try {
-        if (explicitReload && source.missingRoot && !(await this.shouldRefreshMissingRoot(source))) continue;
         await this.refreshSource(source, watched, explicitReload);
       } finally {
         this.pruneWatches(source.id, watched);
