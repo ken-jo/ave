@@ -175,6 +175,8 @@ Notes that are part of the contract:
 
   MCP credential currency is enforced only within trusted host admission, including its MXC fallback.
 
+  Under owner decision 2026-12-04, a PATH-resolved executable outside the Ave install that MXC refuses with `image-path-unverified` qualifies for the existing one-start trusted-host card only on an attended local desktop and after all other pre-allocation refusals have been evaluated in tree order, with the resolved absolute image path shown on the card.
+
   A replacement involving a trusted host launch requires verified predecessor exit before creation. Known limits follow.
 
   - account/legacy "verified exit" means the direct child closed

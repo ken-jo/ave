@@ -16,7 +16,7 @@ import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type MxcProtectedNameProof, type ProtectedNameScope } from "./mxc-extension-errors.js";
+import { isMxcHostLimitation, MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError, type MxcHostLimitation, type MxcProtectedNameProof, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
@@ -34,7 +34,7 @@ import { captureWindowsLaunchFile, captureWindowsLaunchPath } from "./windows-la
 export { captureWindowsLaunchPath } from "./windows-launch-identity.js";
 
 export type TrustedHostCause =
-  | { readonly kind: "verified-mxc-limitation"; readonly code: "writable-deny-ancestor"; readonly scope: ProtectedNameScope }
+  | { readonly kind: "verified-mxc-limitation"; readonly code: MxcHostLimitation["code"]; readonly scope: ProtectedNameScope }
   | { readonly kind: "unsupported-isolation-backend"; readonly code: WindowsPlatformIncompatibilityCode };
 
 type WindowsExtensionRefusal = "live-deny" | "isolation-required" | "ineligible-host-start" | "backend-unverified";
@@ -167,7 +167,7 @@ interface WindowsExtensionStart {
   readonly assertDenyRules?: () => void;
   readonly assertCurrent: () => void;
   readonly assertPackageCurrent?: () => void;
-  readonly limitation?: MxcProtectedNameLimitationError;
+  readonly limitation?: MxcHostLimitation;
 }
 
 function currentWindowsOwner(path: string, ineligible = refusal): string {
@@ -259,12 +259,20 @@ export function windowsExtensionCanClassifyProtectedName(input: WindowsHostEligi
   return session ? services.surface(session.sessionId) !== undefined : policy === undefined;
 }
 
+export function windowsExtensionCanClassifyExternalImage(input: WindowsHostEligibilityInput): boolean {
+  return trustedWindowsDesktopOwner.getStore() !== undefined && windowsExtensionCanClassifyProtectedName(input);
+}
+
 export function windowsStdioCanClassifyProtectedName(): boolean {
   return windowsExtensionCanClassifyProtectedName({ kind: "mcp-stdio" });
 }
 
-export function assertTrustedWindowsStdioEligible(limitation: MxcProtectedNameLimitationError): void {
-  if (!windowsStdioCanClassifyProtectedName()) throw new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+export function assertTrustedWindowsStdioEligible(limitation: MxcHostLimitation): void {
+  if (limitation instanceof MxcExternalImageLimitationError) {
+    if (!windowsExtensionCanClassifyExternalImage({ kind: "mcp-stdio" })) throw new MxcImagePathUnverifiedError();
+  } else if (!windowsStdioCanClassifyProtectedName()) {
+    throw new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+  }
 }
 
 /** Ordinary Windows launch at F and WLIVE in docs/architecture/permission-decision-tree.md.
@@ -276,7 +284,11 @@ export async function startTrustedWindowsExtension<T>(
   const { attempt } = input;
   const limitation = input.limitation;
   const hasLimitation = limitation !== undefined;
-  const ineligible = () => limitation === undefined ? refusal() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+  const ineligible = () => limitation === undefined ? refusal() : limitation instanceof MxcExternalImageLimitationError
+    ? new MxcImagePathUnverifiedError() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+  if (limitation instanceof MxcExternalImageLimitationError && !windowsExtensionCanClassifyExternalImage(input)) {
+    throw ineligible();
+  }
   const eligibility = trustedWindowsEligibility(input, hasLimitation);
   if (eligibility === undefined) throw ineligible();
   const { session, hookInvocation, services, policy, isolationAllowsHost } = eligibility;
@@ -382,6 +394,9 @@ export async function startTrustedWindowsExtension<T>(
       };
     };
     const exact = definition();
+    if (limitation instanceof MxcExternalImageLimitationError && exact.image.path !== limitation.image) {
+      throw ineligible();
+    }
     const approvedInvocation = canonicalStringify({
       image: exact.image, argv: exact.argv, cwd: exact.cwd, environment: launchEnvironment,
     });
@@ -414,7 +429,8 @@ export async function startTrustedWindowsExtension<T>(
     await prepareWindowsExtensionTrustStorage();
     const permit = await authorizeTrustedWindowsStart({
       start: { key: startKey, identity, kind: input.kind, label: display(input.componentId), cause: "no-backend",
-        trustedWindows: { source: display(input.source), command: display(exact.image.path), cwd: display(exact.cwd.path),
+        trustedWindows: { source: display(input.source), cwd: display(exact.cwd.path),
+          command: cause.code === "image-path-unverified" ? maskSensitiveData(exact.image.path).masked : display(exact.image.path),
           argv: displayArguments(argv, value => maskSensitiveData(scrubDiagnosticSecrets(value)).masked), reason: cause.code } },
       session: { sessionId: session.sessionId, attended: true, abortSignal: signal }, trust, isCurrent: live, isTrustCurrent: ordinaryCurrent,
     });
@@ -432,8 +448,10 @@ export async function startTrustedWindowsExtension<T>(
           const confined = await startMxc(proof => { protectedNameProof = proof; });
           return { route: "mxc", process: confined };
         } catch (error) {
-          if (!(error instanceof MxcProtectedNameLimitationError)
-            || limitation === undefined || error.backendLossEpoch !== limitation.backendLossEpoch
+          if (!isMxcHostLimitation(error)
+            || limitation === undefined || error.code !== limitation.code || error.backendLossEpoch !== limitation.backendLossEpoch
+            || (error instanceof MxcExternalImageLimitationError
+              && (!(limitation instanceof MxcExternalImageLimitationError) || error.image !== limitation.image))
             || canonicalStringify(error.scope) !== canonicalStringify(limitation.scope)
             || protectedNameProof === undefined) throw error;
         }

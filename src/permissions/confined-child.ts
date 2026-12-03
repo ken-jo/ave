@@ -46,15 +46,18 @@ import { openMxcEgressLease, openMxcEgressSocketLease } from "./egress-host-list
 import type { LinuxHolderRows, LinuxHolderStaging } from "./holder-admission-linux.js";
 import { provenLinuxHolderRoute } from "./linux-holder-route.js";
 import { buildMxcConfinedChildRequest } from "./mxc-confined-child-request.js";
+import { getConfiguredHostResources } from "../main/host-resources.js";
 import { isWindowsPathAtOrUnder, rankMxcFilesystem, strictlyUnder, type MxcFilesystemGrants, type MxcRankedPath } from "./mxc-windows.js";
 import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, WatchedQuarantineError } from "./windows-watched-rows.js";
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
 import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "./mxc-ranked-holder-filesystem.js";
 import {
+  MxcExternalImageLimitationError,
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
   MxcProcessContractError,
+  MxcWritableDenyAncestorError,
   WorkerTransportUnsupportedError,
   type MxcProtectedNamePreflight,
 } from "./mxc-extension-errors.js";
@@ -207,6 +210,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly assertRequest?: (request: ContainerRequest, admittedCwd: string) => void;
   /** This caller can consider a trusted host start after a qualifying Windows MXC refusal. */
   readonly allowProtectedNameLimitation?: boolean;
+  readonly allowExternalImageLimitation?: boolean;
   /** Retain a synchronous re-proof for the host create gate while the adapter owns staging. */
   readonly onProtectedNamePreflight?: (proof: MxcProtectedNamePreflight) => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
@@ -633,11 +637,23 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     }
     return { request, admissionInput, admission, cwd };
   });
-  if (protectedNameLimitation !== undefined) {
+  const isExternalImage = () => {
+    if (!spec.allowExternalImageLimitation || spec.parent !== undefined
+      || process.platform !== "win32" || process.env.AVE_PLUGIN_WORKER_CONFINEMENT === "1") return false;
+    const resources = getConfiguredHostResources();
+    return resources?.isPackaged === true && /^[a-z]:\\.*\.(?:exe|com)$/iu.test(spec.command)
+      && !isWindowsPathAtOrUnder(spec.command, winPath.dirname(resources.resourcePath));
+  };
+  const externalImage = isExternalImage();
+  if (protectedNameLimitation !== undefined || externalImage) {
     // Only the lease-owned port is unavailable. Check the request with the longest valid endpoint.
     const assertRequestPreflight = (filesystem: typeof prepared) =>
       admitWindowsRequest("http://127.0.0.1:65535", spec.signal, filesystem, true);
     const proved = assertRequestPreflight(prepared);
+    if (externalImage && protectedNameLimitation !== undefined) {
+      throw new MxcWritableDenyAncestorError(protectedNameLimitation.denied, protectedNameLimitation.grant);
+    }
+    const limitation = protectedNameLimitation ?? new MxcExternalImageLimitationError(spec.command, backendLossEpoch);
     if (spec.onProtectedNamePreflight) {
       const requestInvocation = ({ request, admissionInput }: typeof proved) => canonicalStringify({
         command: request.command, cwd: request.workingDirectory, environment: request.environment,
@@ -666,15 +682,15 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             if (requestInvocation(assertRequestPreflight(current)) !== admittedInvocation) {
               throw new MxcProcessContractError("Container invocation changed before creation");
             }
-            if (current.protectedNameLimitation === undefined
-              || canonicalStringify(current.protectedNameLimitation.scope) !== canonicalStringify(protectedNameLimitation.scope)) {
-              throw new MxcProcessContractError("Protected-name limitation changed before creation");
+            if (isExternalImage() !== externalImage
+              || canonicalStringify(current.protectedNameLimitation?.scope ?? null) !== canonicalStringify(protectedNameLimitation?.scope ?? null)) {
+              throw new MxcProcessContractError("Container launch limitation changed before creation");
             }
           }));
         },
       });
     }
-    throw protectedNameLimitation;
+    throw limitation;
   }
   const controller = new AbortController();
   const signal = spec.signal ? AbortSignal.any([spec.signal, controller.signal]) : controller.signal;

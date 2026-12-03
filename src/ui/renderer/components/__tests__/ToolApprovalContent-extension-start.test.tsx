@@ -236,9 +236,25 @@ describe("the shared extension-start approval card", () => {
     expect(second).toHaveTextContent(JSON.stringify(argv[2]));
   });
 
+  it("shows the resolved system node image and only offers one start", () => {
+    const command = "C:\\Program Files\\nodejs\\node.exe";
+    const decide = vi.fn();
+    renderApproval(request([{
+      ...ROWS[1],
+      trustedWindows: { source: "fixture", command, cwd: "D:\\Work", reason: "image-path-unverified", argv: [] },
+    }]), decide);
+
+    expect(within(row(0)).getByText(command)).toBeInTheDocument();
+    expect(within(row(0)).getByText(new RegExp(t("extensionStartCard.windowsExternalImage")))).toBeInTheDocument();
+    expect(within(row(0)).queryByTestId("extension-start-trust-definition")).not.toBeInTheDocument();
+    choose(0, "allow");
+    fireEvent.click(screen.getByTestId("extension-start-confirm"));
+    expect(decide).toHaveBeenCalledExactlyOnceWith("allow-once", undefined, { extensionStartChoices: { [ROWS[1].id]: "yes" } });
+  });
+
   it("has every card string in both languages", () => {
     const keys = Object.keys(en).filter((key) => key.startsWith("extensionStartCard.") || key === "extensionStart.cardBatch");
-    expect(keys).toHaveLength(26);
+    expect(keys).toHaveLength(27);
     for (const key of keys) {
       expect(ko[key as keyof typeof ko], key).toEqual(expect.any(String));
       expect(ko[key as keyof typeof ko], key).not.toBe("");

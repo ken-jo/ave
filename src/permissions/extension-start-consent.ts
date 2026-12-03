@@ -201,7 +201,8 @@ export async function authorizeTrustedWindowsStart(input: {
   readonly isTrustCurrent?: () => boolean;
 }): Promise<TrustedWindowsStartAuthorization | undefined> {
   const { start, session, trust } = input;
-  const currentRevision = () => trust.revision(start.identity);
+  const runOnce = start.trustedWindows.reason === "image-path-unverified";
+  const currentRevision = () => runOnce ? undefined : trust.revision(start.identity);
   const trustEpoch = trust.epoch;
   const current = () => trust.epoch === trustEpoch && input.isCurrent() && session.abortSignal?.aborted !== true;
   if (!session.attended || !current()) return undefined;
@@ -222,7 +223,7 @@ export async function authorizeTrustedWindowsStart(input: {
       const answers = await asker?.ask([attempt], session);
       if (answers === undefined || typeof answers === "string" || !active()) return undefined;
       const answer = answers.get(attempt.key);
-      if (answer !== "yes" && answer !== "trust-definition") return undefined;
+      if (answer !== "yes" && (runOnce || answer !== "trust-definition")) return undefined;
       if (answer === "trust-definition" && input.isTrustCurrent?.() !== false) {
         revision = trust.remember(start.identity, () => active() && input.isTrustCurrent?.() !== false);
       }

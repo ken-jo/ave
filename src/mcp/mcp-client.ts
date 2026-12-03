@@ -1,8 +1,8 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { assertTrustedWindowsStdioEligible, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, windowsStdioCanClassifyProtectedName, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
+import { assertTrustedWindowsStdioEligible, startTrustedWindowsExtension, windowsExtensionCanClassifyExternalImage, windowsExtensionPlatformCandidate, windowsStdioCanClassifyProtectedName, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionCredentialBinding, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
+import { isMxcHostLimitation, MxcProcessCleanupError, MxcProcessContractError, type MxcHostLimitation, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -1896,13 +1896,13 @@ class StdioTransport implements McpTransport {
     const startMxc = (assertFallbackCurrent?: (phase?: "create") => void,
       retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void) =>
       this.prepareContained(spawnCommand, buildSafeChildEnv(holderEnv), holderEnv, assertFallbackCurrent, retainProtectedNameProof);
-    let limitation: MxcProtectedNameLimitationError | undefined;
+    let limitation: MxcHostLimitation | undefined;
     if (isMxcExtensionBackendSelected()) {
       try {
         this.attachContained(await startMxc());
         return;
       } catch (error) {
-        if (process.platform !== "win32" || !(error instanceof MxcProtectedNameLimitationError)) throw error;
+        if (process.platform !== "win32" || !isMxcHostLimitation(error)) throw error;
         limitation = error;
       }
     }
@@ -2174,6 +2174,8 @@ class StdioTransport implements McpTransport {
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(process.platform === "win32" ? {
         ...(classifyProtectedName ? { allowProtectedNameLimitation: true } : {}),
+        ...(classifyProtectedName && windowsExtensionCanClassifyExternalImage({ kind: "mcp-stdio" })
+          ? { allowExternalImageLimitation: true } : {}),
         ...(retainProtectedNameProof ? { retainProtectedNameProof: (proof: MxcProtectedNameProof) => retainProtectedNameProof({
           ...proof,
           assertCurrent: () => {

@@ -37,7 +37,7 @@ import {
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { assertMxcReleaseGateEvidence } from "../permissions/mxc-extension-admission.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
+import { isMxcHostLimitation, MxcProcessCleanupError, MxcProcessContractError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { posixExecutableReadRoot } from "../permissions/mxc-posix.js";
 import { planWindowsExtensionHolder } from "../permissions/mxc-extension-readiness.js";
 import { isWindowsPathAtOrUnder } from "../permissions/mxc-windows.js";
@@ -898,6 +898,7 @@ export interface MxcBundledHolderInput {
   /** Synchronous caller authority, rechecked by row 2 immediately before native creation. */
   readonly assertStillValid?: (phase?: "create") => void;
   readonly allowProtectedNameLimitation?: MxcConfinedChildSpec["allowProtectedNameLimitation"];
+  readonly allowExternalImageLimitation?: boolean;
   readonly retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void;
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
@@ -1024,6 +1025,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.assertStillValid ? { assertStillValid: input.assertStillValid } : {}),
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
+      ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
       ...(input.retainProtectedNameProof ? { onProtectedNamePreflight: (proof: Omit<MxcProtectedNameProof, "release">) => { recheck = proof; } } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
@@ -1033,7 +1035,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   } catch (error) {
     // An unverified startup cleanup keeps the staging tree with the rest of the holder's resources.
     const proof = recheck;
-    if (error instanceof MxcProtectedNameLimitationError && proof && input.retainProtectedNameProof) {
+    if (isMxcHostLimitation(error) && proof && input.retainProtectedNameProof) {
       input.retainProtectedNameProof({
         ...proof,
         assertCurrent: () => {

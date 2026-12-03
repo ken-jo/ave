@@ -1,9 +1,9 @@
 // Blocking hooks fail closed on command failures; successful commands may be silent or return decisions, and exit 2 uses stderr as denial feedback. Shell admission, sandbox policy, safe env and caller-side DLP apply; hook allows never upgrade upstream denies (docs/guides/user-hooks.md).
 // Generic argv never passes through an implicit shell; legacy scripts keep the resolved interpreter path.
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { startTrustedWindowsExtension, windowsExtensionCanClassifyProtectedName, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
+import { startTrustedWindowsExtension, windowsExtensionCanClassifyExternalImage, windowsExtensionCanClassifyProtectedName, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
-import { MxcProcessCleanupError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
+import { isMxcHostLimitation, MxcProcessCleanupError, type MxcHostLimitation, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
@@ -455,6 +455,8 @@ export async function runOneHookScript(
         egressOwner: hookEgressOwner,
         ...(extensionPluginId !== undefined && windowsExtensionCanClassifyProtectedName({ kind: "plugin-hook", hookInvocation })
           ? { allowProtectedNameLimitation: true } : {}),
+        ...(extensionPluginId !== undefined && windowsExtensionCanClassifyExternalImage({ kind: "plugin-hook", hookInvocation })
+          ? { allowExternalImageLimitation: true } : {}),
         ...(retainProtectedNameProof ? { retainProtectedNameProof: (proof: MxcProtectedNameProof) => retainProtectedNameProof({
           ...proof,
           assertCurrent: () => {
@@ -472,12 +474,12 @@ export async function runOneHookScript(
         attempt?.live();
         return holder;
       };
-      let limitation: MxcProtectedNameLimitationError | undefined;
+      let limitation: MxcHostLimitation | undefined;
       if (containedRoute) {
         try {
           contained = await startMxc();
         } catch (error) {
-          if (process.platform !== "win32" || extensionPluginId === undefined || !(error instanceof MxcProtectedNameLimitationError)) throw error;
+          if (process.platform !== "win32" || extensionPluginId === undefined || !isMxcHostLimitation(error)) throw error;
           limitation = error;
         }
       }

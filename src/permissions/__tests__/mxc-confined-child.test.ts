@@ -311,6 +311,37 @@ afterEach(async () => {
 });
 
 describe("native confined holder admission", () => {
+  it.each(["desktop", "headless", "line break"] as const)("orders the system node.exe image refusal for %s", async mode => {
+    const { getConfiguredHostResources } = await import("../../main/host-resources.js");
+    const resources = getConfiguredHostResources();
+    configureHostResources({ resourcePath: "C:\\Ave\\resources", isPackaged: true });
+    const command = "C:\\Program Files\\nodejs\\node.exe";
+    const allowRead = [win32.dirname(command), "C:\\Windows"];
+    state.admit.mockReturnValue({ model: mxcPolicyModel({
+      allowRead, allowWrite: ["D:\\work"], denyRead: [], denyWrite: [], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const { MxcImagePathUnverifiedError } = await import("../mxc-extension-errors.js");
+    state.spawn.mockImplementationOnce(async () => { throw new MxcImagePathUnverifiedError(); });
+    const launch = {
+      ...spec(), command, allowRead, args: mode === "line break" ? ["bad\nargument"] : [],
+      allowExternalImageLimitation: mode !== "headless",
+    };
+    try {
+      const refusal = await spawnMxcConfinedChild(launch).catch((error: unknown) => error);
+      if (mode === "desktop") {
+        expect(refusal).toMatchObject({ name: "MxcExternalImageLimitationError", code: "image-path-unverified", image: command });
+        expect(state.lease).not.toHaveBeenCalled();
+      } else if (mode === "line break") {
+        expect(refusal).toMatchObject({ message: "Container arguments contain a forbidden control character" });
+        expect(state.lease).not.toHaveBeenCalled();
+      } else {
+        expect(refusal).toMatchObject({ name: "MxcImagePathUnverifiedError", code: "image-path-unverified" });
+      }
+    } finally {
+      configureHostResources(resources ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+    }
+  });
+
   it.each([
     ["an ancestor is inside the grant", "D:\\work\\nested\\private", undefined],
     ["case and trailing separators differ", "d:\\WORK\\Nested\\Private\\", undefined],

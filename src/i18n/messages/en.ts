@@ -3454,6 +3454,7 @@ export const en = {
   "extensionStartCard.allow": "Allow",
   "extensionStartCard.windowsCwd": "Working directory {cwd}",
   "extensionStartCard.windowsProtectedName": "The container cannot enforce a required protected name",
+  "extensionStartCard.windowsExternalImage": "The container cannot verify an executable outside the app installation",
   "extensionStartCard.windowsUnsupported": "The host does not support the isolation backend",
   "extensionStartCard.windowsUnconfined": "Run with your Windows permissions (unconfined)",
   "extensionStartCard.windowsRunOnce": "Run once",

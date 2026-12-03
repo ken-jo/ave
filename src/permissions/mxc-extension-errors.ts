@@ -72,6 +72,21 @@ export class MxcImagePathUnverifiedError extends MxcProcessContractError {
   }
 }
 
+export class MxcExternalImageLimitationError extends MxcImagePathUnverifiedError {
+  readonly scope: ProtectedNameScope = [];
+
+  constructor(readonly image: string, readonly backendLossEpoch: number) {
+    super();
+    this.name = "MxcExternalImageLimitationError";
+  }
+}
+
+export type MxcHostLimitation = MxcProtectedNameLimitationError | MxcExternalImageLimitationError;
+
+export function isMxcHostLimitation(error: unknown): error is MxcHostLimitation {
+  return error instanceof MxcProtectedNameLimitationError || error instanceof MxcExternalImageLimitationError;
+}
+
 export class MxcInstallAclWeakError extends MxcProcessContractError {
   readonly code = "install-acl-weak";
   constructor(options?: ErrorOptions) {

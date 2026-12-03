@@ -29,6 +29,12 @@ const CAUSE_KEYS: Readonly<Record<ExtensionStartApprovalRow["cause"], string>> =
   "home-privacy-unverified": "extensionStartCard.causeHomePrivacy",
 };
 
+const WINDOWS_CAUSE_KEYS = {
+  "writable-deny-ancestor": "extensionStartCard.windowsProtectedName",
+  "mxc-base-container-unavailable": "extensionStartCard.windowsUnsupported",
+  "image-path-unverified": "extensionStartCard.windowsExternalImage",
+} as const;
+
 export function ExtensionStartApprovalCard({ request, conversationLabel, interactionLocked = false, onDecide }: {
   request: ApprovalRequest;
   conversationLabel: string;
@@ -89,8 +95,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                     <div className="min-w-0 space-y-0.5">
                       <p className="min-w-0 break-all font-mono text-xs font-semibold" data-testid="extension-start-label">{label}</p>
                       <p className="min-w-0 break-words text-xs text-muted-foreground">{t(KIND_KEYS[row.kind])} · {t(trusted === undefined
-                        ? CAUSE_KEYS[row.cause] : trusted.reason === "writable-deny-ancestor"
-                          ? "extensionStartCard.windowsProtectedName" : "extensionStartCard.windowsUnsupported")}</p>
+                        ? CAUSE_KEYS[row.cause] : WINDOWS_CAUSE_KEYS[trusted.reason])}</p>
                       {trusted === undefined ? null : (
                         <div className="min-w-0 space-y-1 text-xs">
                           <p>{t("extensionStartCard.windowsUnconfined")}</p>
@@ -123,7 +128,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                         data-testid="extension-start-allow" onClick={() => setPicked((current) => ({ ...current, [row.id]: "yes" }))}>
                         {t(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce")}
                       </Button>
-                      {trusted === undefined ? null : (
+                      {trusted === undefined || trusted.reason === "image-path-unverified" ? null : (
                         <Button size="sm" variant={choices[row.id] === "trust-definition" ? "default" : "outline"}
                           aria-pressed={choices[row.id] === "trust-definition"} disabled={locked}
                           data-testid="extension-start-trust-definition" onClick={() => setPicked((current) => ({ ...current, [row.id]: "trust-definition" }))}>

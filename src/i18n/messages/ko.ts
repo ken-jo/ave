@@ -3456,6 +3456,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "extensionStartCard.allow": "허용",
   "extensionStartCard.windowsCwd": "작업 디렉터리 {cwd}",
   "extensionStartCard.windowsProtectedName": "컨테이너에서 필수 보호 이름을 적용할 수 없음",
+  "extensionStartCard.windowsExternalImage": "컨테이너에서 앱 설치 경로 외부의 실행 파일을 검증할 수 없음",
   "extensionStartCard.windowsUnsupported": "이 호스트가 격리 백엔드를 지원하지 않음",
   "extensionStartCard.windowsUnconfined": "내 Windows 권한으로 실행 (격리되지 않음)",
   "extensionStartCard.windowsRunOnce": "이번 한 번 실행",

@@ -32,7 +32,7 @@ import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { __resetExtensionStartsForTest, listPendingExtensionStarts, mcpStdioStartKey, setExtensionStartAsker, settlePendingExtensionStarts } from "../extension-start-consent.js";
-import { MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type MxcProtectedNameProof } from "../mxc-extension-errors.js";
+import { MxcExternalImageLimitationError, MxcImagePathUnverifiedError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type MxcProtectedNameProof } from "../mxc-extension-errors.js";
 import { isMcpServerWrapped } from "../sandbox-capability.js";
 import { assertMxcSupervisorPayloadStatic } from "../mxc-extension-process.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
@@ -1517,56 +1517,90 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     return limitation;
   }
 
-  it("writes no AVJC when the MCP image resolved on PATH changes during approval", async () => {
+  it.each(["protected-name", "external-image"])("writes no AVJC when the MCP image resolved on PATH changes during %s approval", async cause => {
     const limitation = setupProtectedNameLimitation();
     const firstDirectory = join(cwd, "first");
     const approvedDirectory = join(cwd, "approved");
     mkdirSync(firstDirectory);
     mkdirSync(approvedDirectory);
-    const approvedImage = join(approvedDirectory, "fixture-server.exe");
-    const otherImage = join(firstDirectory, "fixture-server.exe");
+    const name = cause === "external-image" ? "node.exe" : "fixture-server.exe";
+    const approvedImage = join(approvedDirectory, name);
+    const otherImage = join(firstDirectory, name);
     writeFileSync(approvedImage, "first fixture image");
     vi.stubEnv("PATH", [firstDirectory, approvedDirectory].join(";"));
     const resolved: string[] = [];
+    const assertCurrent = vi.fn((holderCommand: string, environment: Readonly<Record<string, string>>, image: string) => {
+      expect(resolveHostProgram(holderCommand, environment)).toBe(image);
+    });
     runtime.spawnHolder.mockImplementation(async (holder: {
       command: string;
       args: readonly string[];
       baseEnv: Readonly<Record<string, string>>;
+      allowExternalImageLimitation?: boolean;
       retainProtectedNameProof?: (proof: MxcProtectedNameProof) => void;
     }) => {
       const image = resolveHostProgram(holder.command, holder.baseEnv);
       resolved.push(image);
       holder.retainProtectedNameProof?.({
         invocation: fixtureInvocation(image, holder.args, holder.baseEnv),
-        assertCurrent: () => { expect(resolveHostProgram(holder.command, holder.baseEnv)).toBe(image); },
+        assertCurrent: () => { assertCurrent(holder.command, holder.baseEnv, image); },
         release: async () => {},
       });
-      throw limitation;
+      if (cause === "protected-name") throw limitation;
+      if (!holder.allowExternalImageLimitation) throw new MxcImagePathUnverifiedError();
+      throw new MxcExternalImageLimitationError(image, getWindowsContainerBackendLossEpoch());
     });
     setExtensionStartAsker({
       ask: async ([request]) => {
         expect(request?.trustedWindows?.command).toBe(approvedImage);
-        writeFileSync(otherImage, "second fixture image");
+        if (cause === "external-image") expect(request?.trustedWindows?.reason).toBe("image-path-unverified");
+        if (cause === "protected-name") writeFileSync(otherImage, "second fixture image");
         return new Map([[request!.key, "yes"]]);
       },
       notify: () => {},
     });
     const writeAvjc = vi.fn();
     runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      if (cause === "external-image") writeFileSync(otherImage, "second fixture image");
       admission.assertCreate();
       writeAvjc("AVJC");
       throw new Error("Fixture reached create");
     });
     const id = "protected-name-path-change";
-    const name = "fixture-server";
     const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, name)]));
-    const client = new McpClient({ id, transport: "stdio", command: name, cwd }, governance, new ToolRegistry(), unusedNetworkFetch);
+    const script = join(cwd, "server.js");
+    writeFileSync(script, "fixture script");
+    const client = new McpClient({ id, transport: "stdio", command: name, cwd, args: cause === "external-image" ? [script] : [] },
+      governance, new ToolRegistry(), unusedNetworkFetch);
 
     const failure = await runWithWindowsExtensionDesktopOwner("local", signal.signal, () => client.connect()).catch((error: unknown) => error);
-    expect(resolved).toEqual([approvedImage, otherImage]);
+    expect(resolved).toEqual([approvedImage, cause === "protected-name" ? otherImage : approvedImage]);
     expect(runtime.spawn).toHaveBeenCalledOnce();
     expect(writeAvjc).not.toHaveBeenCalled();
-    expect(failure).toMatchObject({ message: "Trusted Windows extension start was refused" });
+    if (cause === "external-image") expect(assertCurrent).toHaveBeenCalledOnce();
+    else expect(failure).toMatchObject({ message: "Trusted Windows extension start was refused" });
+  });
+
+  it("keeps the ordinary system node.exe refusal for headless MCP", async () => {
+    setupProtectedNameLimitation();
+    const image = join(cwd, "node.exe");
+    writeFileSync(image, "fixture image");
+    vi.stubEnv("PATH", cwd);
+    runtime.spawnHolder.mockImplementationOnce(async (holder: { allowExternalImageLimitation?: boolean }) => {
+      if (holder.allowExternalImageLimitation) throw new MxcExternalImageLimitationError(image, getWindowsContainerBackendLossEpoch());
+      throw new MxcImagePathUnverifiedError();
+    });
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const id = "headless-system-node";
+    const name = "node.exe";
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, name)]));
+    const client = new McpClient({ id, transport: "stdio", command: name, cwd }, governance, new ToolRegistry(), unusedNetworkFetch);
+    const failure = await runWithWindowsExtensionDesktopOwner("local", signal.signal, () =>
+      turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: true }, () => client.connect())).catch((error: unknown) => error);
+    expect(failure).toMatchObject(new MxcImagePathUnverifiedError());
+    expect(ask).not.toHaveBeenCalled();
+    expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
   it.each<{ kind: string; policy?: Omit<TurnExtensionPolicy, "allowExternalHooks"> }>([

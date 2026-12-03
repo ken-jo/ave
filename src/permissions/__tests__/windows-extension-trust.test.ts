@@ -71,6 +71,22 @@ describe("exact Windows launch trust", () => {
 });
 
 describe("one-use Windows launch authority", () => {
+  it("requires a fresh once-only answer for a PATH-resolved external image", async () => {
+    const ask = vi.fn<ExtensionStartAsker["ask"]>(async rows => new Map(rows.map(row => [row.key, "yes"])));
+    ask.mockImplementationOnce(async rows => new Map(rows.map(row => [row.key, "trust-definition"])));
+    const { input, write } = approvalFixture(ask);
+    const external = { ...input, start: { ...input.start,
+      trustedWindows: { ...input.start.trustedWindows, reason: "image-path-unverified" as const },
+    } };
+
+    expect(await authorizeTrustedWindowsStart(external)).toBeUndefined();
+    expect(write).not.toHaveBeenCalled();
+    expect((await authorizeTrustedWindowsStart(external))?.spend()).toBe(true);
+    expect((await authorizeTrustedWindowsStart(external))?.spend()).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(3);
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("spends a run-once answer once without saving trust", async () => {
     const { input, write } = approvalFixture(async rows => new Map(rows.map(row => [row.key, "yes"])));
     const authorization = await authorizeTrustedWindowsStart(input);

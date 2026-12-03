@@ -41,7 +41,7 @@ export interface TrustedWindowsExtensionDisclosure {
   readonly command: string;
   readonly argv: readonly string[];
   readonly cwd: string;
-  readonly reason: "writable-deny-ancestor" | "mxc-base-container-unavailable";
+  readonly reason: "writable-deny-ancestor" | "mxc-base-container-unavailable" | "image-path-unverified";
 }
 
 /** One start on the shared extension-start card. `id` names the row for this card only; the host keeps what it stands for. */
@@ -72,7 +72,7 @@ export function extensionStartApprovalRows(args: unknown): readonly ExtensionSta
       const { source, command, argv, cwd, reason } = trustedWindows as Record<string, unknown>;
       if (typeof source !== "string" || typeof command !== "string" || typeof cwd !== "string"
         || !Array.isArray(argv) || !argv.every(value => typeof value === "string")
-        || (reason !== "writable-deny-ancestor" && reason !== "mxc-base-container-unavailable")) return undefined;
+        || (reason !== "writable-deny-ancestor" && reason !== "mxc-base-container-unavailable" && reason !== "image-path-unverified")) return undefined;
       rows.push({ ...row, trustedWindows: { source, command, argv, cwd, reason } });
     }
   }
