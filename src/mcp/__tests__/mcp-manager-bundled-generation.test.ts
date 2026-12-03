@@ -215,7 +215,7 @@ describe("McpManager bundled generation", () => {
     },
   );
 
-  it.runIf(process.platform === "win32").each(["starts", "fails", "is denied"] as const)(
+  it.runIf(process.platform === "win32").each(["starts", "fails", "is denied", "resumes with confinement"] as const)(
     "stages a bundled stdio candidate that %s with a new credential before retiring the incumbent", async (startup) => {
       const ref = { kind: "plugin", name: "stdio-kit" } as const;
       let credential = "fixture-old";
@@ -243,15 +243,16 @@ describe("McpManager bundled generation", () => {
       const key = mcpStdioStartKey(projection.serverId);
       const connecting = deferred<void>();
       const finishStart = deferred<void>();
+      let confined = false;
       beforeConnect.mockImplementationOnce(async () => {
         connecting.resolve();
         await finishStart.promise;
         if (startup === "fails") throw new Error("Candidate startup failed");
-        if (startup === "is denied") {
+        if (startup === "is denied" || startup === "resumes with confinement") {
           throw new TrustedWindowsDesktopRequiredError({ key, identity: "fixture" }, {
             cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" },
             generation: "fixture",
-          }, () => "no-backend");
+          }, () => confined ? "confined" : "no-backend");
         }
       });
       const replacing = manager.setBundledApiKey(ref, "notes", "fixture-new");
@@ -262,6 +263,42 @@ describe("McpManager bundled generation", () => {
       } finally {
         finishStart.resolve();
         await replacing;
+      }
+      if (startup === "resumes with confinement") {
+        try {
+          expect(listPendingExtensionStarts()).toMatchObject([{ key, state: "pending" }]);
+          expect(disconnect).toHaveBeenCalledTimes(1);
+          confined = true;
+          const retryConnecting = deferred<void>();
+          const finishRetry = deferred<void>();
+          beforeConnect.mockImplementationOnce(async () => {
+            retryConnecting.resolve();
+            await finishRetry.promise;
+          });
+          const toolAtRetirement = vi.fn(() => registry.listAll()[0]);
+          disconnect.mockImplementationOnce(async () => { toolAtRetirement(); });
+          const retry = trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
+            () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
+          try {
+            await Promise.race([retryConnecting.promise, retry]);
+            expect(disconnect).toHaveBeenCalledTimes(1);
+            expect(registry.listAll()).toEqual([incumbentTool]);
+          } finally {
+            finishRetry.resolve();
+            await retry;
+          }
+          expect(beforeConnect).toHaveBeenCalledTimes(3);
+          expect(listPendingExtensionStarts()).toEqual([]);
+          expect(registry.listAll()).toHaveLength(1);
+          const [replacementTool] = registry.listAll();
+          expect(replacementTool).not.toBe(incumbentTool);
+          expect(disconnect).toHaveBeenCalledTimes(2);
+          expect(toolAtRetirement.mock.results[0]?.value).toBe(replacementTool);
+        } finally {
+          dropExtensionStart(key);
+          await manager.disconnectBundledGeneration(owner.pluginId, owner.generationId);
+        }
+        return;
       }
       if (startup === "is denied") {
         try {

@@ -1343,11 +1343,15 @@ export class McpManager {
       return;
     }
     const stableId = bundledConfigId(packageRef, name);
+    await this.runBundledReconnect(stableId, () => source.reconnect(packageRef.name, name), oauthCandidate);
+  }
+
+  private async runBundledReconnect(stableId: string, reconnect: () => Promise<void>, oauthCandidate?: McpOAuthSession): Promise<void> {
     const finalizations: Promise<Error | undefined>[] = [];
     let results: (Error | undefined)[];
     try {
       runMcpAdmittedTurn(() => undefined, this.admitConfigEffect);
-      await this.bundledReconnect.run({ stableId, finalizations, oauthCandidate }, () => source.reconnect(packageRef.name, name));
+      await this.bundledReconnect.run({ stableId, finalizations, oauthCandidate }, reconnect);
     } finally {
       results = await Promise.all(finalizations);
     }
@@ -1620,18 +1624,23 @@ export class McpManager {
                   }
                   return;
                 }
-                let prepared: PreparedBundledMcpGeneration | undefined;
                 try {
-                  prepared = await this.prepareBundledGeneration(owner, [projection], trust, {
-                    signal: turnSignal, targetServerId: connectConfig.id,
-                    isGenerationCurrent: options?.isGenerationCurrent, assertTakeoverCurrent: assertCurrent,
+                  if (!bundledEntry) throw new Error("bundled MCP approval is missing its package identity");
+                  const stableId = bundledConfigId(this.packageRefFromApproval(bundledEntry.package), bundledEntry.server);
+                  await this.runBundledReconnect(stableId, async () => {
+                    const prepared = await this.prepareBundledGeneration(owner, [projection], trust, {
+                      signal: turnSignal, targetServerId: connectConfig.id,
+                      isGenerationCurrent: options?.isGenerationCurrent, assertTakeoverCurrent: assertCurrent,
+                    });
+                    try {
+                      assertCurrent();
+                      turnSignal?.throwIfAborted();
+                      this.publishBundledGeneration(prepared);
+                    } catch (retryError) {
+                      await this.discardBundledGeneration(prepared);
+                      throw retryError;
+                    }
                   });
-                  assertCurrent();
-                  turnSignal?.throwIfAborted();
-                  this.publishBundledGeneration(prepared);
-                } catch (retryError) {
-                  if (prepared) await this.discardBundledGeneration(prepared);
-                  throw retryError;
                 } finally {
                   const pending = this.bundledStarts.get(connectConfig.id);
                   if (pending?.start === start) pending.drop();
