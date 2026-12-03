@@ -50,6 +50,12 @@ const EXISTING_WRITERS = [
 ];
 
 const AUTHORITY_WRITER_PROBES = [
+  ["src/marketplace/content/future-cleanup.ts", 'import { rm as discard } from "node:fs/promises"; discard("fixture", { recursive: true });', "in place of rm"],
+  ["src/marketplace/sources/future-repair.ts", 'import * as fs from "node:fs/promises"; fs["rename"]("source", "trash");', "in place of rename"],
+  ["src/ipc/domains/git-marketplace.ts", 'import { bindAveHomeFiles } from "../../shared/ave-home-authority.js"; bindAveHomeFiles("asset").remove("asset");', "in place of remove"],
+  ["src/boot.ts", 'const { unlink: erase } = await import("node:fs/promises"); erase("snapshot");', "in place of unlink"],
+  ["src/marketplace/content/future-ledger.ts", 'import { writeFile as replace } from "node:fs/promises"; replace("ledger.json", "{}");', "in place of replace"],
+  ["src/marketplace/sources/future-ledger.ts", 'import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js"; writeAuthorityFileAtomicAtPath("ledger.json", "{}");', "in place of writeAuthorityFileAtomicAtPath"],
   ["src/main/future-configuration-effect.ts", 'import { withAveHomeConfigurationWrite as write } from "../shared/ave-home-configuration-access.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
   ["src/main/future-settings-directory.ts", 'import { prepareAppSettingsDirectory } from "../shared/ave-home-authority.js"; import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],
   ["src/main/future-authority-options.ts", 'import { openFeatureNamespace as open } from "./storage/feature-namespace.js"; const options = { role: "authority" } as const; open("future", undefined, options); import { writeFileSync } from "node:fs";', "node:fs: writeFileSync"],

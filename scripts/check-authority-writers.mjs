@@ -1,3 +1,4 @@
+import { contentRemovalViolations } from "./lib/content-removal-gate.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
@@ -273,6 +274,7 @@ function isAuthorityDependency(entry, source) {
 
 // These adapters implement the checked effects and may depend directly on the OS.
 const authorityAdapters = new Set([
+  "src/marketplace/content/removal.ts",
   "src/main/storage/feature-namespace.ts",
   "src/main/storage/rewrite-keeping-bytes.ts",
   // Lock ownership is established before the Ave home can be sealed.
@@ -311,6 +313,10 @@ do {
 } while (changed);
 for (const file of paths) {
   const source = sources.get(resolve(file));
+  for (const violation of contentRemovalViolations(file, source)) {
+    console.error(`${file}: use the content absence proof in place of ${violation}`);
+    process.exitCode = 1;
+  }
   if (authorityAdapters.has(file)) continue;
   if (!namedBoundaries.has(file) && !importsByFile.get(file).some((entry) => isAuthorityDependency(entry, source))) continue;
   for (const violation of violations(source)) {

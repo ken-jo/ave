@@ -1,9 +1,10 @@
 // Keep the effect and its single-use authorization together. A proof cannot be
 // redirected to a different path, replacement document, or credential slot.
 import { lstatSync } from "node:fs";
-import { readdir, rename, rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { renameDirectoryOnce } from "../../lib/transient-fs-lock-retry.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { bindAveHomeFiles, replaceAveHomeAuthorityFileIf, retryAveHomeRename } from "../../shared/ave-home-authority.js";
@@ -89,12 +90,13 @@ function isMarketplaceScratch(path: string): boolean {
 /** The caller supplies the current reachability check for its owning authority. */
 export function proveRemoval(target: Removal, check: CheckAbsence): Promise<ContentAbsenceProof | undefined>;
 export function proveRemoval(target: SynchronousReplacement): ContentAbsenceProof | undefined;
-export function proveRemoval(target: Removal | SynchronousReplacement, check?: CheckAbsence) {
+export function proveRemoval(target: Removal | SynchronousReplacement, check?: CheckAbsence): ContentAbsenceProof | undefined | Promise<ContentAbsenceProof | undefined> {
   if (target.kind === "replace-synchronous") {
-    const [path, body, current, mode, staged, publish] = target.arguments;
+    const [path, , current] = target.arguments;
     const before = identity(path);
-    const valid = () => isDeepStrictEqual(before, identity(path)) && current();
-    return mintProof(() => replaceAveHomeAuthorityFileIf(path, body, valid, mode, staged, publish));
+    const args: Replacement = [...target.arguments];
+    args[2] = () => isDeepStrictEqual(before, identity(path)) && current();
+    return mintProof(() => replaceAveHomeAuthorityFileIf(...args));
   }
   if (!check) throw new Error("Content removal requires an absence check");
   return proveAsyncRemoval(target, check);
@@ -129,9 +131,9 @@ async function proveAsyncRemoval(target: Removal, check: CheckAbsence): Promise<
         break;
       }
       case "move":
-        await retryAveHomeRename(effect.path, effect.destination, async (from, to) => {
+        await retryAveHomeRename(effect.path, effect.destination, async () => {
           if (!await validate()) throw new Error("Content move evidence changed");
-          await rename(from, to);
+          await renameDirectoryOnce(effect.path, effect.destination);
         });
         break;
       case "tree":

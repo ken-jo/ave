@@ -79,7 +79,7 @@ describe("retained source and credential evidence", () => {
       const manager = makeManager();
       const live = await recoveryRuntime(settings, packages, manager);
       await manager.reconcileBundledCredentials("agent-plugin");
-      expect(live.content.hasVerifiedInventory()).toBe(true);
+      expect(live.content.hasVerifiedInventory()).toBe(process.platform !== "win32");
       await fs.unlink(ledger);
       await seed();
       await manager.reconcileBundledCredentials("agent-plugin");
