@@ -442,7 +442,6 @@ export async function runOneHookScript(
           command: resolveHostProgram(spawnCmd, spawnEnv), args: spawnArgs,
           scripts: runnable.fileDependencies?.map(file => resolve(cwd, file)) ?? [],
           cwd, environment: Object.fromEntries(Object.entries(spawnEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-          isolation: "optional",
           ...(abortSignal ? { signal: abortSignal } : {}),
           ...(assertCommandAllowed ? { assertDenyRules: assertCommandAllowed } : {}),
           assertCurrent: assertHookStillAdmitted,

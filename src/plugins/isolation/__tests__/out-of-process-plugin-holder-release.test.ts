@@ -337,7 +337,7 @@ it.runIf(process.platform === "win32")("uses the ordinary boundary and framed pr
   const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
   const denied = join(root, "protected");
   const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
-    [{ denied, grant: root, kind: "required-protected-name" }]);
+    [{ denied, grant: root, kind: "required-protected-name", identities: [] }]);
   const prepareMxcChild = vi.fn(async () => { throw limitation; });
   const { register } = registration();
   const onChildSpawned = vi.fn();

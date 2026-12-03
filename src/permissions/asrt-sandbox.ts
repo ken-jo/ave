@@ -1529,6 +1529,12 @@ export function isPluginWorkerConfinementActive(): boolean {
   return active && isPluginWorkerConfinementRequestedAtBoot() && !holderConfinementIsExternal;
 }
 
+export function isWindowsExtensionAccountConfinementActive(): boolean {
+  const plan = getExtensionBackendPlan();
+  return process.platform === "win32" && plan?.selectedBackend === "srt-win" && plan.readiness === "fallback"
+    && isPluginWorkerConfinementActive();
+}
+
 /** What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it. */
 export function probeExtensionStart(holder?: "worker"): ExtensionStartRecheck {
   try {

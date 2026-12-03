@@ -13,6 +13,7 @@ import { deferExtensionStart, settlePendingExtensionStarts, trustedWindowsDeskto
 
 const state = vi.hoisted(() => ({
   selected: true,
+  accountConfinement: false,
   startTrusted: vi.fn(),
   gateActive: true,
   holderSpawn: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
 vi.mock("../../permissions/asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../../permissions/asrt-sandbox.js")>(),
   isPluginWorkerConfinementActive: () => state.gateActive,
+  isWindowsExtensionAccountConfinementActive: () => state.accountConfinement,
   assertExtensionStartAllowed: () => undefined,
   cleanupAsrtSandboxAfterCommand: async () => undefined,
 }));
@@ -103,6 +105,7 @@ function client(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   setProcessPlatform("win32");
   state.selected = true;
+  state.accountConfinement = false;
   state.gateActive = true;
   state.startTrusted.mockReset();
   state.holderSpawn.mockReset();
@@ -117,25 +120,27 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
-  it.each(["confined", "unproven"] as const)("keeps a deferred exact start exclusive when the backend is %s", async outcome => {
+  it.each(["confined", "account", "unproven"] as const)("keeps a deferred exact start exclusive when the backend is %s", async outcome => {
     const id = `deferred-exact-${outcome}`;
     const instance = client({ id, command: process.execPath });
     const server = containedServer(LEGACY_HANDSHAKE);
     state.selected = outcome === "confined";
+    state.accountConfinement = outcome === "account";
     state.holderSpawn.mockResolvedValue(server.holder);
     state.legacySpawn.mockRejectedValue(new Error("Legacy start reached"));
     deferExtensionStart({
       key: `mcp-stdio:${id}`, identity: id, kind: "mcp-stdio", label: id, cause: "no-backend",
       trustedWindowsTakeover: { cause: { kind: "unsupported-isolation-backend", code: "mxc-base-container-unavailable" }, generation: id },
-      recheck: () => outcome === "confined" ? "confined" : "no-backend",
+      recheck: () => outcome === "unproven" ? "no-backend" : "confined",
       retry: () => instance.connect(),
     });
     try {
-      if (outcome === "confined") await settlePendingExtensionStarts();
+      if (outcome !== "unproven") await settlePendingExtensionStarts();
       else await trustedWindowsDesktopOwner.run({ sessionId: "desktop" },
         () => settlePendingExtensionStarts({ sessionId: "desktop", attended: true }));
       expect(state.holderSpawn).toHaveBeenCalledTimes(outcome === "confined" ? 1 : 0);
-      expect(state.legacySpawn).not.toHaveBeenCalled();
+      if (outcome === "account") expect(state.legacySpawn).toHaveBeenCalled();
+      else expect(state.legacySpawn).not.toHaveBeenCalled();
     } finally {
       await instance.disconnect();
     }

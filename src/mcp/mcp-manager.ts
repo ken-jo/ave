@@ -785,6 +785,7 @@ export class McpManager {
         : managedConfig;
 
     const admitStart = stageWindows ? () => {
+      if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       this.admitConfigEffect();
       if (selected) {
         if (mcpLaunchFingerprint(connectConfig) !== launchFingerprint) throw new Error("MCP launch is no longer selected");
@@ -833,8 +834,7 @@ export class McpManager {
     let finalizePublication: Promise<void> | undefined;
     try {
       runMcpAdmittedTurn(() => undefined, admitStart);
-      const retireStdio = stageWindows && config.transport === "stdio" && existing !== undefined;
-      if (retireStdio) {
+      if (stageWindows && config.transport === "stdio" && existing !== undefined) {
         await existing.disconnect();
         if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
         this.clients.delete(config.id);

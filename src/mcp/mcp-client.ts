@@ -1,6 +1,6 @@
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
-import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -66,6 +66,7 @@ import {
 } from "../main/managed-child-processes.js";
 import {
   isPluginWorkerConfinementActive,
+  isWindowsExtensionAccountConfinementActive,
   assertExtensionStartAllowed,
   cleanupAsrtSandboxAfterCommand,
 } from "../permissions/asrt-sandbox.js";
@@ -1863,7 +1864,8 @@ class StdioTransport implements McpTransport {
     }
     const platformCandidate = windowsExtensionPlatformCandidate();
     const retry = getTrustedWindowsRetry(mcpStdioStartKey(this.config.id));
-    if (retry && !limitation && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")) {
+    if (retry && !limitation && !isWindowsExtensionAccountConfinementActive()
+      && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")) {
       throw new Error("The deferred Windows MCP admission no longer stands");
     }
     if (limitation || platformCandidate) {
@@ -1878,7 +1880,7 @@ class StdioTransport implements McpTransport {
         source: this.config.bundledPayloadRoot ?? this.config.marketplacePayloadRoot ?? "user",
         generation: mcpStdioStartIdentity(this.config),
         command, args: spawnCommand.args, scripts: scripts ?? [], allowRememberedTrust: scripts !== undefined,
-        cwd, environment: safeEnvironment, isolation: "optional",
+        cwd, environment: safeEnvironment,
         ...(this.assertWindowsLaunchAllowed ? { assertDenyRules: this.assertWindowsLaunchAllowed } : {}),
         assertCurrent: () => {
           if (this.closedExternally) throw new Error("MCP transport is closing");
@@ -1894,8 +1896,8 @@ class StdioTransport implements McpTransport {
     // inherited stdio:["pipe","pipe","pipe"] passes stdin/stdout through, so MCP's newline-delimited framing survives. srt-win relays no stdin and grants no per-exec allow, so on Windows openWrapped hands the server to the host's stdio relay under a held ACL grant (openWrappedWindows). Gate OFF ⇒ the plain spawn below is UNCHANGED.
     // One crossing for this server start: it takes the consent waiting for it, if any, and spends it.
     const startKey = mcpStdioStartKey(this.config.id);
-    assertExtensionStartAllowed({ start: { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey), spend: true } });
-    if (isPluginWorkerConfinementActive()) {
+    assertExtensionStartAllowed({ start: { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: retry ? undefined : takeExtensionStartGrant(startKey), spend: true } });
+    if (retry ? isWindowsExtensionAccountConfinementActive() : isPluginWorkerConfinementActive()) {
       try {
         assertConfiguredLauncherEnvironment(holderEnv);
         await this.openWrapped(spawnCommand, baseEnv);
@@ -1914,6 +1916,7 @@ class StdioTransport implements McpTransport {
 
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
+    if (retry) throw new MxcProcessContractError("The deferred Windows MCP admission no longer stands");
     const executable = resolveHostProgram(spawnCommand.command, baseEnv);
     this.admitStart?.();
     this.process = spawn(executable, spawnCommand.args, {

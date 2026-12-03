@@ -15,7 +15,7 @@ import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError, type ExtensionStartUnconfinedCause } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
-import { getUserReadDenies, getUserWriteDenies, userReadDenyCovering } from "./asrt-sandbox.js";
+import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
 import { canonicalizePathForMatch } from "./sensitive-paths.js";
 import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
@@ -152,7 +152,7 @@ interface WindowsExtensionStart {
   readonly bootstrapArchive?: string;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
-  readonly isolation: "optional" | "required";
+  readonly isolation?: "optional" | "required";
   readonly confinedAncestor?: boolean;
   readonly signal?: AbortSignal;
   readonly assertDenyRules?: () => void;
@@ -261,7 +261,7 @@ export async function startTrustedWindowsExtension<T>(
       throw new TrustedWindowsDesktopRequiredError(
         { key: input.waitingKey, identity: startKey }, { cause, generation: input.generation },
         () => {
-          if (windowsExtensionContainerReady()) return "confined";
+          if (windowsExtensionContainerReady() || isWindowsExtensionAccountConfinementActive()) return "confined";
           return cause.kind === "unsupported-isolation-backend" && windowsExtensionPlatformCandidate()
             && isolationAllowsHost() && getAveHomePrivacyFailure() === undefined ? "no-backend" : "refused";
         },
@@ -299,8 +299,10 @@ export async function startTrustedWindowsExtension<T>(
     const containerReady = windowsExtensionContainerReady;
     const live = () => liveDefinition() && (ordinaryCurrent() || containerReady());
     const admission = admitWindowsExtensionStart({
-      definition: exact, ownerPresent: true, origin: "local-desktop", isolation: input.isolation, component: input.kind,
-      confinedAncestor: false, liveDeny: false, backend: cause.kind === "verified-mxc-limitation"
+      definition: exact, ownerPresent: true, origin: "local-desktop",
+      isolation: isolationAllowsHost() ? "optional" : "required", component: input.kind,
+      confinedAncestor: input.confinedAncestor === true || getExtensionBackendPlan()?.reason === "ancestor-already-admitted",
+      liveDeny: false, backend: cause.kind === "verified-mxc-limitation"
         ? { kind: "mxc-limitation", cause, current: ordinaryCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined }
         : { kind: "unsupported", cause, current: ordinaryCurrent(), helperHealthy: getAveHomePrivacyFailure() === undefined },
     });

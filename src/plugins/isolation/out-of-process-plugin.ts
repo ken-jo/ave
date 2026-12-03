@@ -33,6 +33,7 @@ import { createSandboxProcessHome } from "../../permissions/sandbox-process-home
 import {
   cleanupAsrtSandboxAfterCommand,
   isPluginWorkerConfinementActive,
+  isWindowsExtensionAccountConfinementActive,
   assertExtensionStartAllowed,
   outermostContainingRoots,
   pluginGrantPathsBeyondOwnRoots,
@@ -867,7 +868,7 @@ export function createOutOfProcessPluginFactory(
     const platformCandidate = spec.launch.kind === "entry" && windowsExtensionPlatformCandidate();
     const retry = getTrustedWindowsRetry(pluginChildStartKey(pluginId));
     const tryMxc = spec.prepareMxcChild !== undefined || (retry !== undefined && isMxcExtensionBackendSelected());
-    if (retry && (spec.launch.kind !== "entry" || (!tryMxc
+    if (retry && (spec.launch.kind !== "entry" || (!tryMxc && !isWindowsExtensionAccountConfinementActive()
       && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")))) {
       throw new MxcProcessContractError("The deferred Windows plugin admission no longer stands");
     }
@@ -877,7 +878,7 @@ export function createOutOfProcessPluginFactory(
     }
     const extensionStart = nativePath ? undefined : {
       identity: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: spec.launch.kind, integrity: spec.integrity }),
-      authority: spec.takeExtensionStart?.(),
+      authority: retry ? undefined : spec.takeExtensionStart?.(),
     };
     if (extensionStart) assertExtensionStartAllowed({ start: { key: pluginChildStartKey(pluginId), ...extensionStart } });
     // Refused before anything is spawned. `runtime/index.ts` refuses the same manifest at every load path; this is the spawn path's
@@ -956,7 +957,7 @@ export function createOutOfProcessPluginFactory(
             generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity: spec.integrity }),
             command: intent.command, args: intent.args, scripts: [childEntryPath, entryPath],
             ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
-            cwd: intent.cwd, environment: intent.baseEnv, isolation: "optional",
+            cwd: intent.cwd, environment: intent.baseEnv,
             assertCurrent: () => registration?.assertCurrent(),
             ...(limitation ? { limitation } : {}),
           }, startMxc);
