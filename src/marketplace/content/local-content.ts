@@ -65,6 +65,7 @@ function parseRegistrations(bytes: Buffer): LocalRegistration[] {
 type Capture = NonNullable<Awaited<ReturnType<typeof captureLocalCandidate>>>;
 type CapturedExecution = LocalExecutionCandidate["content"];
 interface PackageObservation { key: string; folder: FolderTree; content?: CapturedExecution }
+interface DirectoryWatch { watcher?: FSWatcher; sources: Set<string>; retryAvailable: boolean }
 
 interface LocalSource {
   id: string;
@@ -149,7 +150,7 @@ function message(error: unknown): string {
 export class LocalContent {
   private readonly sources = new Map<string, LocalSource>();
   private readonly recursiveWatch = process.platform === "win32" || process.platform === "darwin";
-  private readonly watchers = new Map<string, { watcher: FSWatcher; sources: Set<string> }>();
+  private readonly watchers = new Map<string, DirectoryWatch>();
   private readonly dirtySources = new Set<string>();
   private readonly revoking = new Set<string>();
   private tail = Promise.resolve();
@@ -392,7 +393,7 @@ export class LocalContent {
     this.sources.clear();
     this.pending = undefined;
     this.dirtySources.clear();
-    for (const { watcher } of this.watchers.values()) watcher.close();
+    for (const { watcher } of this.watchers.values()) watcher?.close();
     this.watchers.clear();
   }
 
@@ -409,38 +410,44 @@ export class LocalContent {
 
   private watchDirectory(source: LocalSource, path: string, paths: Set<string>, identity?: string): void {
     if (this.closed || this.revoking.has(source.id)) return;
-    const key = identity ? `${path}\0${identity}` : path;
+    const key = identity === undefined ? path : `root\0${identity}`;
     paths.add(key);
-    const existing = this.watchers.get(key);
-    if (existing) {
-      existing.sources.add(source.id);
-      return;
-    }
-    const sources = new Set([source.id]);
-    const onChange = () => {
-      if (this.closed || !sources.size) return;
-      for (const id of sources) this.dirtySources.add(id);
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => {
-        this.timer = undefined;
-        this.reloadWhenIdle();
-      }, WATCH_DELAY_MS);
-      this.timer.unref();
-    };
+    const entry: DirectoryWatch = this.watchers.get(key) ?? { sources: new Set(), retryAvailable: true };
+    entry.sources.add(source.id);
+    if (entry.watcher) return;
     try {
       // Windows may refuse to rename or delete the watched root itself. Unlink or
       // close Ave to release the handle. Entries inside the root can still change.
-      const watcher = watch(path, { persistent: false, recursive: this.recursiveWatch }, onChange);
-      this.watchers.set(key, { watcher, sources });
+      const watcher = watch(path, { persistent: false, recursive: identity !== undefined }, () => {
+        if (entry.watcher !== watcher) return;
+        entry.retryAvailable = true;
+        this.markWatchDirty(entry.sources);
+      });
+      entry.watcher = watcher;
+      this.watchers.set(key, entry);
       watcher.on("error", () => {
-        if (this.watchers.get(key)?.watcher !== watcher) return;
+        if (this.watchers.get(key) !== entry || entry.watcher !== watcher) return;
+        entry.watcher = undefined;
         watcher.close();
-        this.watchers.delete(key);
-        sources.clear();
+        // A replacement that fails without delivering a change must not loop.
+        if (!entry.retryAvailable) return;
+        entry.retryAvailable = false;
+        this.markWatchDirty(entry.sources);
       });
     } catch {
       // Manual reload remains available when watchers cannot be opened.
     }
+  }
+
+  private markWatchDirty(sources: ReadonlySet<string>): void {
+    if (this.closed || !sources.size) return;
+    for (const id of sources) this.dirtySources.add(id);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.reloadWhenIdle();
+    }, WATCH_DELAY_MS);
+    this.timer.unref();
   }
 
   private pruneWatches(id: string, retained?: ReadonlySet<string>): void {
@@ -448,7 +455,7 @@ export class LocalContent {
       if (retained?.has(key)) continue;
       sources.delete(id);
       if (sources.size) continue;
-      watcher.close();
+      watcher?.close();
       this.watchers.delete(key);
     }
   }
@@ -538,7 +545,6 @@ export class LocalContent {
       source.admitted = false;
       source.candidates.clear();
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
-        if (this.recursiveWatch) return;
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
         if (parent) this.watchDirectory(source, parent.root.path, watched);
         else if (source.workspaceRoot) this.watchDirectory(source, source.workspaceRoot.root.path, watched);

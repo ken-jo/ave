@@ -1,3 +1,4 @@
+import type { FSWatcher, WatchListener, WatchOptions } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,22 @@ import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
+const watched = new Map<string, FSWatcher>();
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  return {
+    ...actual,
+    watch(path: string, options: WatchOptions, listener: WatchListener<string>) {
+      const watcher = actual.watch(path, { ...options, encoding: "utf8" }, listener);
+      watched.set(path, watcher);
+      watcher.once("close", () => {
+        if (watched.get(path) === watcher) watched.delete(path);
+      });
+      return watcher;
+    },
+  };
+});
+
 let fixture: string;
 
 withSourceHostResources();
@@ -22,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  watched.clear();
   await rm(fixture, { recursive: true, force: true });
 });
 
@@ -313,6 +331,84 @@ it.each(["secondary idle boundary", "capture count", "project root recreation", 
     runtime.close();
     releaseSecondary();
     spy.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("discovers the first skill root created after workspace admission", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const workspace = join(fixture, "project");
+  const discovery = join(workspace, ".agents");
+  const root = join(discovery, "skills");
+  await mkdir(discovery, { recursive: true });
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const runtime = new LocalContent({
+    activity: createConversationActivityCoordinator(), skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+    workspaceAllowed: (path) => path === workspace,
+  });
+  try {
+    const source = await runtime.add(root, "skills", { workspace, automatic: true });
+    expect(source.candidates).toEqual([]);
+    const skill = join(root, "review");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nFirst save");
+    await vi.waitFor(() => expect(runtime.list(workspace)[0]?.candidates).toEqual(["review"]), { timeout: 2500 });
+    await vi.waitFor(() => expect(watched.has(discovery)).toBe(false));
+    expect(watched.has(root)).toBe(true);
+  } finally {
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("reopens a failed watcher at idle and bounds repeated failures", async () => {
+  const home = join(fixture, "profile");
+  vi.stubEnv("AVE_HOME", home);
+  const root = join(fixture, "review");
+  await mkdir(root);
+  const skills = new SkillStore({ userDir: join(home, "skills") });
+  const activity = createConversationActivityCoordinator();
+  const runtime = new LocalContent({
+    activity, skills,
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
+  });
+  let finish!: () => void;
+  const turn = activity.trackTurn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  try {
+    await runtime.add(root, "skills");
+    const first = watched.get(root);
+    if (!first) throw new Error("Expected an open watcher");
+    first.emit("error", new Error("Simulated watcher error"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(watched.has(root)).toBe(false);
+    finish();
+    await turn;
+    const replacement = await vi.waitFor(() => {
+      const watcher = watched.get(root);
+      if (!watcher || watcher === first) throw new Error("Expected a replacement watcher");
+      return watcher;
+    }, { timeout: 2000 });
+    await writeFile(join(root, "SKILL.md"), "---\nname: review\ndescription: Review code\n---\nLater save");
+    await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual(["review"]));
+    replacement.emit("error", new Error("Simulated watcher error"));
+    const retry = await vi.waitFor(() => {
+      const watcher = watched.get(root);
+      if (!watcher || watcher === replacement) throw new Error("Expected another replacement after a successful notification");
+      return watcher;
+    }, { timeout: 2000 });
+    retry.emit("error", new Error("Simulated watcher error"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(watched.has(root)).toBe(false);
+  } finally {
+    finish();
+    await turn;
+    runtime.close();
     vi.unstubAllEnvs();
   }
 });

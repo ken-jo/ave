@@ -18,6 +18,8 @@ const DRIVE = "Z:\\";
 const WORKSPACE = `${DRIVE}workspace`;
 const FOLDER = `${WORKSPACE}\\review`;
 const ALIAS = `${WORKSPACE}\\alias`;
+const DISCOVERY = `${WORKSPACE}\\.agents`;
+const SUBST_DRIVE = "Y:\\";
 const ENTRY = `${FOLDER}\\SKILL.md`;
 const originalPlatform = process.platform;
 let fixture: string;
@@ -26,10 +28,13 @@ const openWatches = new Map<string, Set<FSWatcher>>();
 let accessed: string[] | undefined;
 
 function isFixturePath(path: unknown): path is string {
-  return typeof path === "string" && path.startsWith(DRIVE);
+  return typeof path === "string" && (path.startsWith(DRIVE) || path.startsWith(SUBST_DRIVE));
 }
 
 function fixturePath<T>(path: T): T | string {
+  if (typeof path === "string" && path.startsWith(SUBST_DRIVE)) {
+    return join(fixture, "workspace", ...path.slice(SUBST_DRIVE.length).split("\\"));
+  }
   return isFixturePath(path) ? join(fixture, ...path.slice(DRIVE.length).split("\\")) : path;
 }
 
@@ -63,7 +68,7 @@ vi.mock("node:fs", async original => {
     watch: (path: string, options: { persistent: boolean; recursive?: boolean }, listener: (event: string, name: string | null) => void) => {
       const watcher = actual.watch(fixturePath(path), { ...options, encoding: "utf8" }, listener);
       if (isFixturePath(path)) {
-        expect(options.recursive).toBe(true);
+        expect(options.recursive).toBe(path !== DISCOVERY);
         const watchers = openWatches.get(path) ?? new Set();
         watchers.add(watcher);
         openWatches.set(path, watchers);
@@ -114,7 +119,7 @@ vi.mock("node:fs/promises", async original => {
 
 vi.mock("../../../main/windows-path-kind-launcher.js", async original => ({
   ...await original<typeof import("../../../main/windows-path-kind-launcher.js")>(),
-  queryDosDevice: async () => "\\Device\\HarddiskVolume1",
+  queryDosDevice: async (drive: string) => drive === SUBST_DRIVE.slice(0, 2) ? `\\??\\${WORKSPACE}` : "\\Device\\HarddiskVolume1",
   listWindowsFolder: async (path: string) => readdirSync(fixturePath(path)),
   statWindowsFolderEntry: async (path: string) => {
     const stat = lstatSync(path, { bigint: true });
@@ -221,7 +226,7 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
   });
 
   it("renames, deletes and recreates content inside an automatic root while watched", async () => {
-    const discovery = join(WORKSPACE, ".agents");
+    const discovery = DISCOVERY;
     const root = join(discovery, "skills");
     const nested = join(root, "review");
     await fs.mkdir(fixturePath(root), { recursive: true });
@@ -234,19 +239,19 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       const selector = skills.listCatalogSync()[0]?.name;
       if (!selector) throw new Error("Expected a discovered skill");
       expect((await skills.load(selector))?.body).toBe("First edit");
-      expect([...openWatches.keys()]).toEqual([root]);
+      expect([...openWatches.keys()]).toEqual([root, discovery]);
 
       const moved = join(root, "moved");
       await fs.rename(nested, moved);
       expect(await skills.load(selector)).toBeNull();
       await fs.writeFile(fixturePath(join(moved, "SKILL.md")), "---\nname: moved\ndescription: Review code\n---\nMoved");
-      await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual(["moved"]));
+      await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual(["moved"]), { timeout: 5_000 });
       await fs.rm(fixturePath(moved), { recursive: true });
-      await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual([]));
+      await vi.waitFor(() => expect(runtime.list()[0]?.candidates).toEqual([]), { timeout: 5_000 });
       await fs.mkdir(fixturePath(nested));
       await fs.writeFile(fixturePath(join(nested, "SKILL.md")), "---\nname: review\ndescription: Review code\n---\nRecreated");
       await vi.waitFor(async () => expect((await skills.load(selector))?.body).toBe("Recreated"), { timeout: 5_000 });
-      expect([...openWatches.keys()]).toEqual([root]);
+      expect([...openWatches.keys()]).toEqual([root, discovery]);
     } finally {
       runtime.close();
     }
@@ -335,6 +340,54 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       expect(openWatches.size).toBe(0);
     } finally {
       resolve();
+      runtime.close();
+    }
+  });
+
+  it("shares a root watcher across drive spellings and unlinks each source independently", async () => {
+    const runtime = createRuntime();
+    const alternate = join(SUBST_DRIVE, "review");
+    try {
+      const direct = await openLocalFolder(FOLDER);
+      const viaSubst = await openLocalFolder(alternate);
+      expect([viaSubst.root.dev, viaSubst.root.ino]).toEqual([direct.root.dev, direct.root.ino]);
+      const linked = await runtime.add(FOLDER, "skills");
+      const alias = await runtime.add(alternate, "skills");
+      expect(runtime.list()).toMatchObject([
+        { path: FOLDER, candidates: ["review"] },
+        { path: alternate, candidates: ["review"] },
+      ]);
+      expect([...openWatches.keys()]).toEqual([FOLDER]);
+      expect(openWatches.get(FOLDER)?.size).toBe(1);
+
+      await runtime.detach(linked.id);
+      expect(runtime.list()).toMatchObject([{ path: alternate, candidates: ["review"] }]);
+      expect(openWatches.get(FOLDER)?.size).toBe(1);
+      await runtime.detach(alias.id);
+      expect(openWatches.size).toBe(0);
+    } finally {
+      runtime.close();
+    }
+  });
+
+  it("replaces a discovery parent watch when the automatic root is created", async () => {
+    const runtime = createRuntime();
+    const root = join(DISCOVERY, "skills");
+    try {
+      await fs.mkdir(fixturePath(DISCOVERY));
+      await runtime.add(root, "skills", { automatic: true });
+      expect([...openWatches.keys()]).toEqual([DISCOVERY]);
+      const parent = openWatches.get(DISCOVERY)?.values().next().value;
+      if (!parent) throw new Error("Expected an open discovery watch");
+      const skill = join(root, "review");
+      await fs.mkdir(fixturePath(skill), { recursive: true });
+      await fs.writeFile(fixturePath(join(skill, "SKILL.md")), "---\nname: review\ndescription: Review code\n---\nFirst save");
+      parent.emit("change", "rename", "skills");
+      await vi.waitFor(() => {
+        expect(runtime.list()[0]?.candidates).toEqual(["review"]);
+        expect([...openWatches.keys()]).toEqual([root]);
+      }, { timeout: 2500 });
+    } finally {
       runtime.close();
     }
   });
