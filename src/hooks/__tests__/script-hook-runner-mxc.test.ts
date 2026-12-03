@@ -28,9 +28,19 @@ const state = vi.hoisted(() => ({
   startAllowed: vi.fn(),
 }));
 
-vi.mock("../../permissions/windows-extension-launch.js", () => ({
-  windowsExtensionPlatformCandidate: () => state.startTrusted.getMockImplementation() !== undefined,
-  startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
+vi.mock("../../permissions/windows-extension-launch.js", async (original) => {
+  const actual = await original<typeof import("../../permissions/windows-extension-launch.js")>();
+  return {
+    ...actual,
+    windowsExtensionPlatformCandidate: (options?: Parameters<typeof actual.windowsExtensionPlatformCandidate>[0]) =>
+      state.startTrusted.getMockImplementation() !== undefined || actual.windowsExtensionPlatformCandidate(options),
+    startTrustedWindowsExtension: (...args: unknown[]) => state.startTrusted(...args),
+  };
+});
+const askExtensionStart = vi.hoisted(() => vi.fn(async () => "denied" as const));
+vi.mock("../../permissions/extension-start-consent.js", async (original) => ({
+  ...await original<typeof import("../../permissions/extension-start-consent.js")>(),
+  requestExtensionStartConsent: askExtensionStart,
 }));
 
 vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => {
@@ -165,6 +175,28 @@ beforeEach(() => {
 });
 
 afterEach(() => setProcessPlatform(REAL_PLATFORM));
+
+it("refuses a plugin hook with typed container absence and missing release evidence", async () => {
+  const { ExtensionStartConsentRequiredError } = await import("../../permissions/extension-start-consent.js");
+  capabilityState.setWindowsSandboxSubstrate(windowsSubstrateFor({
+    shellRequested: false, workerRequested: true, srtWinReady: false, windowsBuild: null,
+    mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
+  }, "none"));
+  state.selected = false;
+  askExtensionStart.mockClear();
+  state.startAllowed.mockImplementation(() => { throw new ExtensionStartConsentRequiredError("backend-unavailable"); });
+  try {
+    const result = await runOneHookScript(pluginHook(), PAYLOAD, { cwd: projectDir });
+    expect(askExtensionStart).not.toHaveBeenCalled();
+    expect(state.holderSpawn).not.toHaveBeenCalled();
+    expect(state.legacySpawn).not.toHaveBeenCalled();
+    expect(state.plainSpawn).not.toHaveBeenCalled();
+    expect(state.startTrusted).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("mxc-base-container-unavailable") });
+  } finally {
+    capabilityState.__resetWindowsSandboxSubstrateForTest();
+  }
+});
 
 describe("plugin hook under a selected container backend", () => {
   it("runs as its own holder: JSON in on native stdin, decision JSON out, generation read, data write", async () => {

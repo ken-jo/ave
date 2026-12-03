@@ -865,9 +865,10 @@ export function createOutOfProcessPluginFactory(
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
     // A native launch is admitted by row 2's own native-entry guard; the legacy guard refuses a selected container plan.
     // The factory, the child spawn and its wrap are three crossings of one start: they share this consent.
-    const platformCandidate = spec.launch.kind === "entry" && windowsExtensionPlatformCandidate();
     const retry = getTrustedWindowsRetry(pluginChildStartKey(pluginId));
     const tryMxc = spec.prepareMxcChild !== undefined || (retry !== undefined && isMxcExtensionBackendSelected());
+    const platformCandidate = !tryMxc && spec.launch.kind === "entry"
+      && windowsExtensionPlatformCandidate({ refuseIneligible: true });
     if (retry && (spec.launch.kind !== "entry" || (!tryMxc && !isWindowsExtensionAccountConfinementActive()
       && (!platformCandidate || retry.cause.kind !== "unsupported-isolation-backend")))) {
       throw new MxcProcessContractError("The deferred Windows plugin admission no longer stands");

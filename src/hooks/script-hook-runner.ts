@@ -364,7 +364,13 @@ export async function runOneHookScript(
     }
   }
   const extensionPluginId = confinement?.pluginId ?? (process.platform === "win32" ? runnable.pluginOwner?.pluginId : undefined);
-  const platformCandidate = extensionPluginId !== undefined && windowsExtensionPlatformCandidate();
+  let platformCandidate: boolean;
+  try {
+    platformCandidate = !containedRoute && extensionPluginId !== undefined
+      && windowsExtensionPlatformCandidate({ refuseIneligible: true });
+  } catch (error) {
+    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`);
+  }
   if (extensionPluginId !== undefined && !containedRoute && !platformCandidate) {
     try {
       try {

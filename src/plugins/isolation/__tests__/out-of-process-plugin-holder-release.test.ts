@@ -12,8 +12,8 @@ const events = vi.hoisted(() => [] as string[]);
 
 const spawnConfinedChild = vi.hoisted(() => vi.fn());
 const startTrusted = vi.hoisted(() => vi.fn());
-vi.mock("../../../permissions/windows-extension-launch.js", () => ({
-  windowsExtensionPlatformCandidate: () => false,
+vi.mock("../../../permissions/windows-extension-launch.js", async (original) => ({
+  ...await original<typeof import("../../../permissions/windows-extension-launch.js")>(),
   startTrustedWindowsExtension: (...args: unknown[]) => startTrusted(...args),
 }));
 
@@ -71,6 +71,8 @@ vi.mock("../child-loopback-link.js", async (importOriginal) => ({
   connectToAnnouncedChild: async () => loopback.channel,
 }));
 
+import { windowsSubstrateFor } from "../../../boot/steps/windows-sandbox-plan.js";
+import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { admittedMxcChild, nativePluginLaunch } from "../../../__tests__/support/mxc-plugin-launch.js";
 import { consumePluginChildInput } from "../../../__tests__/support/plugin-child-input.js";
@@ -331,6 +333,28 @@ describe.runIf(process.platform === "win32")("a stopped Windows child keeps its 
     expect(holder.dispose).toHaveBeenCalledOnce();
     expect(holder.quarantine).not.toHaveBeenCalled();
   });
+});
+
+it.runIf(process.platform === "win32")("refuses a plugin entry with typed container absence and missing release evidence", async () => {
+  setWindowsSandboxSubstrate(windowsSubstrateFor({
+    shellRequested: false, workerRequested: true, srtWinReady: false, windowsBuild: null,
+    mxc: { state: "unavailable", reason: "container-unavailable", containerBackendAbsent: true },
+  }, "none"));
+  const takeExtensionStart = vi.fn(() => undefined);
+  try {
+    const factory = createOutOfProcessPluginFactory(spec({ takeExtensionStart }));
+    const error = await factory(runtimeContext({
+      pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+    })).catch((failure: unknown) => failure);
+
+    expect(takeExtensionStart).not.toHaveBeenCalled();
+    expect(spawnConfinedChild).not.toHaveBeenCalled();
+    expect(spawnNativeChild).not.toHaveBeenCalled();
+    expect(startTrusted).not.toHaveBeenCalled();
+    expect(error).toMatchObject({ code: "mxc-base-container-unavailable" });
+  } finally {
+    __resetWindowsSandboxSubstrateForTest();
+  }
 });
 
 it.runIf(process.platform === "win32")("uses the ordinary boundary and framed protocol for a verified Windows limitation", async () => {
