@@ -61,6 +61,7 @@ import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessP
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
 import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
+import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import { currentToolExecutionCwd } from "../../tools/execution-context.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import {
@@ -4733,7 +4734,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       throw new Error(`prepared artifact manifest identity changed for '${input.manifest.id}'`);
     }
     const capture = local?.localCapture.capture;
-    const principal = capture ? `+local-builds+/${capture.receipt.sourceBinding}` : manifest.id;
+    const principal = capture ? localExtensionPrincipal(capture.receipt.sourceBinding) : manifest.id;
     if (!local) dropPluginExtensionStarts(manifest.id, "generation");
     const knownClaim = this.getPluginInstallClaim(manifest.id);
     const incumbent = this.plugins.get(manifest.id);
@@ -4775,7 +4776,9 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       preparationResult && typeof preparationResult === "object"
         ? preparationResult.configOverride
         : undefined;
-    const candidateConfigOverrides = local ? {} : candidateConfigOverride
+    const candidateConfigOverrides = local
+      ? { [manifest.id]: this.configOverrides[principal] ?? {} }
+      : candidateConfigOverride
       ? {
           ...this.configOverrides,
           [manifest.id]: {

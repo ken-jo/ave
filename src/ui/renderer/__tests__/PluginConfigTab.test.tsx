@@ -1281,7 +1281,7 @@ describe("PluginConfigTab — auth UI", () => {
   it("enables without a card of its own, then the shared card follows the running plugin and the Review row reopens it", async () => {
     let enabled = false;
     let approved = false;
-    let started: ((payload: { pluginId: string }) => void) | undefined;
+    const started = new Set<(payload: { pluginId: string }) => void>();
     const hash = "c".repeat(64);
     const cards = vi.fn(async () => [makePluginCard({
       id: "digest-plugin",
@@ -1322,7 +1322,10 @@ describe("PluginConfigTab — auth UI", () => {
     Object.defineProperty(window, "aveApi", {
       value: {
         onPluginEnabledChanged: vi.fn(() => () => undefined),
-        onPluginRuntimeUpdated: vi.fn((listener: (payload: { pluginId: string }) => void) => { started = listener; return () => undefined; }),
+        onPluginRuntimeUpdated: vi.fn((listener: (payload: { pluginId: string }) => void) => {
+          started.add(listener);
+          return () => { started.delete(listener); };
+        }),
         setPluginEnabled,
         getPluginBackgroundEffects,
         approvePluginBackgroundEffects,
@@ -1343,7 +1346,7 @@ describe("PluginConfigTab — auth UI", () => {
     fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:digest-plugin"));
     await waitFor(() => expect(setPluginEnabled).toHaveBeenCalledWith("digest-plugin", true));
     expect(screen.queryByTestId("plugin-background-effects-dialog")).toBeNull();
-    act(() => started?.({ pluginId: "digest-plugin" }));
+    act(() => { for (const listener of started) listener({ pluginId: "digest-plugin" }); });
     let dialog = await screen.findByTestId("plugin-background-effects-dialog");
     expect(within(dialog).getByText("api.example.test")).toBeInTheDocument();
     expect(within(dialog).getByText("digest")).toBeInTheDocument();

@@ -77,6 +77,7 @@ async function setup(options: { appWindows?: ReturnType<typeof makeWindow>[] } =
     pluginRuntime: {
       subscribePluginStateChange: vi.fn(() => () => undefined),
       resolvePluginId: vi.fn((pluginId: string) => pluginId),
+      getRuntimeGenerationProjection: vi.fn(() => undefined),
       resolvePluginInstallId: vi.fn((pluginId: string) => pluginId),
       resolvePluginInstallIdIfKnown: vi.fn((pluginId: string) => pluginId),
       cancelPendingRestart: vi.fn(),

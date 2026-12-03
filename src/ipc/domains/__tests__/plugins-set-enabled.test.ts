@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTmpDirTracker } from "../../../__tests__/support/tmp-dir-teardown.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { invokeAppIpcHandlerFromFrame, makeAppIpcInvoker } from "./test-helpers.js";
 import type { ApprovalGate } from "../../../permissions/approval-gate.js";
@@ -13,6 +14,7 @@ import { PluginDeploymentDeniedError } from "../../../plugins/deployment-guard.j
 import { ContributionTrustReviewStaleError } from "../../../plugins/plugin-contribution-trust.js";
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals, withinBackgroundScope } from "../../../plugins/plugin-background-effects.js";
 import type { PluginManifest, PluginRegistryTrust } from "../../../plugins/types.js";
+import type { LocalExtensionStartBinding } from "../../../plugins/plugin-contribution-trust.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const hostEventMock = vi.hoisted(() => ({ emit: vi.fn() }));
@@ -79,8 +81,8 @@ async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins
   const restartPlugin = vi.fn(async (): Promise<"started" | "failed"> => "started");
   let pluginCards: Array<{ id: string; lastAttemptRefusal?: unknown }> = [];
   const listPluginCards = vi.fn(() => pluginCards);
-  const setSecret = vi.fn(async () => {});
-  const deleteSecret = vi.fn(async () => {});
+  const setSecret = vi.fn(async (_key: string, _value: string, _options?: { requireEncrypted?: boolean }) => {});
+  const deleteSecret = vi.fn(async (_key: string) => {});
   // Declare apiKey secret so secret-write tests reach the intended handler gate.
   const pluginManifest = {
     id: "plugin-config",
@@ -88,7 +90,7 @@ async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins
     configSchema: {
       properties: {
         apiKey: { type: "string", format: "secret" },
-        kept: { type: "string" },
+        kept: { type: "string" } as { type: string; enum?: string[] },
         removed: { type: "string" },
       },
     },
@@ -106,6 +108,7 @@ async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins
       isPluginEnabled: vi.fn(() => true),
       callFromUi,
       getPluginManifest: vi.fn(() => pluginManifest),
+      getRuntimeGenerationProjection: vi.fn<() => { localCapture: LocalExtensionStartBinding } | undefined>(),
       setConfigOverride: vi.fn(),
       restartPlugin,
       listPluginCards,
@@ -113,12 +116,13 @@ async function setup(revokeLocalComponent?: Parameters<typeof import("../plugins
     },
     settingsService: {
       get: vi.fn(() => ({})),
-      getPluginConfig: vi.fn(() => ({ ...pluginConfig })),
+      getPluginConfig: vi.fn((_id: string) => ({ ...pluginConfig })),
       setPluginConfig,
       setSecret,
       deleteSecret,
       hasStoredSecret: vi.fn(async () => false),
-      getSecret: vi.fn(async () => null),
+      getSecret: vi.fn(async (_key: string): Promise<string | null> => null),
+      getEncryptedSecret: vi.fn(async (_key: string): Promise<string | null> => null),
     },
     getMainWindow: vi.fn(() => appWindows[0]),
     getAppWindows: vi.fn(() => appWindows),
@@ -895,6 +899,95 @@ describe("ave:plugins:config:set", () => {
     expect(result).toMatchObject({ ok: false, error: "plugin-config-save-failed" });
     expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
     expect(setPluginConfig).toHaveBeenCalledOnce();
+  });
+});
+
+describe("settings for a selected local build", () => {
+  const pluginId = "plugin-config";
+  const sourceBinding = "a".repeat(64);
+  const slot = `+local-builds+/${sourceBinding}`;
+
+  async function selectLocalBuild() {
+    const harness = await setup();
+    const { pluginRuntime } = harness.deps;
+    const installed = pluginRuntime.getPluginManifest();
+    pluginRuntime.getRuntimeGenerationProjection.mockReturnValue({
+      localCapture: { capture: { receipt: { sourceBinding } } } as LocalExtensionStartBinding,
+    });
+    pluginRuntime.getPluginManifest.mockReturnValue({
+      ...installed,
+      configSchema: { properties: {
+        ...installed.configSchema.properties,
+        kept: { type: "string", enum: ["local"] },
+      } },
+    });
+    return {
+      ...harness,
+      selectInstalled: () => {
+        pluginRuntime.getRuntimeGenerationProjection.mockReturnValue(undefined);
+        pluginRuntime.getPluginManifest.mockReturnValue(installed);
+      },
+    };
+  }
+
+  it("validates and saves configuration in the local slot and restores the installed view", async () => {
+    const { deps, selectInstalled, restartPlugin, setPluginConfig } = await selectLocalBuild();
+    const configs: Record<string, Record<string, unknown>> = { [pluginId]: { kept: "installed" } };
+    deps.settingsService.getPluginConfig.mockImplementation((id) => ({ ...configs[id] }));
+    setPluginConfig.mockImplementation(async (id, config) => {
+      configs[id] = { ...config };
+      return configs[id];
+    });
+    expect(await invoke("ave:plugins:config:set", pluginId, { kept: "installed" })).toMatchObject({ ok: false });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+    expect(await invoke("ave:plugins:config:set", pluginId, { kept: "local" })).toEqual({ ok: true, config: { kept: "local" } });
+    expect(setPluginConfig).toHaveBeenCalledExactlyOnceWith(slot, { kept: "local" });
+    expect(restartPlugin).not.toHaveBeenCalled();
+    expect(await invoke("ave:plugins:config:get", pluginId)).toEqual({ ok: true, config: { kept: "local" } });
+    selectInstalled();
+    expect(await invoke("ave:plugins:config:get", pluginId)).toEqual({ ok: true, config: { kept: "installed" } });
+  });
+
+  it("stores, lists and clears only the selected local credentials", async () => {
+    const { deps, selectInstalled, setSecret, deleteSecret } = await selectLocalBuild();
+    const secrets = new Map([[`plugin.${pluginId}.apiKey`, "installed-value"]]);
+    deps.settingsService.getSecret.mockImplementation(async (key) => secrets.get(key) ?? null);
+    deps.settingsService.getEncryptedSecret.mockImplementation(async (key) => secrets.get(key) ?? null);
+    setSecret.mockImplementation(async (key, value) => { secrets.set(key, value); });
+    deleteSecret.mockImplementation(async (key) => { secrets.delete(key); });
+    const list = () => invoke("ave:plugins:config:secret:list-keys", pluginId);
+    const save = (value: string) => invoke("ave:plugins:config:secret:set", pluginId, "apiKey", value);
+    expect(await list()).toEqual({ ok: true, keys: [] });
+    expect(await save("local-value")).toEqual({ ok: true });
+    expect(setSecret).toHaveBeenCalledExactlyOnceWith(`plugin.${slot}.apiKey`, "local-value", { requireEncrypted: true });
+    expect(await list()).toEqual({ ok: true, keys: ["apiKey"] });
+    expect(await save("")).toEqual({ ok: true });
+    expect(deleteSecret).toHaveBeenCalledExactlyOnceWith(`plugin.${slot}.apiKey`);
+    selectInstalled();
+    expect(await list()).toEqual({ ok: true, keys: ["apiKey"] });
+    expect(secrets.get(`plugin.${pluginId}.apiKey`)).toBe("installed-value");
+  });
+
+  it("rejects queued local Settings writes if the installed build takes over", async () => {
+    const { withPluginInstallLock } = await import("../../../plugins/install-lifecycle.js");
+    const { selectInstalled, setPluginConfig, deleteSecret } = await selectLocalBuild();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const switching = withPluginInstallLock(pluginId, async () => {
+      entered.resolve();
+      await release.promise;
+      selectInstalled();
+    });
+    await entered.promise;
+
+    const config = invoke("ave:plugins:config:set", pluginId, { kept: "local" });
+    const secret = invoke("ave:plugins:config:secret:set", pluginId, "apiKey", "");
+    release.resolve();
+    await switching;
+    await expect(config).resolves.toMatchObject({ ok: false, error: "plugin-config-save-failed" });
+    await expect(secret).resolves.toMatchObject({ ok: false, error: "plugin-config-secret-save-failed" });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+    expect(deleteSecret).not.toHaveBeenCalled();
   });
 });
 

@@ -9,6 +9,7 @@ import { contributionTrustPath, PluginContributionTrustStore } from "../../plugi
 import type { PluginMarketplaceService } from "../../plugins/marketplace.js";
 import type { PluginRuntime } from "../../plugins/runtime.js";
 import type { LocalExtensionConsent, LocalExtensionReview } from "../../shared/plugin-studio.js";
+import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import type { LocalExecutionCandidate } from "./local-execution.js";
 import type { LocalExtensionBuild } from "./local-content-capture.js";
 
@@ -252,7 +253,7 @@ export class LocalExtensionExecution {
     if (withdraw) active.controller.abort(new Error("Local extension generation was withdrawn"));
     this.builds.delete(candidate.binding);
     this.trust.forgetLocalGeneration(this.owner(active));
-    dropExtensionStart(pluginChildStartKey(`+local-builds+/${candidate.binding}`));
+    dropExtensionStart(pluginChildStartKey(localExtensionPrincipal(candidate.binding)));
     const retired = (async () => {
       // The start owns the retained payload until its cancellation and cleanup settle.
       await active.starting?.catch(() => undefined);

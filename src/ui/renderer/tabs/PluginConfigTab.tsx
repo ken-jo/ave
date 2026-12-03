@@ -469,6 +469,11 @@ export function PluginConfigTab({ api, initialPluginId, onNavigate }: { api?: Av
         }),
       );
     }
+    if (typeof api.onPluginRuntimeUpdated === "function") {
+      unsubs.push(api.onPluginRuntimeUpdated(() => {
+        void refreshPlugins().then(() => setRegistryRevision((revision) => revision + 1));
+      }));
+    }
     return () => {
       for (const u of unsubs) u();
     };
