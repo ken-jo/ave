@@ -583,6 +583,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     throw new MxcProcessContractError("Extension holder incarnation is invalid or already admitted");
   }
   const windowsFootprint = () => [...footprintPaths.keys(), ...[...footprintPaths.values()].filter((target): target is string => target !== undefined)];
+  // Check every MXC refusal knowable without a lease, hold or supervisor here or in preflight before the typed result.
+  // See the PR description's F-admission refusal enumeration.
   const admitWindowsRequest = (proxyUrl: string, signal: AbortSignal | undefined, limitation?: typeof protectedNameLimitation) => withLocalityDecision(() => {
     const bootPlan = isMacExtensionPlan(plan) ? undefined : plan;
     if (bootPlan === undefined) throw new MxcProcessContractError("Extension container backend is not ready");
