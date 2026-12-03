@@ -47,6 +47,15 @@ const runtime = vi.hoisted(() => {
   return {
     account, container: { isCurrent: () => true }, ready: false, spawn: vi.fn(),
     readiness: "unavailable", releaseRefused: false,
+    bootstrap: undefined as { path: string; contents: string } | undefined,
+  };
+});
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) => runtime.bootstrap?.path === args[0]
+      ? Buffer.from(runtime.bootstrap.contents) : fs.readFileSync(...args),
   };
 });
 
@@ -72,9 +81,14 @@ vi.mock("../windows-confinement-evidence.js", () => ({
     [runtime.container, { state: "absent", platformIncompatibility: "mxc-base-container-unavailable" }],
   ])),
 }));
-vi.mock("../windows-exact-image-launch.js", () => ({
-  captureWindowsLaunchPath: (path: string) => ({ path, volumeSerial: "fixture", fileId: path }),
-  startWindowsExactImage: (...args: unknown[]) => runtime.spawn(...args),
+vi.mock("../admitted-obligation.js", async original => ({
+  ...await original<typeof import("../admitted-obligation.js")>(),
+  admitWindowsLookupPaths: (paths: string[]) => new Map(paths.filter(path => path !== runtime.bootstrap?.path).map(path => [
+    path, { target: path, kind: /\.(exe|asar|js)$/iu.test(path) ? "file" : "dir", identity: { volumeSerial: "fixture", fileId: path } },
+  ])),
+}));
+vi.mock("../windows-extension-job.js", () => ({
+  startWindowsExtensionJob: (...args: unknown[]) => runtime.spawn(...args),
 }));
 vi.mock("../windows-extension-trust.js", async (original) => ({
   ...await original<typeof import("../windows-extension-trust.js")>(),
@@ -94,7 +108,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     command, args: [], cwd, environment: {}, isolation: "optional" as const,
     assertCurrent: () => {}, signal: signal.signal,
   });
-  const begin = (start = input()) => runWithWindowsExtensionDesktopOwner("local", signal.signal,
+  const begin = (start: Parameters<typeof startTrustedWindowsExtension>[0] = input()) => runWithWindowsExtensionDesktopOwner("local", signal.signal,
     () => startTrustedWindowsExtension(start, startMxc));
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), "ordinary-windows-start-"));
@@ -106,6 +120,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     runtime.ready = false;
     runtime.readiness = "unavailable";
     runtime.releaseRefused = false;
+    runtime.bootstrap = undefined;
     runtime.spawn.mockReset();
     startMxc.mockClear();
     vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "");
@@ -157,6 +172,20 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(runtime.spawn).not.toHaveBeenCalled();
   });
 
+  it("reviews a packaged bootstrap and refuses a change to its member bytes", async () => {
+    const archive = join(cwd, "app.asar");
+    const entry = join(archive, "dist", "plugin-child-main.js");
+    writeFileSync(archive, "archive");
+    const bootstrap = { path: entry, contents: "reviewed bootstrap" };
+    runtime.bootstrap = bootstrap;
+    const mutate = vi.fn(() => { bootstrap.contents = "changed bootstrap"; });
+    answer("yes", mutate);
+    const start = { ...input(), kind: "plugin-child" as const, args: [entry], scripts: [entry], bootstrapArchive: archive };
+    await expect(begin(start)).rejects.toThrow();
+    expect(mutate).toHaveBeenCalledOnce();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+  });
+
   it("shows reviewed arguments while masking credential options", async () => {
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -168,9 +197,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
 
   it("blocks a duplicate and quarantines an unconfirmed job", async () => {
     answer("yes");
-    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void; assertResume(): void }) => {
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
       admission.assertCreate();
-      admission.assertResume();
       const stream = new PassThrough();
       const exit = Promise.resolve({ kind: "unconfirmed" });
       return { pid: 5, stdin: stream, stdout: stream, stderr: stream, exit, stop: () => exit };

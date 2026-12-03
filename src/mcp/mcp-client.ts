@@ -1,4 +1,4 @@
-import { exactImageHolder, type WindowsExactImageHolder } from "../permissions/windows-exact-image-launch.js";
+import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
 import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -1754,7 +1754,7 @@ const terminatingContainedMcpServers = new Map<string, Promise<void>>();
 class StdioTransport implements McpTransport {
   readonly kind = "stdio" as const;
   /** The contained incarnation (`spawnMxcBundledHolder`) when the extension container backend is selected. */
-  private native: MxcBundledHolder | WindowsExactImageHolder | null = null;
+  private native: MxcBundledHolder | WindowsExtensionJobHolder | null = null;
   private nativeEnded = false;
   private process: ChildProcess | null = null;
   private inputBuffer = Buffer.alloc(0);
@@ -1853,7 +1853,7 @@ class StdioTransport implements McpTransport {
         },
         ...(limitation ? { limitation } : {}),
       }, startMxc);
-      this.attachContained(start.route === "mxc" ? start.process : exactImageHolder(start.process));
+      this.attachContained(start.route === "mxc" ? start.process : windowsExtensionJobHolder(start.process));
       return;
     }
 
@@ -2046,7 +2046,7 @@ class StdioTransport implements McpTransport {
     });
   }
 
-  private attachContained(holder: MxcBundledHolder | WindowsExactImageHolder): void {
+  private attachContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
     const id = this.config.id;
     this.native = holder;
     this.nativeEnded = false;
@@ -2070,7 +2070,7 @@ class StdioTransport implements McpTransport {
     ).catch((error: unknown) => log.error(`${id} contained exit handling failed: %s`, errorMessage(error)));
   }
 
-  private containedEnded(holder: MxcBundledHolder | WindowsExactImageHolder, detail: string): void {
+  private containedEnded(holder: MxcBundledHolder | WindowsExtensionJobHolder, detail: string): void {
     if (this.native !== holder || this.nativeEnded) return;
     this.nativeEnded = true;
     log.warn(`${this.config.id} contained process exited: ${detail}`);
@@ -2097,7 +2097,7 @@ class StdioTransport implements McpTransport {
     this.wrappedOwner = null;
   }
 
-  private releaseContained(holder: MxcBundledHolder | WindowsExactImageHolder): void {
+  private releaseContained(holder: MxcBundledHolder | WindowsExtensionJobHolder): void {
     const id = this.config.id;
     const pending = holder.release().catch((error: unknown) => {
       quarantinedContainedMcpServers.add(id);

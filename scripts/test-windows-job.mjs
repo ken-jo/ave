@@ -57,13 +57,35 @@ function track(child) {
   active.push({ child, closed: new Promise(resolve => child.once('close', resolve)) });
 }
 try {
+  const extension = spawn(helper, ['--extension-stdio-v1', process.execPath, '-e',
+    'process.stdin.once("data", data => { process.stdout.write(data); process.stdin.resume(); });'],
+  { cwd: directory, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], windowsHide: true });
+  track(extension);
+  const extensionClosed = once(extension, 'close');
+  const reports = [];
+  extension.stdio[4].on('data', data => reports.push(data));
+  const echoed = once(extension.stdout, 'data');
+  extension.stdio[3].write('extension stdio');
+  assert.equal(String((await deadline(echoed))[0]), 'extension stdio');
+  extension.stdin.end();
+  assert.equal((await deadline(extensionClosed))[0], 130);
+  const report = Buffer.concat(reports);
+  assert.equal(report.length, 32);
+  assert.equal(report.toString('ascii', 0, 4), 'AVJ1');
+  assert.equal(report.readUInt32LE(4), 1);
+  assert.ok(report.readUInt32LE(8) > 0);
+  assert.equal(report.toString('ascii', 16, 20), 'AVJ1');
+  assert.equal(report.readUInt32LE(20), 2);
+  assert.equal(report.readUInt32LE(24), report.readUInt32LE(8));
+  assert.equal(report.readUInt32LE(28), 130);
+  console.log('PASS extension target stdio and verified owner-exit teardown');
+
   const buildRoot = join(directory, '검증 %TEST% path');
   mkdirSync(join(buildRoot, 'scripts'), { recursive: true });
   mkdirSync(join(buildRoot, 'native/windows-job'), { recursive: true });
   const buildScript = join(buildRoot, 'scripts/build-windows-job.ps1');
   copyFileSync(new URL('./build-windows-job.ps1', import.meta.url), buildScript);
   copyFileSync(new URL('../native/windows-job/launcher.cpp', import.meta.url), join(buildRoot, 'native/windows-job/launcher.cpp'));
-  copyFileSync(new URL('../native/windows-job/exact-image.h', import.meta.url), join(buildRoot, 'native/windows-job/exact-image.h'));
   const build = () => execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', buildScript, '-Arch', process.arch], {
     env: windowsPowerShellEnv({ ...process.env, TEST: 'must-not-expand' }), encoding: 'utf8',
   });

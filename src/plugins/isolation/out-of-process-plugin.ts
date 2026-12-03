@@ -1,4 +1,5 @@
-import { exactImageTransport } from "../../permissions/windows-exact-image-launch.js";
+import { windowsExtensionJobTransport } from "../../permissions/windows-extension-job.js";
+import { getConfiguredHostResources } from "../../main/host-resources.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../../permissions/windows-extension-launch.js";
 import { MxcProtectedNameLimitationError } from "../../permissions/mxc-extension-errors.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
@@ -942,11 +943,13 @@ export function createOutOfProcessPluginFactory(
           }
         }
         if (native === undefined) {
+          const resources = getConfiguredHostResources();
           const start = await startTrustedWindowsExtension({
             kind: "plugin-child", componentId: pluginId, waitingKey: pluginChildStartKey(pluginId),
             source: context.pluginRoot,
             generation: pluginChildStartIdentity({ manifest: spec.manifest, launchKind: "entry", integrity: spec.integrity }),
             command: intent.command, args: intent.args, scripts: [childEntryPath, entryPath],
+            ...(resources?.isPackaged ? { bootstrapArchive: join(resources.resourcePath, "app.asar") } : {}),
             cwd: intent.cwd, environment: intent.baseEnv, isolation: "optional",
             assertCurrent: () => registration?.assertCurrent(),
             ...(limitation ? { limitation } : {}),
@@ -954,7 +957,7 @@ export function createOutOfProcessPluginFactory(
           if (start.route === "mxc") {
             native = start.process;
           } else {
-            native = attachMxcPluginChild(exactImageTransport(start.process), {
+            native = attachMxcPluginChild(windowsExtensionJobTransport(start.process), {
               signal: new AbortController().signal, release: () => Promise.resolve(),
             }, pluginId, "unconfined");
             native.onTerminating(terminating);

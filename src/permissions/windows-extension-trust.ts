@@ -25,6 +25,7 @@ export interface ExactLaunchDefinition {
   readonly generation: string;
   readonly image: WindowsLaunchFileIdentity;
   readonly scripts: readonly WindowsLaunchFileIdentity[];
+  readonly packagedBootstrap?: { readonly archive: WindowsLaunchPathIdentity; readonly member: string; readonly digest: string };
   readonly argv: readonly string[];
   readonly environmentFingerprint: string;
   readonly cwd: WindowsLaunchPathIdentity;

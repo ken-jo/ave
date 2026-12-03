@@ -11,6 +11,7 @@ import { maskSensitiveData } from "../shared/dlp.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
+import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError, type ExtensionStartUnconfinedCause } from "./extension-start-consent.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
@@ -20,8 +21,8 @@ import type { WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { getExtensionBackendPlan, getSandboxGeneration, getWindowsSandboxSubstrate } from "./sandbox-capability.js";
 import { refreshWindowsBackendEvidence, WINDOWS_BACKEND_EVIDENCE } from "./windows-confinement-evidence.js";
 import { getMxcReleaseGateState } from "./windows-extension-release-gate.js";
-import { captureWindowsLaunchPath, startWindowsExactImage, type WindowsExactImageProcess } from "./windows-exact-image-launch.js";
-import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition } from "./windows-extension-trust.js";
+import { startWindowsExtensionJob, type WindowsExtensionJob } from "./windows-extension-job.js";
+import { fingerprintWindowsExtensionEnvironment, prepareWindowsExtensionTrustStorage, sealWindowsExtensionDefinition, windowsExtensionFingerprintKey, WindowsExtensionTrust, type ExactLaunchDefinition, type WindowsLaunchPathIdentity } from "./windows-extension-trust.js";
 
 export type TrustedHostCause =
   | { readonly kind: "verified-mxc-limitation"; readonly code: "writable-deny-ancestor"; readonly scope: ProtectedNameScope }
@@ -141,6 +142,7 @@ interface WindowsExtensionStart {
   readonly command: string;
   readonly args: readonly string[];
   readonly scripts?: readonly string[];
+  readonly bootstrapArchive?: string;
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly isolation: "optional" | "required";
@@ -157,6 +159,15 @@ function currentWindowsOwner(path: string): string {
   return facts.currentUserSid;
 }
 
+export function captureWindowsLaunchPath(path: string, kind: "file" | "dir"): WindowsLaunchPathIdentity {
+  if (process.platform !== "win32" || !win32.isAbsolute(path)) throw refusal();
+  const entry = admitWindowsLookupPaths([path], "mxc-launch").get(path);
+  if (entry?.kind !== kind || entry.identity === null) throw refusal();
+  const target = win32.normalize(stripExtendedPathPrefix(entry.target));
+  if (!/^[A-Za-z]:\\/u.test(target)) throw refusal();
+  return { path: target === win32.parse(target).root ? target : target.replace(/\\+$/u, ""), ...entry.identity };
+}
+
 function fileDefinition(path: string, requirePhysicalSpelling = false): ExactLaunchDefinition["image"] {
   const identity = captureWindowsLaunchPath(path, "file");
   if (requirePhysicalSpelling && win32.normalize(stripExtendedPathPrefix(path)).toUpperCase() !== identity.path.toUpperCase()) throw refusal();
@@ -165,9 +176,20 @@ function fileDefinition(path: string, requirePhysicalSpelling = false): ExactLau
   return { ...identity, digest };
 }
 
+function packagedBootstrapDefinition(archivePath: string, entry: string): NonNullable<ExactLaunchDefinition["packagedBootstrap"]> {
+  const member = win32.relative(archivePath, entry);
+  if (win32.basename(archivePath).toLowerCase() !== "app.asar" || !member || win32.isAbsolute(member)
+    || member === ".." || member.startsWith("..\\")) throw refusal();
+  const archive = captureWindowsLaunchPath(archivePath, "file");
+  if (win32.normalize(archivePath).toUpperCase() !== archive.path.toUpperCase()) throw refusal();
+  const digest = createHash("sha256").update(readFileSync(win32.join(archive.path, member))).digest("hex");
+  if (canonicalStringify(captureWindowsLaunchPath(archivePath, "file")) !== canonicalStringify(archive)) throw refusal();
+  return { archive, member, digest };
+}
+
 export type TrustedWindowsExtensionProcess<T> =
   | { readonly route: "mxc"; readonly process: T }
-  | { readonly route: "ordinary-windows"; readonly process: WindowsExactImageProcess };
+  | { readonly route: "ordinary-windows"; readonly process: WindowsExtensionJob };
 
 /** Ordinary Windows launch at F and WLIVE in docs/architecture/permission-decision-tree.md.
  * See docs/design/windows-extension-policy-contract.md#trusted-windows-host-launch and docs/design/windows-extensions-mxc.md. */
@@ -197,10 +219,14 @@ export async function startTrustedWindowsExtension<T>(
   const scripts = input.scripts ?? input.args
     .filter(arg => !arg.startsWith("-") && /\.(?:c?js|mjs|ps1|py|rb|sh|cmd|bat)$/iu.test(arg))
     .map(arg => resolve(input.cwd, arg));
+  const bootstrap = input.bootstrapArchive;
+  const [bootstrapEntry, ...otherScripts] = scripts;
+  if (bootstrap !== undefined && (input.kind !== "plugin-child" || bootstrapEntry === undefined || bootstrapEntry !== input.args[0])) throw refusal();
   const configuredDenies = () => {
     input.assertDenyRules?.();
     const denies = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
-    if ([input.command, input.cwd, ...scripts].some(path => denies(canonicalizePathForMatch(path)) !== undefined)) throw refusal();
+    if ([input.command, input.cwd, ...scripts, ...(bootstrap === undefined ? [] : [bootstrap])]
+      .some(path => denies(canonicalizePathForMatch(path)) !== undefined)) throw refusal();
   };
   configuredDenies();
   input.assertCurrent();
@@ -237,7 +263,8 @@ export async function startTrustedWindowsExtension<T>(
       kind: input.kind, componentId: input.componentId, source: input.source, generation: input.generation, owner,
       project: input.project === undefined ? { kind: "user" }
         : { kind: "project", id: input.project.id, root: captureWindowsLaunchPath(input.project.root, "dir") },
-      image: fileDefinition(input.command), scripts: scripts.map(path => fileDefinition(path, true)), argv,
+      image: fileDefinition(input.command), scripts: (bootstrap === undefined ? scripts : otherScripts).map(path => fileDefinition(path, true)), argv,
+      ...(bootstrap === undefined || bootstrapEntry === undefined ? {} : { packagedBootstrap: packagedBootstrapDefinition(bootstrap, bootstrapEntry) }),
       cwd: captureWindowsLaunchPath(input.cwd, "dir"), route: "ordinary-windows", cause,
       environmentFingerprint: fingerprintWindowsExtensionEnvironment(launchEnvironment, key),
     });
@@ -293,12 +320,11 @@ export async function startTrustedWindowsExtension<T>(
             || input.limitation === undefined || canonicalStringify(error.scope) !== canonicalStringify(input.limitation.scope)) throw error;
         }
       }
-      const launched = await startWindowsExactImage({
+      const launched = await startWindowsExtensionJob({
         signal,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
-        create: () => ({ image: exact.image, cwd: exact.cwd, scripts: exact.scripts, args: exact.argv, environment: launchEnvironment }),
+        image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
         assertCreate: () => { if (!ordinaryCurrent() || !permit.spend()) throw refusal(); },
-        assertResume: () => { if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal(); },
       });
       keepOwnership = true;
       void launched.exit.then(outcome => { if (outcome.kind === "verified") ownedStarts.delete(startKey); });
