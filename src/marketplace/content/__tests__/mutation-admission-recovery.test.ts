@@ -353,9 +353,10 @@ describe("installed content mutation admission", () => {
       expect(homeTrust.readAveHomeInputSync(join(packages, "recovery-identities.json"), { requireRegularFile: true }))
         .toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys: [key] })) });
       expect(contentInstallRecords(restarted.content)).toEqual([
-        expect.objectContaining({
-          kind: "provider", name: PROVIDER_PRESET.providerId, origin: expect.objectContaining({ sourceId: null }),
-        }),
+        {
+          kind: "provider", name: PROVIDER_PRESET.providerId, sourceId: null, originCommit: null,
+          version: null, held: true, ...(source === "appeared" && { repairAllowed: true }),
+        },
       ]);
       expect(existsSync(join(packages, "ledger.json"))).toBe(false);
     } finally {
@@ -389,11 +390,10 @@ describe("installed content mutation admission", () => {
     const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(provider)));
     const mutate = (boot: typeof before) => operation === "remove"
       ? boot.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY)
-      : boot.content.install(provider, { switchSource: true, assertConsent: consent });
+      : boot.content.install(provider, { switchSource: true, repair: true, assertConsent: consent });
     const replace = homeAuthority.replaceAveHomeAuthorityFileIf;
     const failure = new Error("Injected commit interruption");
     const publication = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) => {
-      if (args[0] === recordPath && phase === "after settings commit") throw failure;
       if (args[0] !== path || phase === "after settings commit") return replace(...args);
       if (phase === "after rename") {
         expect(replace(...args)).toBe(true);
@@ -410,20 +410,38 @@ describe("installed content mutation admission", () => {
         await mutate(before);
       }
       expect(existsSync(ledgerPath)).toBe(true);
-      expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual(
-        phase === "after rename" ? [unrelated] : [unrelated, target],
-      );
+      expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8")).settingsRepairs).toHaveProperty([target]);
     } finally {
       publication.mockRestore();
     }
-    const next = await reopenRecovery(options, packages);
+    let next = await reopenRecovery(options, packages);
     if (phase === "before settings commit") {
       expect(next.content.list()).toEqual([]);
       expect(next.view.marketplaceRecoveryPackages?.toSorted()).toEqual([unrelated, target]);
       await mutate(next);
+      next = await reopenRecovery(options, packages);
     } else expect(next.view.marketplaceRecoveryPackages).toEqual([unrelated]);
     expect(next.content.list().map(({ name }) => name)).toEqual(operation === "remove" ? [] : [provider.plan.name]);
     expect(next.settings.getSaved("features")?.onboardingCompleted).toBe(true);
+    expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).not.toHaveProperty("settingsRepairs");
+    expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
+    if (phase === "after settings commit") {
+      const clear = vi.fn(() => { throw failure; });
+      const failedClear = vi.spyOn(homeAuthority, "replaceAveHomeAuthorityFileIf").mockImplementation((...args) =>
+        args[0] === recordPath ? clear() : replace(...args));
+      try {
+        const retry = await reopenRecovery(options, packages);
+        expect(retry.content.list()).toEqual(next.content.list());
+        expect(clear).toHaveBeenCalledOnce();
+        expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated, target]);
+      } finally {
+        failedClear.mockRestore();
+      }
+    }
+    const cleared = await reopenRecovery(options, packages);
+    expect(cleared.content.list()).toEqual(next.content.list());
+    expect(cleared.view.marketplaceRecoveryPackages).toEqual([unrelated]);
     expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([unrelated]);
   });
 
@@ -451,6 +469,12 @@ describe("installed content mutation admission", () => {
     const next = await reopenRecovery(options, packages);
     expect(next.view.marketplaceRecoveryPackages).toEqual([key]);
     await next.content.uninstall("provider", provider.plan.name, EMPTY_MARKETPLACE_POLICY);
+    expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([key]);
+    const settled = await reopenRecovery(options, packages);
+    expect(settled.view.marketplaceRecoveryPackages).toBeUndefined();
+    expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).not.toHaveProperty("settingsRepairs");
+    const cleared = await reopenRecovery(options, packages);
+    expect(cleared.content.list()).toEqual([]);
     expect(JSON.parse(readFileSync(recordPath, "utf8")).keys).toEqual([]);
     expect(readFileSync(join(retained, "1.0.0", "provider.json"), "utf8")).toBe("retained evidence");
   });

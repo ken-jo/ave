@@ -393,10 +393,10 @@ async function checkRecoveryMatrix(
         if (missingFileAction === "remove") {
           await restarted.content.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY);
         } else {
-          await expect(restarted.content.install(provider)).rejects.toThrow("switches its source");
+          await expect(restarted.content.install(provider, { switchSource: true })).rejects.toThrow("requires an admitted repair");
           probe.mockClear();
           const consent = vi.fn((fingerprint) => expect(fingerprint).toEqual(storeModule.stagedConsent(provider)));
-          await restarted.content.install(provider, { switchSource: true, assertConsent: consent });
+          await restarted.content.install(provider, { switchSource: true, repair: true, assertConsent: consent });
           expect(consent).toHaveBeenCalled();
         }
         expect(probe.mock.calls).toHaveLength(1);
@@ -496,8 +496,6 @@ async function checkRecoveryMatrix(
       prepare.mockRestore();
     }
     expect(payloadProbe).toHaveBeenCalledTimes(1);
-    const repaired = ready === first ? await reopenRecovery(options, packageRoot)
-      : await recoveryRuntime(ready.settings, packageRoot);
     const { settingsRevisions, settingsRepairs } = JSON.parse(readFileSync(ledgerPath, "utf8")) as {
       settingsRevisions: ledgerModule.LedgerEntry[];
       settingsRepairs: Record<string, { installId: string }>;
@@ -509,8 +507,14 @@ async function checkRecoveryMatrix(
     expect(freshId).not.toBe(fixtureId);
     expect(revision.settingsBinding).not.toHaveProperty("predecessor");
     expect(revision.settingsBinding?.removed).toBe(step === "remove" ? true : undefined);
-    expect(repaired.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [targetKey]: freshId } });
     expect(settingsRepairs[targetKey]).toMatchObject({ installId: freshId });
+    expect(readRecord()).toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys })) });
+    const repaired = ready === first ? await reopenRecovery(options, packageRoot)
+      : await recoveryRuntime(ready.settings, packageRoot);
+    const settled = JSON.parse(readFileSync(ledgerPath, "utf8"));
+    expect(settled).toMatchObject({ version: 3, selectionPublication: "write-through", settingsRevisions });
+    expect(settled).not.toHaveProperty("settingsRepairs");
+    expect(repaired.settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: { [targetKey]: freshId } });
     const remaining = keys.filter((key) => key !== targetKey);
     expect(readRecord()).toMatchObject({ status: "trusted", bytes: Buffer.from(JSON.stringify({ version: 1, keys })) });
     expect(repaired.view.marketplaceRecoveryPackages?.toSorted()).toEqual(remaining.length ? remaining : undefined);
