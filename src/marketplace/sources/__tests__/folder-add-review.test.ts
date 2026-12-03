@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { readLocalAgentPlugin, studioZip } from "../../../studio/package.js";
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
@@ -47,6 +48,8 @@ function expectedPayloadDigest(files: Array<{ path: string; data: Buffer; execut
 
 let root: string;
 let harness: FolderServiceHarness;
+
+withSourceHostResources();
 
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "ave-folder-add-review-")); });
 afterEach(async () => {
@@ -714,7 +717,7 @@ const OMITTED = "---\nname: omitted\ndescription: Unavailable notes\n---\nUnavai
 const HOOKS_PATH = "ai.agent-connector.ave/hooks.json";
 const HOOKS = JSON.stringify({ version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/run.js"], timeoutMs: 5000 }] }] } });
 
-function recordFixture(route: "portable" | "authored" | "indexed") {
+function recordFixture(route: "portable" | "authored" | "indexed", { executable = true } = {}) {
   const base = route === "indexed" ? "/market/packages/bundle" : "/bundle";
   const expected = [
     { path: "ai.agent-connector.ave/agents/review/AGENTS.md", data: Buffer.from("---\nname: review\ndescription: Review notes\n---\nReview the package.\n"), executable: false },
@@ -726,7 +729,7 @@ function recordFixture(route: "portable" | "authored" | "indexed") {
     ] })), executable: false },
     { path: "plugin.json", data: Buffer.from(MANIFEST), executable: false },
     { path: "server/.note", data: Buffer.from("Hidden"), executable: false },
-    { path: "server/run.js", data: Buffer.from("process.stdout.write('ready');\n"), executable: true },
+    { path: "server/run.js", data: Buffer.from("process.stdout.write('ready');\n"), executable },
     { path: "skills/healthy/SKILL.md", data: Buffer.from(HEALTHY), executable: false },
     { path: "skills/healthy/references/readme.md", data: Buffer.from("Reviewed resource"), executable: false },
   ];
@@ -909,7 +912,8 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
 );
 
 it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload", async () => {
-  const { fs } = recordFixture("portable");
+  // Windows v1 digests were captured without executable bits.
+  const { fs } = recordFixture("portable", { executable: process.platform !== "win32" });
   const { service, open, store, packages } = await useInstalledStore(fs);
   const reviewed = await preview();
   const added = await service.addSource({ previewId: reviewed.previewId });
