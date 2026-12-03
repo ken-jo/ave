@@ -536,6 +536,19 @@ async function runToolInvocationAttempt(
           }
         : {}),
     });
+    const observeShellRefusal = (input: Record<string, unknown>, kind: TerminalDenyKind): void => {
+      if (hostShellExecutionPlanAudit === undefined) return;
+      const shell = parseHostShellExecutionInput(input);
+      if (shell === undefined) return;
+      try {
+        observeRefusedShellCommand(sessionId, toolUse.id, {
+          command: shell.command, cwd: resolveHostShellWorkingDirectory(executionCwd, shell.cwd),
+          route: { kind: "not-run", reason: kind === "cancelled" ? "cancelled-before-start" : "denied" },
+        });
+      } catch (error) {
+        log.warn("refused shell observation failed: %s", errorMessage(error));
+      }
+    };
     let denialRecorded = false;
     // The invocation's own row writers, one per kind a deny row records: its permission denials, and the
     // cancellations (a user abort or the host's stop of a call no permission refused).
@@ -552,19 +565,8 @@ async function runToolInvocationAttempt(
       if (before !== "open" || terminal.state === "open") return written;
       written.catch(() => {});
       const denied = args[8];
-      if (hostShellExecutionPlanAudit !== undefined && terminal.denyKind !== undefined) {
-        const shell = parseHostShellExecutionInput(args[4]);
-        if (shell !== undefined) {
-          try {
-            observeRefusedShellCommand(sessionId, toolUse.id, {
-              command: shell.command,
-              cwd: resolveHostShellWorkingDirectory(executionCwd, shell.cwd),
-              route: { kind: "not-run", reason: terminal.denyKind === "cancelled" ? "cancelled-before-start" : "denied" },
-            });
-          } catch (error) {
-            log.warn("refused shell observation failed: %s", errorMessage(error));
-          }
-        }
+      if (terminal.denyKind !== undefined && args[14] !== "user-abort" && args[14] !== "host-shutdown") {
+        observeShellRefusal(args[4], terminal.denyKind);
       }
       const history = services.permissionManager?.getRecentlyDenied();
       if (terminal.denyKind === "denied" && denied?.decision === "deny" && history && !denialRecorded) {
@@ -856,6 +858,7 @@ async function runToolInvocationAttempt(
       abortSignal,
       audit: currentAuditMetadata(input),
       terminal: services.invocationTerminal,
+      onCancelled: () => observeShellRefusal(input, "cancelled"),
     });
 
     if (abortSignal?.aborted) {

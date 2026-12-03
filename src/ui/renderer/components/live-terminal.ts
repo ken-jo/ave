@@ -816,7 +816,10 @@ export class LiveTerminal {
     this.exited = false;
     setTerminalExited(this.tabId, false);
     this.blockMarkerToken = result.blockMarkerToken;
-    this.setState({ session: result.session, ended: null, inputNotice: this.heldTooMuch ? "too-large" : null });
+    const prefillUnavailable = this.initialCommand !== undefined && !result.session.shellIntegration;
+    if (prefillUnavailable) this.initialCommand = undefined;
+    this.setState({ session: result.session, ended: null,
+      inputNotice: this.heldTooMuch ? "too-large" : prefillUnavailable ? "not-delivered" : null });
     this.heldTooMuch = false;
     // The shell's size is this terminal's: a size the view took while the shell was starting was not sent, and a shell that was already running has
     // the size of its last view.

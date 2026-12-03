@@ -749,7 +749,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const approvalAuditText = JSON.stringify(capture.events);
     expect(approvalAuditText).not.toContain("echo one-shot");
     expect(approvalAuditText).not.toContain("requestedCwd");
-    expect(JSON.stringify(auditPlan)).not.toContain("reason");
+    expect(auditPlan.route).toEqual({ kind: "host", reason: "no-confinement" });
+    expect(auditPlan.capability).not.toHaveProperty("reason");
   });
 
   it("preserves the Plan-B projection in results and emits both decisions", async () => {
@@ -842,7 +843,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const permitlessResultPlanJson = JSON.stringify(result[0]?.executionPlan);
     expect(permitlessResultPlanJson).not.toContain("The active OS sandbox does not prove containment for this shell.");
     expect(permitlessResultPlanJson).not.toContain("hostShellExecutionPermit");
-    expect(permitlessResultPlanJson).not.toContain('"reason"');
+    expect(result[0]?.executionPlan?.route).toEqual({ kind: "host", reason: "no-confinement" });
+    expect(result[0]?.executionPlan?.capability).not.toHaveProperty("reason");
   });
 
   it("fails closed when neither PermissionManager nor ApprovalGate is present", async () => {

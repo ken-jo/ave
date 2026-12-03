@@ -3,6 +3,12 @@
 /** PR2 finding b; ToolApprovalContent confines honesty. The always-visible security-isolation summary must reflect per-dimension confines. Before the fix, the confines-BLIND `isWeakSandbox` printed a blanket "OS 격리 활성" for ANY verified non-none ASRT; so a write/shell tool on Windows (partial srt-win, process not confined)
  * wrongly read as fully isolated. Now a non-full confinement renders the partial-isolation qualifier with the per-dimension breakdown. Display-only; the relaxation control (sandboxRelaxesCategory) is untouched. Locale is pinned to Korean for renderer tests (vitest-ambient-intl.ts), so the assertions match the Korean catalog. */
 import "../../../../../test/renderer/setup.js";
+import { render, screen } from "@testing-library/react";
+import { TerminalObservationCommands } from "../TerminalObservationContent.js";
+import { commandRouteLabel } from "../../../../shared/shell-execution-environment.js";
+import { t } from "../../../../i18n/runtime.js";
+import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
+import { containerPlatform } from "../../../../shared/container-platform.js";
 import { afterEach, describe, it, expect } from "vitest";
 import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import { renderApproval } from "./support/render-approval.js";
@@ -53,10 +59,13 @@ describe("ToolApprovalContent sandbox confines label", () => {
     ] as const)("names $backend for $platform/$substrate", ({ platform, substrate, backend }) => {
       setLocale(locale);
       const request = makeRequest(undefined);
+      const containerPlatformInfo = containerPlatform(platform);
+      if (!containerPlatformInfo) throw new Error("Missing container platform fixture");
       request.executionPlan = {
         version: "host-shell-execution-plan/v4",
         identity: `host-shell-execution-plan/v4:${platform}:${substrate}`,
         platform,
+        route: { kind: "contained", backend: containerPlatformInfo.backend },
         requestedSandbox: true,
         executionRequest: "default",
         mode: "asrt",
@@ -76,6 +85,31 @@ describe("ToolApprovalContent sandbox confines label", () => {
       expect(summary).toHaveAttribute("data-testid", "tool-approval-execution-plan");
       expect(summary).toHaveTextContent(`${activeLabel} (${backend})`);
     });
+  });
+
+  it.each([
+    [{}, { kind: "contained", backend: "seatbelt" }],
+    [{ executionMode: "host" }, { kind: "host", reason: "explicit-host" }],
+    [{ requestedSandbox: false }, { kind: "host", reason: "sandbox-off" }],
+    [{ requestedSandbox: false, unconfinedShellDenied: true }, { kind: "not-run", reason: "denied" }],
+  ] as const)("B4 shows the same card and block route for %j", (options, expected) => {
+    const projection = getHostShellExecutionPlanAuditProjection(buildHostShellExecutionPlan({
+      platform: "darwin", requestedSandbox: true,
+      activeCapability: { platform: "darwin", kind: "asrt", confidence: "verified", reason: "fixture",
+        confines: { filesystem: true, process: true, network: true } },
+      ...options,
+    }));
+    expect(projection.route).toEqual(expected);
+    const { container } = renderSandboxSummary({ ...makeRequest(undefined), executionPlan: projection });
+    render(<TerminalObservationCommands observation={{ sessionId: "session", error: undefined, commands: [{
+      id: "command", toolUseId: "tool", turnId: "turn", kind: "shell", cwd: "/workspace", command: "pwd",
+      route: projection.route, startedAt: 0, finishedAt: 1, durationMs: 1, status: "completed", exitCode: null,
+      outputTail: "", outputTruncated: false, outputAvailability: "streaming", decisions: [],
+      sandbox: { mode: projection.route.kind === "contained" ? "isolated" : "unconfined", detail: "" },
+    }] }} />);
+    const line = commandRouteLabel(projection.route, t);
+    expect(container.querySelector('[data-testid="tool-approval-shell-environment"] p')).toHaveTextContent(line);
+    expect(screen.getByText(line, { selector: "span" })).toBeInTheDocument();
   });
 
   it("names the broker guest instead of calling it partial isolation", () => {

@@ -243,19 +243,19 @@ export function TerminalObservationCommands({ observation, commands = observatio
                   ? <span>{t("terminalObservation.timedOut")}</span>
                   : command.signal
                     ? <span>{t("terminalObservation.signal", { signal: command.signal })}</span>
-                    : command.status !== "running" && command.route?.kind !== "not-run"
+                    : (command.status !== "running" || command.route === undefined) && command.route?.kind !== "not-run"
                       ? <span>{t("terminalObservation.exitCode", { code: command.exitCode === null ? t("terminalObservation.unknown") : command.exitCode })}</span>
                       : null}
               </span>
+              {command.nextCwd ? <span className="w-full break-all pl-3 font-mono text-tiny text-muted-foreground" data-testid="terminal-observation-next-cwd">
+                {t("terminalObservation.nextCwd", { cwd: command.nextCwd })}
+              </span> : null}
             </summary>
             <div className="space-y-1 pb-1 pl-3 text-tiny text-muted-foreground">
               <div className="flex flex-wrap gap-x-2 gap-y-0.5">
                 {command.route === undefined ? <span>{t(`terminalObservation.sandbox.${command.sandbox.mode}`)}</span> : null}
                 {command.outputAvailability === "on-completion" ? <span>{t("terminalObservation.outputOnCompletion")}</span> : null}
               </div>
-              {command.nextCwd ? <div className="break-all font-mono" data-testid="terminal-observation-next-cwd">
-                {t("terminalObservation.nextCwd", { cwd: command.nextCwd })}
-              </div> : null}
               {command.route === undefined && command.sandbox.detail ? <div className="break-words">{command.sandbox.detail}</div> : null}
               {command.outputAvailability === "withheld-user-input"
                 ? <p className="break-words" data-testid="terminal-observation-withheld">{t("terminalObservation.outputWithheldUserInput")}</p> : null}

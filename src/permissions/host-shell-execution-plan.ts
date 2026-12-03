@@ -144,7 +144,7 @@ export function isIssuedHostShellExecutionPlanAuditProjection(
 
 // Stable approval/reviewer-cache partition for a host shell execution plan. This deliberately hashes the complete renderer-safe projection instead of relying on HostShellExecutionPlan.identity alone. Requested intent, the actual sandboxed route and confinement dimensions must all partition approvals and reviewer verdicts.
 export function getHostShellExecutionPlanCacheIdentity(
-  projection: HostShellExecutionPlanAuditProjection,
+  projection: Omit<HostShellExecutionPlanAuditProjection, "route">,
 ): string {
   // Keep this explicit, ordered shape rather than relying on object insertion order. Every authority-relevant projection field participates, including the distinction between an omitted legacy `confines` value and all-false.
   const canonicalProjection = JSON.stringify({

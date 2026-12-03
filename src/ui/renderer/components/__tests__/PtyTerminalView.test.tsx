@@ -15,7 +15,7 @@ import { useWorkspaceTabs } from "../../preview/workspace-tabs.js";
 import { t } from "../../../../i18n/index.js";
 import { resetMainLayoutRestoreForTest, stageRestoredLayout, terminalCwd } from "../../preview/main-layout-restore.js";
 import { surfaceMountLocation } from "../../preview/surface-mounts.js";
-import { disposeLiveTerminal, requestTerminalFocus } from "../../preview/live-terminal-registry.js";
+import { disposeLiveTerminal, requestTerminalFocus, stageTerminalCommand } from "../../preview/live-terminal-registry.js";
 import { useMainSurfaces } from "../../preview/main-surfaces.js";
 import { terminalClipboardAction } from "../terminal-keys.js";
 import { ThemeProvider, useTheme } from "../../theme/ThemeProvider.js";
@@ -221,9 +221,9 @@ afterEach(() => {
   webLinks.length = 0;
 });
 
-function terminalApi() {
+function terminalApi(shellIntegration = false) {
   return {
-    spawn: vi.fn(async (payload: TerminalSpawnRequest) => ({ ok: true as const, tabId: payload.tabId, replayed: false, session: { ...terminalSessionFixture(payload.tabId, payload.lane), initialCwd: payload.cwd ?? "/workspace" }, blockMarkerToken: "view-token" })),
+    spawn: vi.fn(async (payload: TerminalSpawnRequest) => ({ ok: true as const, tabId: payload.tabId, replayed: false, session: { ...terminalSessionFixture(payload.tabId, payload.lane), initialCwd: payload.cwd ?? "/workspace", shellIntegration }, blockMarkerToken: "view-token" })),
     input: vi.fn(async () => ({ ok: true as const })),
     resize: vi.fn(async () => ({ ok: true as const })),
     keep: vi.fn(async () => ({ ok: true as const })),
@@ -237,6 +237,24 @@ function terminalApi() {
     getBlock: vi.fn(async (_session: TerminalSessionInfo, _id: number) => ({ ok: false as const, error: "block-not-found" })),
   };
 }
+
+it("prefills a fresh manual prompt once with no Enter", async () => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:109";
+  const draft = "printf hello";
+  stageTerminalCommand(tabId, draft);
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="side-panel" tabId={tabId} tabLabel="Terminal" initialCwd="/workspace/sub" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  expect(terminal.spawn).toHaveBeenCalledWith(expect.objectContaining({ lane: "manual", cwd: "/workspace/sub" }));
+  const xterm = terminals.at(-1);
+  if (!xterm) throw new Error("Terminal view did not mount");
+  expect(xterm.pasted).toEqual([]);
+  await act(async () => { xterm.oscHandlers.get(133)?.("B"); });
+  await act(async () => { xterm.oscHandlers.get(133)?.("B"); });
+  expect(xterm.pasted).toEqual([draft]);
+  expect(terminal.input).not.toHaveBeenCalled();
+});
 
 describe("PtyTerminalView theme", () => {
   it("requires an applied theme provider", () => {

@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
+import { clearShellSessionCwd, readShellSessionCwd } from "../shell-session-cwd.js";
+import type { ToolExecutionContext } from "../base.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as windowsJobLauncher from "../../main/windows-job-launcher.js";
@@ -18,6 +21,7 @@ interface ObservedRun {
   input: AgentTerminalObservationInput;
   output: string[];
   finish: ReturnType<typeof vi.fn<AgentTerminalObservationLease["finish"]>>;
+  setNextCwd: ReturnType<typeof vi.fn<NonNullable<AgentTerminalObservationLease["setNextCwd"]>>>;
   revoke: ReturnType<typeof vi.fn<AgentTerminalObservationLease["revoke"]>>;
 }
 let directory: string;
@@ -32,15 +36,16 @@ beforeEach(() => {
   setShellSandboxRequestedAtBoot(false);
   setAgentTerminalObservationSink({
     start: (owner, input) => {
-      const run: ObservedRun = { identity: owner, input, output: [], finish: vi.fn(), revoke: vi.fn() };
+      const run: ObservedRun = { identity: owner, input, output: [], finish: vi.fn(), setNextCwd: vi.fn(), revoke: vi.fn() };
       runs.push(run);
-      return { signal: new AbortController().signal, write: (text) => { run.output.push(text); }, finish: run.finish, revoke: run.revoke, bindEgress: vi.fn(), releaseHeldOutput: vi.fn() };
+      return { signal: new AbortController().signal, write: (text) => { run.output.push(text); }, finish: run.finish, setNextCwd: run.setNextCwd, revoke: run.revoke, bindEgress: vi.fn(), releaseHeldOutput: vi.fn() };
     },
     egress: vi.fn(), releaseSessions: vi.fn(),
   });
 });
 afterEach(async () => {
   setAgentTerminalObservationSink(undefined);
+  clearShellSessionCwd(identity.sessionId);
   backgroundShellManager.disposeSession(identity.sessionId);
   await backgroundShellManager.waitForLocalCleanup(identity.sessionId);
   vi.restoreAllMocks();
@@ -49,8 +54,8 @@ afterEach(async () => {
   await cleanupTmpDir(directory);
 });
 
-function execute(command: string, background = false, signal?: AbortSignal) {
-  return new BashTool().execute({ command, timeoutSeconds: 5, run_in_background: background }, {
+function execute(command: string, background = false, signal?: AbortSignal, timeoutSeconds = 5) {
+  return new BashTool().execute({ command, timeoutSeconds, run_in_background: background }, {
     cwd: directory, extraAllowedDirectories: [], metadata: { ...identity }, ...(signal ? { abortSignal: signal } : {}),
   });
 }
@@ -58,10 +63,39 @@ function agent<T>(run: () => Promise<T>) {
   return runAdmittedAgentWork(identity, run);
 }
 
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
 
 describe("shell command observation provenance and lifetime", () => {
+  it("B1 rejects an unissued plan and an issued plan for a different request", async () => {
+    const input = { command: "printf result", timeoutSeconds: 5 };
+    const issued = getHostShellExecutionPlan();
+    const executeWithPlan = (hostShellExecutionPlan: ToolExecutionContext["hostShellExecutionPlan"]) =>
+      agent(() => new BashTool().execute(input, { cwd: directory, extraAllowedDirectories: [],
+        metadata: { ...identity }, hostShellExecutionPlan }));
+    expect((await executeWithPlan({ ...issued })).output).toContain("not issued");
+    expect((await executeWithPlan(getHostShellExecutionPlan("host"))).output).toContain("does not match");
+    expect(runs).toHaveLength(0);
+    expect((await executeWithPlan(issued)).isError).toBe(false);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].input.route).toEqual({ kind: "host", reason: "sandbox-off" });
+  });
+
+  it.skipIf(process.platform === "win32")("B8 publishes the next cwd only after a completed exit 0", async () => {
+    const sub = join(directory, "sub");
+    mkdirSync(sub);
+    expect((await agent(() => execute("cd sub"))).isError).toBe(false);
+    expect(readShellSessionCwd(identity.sessionId, directory)).toBe(sub);
+    expect(runs[0].setNextCwd).toHaveBeenCalledExactlyOnceWith(sub);
+    expect((await agent(() => execute("cd sub; exit 1"))).isError).toBe(true);
+    expect(runs[1].setNextCwd).not.toHaveBeenCalled();
+    const timedOut = await agent(() => execute("cd sub; sleep 10", false, undefined, 1));
+    expect(timedOut.metadata?.timedOut).toBe(true);
+    expect(timedOut.output).toContain("terminal tab");
+    expect(runs[2].finish.mock.calls[0]?.[2]?.timedOut).toBe(true);
+    expect(runs[2].setNextCwd).not.toHaveBeenCalled();
+    expect(readShellSessionCwd(identity.sessionId, directory)).toBe(sub);
+  });
+
   it("does not observe ordinary shell callers carrying agent-shaped metadata", async () => {
     expect((await execute("printf user-command")).isError).toBe(false);
     expect(runs).toEqual([]);
