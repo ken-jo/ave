@@ -112,7 +112,7 @@ describe("an MCP server start that nothing confines", () => {
   });
 
   it.runIf(process.platform === "win32").each(["approved", "confined"] as const)(
-    "publishes a forced stdio replacement when the deferred start becomes %s",
+    "keeps the incumbent until a deferred stdio replacement becomes %s and publishes",
     async (outcome) => {
       const manager = await makeManager();
       const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
@@ -124,7 +124,7 @@ describe("an MCP server start that nothing confines", () => {
       await manager.connectServer(config);
       const original = mockConnect.mock.contexts[0];
       await expect(manager.connectServer(config, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
-      expect(mockDisconnect.mock.contexts).toContain(original);
+      expect(mockDisconnect.mock.contexts).not.toContain(original);
 
       const ask = vi.fn(answerEachStart(() => "yes"));
       setExtensionStartAsker({ ask, notify: vi.fn() });
@@ -135,8 +135,23 @@ describe("an MCP server start that nothing confines", () => {
       expect(mockConnect).toHaveBeenCalledTimes(3);
       expect(setPublicationTargets.mock.contexts.at(-1)).toBe(mockConnect.mock.contexts[2]);
       const retiredAt = mockDisconnect.mock.contexts.indexOf(original);
-      expect(mockDisconnect.mock.invocationCallOrder[retiredAt] ?? Infinity).toBeLessThan(mockConnect.mock.invocationCallOrder[1] ?? -1);
+      expect(retiredAt).toBeGreaterThanOrEqual(0);
+      expect(mockDisconnect.mock.invocationCallOrder[retiredAt]).toBeGreaterThan(setPublicationTargets.mock.invocationCallOrder.at(-1)!);
       expect(listPendingExtensionStarts()).toEqual([]);
+    },
+  );
+
+  it.runIf(process.platform === "win32").each(["trusted host denied", "trusted host preflight failed"])(
+    "keeps the incumbent and its tools when %s",
+    async (reason) => {
+      const manager = await makeManager();
+      const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+      mockConnect.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error(reason));
+      await manager.connectServer(config);
+      const incumbent = mockConnect.mock.contexts[0];
+      await expect(manager.connectServer(config, { force: true })).rejects.toThrow(reason);
+      expect(mockDisconnect.mock.contexts).not.toContain(incumbent);
+      expect(setPublicationTargets.mock.contexts).toEqual([incumbent]);
     },
   );
 

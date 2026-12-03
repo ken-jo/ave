@@ -68,6 +68,7 @@ interface WindowsExtensionJobStart {
   readonly environment: Readonly<Record<string, string>>;
   readonly signal: AbortSignal;
   readonly lifetimeSignal?: AbortSignal;
+  readonly beforeCreate?: () => Promise<void>;
   readonly assertCreate: () => void;
 }
 
@@ -135,6 +136,11 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
       ...(input.lifetimeSignal ? [input.lifetimeSignal] : [])]);
     await read(deadline);
     if (!ready) throw refused();
+    if (input.beforeCreate) {
+      deadline.throwIfAborted();
+      if (!owner.writable || owner.destroyed) throw refused();
+      await input.beforeCreate();
+    }
     commitUnderAdmission(() => {
       deadline.throwIfAborted();
       if (!owner.writable || owner.destroyed) throw refused();

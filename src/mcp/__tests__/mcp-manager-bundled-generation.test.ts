@@ -215,11 +215,12 @@ describe("McpManager bundled generation", () => {
     },
   );
 
-  it.runIf(process.platform === "win32").each(["verified", "unconfirmed"] as const)(
-    "waits for %s stdio retirement before reconnecting with a new credential", async (exit) => {
+  it.runIf(process.platform === "win32").each(["starts", "fails"] as const)(
+    "stages a bundled stdio candidate that %s with a new credential before retiring the incumbent", async (startup) => {
       const ref = { kind: "plugin", name: "stdio-kit" } as const;
       let credential = "fixture-old";
-      const manager = new McpManager(new McpGovernance(join(root, "policy-stdio-reconnect.json")), new ToolRegistry(),
+      const registry = new ToolRegistry();
+      const manager = new McpManager(new McpGovernance(join(root, "policy-stdio-reconnect.json")), registry,
         unusedNetworkFetch, join(root, "stdio-reconnect.json"), undefined, undefined, {
           getSecret: async () => credential, setSecret: async (_key, value) => { credential = value; }, deleteSecret: async () => {},
         });
@@ -237,26 +238,27 @@ describe("McpManager bundled generation", () => {
       });
       await reconnect();
 
-      const retiring = deferred<void>();
-      const exited = deferred<void>();
-      disconnect.mockImplementationOnce(async () => {
-        retiring.resolve();
-        await exited.promise;
-        if (exit === "unconfirmed") throw new Error("MCP holder teardown could not be verified");
+      const [incumbentTool] = registry.listAll();
+      const connecting = deferred<void>();
+      const finishStart = deferred<void>();
+      beforeConnect.mockImplementationOnce(async () => {
+        connecting.resolve();
+        await finishStart.promise;
+        if (startup === "fails") throw new Error("Candidate startup failed");
       });
       const replacing = manager.setBundledApiKey(ref, "notes", "fixture-new");
       try {
-        await Promise.race([retiring.promise, replacing]);
-        expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
-        expect(constructedConfigs).toHaveLength(1);
+        await Promise.race([connecting.promise, replacing]);
+        expect(disconnect).not.toHaveBeenCalled();
+        expect(registry.listAll()[0]).toBe(incumbentTool);
       } finally {
-        exited.resolve();
+        finishStart.resolve();
         await replacing;
       }
-      expect(await replacing).toMatchObject({ connected: exit === "verified" });
-      expect(constructedConfigs.map(config => config.apiKey)).toEqual(
-        exit === "verified" ? ["fixture-old", "fixture-new"] : ["fixture-old"],
-      );
+      expect(await replacing).toMatchObject({ connected: startup === "starts" });
+      expect(constructedConfigs.map(config => config.apiKey)).toEqual(["fixture-old", "fixture-new"]);
+      expect(registry.listAll()).toHaveLength(1);
+      expect(registry.listAll()[0] === incumbentTool).toBe(startup === "fails");
     },
   );
 

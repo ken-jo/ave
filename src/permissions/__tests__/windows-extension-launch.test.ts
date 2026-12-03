@@ -210,6 +210,31 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(create).not.toHaveBeenCalled();
   });
 
+  it.each(["approved", "unconfirmed exit", "failed preflight", "denied"] as const)(
+    "retires a trusted host incumbent only after admission and requires its exit (%s)",
+    async outcome => {
+      const calls: string[] = [];
+      const retireIncumbent = vi.fn(async () => {
+        calls.push("stop");
+        await Promise.resolve();
+        if (outcome === "unconfirmed exit") throw new Error("Incumbent exit unconfirmed");
+        calls.push("exit");
+      });
+      answer(outcome === "denied" ? "no" : "yes", () => calls.push("decision"));
+      runtime.spawn.mockImplementation(async (admission: { beforeCreate?: () => Promise<void>; assertCreate(): void }) => {
+        if (outcome === "failed preflight") throw new Error("Helper preflight failed");
+        await admission.beforeCreate?.();
+        admission.assertCreate();
+        calls.push("create");
+        throw new Error("Fixture reached create");
+      });
+      const start = { ...input(), retireIncumbent };
+      await expect(begin(start)).rejects.toThrow();
+      expect(calls).toEqual(outcome === "approved" ? ["decision", "stop", "exit", "create"]
+        : outcome === "unconfirmed exit" ? ["decision", "stop"] : ["decision"]);
+    },
+  );
+
   it("retires ordinary authority when MXC becomes ready during approval", async () => {
     answer("yes", () => { runtime.ready = true; });
     await expect(begin()).resolves.toEqual({ route: "mxc", process: "confined" });

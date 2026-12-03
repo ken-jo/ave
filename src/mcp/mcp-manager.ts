@@ -833,6 +833,15 @@ export class McpManager {
     } : this.networkFetch;
     const registry = stageWindows ? new ToolRegistry() : this.toolRegistry;
     const candidateGovernance = approval ? this.governance.scopedRuntimeApproval(approval) : this.governance;
+    const retireIncumbent = stageWindows && config.transport === "stdio" ? async () => {
+      if (this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
+      if (existing) {
+        await existing.disconnect(true);
+        if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
+        this.clients.delete(config.id);
+        existing = undefined;
+      }
+    } : undefined;
     const client = new McpClient(
       connectConfig,
       candidateGovernance,
@@ -844,18 +853,12 @@ export class McpManager {
       admitStart,
       undefined,
       marketplacePackage,
+      retireIncumbent,
     );
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
     try {
       runMcpAdmittedTurn(() => undefined, admitStart);
-      if (stageWindows && config.transport === "stdio" && existing !== undefined) {
-        await existing.disconnect();
-        if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
-        this.clients.delete(config.id);
-        existing = undefined;
-        runMcpAdmittedTurn(() => undefined, admitStart);
-      }
       await client.connect();
       if (epoch !== this.oauthEpoch(config.id)) {
         if (!stageWindows) {
@@ -1550,12 +1553,14 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
-        if (windowsStdio && replacingConnection && existing) {
+        const retireIncumbent = windowsStdio ? async () => {
           if (this.clients.get(projection.serverId) !== existing) throw new Error("MCP connection retired");
-          this.retiredBundledClients.add(existing);
-          await this.disconnectBundledServer(projection.serverId, true);
-          runMcpAdmittedTurn(() => undefined, admitStart);
-        }
+          if (existing) {
+            this.retiredBundledClients.add(existing);
+            await existing.disconnect(true);
+            if (this.clients.get(projection.serverId) !== existing) throw new Error("MCP connection retired");
+          }
+        } : undefined;
         const client = new McpClient(
           connectConfig,
           scopedGovernance,
@@ -1566,6 +1571,8 @@ export class McpManager {
           undefined,
           admitStart,
           windowsStdio && local?.scope === "project" ? local.project ?? null : undefined,
+          undefined,
+          retireIncumbent,
         );
         try {
           await client.connect(signal);
@@ -1923,16 +1930,13 @@ export class McpManager {
     }
   }
 
-  private async disconnectBundledServer(
-    serverId: string,
-    waitForExit = this.bundledOwners.get(serverId)?.localExecution !== undefined,
-  ): Promise<void> {
+  private async disconnectBundledServer(serverId: string): Promise<void> {
     const wasActive = this.activeBundledServerIds.delete(serverId);
     const client = this.clients.get(serverId);
     let disconnectError: Error | undefined;
     if (client) {
       try {
-        await client.disconnect(waitForExit);
+        await client.disconnect(this.bundledOwners.get(serverId)?.localExecution !== undefined);
       } catch (error) {
         disconnectError = error instanceof Error ? error : new Error(String(error));
         log.warn(`bundled MCP disconnect failed (${serverId}): %s`, disconnectError.message);

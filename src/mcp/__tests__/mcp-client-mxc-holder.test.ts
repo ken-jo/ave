@@ -194,7 +194,7 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     }
   });
 
-  it("reserves the server across ordinary and MXC routes until it exits", async () => {
+  it("stages a confined replacement while the incumbent is still running", async () => {
     state.selected = false;
     const incumbent = containedServer(LEGACY_HANDSHAKE);
     const replacement = containedServer(LEGACY_HANDSHAKE);
@@ -209,11 +209,9 @@ describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () =
     try {
       await current.connect();
       state.selected = true;
-      await expect(next.connect()).rejects.toThrow();
-      expect(state.holderSpawn).not.toHaveBeenCalled();
-      await current.disconnect();
       await next.connect();
       expect(state.holderSpawn).toHaveBeenCalledOnce();
+      expect(current.getState().status).toBe("connected");
     } finally {
       await current.disconnect();
       await next.disconnect();

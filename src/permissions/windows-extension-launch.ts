@@ -85,7 +85,9 @@ interface WindowsExtensionDesktop {
 
 let desktop: WindowsExtensionDesktop | undefined;
 const trust = new WindowsExtensionTrust();
+const pendingStarts = new Set<string>();
 const ownedStarts = new Set<string>();
+const quarantinedStarts = new Set<string>();
 
 export function revokeWindowsExtensionTrust(): void {
   trust.revokeAll();
@@ -168,6 +170,7 @@ interface WindowsExtensionStart {
   readonly assertDenyRules?: () => void;
   readonly assertCurrent: () => void;
   readonly assertPackageCurrent?: () => void;
+  readonly retireIncumbent?: () => Promise<void>;
   readonly limitation?: MxcProtectedNameLimitationError;
 }
 
@@ -268,7 +271,8 @@ export async function startTrustedWindowsExtension<T>(
   const hasLimitation = input.limitation !== undefined;
   const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
   if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
-    || ownedStarts.has(startKey) || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
+    || pendingStarts.has(startKey) || quarantinedStarts.has(startKey)
+    || (ownedStarts.has(startKey) && !input.retireIncumbent) || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
     || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) throw refusal();
   const signal = AbortSignal.any([input.signal, session?.signal, policy?.abortSignal].filter((value): value is AbortSignal => value !== undefined));
   signal.throwIfAborted();
@@ -286,8 +290,7 @@ export async function startTrustedWindowsExtension<T>(
   };
   configuredDenies();
   input.assertCurrent();
-  ownedStarts.add(startKey);
-  let keepOwnership = false;
+  pendingStarts.add(startKey);
   try {
     resolveWindowsJobLauncher();
     const expectedGeneration = getSandboxGeneration();
@@ -408,13 +411,18 @@ export async function startTrustedWindowsExtension<T>(
             || input.limitation === undefined || canonicalStringify(error.scope) !== canonicalStringify(input.limitation.scope)) throw error;
         }
       }
+      const retireIncumbent = input.retireIncumbent;
       const launched = await startWindowsExtensionJob({
         signal,
         ...(input.signal ? { lifetimeSignal: input.signal } : {}),
         image: exact.image.path, cwd: exact.cwd.path, args: exact.argv, environment: launchEnvironment,
-        assertCreate: () => { if (!ordinaryCurrent() || !permit.spend()) throw refusal(); },
+        ...(retireIncumbent ? { beforeCreate: async () => {
+          if (!ordinaryCurrent() || !permit.isCurrent()) throw refusal();
+          await retireIncumbent();
+        } } : {}),
+        assertCreate: () => { if (ownedStarts.has(startKey) || !ordinaryCurrent() || !permit.spend()) throw refusal(); },
       });
-      keepOwnership = true;
+      ownedStarts.add(startKey);
       void launched.exit.then(outcome => { if (outcome.kind === "verified") ownedStarts.delete(startKey); });
       logPermissionEvent("windows_extension_launch", {
         componentKind: input.kind, component: permissionLogId(input.componentId),
@@ -425,13 +433,13 @@ export async function startTrustedWindowsExtension<T>(
       permit.discard();
     }
   } catch (error) {
-    if (error instanceof MxcProcessCleanupError) keepOwnership = true;
+    if (error instanceof MxcProcessCleanupError) quarantinedStarts.add(startKey);
     logPermissionEvent("windows_extension_launch", {
       componentKind: input.kind, component: permissionLogId(input.componentId), isolation: "unconfined",
       disposition: signal.aborted ? "cancelled" : "refused",
     });
     throw error;
   } finally {
-    if (!keepOwnership) ownedStarts.delete(startKey);
+    pendingStarts.delete(startKey);
   }
 }
