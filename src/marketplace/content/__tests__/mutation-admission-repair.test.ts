@@ -294,6 +294,7 @@ describe("installed content mutation admission", () => {
         }
         if (boot === 1) {
           expect(reopened.lifecycle()).toContainEqual(expect.objectContaining({ state: "withheld-ambiguous", target: expect.objectContaining({ name: entry.name }) }));
+          let current = { store: reopened, settings: restarted };
           if (action === "remove") {
             if (scenario === "legacy recovery key") {
               expect(reopened.installed("provider", legacy.providerId)).toBeNull();
@@ -324,10 +325,11 @@ describe("installed content mutation admission", () => {
               const retained = (await ContentLedger.open(ledgerPath)).list("provider", undefined, "retained");
               expect(retained).toContainEqual(expect.objectContaining({ origin: expect.objectContaining({ sourceId: "staged-source" }) }));
             }
+            current = { store: afterRemoval, settings: removed };
           }
-          await reopened.install(stagedProvider(), { repair: action === "reinstall" });
-          expect(restarted.get("marketplace").installedProviderPresets).toEqual([other, PROVIDER_PRESET]);
-          expect(await restarted.getSecret(key)).toBeNull();
+          await current.store.install(stagedProvider(), { repair: action === "reinstall" });
+          expect(current.settings.get("marketplace").installedProviderPresets).toEqual([other, PROVIDER_PRESET]);
+          expect(await current.settings.getSecret(key)).toBeNull();
         }
       }
       if (action === "fence") return;
