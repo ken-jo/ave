@@ -7,6 +7,7 @@ import { PluginStudioStore } from "../store.js";
 import { importStudioArchive, importStudioPackage } from "../import.js";
 import { readLocalAgentPlugin, studioExportFiles, studioZip, withStudioSelection } from "../package.js";
 import { lintStudioFiles } from "../lint.js";
+import * as folderFileSystem from "../../marketplace/sources/folder-fs.js";
 import { stageLocalAgentPlugin } from "../../marketplace/content/store.js";
 import { parseFrontmatter } from "../../main/skill-store.js";
 import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
@@ -14,6 +15,7 @@ import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plu
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("../../marketplace/sources/folder-fs.js", { spy: true });
 
 const originalHome = process.env.AVE_HOME;
 let root: string;
@@ -313,6 +315,58 @@ describe("Studio drafts and package projections", () => {
       await rename(join(parent, "replacement.zip"), archive);
       return selection.readZip(1024);
     })).rejects.toMatchObject({ code: "capture-stale-object" });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses a draft ZIP when dot-dot requires searching a blocked directory", async () => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin" });
+    const files = await store.packageFiles("team-kit");
+    const parent = join(root, "archives");
+    const blocked = join(root, "blocked");
+    const alias = join(root, "linked-archives");
+    await mkdir(parent);
+    await mkdir(blocked);
+    await writeFile(join(parent, "kit.zip"), studioZip(studioExportFiles(files, false, [])));
+    await symlink("blocked/../archives", alias);
+
+    const selected = join(alias, "kit.zip");
+    expect((await importStudioArchive(selected)).files).toEqual(files);
+    await chmod(blocked, 0o000);
+    try {
+      await expect(fileSystem.lstat(selected)).rejects.toMatchObject({ code: "EACCES" });
+      const read = vi.mocked(folderFileSystem.readBoundedFolderFile);
+      read.mockClear();
+      await expect(importStudioArchive(selected)).rejects.toMatchObject({ code: "EACCES" });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      await chmod(blocked, 0o700);
+    }
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { action: "install preview", capture: readLocalAgentPlugin },
+    { action: "draft import", capture: importStudioArchive },
+  ])("refuses a POSIX ZIP replaced during $action capture", async ({ capture }) => {
+    const store = new PluginStudioStore();
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Selected plugin" });
+    const files = await store.packageFiles("team-kit");
+    const selected = join(root, "selected.zip");
+    const replacement = join(root, "replacement.zip");
+    await writeFile(selected, studioZip(studioExportFiles(files, false, [])));
+    await store.writeDraft({ name: "team-kit", version: "1.0.0", description: "Replacement plugin" });
+    await writeFile(replacement, studioZip(studioExportFiles(await store.packageFiles("team-kit"), false, [])));
+
+    const { readBoundedFolderFile } = await vi.importActual<typeof folderFileSystem>("../../marketplace/sources/folder-fs.js");
+    const read = vi.mocked(folderFileSystem.readBoundedFolderFile).mockImplementationOnce(async (file, maxBytes) => {
+      await rename(replacement, selected);
+      return readBoundedFolderFile(file, maxBytes);
+    });
+    try {
+      await expect(capture(selected)).rejects.toMatchObject({ code: "capture-stale-object" });
+      expect(read).toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("exports paths at the archive byte limit and refuses paths one byte longer", async () => {

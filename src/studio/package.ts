@@ -215,8 +215,8 @@ async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<ty
   const pending = absolute.split("/").reverse();
   const resolved: string[] = [];
   let links = 0;
-  // Inspect link text before asking the OS for a canonical path: realpath alone
-  // would follow an automount link. Each lookup uses a known name and needs only search access.
+  // Screen link text before realpath can follow an automount link. Each lookup
+  // uses a known name and needs only search access.
   while (pending.length > 0) {
     const name = pending.pop();
     if (!name || name === ".") continue;
@@ -242,22 +242,37 @@ async function resolvePosixZipLeaf({ fs, path, platform }: Awaited<ReturnType<ty
     if (posix.isAbsolute(target)) resolved.length = 0;
     pending.push(...target.split("/").reverse());
   }
-  const canonical = await realpath(`/${resolved.join("/")}`);
+  // A lookup through the entered parent makes the kernel check search access
+  // before dot-dot, even when canonicalization collapses those components.
+  await lstat(`${absolute}/.`);
+  const canonical = await realpath(absolute);
   await requireLocalFolder(canonical, platform, fs, path);
   return posix.join(canonical, posix.basename(path));
 }
 
-async function readPosixZip(path: string, selected: BigIntStats, maxBytes: number): Promise<Buffer> {
+function matchesZipFile(named: BigIntStats, opened: BigIntStats): boolean {
+  return named.isFile() && opened.isFile() && named.dev === opened.dev && named.ino === opened.ino
+    && named.size === opened.size && named.mtimeNs === opened.mtimeNs;
+}
+
+async function readPosixZip(binding: Awaited<ReturnType<typeof bindStudioPath>>, path: string,
+  selected: BigIntStats, maxBytes: number): Promise<Buffer> {
   if (!selected.isFile()) throw new Error("Select a zip file");
   // A replacement FIFO must not block the open before its type can be checked.
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const opened = await file.stat({ bigint: true });
-    if (!opened.isFile() || opened.dev !== selected.dev || opened.ino !== selected.ino
-      || opened.size !== selected.size || opened.mtimeNs !== selected.mtimeNs) {
+    if (!matchesZipFile(selected, opened)) {
       throw new StudioCaptureError("capture-stale-object", "Selected package file changed before it was read");
     }
-    return await readBoundedFolderFile(file, maxBytes);
+    const bytes = await readBoundedFolderFile(file, maxBytes);
+    try {
+      const current = await resolvePosixZipLeaf(binding);
+      if (current === path && matchesZipFile(await lstat(current, { bigint: true }), opened)) return bytes;
+    } catch (cause) {
+      throw new StudioCaptureError("capture-stale-object", "Selected package file changed while it was read", { cause });
+    }
+    throw new StudioCaptureError("capture-stale-object", "Selected package file changed while it was read");
   } finally {
     await file.close();
   }
@@ -290,7 +305,7 @@ export async function withStudioSelection<T>(entered: string, capture: (selectio
         if (held && stat.ino === 0n) return held.readFile(maxBytes);
         if (fs.readPinnedFile) return fs.readPinnedFile(path, stat, maxBytes);
         if (!zipLeaf || !selectedZip) throw new Error("Select a zip file");
-        return readPosixZip(zipLeaf, selectedZip, maxBytes);
+        return readPosixZip(binding, zipLeaf, selectedZip, maxBytes);
       },
     });
     await held?.finish();
