@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { PassThrough, Writable, type Duplex } from "node:stream";
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, statSync } from "node:fs";
 import { join, win32 as winPath } from "node:path";
 import type { ContainerRequest } from "@microsoft/mxc-sdk/v1";
 import { getHostResources } from "../main/host-resources.js";
@@ -411,6 +411,11 @@ export function assertMxcExtensionSupervisorPreflight(request: ContainerRequest,
   assertMxcExtensionSupervisorArtifacts();
   assertMxcStartFrameEncodable(request);
   assertMxcSupervisorPayloadStatic(deps);
+  const stateDirectory = winPath.join(mxcStagingParent("win32"), "supervisor-state");
+  const state = statSync(stateDirectory, { throwIfNoEntry: false }) ?? lstatSync(stateDirectory, { throwIfNoEntry: false });
+  if (state !== undefined && !state.isDirectory()) {
+    throw new MxcProcessContractError("Native extension supervisor state path is not a directory");
+  }
   assertMxcReleasePathsMeasurable(root, supervisorReleasePaths(request, holderPaths));
 }
 

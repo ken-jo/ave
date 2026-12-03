@@ -21,7 +21,7 @@ import type { MxcSupervisorRuntime } from "../mxc-supervisor-bootstrap.js";
 import { createMxcImageDaclReader } from "../mxc-supervisor-image-dacl.js";
 import { holdMxcSupervisorImage } from "../mxc-supervisor-image-hold.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { createMxcReleaseGate } from "../mxc-release-gate.js";
@@ -500,6 +500,17 @@ describe("supervisor transport and lifecycle with an injected SDK (unit only)", 
       deps.verifyMxcSdk.mockImplementation(() => { throw error; });
       expect(() => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], deps)).toThrow(error);
       expect(deps.verifyMxcSupervisorRuntime).not.toHaveBeenCalled();
+    });
+  });
+
+  it.runIf(process.platform === "win32")("refuses an obstructed supervisor-state path without allocating it in preflight", () => {
+    withPackagedSupervisor(parent => {
+      const state = join(parent, "supervisor-state");
+      const preflight = () => assertMxcExtensionSupervisorPreflight(createMxcExtensionRequest(), parent, [], passingPayloadVerifiers());
+      preflight();
+      expect(existsSync(state)).toBe(false);
+      writeFileSync(state, "file occupying the supervisor-state directory");
+      expect(preflight).toThrow("Native extension supervisor state path is not a directory");
     });
   });
 
