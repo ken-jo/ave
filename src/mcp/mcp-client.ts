@@ -1,6 +1,6 @@
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
-import { assertTrustedWindowsStdioEligible, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
+import { assertTrustedWindowsStdioEligible, startTrustedWindowsExtension, windowsExtensionPlatformCandidate, windowsStdioCanClassifyProtectedName, type WindowsExtensionProject } from "../permissions/windows-extension-launch.js";
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionCredentialBinding, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type MxcProtectedNameProof } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -83,7 +83,7 @@ import {
   type MxcBundledHolder,
 } from "../sandbox/wrap-bundled-command.js";
 import type { EgressInvocation } from "../permissions/egress-invocations.js";
-import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
+import { assertConfiguredLauncherEnvironment, LauncherEnvironmentError, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
 import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
@@ -2150,6 +2150,15 @@ class StdioTransport implements McpTransport {
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
     const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
     const payload = payloadRoot ? [payloadRoot] : [];
+    let classifyProtectedName = false;
+    if (cwd !== undefined && this.windowsProject !== null && windowsStdioCanClassifyProtectedName()) {
+      try {
+        assertConfiguredLauncherEnvironment(holderEnv);
+        classifyProtectedName = true;
+      } catch (error) {
+        if (!(error instanceof LauncherEnvironmentError)) throw error;
+      }
+    }
     return await spawnMxcBundledHolder({
       label,
       command: spawnCommand.command,
@@ -2163,7 +2172,7 @@ class StdioTransport implements McpTransport {
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id },
       ...(process.platform === "win32" ? {
-        allowProtectedNameLimitation: true,
+        ...(classifyProtectedName ? { allowProtectedNameLimitation: true } : {}),
         ...(retainProtectedNameProof ? { retainProtectedNameProof: (proof: MxcProtectedNameProof) => retainProtectedNameProof({
           ...proof,
           assertCurrent: () => {

@@ -238,24 +238,28 @@ export type TrustedWindowsExtensionProcess<T> =
   | { readonly route: "mxc"; readonly process: T }
   | { readonly route: "ordinary-windows"; readonly process: WindowsExtensionJob };
 
-function trustedWindowsEligibility(input: Pick<WindowsExtensionStart, "kind" | "hookInvocation" | "isolation" | "confinedAncestor" | "limitation">) {
-  const { limitation } = input;
-  const ineligible = () => limitation === undefined ? refusal() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+function trustedWindowsEligibility(input: Pick<WindowsExtensionStart, "kind" | "hookInvocation" | "isolation" | "confinedAncestor">, hasLimitation: boolean) {
   const session = trustedWindowsDesktopOwner.getStore();
   const hookInvocation = input.kind === "plugin-hook" ? input.hookInvocation : undefined;
-  if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) throw ineligible();
+  if (input.kind === "plugin-hook" && (!hookInvocation || hookInvocation.sessionId !== session?.sessionId)) return undefined;
   const services = desktop;
   const policy = turnExtensionPolicyContext.getStore();
   const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
-  if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(limitation !== undefined)
+  if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
     || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
-    || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) throw ineligible();
-  return { ineligible, session, hookInvocation, services, policy, isolationAllowsHost };
+    || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) return undefined;
+  return { session, hookInvocation, services, policy, isolationAllowsHost };
+}
+
+export function windowsStdioCanClassifyProtectedName(): boolean {
+  const eligibility = trustedWindowsEligibility({ kind: "mcp-stdio" }, true);
+  if (eligibility === undefined || getAveHomePrivacyFailure() !== undefined) return false;
+  const { session, services, policy } = eligibility;
+  return session ? services.surface(session.sessionId) !== undefined : policy === undefined;
 }
 
 export function assertTrustedWindowsStdioEligible(limitation: MxcProtectedNameLimitationError): void {
-  const { ineligible, session, services, policy } = trustedWindowsEligibility({ kind: "mcp-stdio", limitation });
-  if (getAveHomePrivacyFailure() !== undefined || (session ? !services.surface(session.sessionId) : policy !== undefined)) throw ineligible();
+  if (!windowsStdioCanClassifyProtectedName()) throw new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
 }
 
 /** Ordinary Windows launch at F and WLIVE in docs/architecture/permission-decision-tree.md.
@@ -266,9 +270,12 @@ export async function startTrustedWindowsExtension<T>(
 ): Promise<TrustedWindowsExtensionProcess<T>> {
   const { attempt } = input;
   const limitation = input.limitation;
-  const { ineligible, session, hookInvocation, services, policy, isolationAllowsHost } = trustedWindowsEligibility(input);
-  const startKey = `${input.kind}:${input.componentId}`;
   const hasLimitation = limitation !== undefined;
+  const ineligible = () => limitation === undefined ? refusal() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
+  const eligibility = trustedWindowsEligibility(input, hasLimitation);
+  if (eligibility === undefined) throw ineligible();
+  const { session, hookInvocation, services, policy, isolationAllowsHost } = eligibility;
+  const startKey = `${input.kind}:${input.componentId}`;
   const signal = AbortSignal.any([input.signal, session?.signal, policy?.abortSignal].filter((value): value is AbortSignal => value !== undefined));
   signal.throwIfAborted();
   const scripts = input.scripts ?? [];

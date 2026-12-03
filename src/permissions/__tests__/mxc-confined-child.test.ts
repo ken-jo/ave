@@ -24,6 +24,13 @@ import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startTrustedWindowsExtension } from "../windows-extension-launch.js";
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
+import { setExtensionStartAsker } from "../extension-start-consent.js";
+import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
+import { McpClient } from "../../mcp/mcp-client.js";
+import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import type { spawnMxcBundledHolder } from "../../sandbox/wrap-bundled-command.js";
 
 const state = vi.hoisted(() => ({
   plan: { selectedBackend: "mxc", readiness: "ready" },
@@ -37,6 +44,7 @@ const state = vi.hoisted(() => ({
   nativeRoot: undefined as string | undefined,
   missing: new Set<string>(),
   resolveSupervisor: vi.fn(),
+  spawnBundledHolder: vi.fn(),
   startHostJob: vi.fn(),
   spawn: vi.fn(), close: vi.fn(), admit: vi.fn(), validate: vi.fn(), allowed: vi.fn(), lease: vi.fn(),
   pierceNotices: vi.fn(() => []),
@@ -66,7 +74,8 @@ vi.mock("../sandbox-home-registry.js", async (original) => ({
   issuedContainerHome: (home: string | undefined) => home === undefined ? undefined : { home },
   heldIssuedContainerHome: (issued: { readonly home: string } | undefined) => state.liveHome(issued),
 }));
-vi.mock("../asrt-sandbox.js", () => ({
+vi.mock("../asrt-sandbox.js", async (original) => ({
+  ...await original<typeof import("../asrt-sandbox.js")>(),
   assertExtensionStartAllowed: () => state.allowed(),
   admitMxcExtensionFilesystem: (...args: unknown[]) => ({ configuredWriteDenies: [], ...state.admit(...args) }),
   runWithSandboxWritePreflight: async (_signal: AbortSignal | undefined, compose: () => unknown) => compose(),
@@ -76,6 +85,11 @@ vi.mock("../asrt-sandbox.js", () => ({
   getUserReadDenies: () => [], getUserWriteDenies: () => [], userReadDenyCovering: () => () => undefined,
   appOwnedSandboxHomeRoot: () => "C:\\ave\\sandbox\\home", appOwnedSandboxTempRoot: () => "C:\\ave\\sandbox\\temp",
   appOwnedTerminalHandoffRoot: () => "C:\\ave\\sandbox\\handoff",
+}));
+vi.mock("../../sandbox/wrap-bundled-command.js", async (original) => ({
+  ...await original<typeof import("../../sandbox/wrap-bundled-command.js")>(),
+  isMxcExtensionBackendSelected: () => state.plan.selectedBackend === "mxc",
+  spawnMxcBundledHolder: (...args: unknown[]) => state.spawnBundledHolder(...args),
 }));
 vi.mock("../sandbox-capability.js", async (original) => {
   const actual = await original<typeof import("../sandbox-capability.js")>();
@@ -571,6 +585,53 @@ describe("native confined holder admission", () => {
     } finally {
       if (previous === undefined) delete process.env.AVE_PLUGIN_WORKER_CONFINEMENT;
       else process.env.AVE_PLUGIN_WORKER_CONFINEMENT = previous;
+    }
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32").each<{ kind: string; policy: TurnExtensionPolicy }>([
+    { kind: "headless", policy: { allowExternalHooks: true, headless: true } },
+    { kind: "remote", policy: { allowExternalHooks: true,
+      remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
+  ])("keeps main's ranked MCP refusal for a $kind start with a missing supervisor", async ({ kind, policy }) => {
+    const input = spec();
+    const deny = win32.join(input.cwd, ".ave", "commands");
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: mxcPolicyModel({
+      allowRead: input.allowRead ?? [], allowWrite: [input.cwd], denyRead: [], denyWrite: [deny],
+      requiredWriteDenies: [deny], protectedFloor: [],
+    }), assertStillValid: state.validate });
+    const { assertMxcExtensionSupervisorPreflight } = await vi.importActual<typeof import("../mxc-extension-process.js")>("../mxc-extension-process.js");
+    const { getConfiguredHostResources } = await import("../../main/host-resources.js");
+    const previousResources = getConfiguredHostResources();
+    configureHostResources({ resourcePath: win32.join(process.cwd(), "absent-supervisor-fixture"), isPackaged: true });
+    state.resolveSupervisor.mockImplementationOnce(assertMxcExtensionSupervisorPreflight);
+    state.spawnBundledHolder.mockImplementationOnce((holder: Parameters<typeof spawnMxcBundledHolder>[0]) =>
+      spawnMxcConfinedChild({
+        ...input, command: holder.command, args: holder.args, egressOwner: holder.egressOwner,
+        allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
+      }));
+    const surface = {};
+    configureWindowsExtensionDesktop({
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => kind,
+    });
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const id = `ineligible-supervisor-${kind}`;
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, input.command)]));
+    const client = new McpClient({ id, transport: "stdio", command: input.command, cwd: input.cwd }, governance, new ToolRegistry(), unusedNetworkFetch);
+    try {
+      const connect = () => turnExtensionPolicyContext.run(policy, () => client.connect());
+      const failure = await runWithWindowsExtensionDesktopOwner("local", undefined, connect).catch((error: unknown) => error);
+      expect(failure).toMatchObject(new MxcWritableDenyAncestorError(deny, input.cwd));
+      expect(state.resolveSupervisor).not.toHaveBeenCalled();
+      expect(state.lease).not.toHaveBeenCalled();
+      expect(state.spawn).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      configureHostResources(previousResources ?? { resourcePath: win32.join(process.cwd(), "resources"), isPackaged: false });
+      state.resolveSupervisor.mockReset();
+      state.spawnBundledHolder.mockReset();
+      setExtensionStartAsker(undefined);
     }
   });
 
