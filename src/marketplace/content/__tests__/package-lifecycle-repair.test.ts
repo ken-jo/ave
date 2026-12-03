@@ -67,12 +67,16 @@ describe("package repair publication", () => {
     "stage-directory-wait", "stage-directory-refusal", "selector-refusal", "selector-precondition",
     "selector-directory-refusal", "protected-key-clear",
   ] as const;
-  const cases = ([1, 2] as const).flatMap((version) => (["messaging", "preset", "vendor"] as const).flatMap((kind) =>
+  const repairCases = ([1, 2] as const).flatMap((version) => (["messaging", "preset", "vendor"] as const).flatMap((kind) =>
     (["reinstall", "remove"] as const).flatMap((operation) => cuts.map((cut) => ({ version, kind, operation, cut })))))
     .filter(({ operation, cut }) => (operation !== "remove" || cut !== "payload-write")
       && (process.platform !== "win32" || !cut.startsWith("stage-directory-")));
 
-  it.each(cases)("$kind $operation with ledger v$version at $cut", async ({ version, kind, operation, cut }) => {
+  const cases = [
+    ...repairCases.map((testCase) => ({ ...testCase, outcome: "retry" as const })),
+    { version: 2, kind: "messaging", operation: "reinstall", cut: "selector-refusal", outcome: "abandon" } as const,
+  ];
+  it.each(cases)("$kind $operation with ledger v$version at $cut ($outcome)", async ({ version, kind, operation, cut, outcome }) => {
     if (process.platform === "win32") await fixture.bootStore();
     else {
       vi.stubEnv("AVE_HOME", fixture.root);
@@ -286,6 +290,19 @@ describe("package repair publication", () => {
       resume.resolve();
       if (flushing) await attempt;
     }
+    if (outcome === "abandon") {
+      const restarted = await open();
+      expect(restarted.store.lifecycle()).toContainEqual(expect.objectContaining({
+        state: "repairing", target: expect.objectContaining({ name: prior.name }),
+      }));
+      await restarted.store.sweep();
+      const saved = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      expect(saved).not.toHaveProperty("settingsRepairs");
+      expect(saved.pendingInstall).toEqual(journal);
+      expect(updateRecoveryIdentities(ledgerPath)?.has(key)).toBe(true);
+      await observe(await open(), "withheld-ambiguous");
+      return;
+    }
     if (!commitsSelection) await apply();
     const committed = operation === "remove" ? "removed" : "settled";
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(CHANNELS.marketplaceContent.changed, undefined));
@@ -323,6 +340,11 @@ describe("package repair publication", () => {
     await authority.writeAuthorityFileAtomicAtPath(settingsPath, committedSettings);
     const current = await open();
     await current.store.install(stagePackage(kind, "2.0.0", "d"));
+    const reopened = await open();
+    await reopened.store.sweep();
+    const saved = JSON.parse(readFileSync(ledgerPath, "utf8"));
+    expect(saved).not.toHaveProperty("settingsRepairs");
+    expect(saved).not.toHaveProperty("pendingInstall");
     expect((await open()).store.list()).toEqual(expect.arrayContaining([expect.objectContaining({ name: prior.name, version: "2.0.0" })]));
   }, 15_000);
 });

@@ -355,7 +355,8 @@ describe("createContentActivation", () => {
 
       expect(hookManager.hooksOfType("pre")).toEqual(previousHooks);
       expect(store.list()).toEqual([predecessor]);
-      expect(JSON.parse(readFileSync(join(root, "ledger.json"), "utf8"))).toEqual({ version: 1, packages: [predecessor] });
+      expect(JSON.parse(readFileSync(join(root, "ledger.json"), "utf8"))).toEqual(process.platform === "win32"
+        ? { version: 3, packages: [predecessor], selectionPublication: "write-through" } : { version: 1, packages: [predecessor] });
       expect(manager.listServers()).toEqual(previousServers);
       mcp.acquireExact(previous.pluginId, previous.generationId).release();
     } finally {

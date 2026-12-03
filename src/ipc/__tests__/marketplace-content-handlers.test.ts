@@ -394,7 +394,7 @@ describe("loadInstalledContent", () => {
       }
       const ledger = await readFile(ledgerPath, "utf8");
       if (scenario === "refused replacement") {
-        expect(JSON.parse(ledger)).toEqual({ version: 1, packages: [entry] });
+        expect(JSON.parse(ledger)).toEqual({ version: 3, packages: [entry], selectionPublication: "write-through" });
       }
 
       const [loaded] = (await store.load()).loaded;

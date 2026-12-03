@@ -262,13 +262,18 @@ describe("content absence across observers", () => {
       // biome-ignore lint/complexity/useLiteralKeys: Invoke the actual pruning phase without a remote or folder fetch.
       await syncer["prune"](SOURCE_ID, CURRENT_PIN, null);
       await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+      const released = process.platform === "win32" && !held;
       for (const entry of [prior, candidate]) {
-        expect(await fs.readFile(join(fixture.store.packageDir(entry), AGENT_ASSET), "utf8")).toBe("Retained fixture bytes");
+        const payload = fs.readFile(join(fixture.store.packageDir(entry), AGENT_ASSET), "utf8");
+        if (released) await expect(payload).rejects.toMatchObject({ code: "ENOENT" });
+        else await expect(payload).resolves.toBe("Retained fixture bytes");
         if (!entry.origin.commit) throw new Error("Expected a retained source pin");
-        expect(await fs.readFile(snapshot(entry.origin.commit), "utf8")).toBe("{}");
+        const source = fs.readFile(snapshot(entry.origin.commit), "utf8");
+        if (released) await expect(source).rejects.toMatchObject({ code: "ENOENT" });
+        else await expect(source).resolves.toBe("{}");
       }
       await observed.manager.reconcileBundledCredentials("agent-plugin");
-      if (held || installed || process.platform === "win32") {
+      if (held || installed) {
         expect(deleteSecret).not.toHaveBeenCalled();
         expect(await secrets.getSecret(OAUTH_KEY)).toBe("fixture-grant");
       } else {

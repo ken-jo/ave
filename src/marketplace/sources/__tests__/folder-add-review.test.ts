@@ -958,7 +958,7 @@ it("recovers the previous folder projection from an interrupted install journal"
   }
   await ledger.recoverPendingInstall();
   expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual(process.platform === "win32"
-    ? { version: 3, packages: [previous], retainedEntries: [candidate] } : { version: 2, packages: [previous] });
+    ? { version: 3, packages: [previous], retainedEntries: [candidate], selectionPublication: "rename" } : { version: 2, packages: [previous] });
   const reopened = await open();
   expect((await reopened.load()).loaded).toHaveLength(1);
 });
@@ -1101,7 +1101,9 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
         expect(reopened.lifecycle()).toMatchObject([{ state: "settled", generation: previous }]);
         expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual([previous]);
         expect(activation.activate).toHaveBeenCalledTimes(1);
-        expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version: 3, packages: [previous], retainedEntries: [candidate] });
+        expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({
+          version: 3, packages: [previous], retainedEntries: [candidate], selectionPublication: "rename",
+        });
         return;
       }
       expect(await reopened.load()).toEqual({ loaded: [], broken: [] });

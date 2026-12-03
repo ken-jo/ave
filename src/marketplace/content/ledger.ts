@@ -74,6 +74,7 @@ interface LedgerFile {
   version: 1 | 2 | 3;
   packages: LedgerEntry[];
   pendingInstall?: PendingInstall;
+  selectionPublication?: "write-through" | "rename";
   retainedEntries?: LedgerEntry[];
   settingsRepairs?: Record<string, SettingsRepairIntent>;
   settingsRevisions?: LedgerEntry[];
@@ -160,7 +161,11 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
   if (Object.keys(value).some((key) => key !== "version" && key !== "packages"
     && key !== "settingsRevisions" && key !== "legacySettings" && key !== "legacySettingsSupersessions"
     && key !== "pendingInstall"
-    && !(version === 3 && (key === "retainedEntries" || key === "settingsRepairs")))) fail("unknown field");
+    && !(version === 3 && (key === "retainedEntries" || key === "settingsRepairs" || key === "selectionPublication")))) fail("unknown field");
+  const selectionPublication = value.selectionPublication;
+  if (selectionPublication !== undefined && selectionPublication !== "write-through" && selectionPublication !== "rename") {
+    return fail("invalid selection publication");
+  }
   if (!Array.isArray(value.packages)) fail("packages must be a list");
   const seen = new Set<string>();
   const entries: LedgerEntry[] = [];
@@ -286,7 +291,7 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
       settingsRepairs[key] = { installId: intent.installId, journalId: intent.journalId, before: intent.before };
     }
   }
-  const parsed: ReturnType<typeof parse> = { version, entries, retiredPayloads, retainedEntries, settingsRevisions, legacySettings, legacySettingsSupersessions, settingsRepairs };
+  const parsed: ReturnType<typeof parse> = { version, entries, retiredPayloads, retainedEntries, settingsRevisions, legacySettings, legacySettingsSupersessions, settingsRepairs, selectionPublication };
   if (value.pendingInstall === undefined) return parsed;
   const pending = value.pendingInstall;
   if (!isRecord(pending) || Object.keys(pending).length !== 2 || typeof pending.installId !== "string"
@@ -310,7 +315,12 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
 function ledgerFile(version: LedgerFile["version"], file: Omit<LedgerFile, "version">): LedgerFile {
   const hasReceipts = file.packages.some((entry) => entry.origin.agentPluginReceipt !== undefined)
     || file.pendingInstall?.previous?.origin.agentPluginReceipt !== undefined;
-  return { version: file.retainedEntries?.length || file.settingsRepairs || version === 3 ? 3 : hasReceipts ? 2 : version, ...file };
+  return { version: file.selectionPublication || file.retainedEntries?.length || file.settingsRepairs || version === 3 ? 3 : hasReceipts ? 2 : version, ...file };
+}
+
+function durableSelection(version: LedgerFile["version"], publication: LedgerFile["selectionPublication"], pending?: PendingInstall | null): boolean {
+  // Earlier formats cannot encode a retained Windows rollback.
+  return process.platform !== "win32" || !pending && (publication === "write-through" || version < 3);
 }
 
 function repairSelection(revisions: readonly LedgerEntry[], key: string, installId: string | null | undefined, anchor: string): LedgerEntry | undefined {
@@ -327,11 +337,15 @@ function repairSelection(revisions: readonly LedgerEntry[], key: string, install
 }
 
 export function settingsRepairProof(path: string, key: string): string | undefined {
+  return readSettingsRepairEvidence(path, key)?.digest;
+}
+
+function readSettingsRepairEvidence(path: string, key: string): { digest: string; selector?: unknown } | undefined {
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
     if (input.status === "untrusted") return;
     const digest = (evidence: unknown) => createHash("sha256").update(canonicalStringify(evidence)).digest("hex");
-    if (input.status === "absent") return digest({ absent: true });
+    if (input.status === "absent") return { digest: digest({ absent: true }) };
     const settings = parseStrictJson(input.bytes.toString("utf8"));
     if (!isRecord(settings)) return;
     const marketplace = settings.marketplace;
@@ -341,13 +355,14 @@ export function settingsRepairProof(path: string, key: string): string | undefin
     const provider = key.startsWith("provider:");
     const declarations = provider ? content.installedProviderPresets : content.installedMessagingConnections;
     const id = provider ? "providerId" : "connectionId";
-    return digest({
-      selector: isRecord(content.contentSelections) && Object.hasOwn(content.contentSelections, key) ? [content.contentSelections[key]] : [],
+    const selector = isRecord(content.contentSelections) && Object.hasOwn(content.contentSelections, key) ? [content.contentSelections[key]] : [];
+    return { selector: selector[0], digest: digest({
+      selector,
       credential: provider && isRecord(content.contentProviderKeyRevisions) && Object.hasOwn(content.contentProviderKeyRevisions, name)
         ? [content.contentProviderKeyRevisions[name]] : [],
       vendor: provider && Array.isArray(content.installedProviderIds) && content.installedProviderIds.includes(name),
       declarations: Array.isArray(declarations) ? declarations.filter((item) => isRecord(item) && item[id] === name) : declarations ?? [],
-    });
+    }) };
   } catch (error) {
     log.warn({ err: error }, "Settings repair proof unavailable");
   }
@@ -682,6 +697,7 @@ type AbsenceProof = { complete: boolean; synthesized: boolean; missing: boolean;
 
 type AbsenceRequest =
   | { purpose: "seal"; settingsPath: string; stagedFile?: string }
+  | { purpose: "release-retained"; retiring: readonly RetiredPayload[]; settings?: MarketplaceContentSelection }
   | { purpose: "inventory" | "prune" | "sweep" | "migration"; retiring?: readonly RetiredPayload[]; settings?: MarketplaceContentSelection; retainedOAuth?: boolean };
 
 function directoryEntries(path: string) {
@@ -727,9 +743,12 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
     if (input.status === "untrusted") return { complete: false, synthesized, missing, entries: [] };
     missing = input.status === "absent";
     const ledger = input.status === "trusted" ? parse(input.bytes.toString("utf8"), path) : undefined;
-    const entries = [...ledger?.entries ?? [], ...ledger?.settingsRevisions ?? [], ...ledger?.retainedEntries ?? [],
+    const retained = ledger?.retainedEntries ?? [];
+    const references = [...ledger?.entries ?? [], ...ledger?.settingsRevisions ?? [],
       ...(ledger?.pendingInstall?.previous ? [ledger.pendingInstall.previous] : [])];
-    synthesized = ledger?.legacySettings !== undefined && !ledger.entries.length && !ledger.retainedEntries?.length;
+    const entries = [...references, ...retained];
+    synthesized = ledger?.legacySettings !== undefined && ledger.selectionPublication === undefined
+      && !ledger.entries.length && !ledger.retainedEntries?.length;
     const settings = request.purpose === "seal" ? undefined : request.settings;
     const settingsPath = request.purpose === "seal" ? request.settingsPath
       : settings?.status !== "unavailable" ? settings?.settingsPath : undefined;
@@ -794,14 +813,21 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
         || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
     const sealing = request.purpose === "seal";
-    const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath)) : request.retainedOAuth;
+    const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath))
+      : "retainedOAuth" in request && request.retainedOAuth;
     const complete = !payload && !source && (established || !retainedOAuth)
       && (request.purpose === "inventory" || !unresolvedSettings)
       && (!sealing || recovery.size === 0)
       && (request.purpose !== "prune" || !ledger?.retiredPayloads.length)
-      && (request.purpose !== "sweep" || !ledger?.pendingInstall)
+      && (request.purpose !== "sweep" && request.purpose !== "release-retained" || !ledger?.pendingInstall)
       && (request.purpose !== "migration" || isDeepStrictEqual(ledger?.retiredPayloads, retiring));
-    return { complete, synthesized, missing, entries };
+    return { complete, synthesized, missing, entries: request.purpose === "release-retained"
+      ? [...references, ...retained.filter((entry) => {
+        const key = ledgerKey(entry.kind, entry.name);
+        return recovery.has(key) || settings?.status !== "missing" && settings?.repair?.has(key)
+          || !retiring.some(({ relative, digest }) => relative === payloadPath(entry) && digest === entry.origin.contentSha256);
+      })]
+      : entries };
   } catch (error) {
     log.warn({ err: error }, "Content absence could not be verified");
     return { complete: false, synthesized, missing, entries: [] };
@@ -894,8 +920,8 @@ function payloadPath(entry: LedgerEntry): string {
   return entry.origin.payloadDir ?? `${entry.kind}/${contentStorageName(entry.kind, entry.name)}/${entry.version}`;
 }
 
-function provePayloadUnreachable(ledgerPath: string, retiring: readonly RetiredPayload[], settings?: MarketplaceContentSelection): boolean {
-  const proof = proveContentAbsence(ledgerPath, { purpose: "sweep", retiring, settings });
+function provePayloadUnreachable(ledgerPath: string, retiring: readonly RetiredPayload[], settings?: MarketplaceContentSelection, releaseRetained = false): boolean {
+  const proof = proveContentAbsence(ledgerPath, { purpose: releaseRetained ? "release-retained" : "sweep", retiring, settings });
   return proof.complete && !proof.missing && !proof.synthesized
     && !proof.entries.some((entry) => retiring.some(({ relative }) => payloadPath(entry) === relative));
 }
@@ -953,11 +979,12 @@ export class ContentLedger {
   private static readSnapshot(path: string, settings?: MarketplaceContentSelection): ContentLedger {
     try {
       const input = readAveHomeInputSync(path, { requireRegularFile: true });
-      const { entries, pendingInstall, settingsRevisions, legacySettings, version, retainedEntries, settingsRepairs } = input.status === "trusted"
+      const { entries, pendingInstall, settingsRevisions, legacySettings, version, retainedEntries, settingsRepairs, selectionPublication } = input.status === "trusted"
         ? parse(input.bytes.toString("utf8"), path) : { entries: [] };
       const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
         input.status === "untrusted", pendingInstall, undefined, settingsRevisions, input.status === "absent",
         legacySettings, version, retainedEntries, settingsRepairs);
+      ledger.#selectionPublication = selectionPublication;
       ledger.applyInventoryProof(proveContentAbsence(path, { purpose: "inventory", settings }));
       return ledger;
     } catch (error) {
@@ -986,6 +1013,8 @@ export class ContentLedger {
   #lostInventory = false;
   #payloadKeys: string[] = [];
   #selectionDurable = process.platform !== "win32";
+  #selectionPublication?: LedgerFile["selectionPublication"];
+  #publishedInSession = false;
   #unsyncedEntries: LedgerEntry[] = [];
   #sweepCandidates: RetiredPayload[] = [];
   #stagedFromAbsence = new Set<string>();
@@ -1036,7 +1065,9 @@ export class ContentLedger {
     return !current.hasRecoveryHold(settings) && isDeepStrictEqual(current.entries, this.entries)
       && isDeepStrictEqual(current.pendingInstall, this.pendingInstall)
       && isDeepStrictEqual(current.settingsRevisions, this.settingsRevisions)
-      && isDeepStrictEqual(current.retainedEntries, this.retainedEntries);
+      && isDeepStrictEqual(current.retainedEntries, this.retainedEntries)
+      && isDeepStrictEqual(current.settingsRepairs, this.settingsRepairs)
+      && current.#selectionPublication === this.#selectionPublication;
   }
 
   hasRecoveryHold(settings = this.selections?.()): boolean {
@@ -1087,12 +1118,8 @@ export class ContentLedger {
     const ledger = new ContentLedger(path, new Map(entries.map((entry) => [ledgerKey(entry.kind, entry.name), entry])),
       false, metadata.pendingInstall, selections, metadata.settingsRevisions, input.status === "absent", metadata.legacySettings, storedVersion, metadata.retainedEntries, metadata.settingsRepairs);
     ledger.applyInventoryProof(proveContentAbsence(path, { purpose: "inventory", settings: selections?.() }));
-    if (process.platform === "win32") {
-      // Older mutations kept evidence for any departing generation. Keep
-      // reconciliation withheld while a journal, retained row, or repair intent survives.
-      ledger.#selectionDurable = input.status === "trusted" && !metadata.pendingInstall
-        && !metadata.retainedEntries?.length && Object.keys(metadata.settingsRepairs ?? {}).length === 0;
-    }
+    ledger.#selectionPublication = metadata.selectionPublication;
+    if (input.status === "trusted") ledger.#selectionDurable = durableSelection(storedVersion, metadata.selectionPublication, metadata.pendingInstall);
     const previous = metadata.pendingInstall?.previous;
     const candidate = ledger.pendingCandidate()?.[1];
     if (candidate && isFolderAgentPlugin(candidate)
@@ -1315,19 +1342,104 @@ export class ContentLedger {
   }
 
   async sweepRetired(): Promise<string[]> {
-    if (this.#sweepCandidates.length === 0 || !this.selectionDurable || this.hasRecoveryHold()) return [];
+    if (this.hasRecoveryHold() || this.missing) return [];
+    await this.#settleSettingsRepairs();
     const settings = this.selections?.();
+    const settled = (state: PackageLifecycle) => state.state === "settled" ? !state.pendingRollback : state.state === "removed";
+    if (!this.states(settings).every(settled)) return [];
+    if (!this.selectionDurable && !this.hasPendingInstall && !this.#publishedInSession && this.hasCurrentInventory()) {
+      // Reopen can establish durability for an admitted snapshot left by an interrupted session.
+      await this.write(this.entries, undefined, undefined, undefined, undefined, undefined, true);
+    }
+    if (!this.selectionDurable) return [];
     const disk = ContentLedger.readSnapshot(this.path, settings);
     if (disk.missing || disk.hasRecoveryHold(settings)) return [];
     const states = [...this.states(settings), ...disk.states(settings)];
-    if (states.some((state) => state.state === "settled" ? state.pendingRollback : state.state !== "removed")) return [];
+    if (!states.every(settled)) return [];
+    const released = this.#selectionPublication === "write-through" ? await this.#releaseRetainedPayloads() : [];
+    if (this.#sweepCandidates.length === 0) return released;
     const retained = new Set(states.flatMap(({ retained }) => retained.map((entry) => entry.origin.payloadDir)));
     const unreachable = this.#sweepCandidates.filter(({ relative }) => !retained.has(relative));
     const check = () => provePayloadUnreachable(this.path, unreachable, this.selections?.());
-    if (!check()) return [];
+    if (!check()) return released;
     const removed = await removeRetiredPayloads(dirname(this.path), unreachable, check);
-    if (!removed) return [];
+    if (!removed) return released;
     this.#sweepCandidates = this.#sweepCandidates.filter((entry) => !unreachable.includes(entry));
+    return [...released, ...removed];
+  }
+
+  async #settleSettingsRepairs(): Promise<void> {
+    const settings = this.selections?.();
+    if (settings?.status !== "verified" || !settings.settingsPath) return;
+    const settingsPath = settings.settingsPath;
+    const proofs = new Map<string, { digest: string; abandoned: boolean }>();
+    const repairs = { ...this.settingsRepairs };
+    let pending = this.pendingInstall ?? null;
+    let retained = this.retainedEntries;
+    for (const [key, intent] of Object.entries(this.settingsRepairs)) {
+      const evidence = readSettingsRepairEvidence(settingsPath, key);
+      if (!evidence) continue;
+      const selected = evidence.selector === settings.selections[key] && !settings.repair?.has(key)
+        && repairSelection(this.settingsRevisions, key, settings.selections[key], intent.installId);
+      // An abandoned attempt can drop its fence only when independent evidence
+      // still holds the original package for repair.
+      const journal = intent.journalId !== null && pending?.installId === intent.journalId;
+      const abandoned = evidence.digest === intent.before && (journal || settings.repair?.has(key) === true)
+        && updateRecoveryIdentities(this.path)?.has(key) === true;
+      if (!selected && !abandoned) continue;
+      if (selected && journal && pending) {
+        if (pending.previous) retained = [...retained, pending.previous];
+        pending = null;
+      }
+      proofs.set(key, { digest: evidence.digest, abandoned });
+      delete repairs[key];
+    }
+    if (proofs.size === 0) return;
+    await this.write(this.entries, {
+      validate: () => {
+        for (const [key, { digest, abandoned }] of proofs) {
+          if (settingsRepairProof(settingsPath, key) !== digest || abandoned && !updateRecoveryIdentities(this.path)?.has(key)) {
+            throw new Error("Settings repair changed before settlement");
+          }
+        }
+      },
+      publish: () => {},
+    }, this.settingsRevisions, pending, retained, repairs, true);
+  }
+
+  async #releaseRetainedPayloads(): Promise<string[]> {
+    const removed: string[] = [];
+    if (this.retainedEntries.length === 0 || !this.hasCurrentInventory()) return removed;
+    const snapshot = readAveHomeInputSync(this.path, { requireRegularFile: true });
+    if (snapshot.status !== "trusted") return removed;
+    const root = realpathSync(dirname(this.path));
+    const released = new Set<LedgerEntry>();
+    for (const entry of this.retainedEntries) {
+      if (released.has(entry)) continue;
+      const retiring = [{ relative: payloadPath(entry), digest: entry.origin.contentSha256 }];
+      const check = () => {
+        const current = readAveHomeInputSync(this.path, { requireRegularFile: true });
+        return current.status === "trusted" && snapshot.bytes.equals(current.bytes)
+          && realpathSync(dirname(this.path)) === root
+          && provePayloadUnreachable(this.path, retiring, this.selections?.(), true);
+      };
+      if (!check()) continue;
+      try {
+        // Keep the receipt until the payload is gone so an interrupted sweep can retry.
+        const paths = await removeRetiredPayloads(root, retiring, check);
+        if (!paths || !check()) continue;
+        removed.push(...paths);
+        for (const row of this.retainedEntries) {
+          if (payloadPath(row) === payloadPath(entry)) released.add(row);
+        }
+      } catch (error) {
+        if (!canDeferRetirement(error)) throw error;
+        log.warn({ err: error }, "Retained payload could not be released");
+      }
+    }
+    if (released.size > 0) {
+      await this.write(this.entries, undefined, undefined, undefined, this.retainedEntries.filter((entry) => !released.has(entry)), undefined, true);
+    }
     return removed;
   }
 
@@ -1377,6 +1489,7 @@ export class ContentLedger {
     this.#lostInventory = reopened.#lostInventory;
     this.#payloadKeys = reopened.#payloadKeys;
     this.#selectionDurable = reopened.#selectionDurable;
+    this.#selectionPublication = reopened.#selectionPublication;
     this.pendingInstall = reopened.pendingInstall;
     this.#verifiedPendingPredecessor = reopened.#verifiedPendingPredecessor;
     this.version = reopened.version;
@@ -1395,6 +1508,7 @@ export class ContentLedger {
   /** The guarded rename replaces the active selection and its projections together. */
   private async write(next: Map<string, LedgerEntry>, selection?: LedgerSelection, revisions = this.settingsRevisions, pending = this.pendingInstall ?? null, retained = this.retainedEntries, repairs = this.settingsRepairs, writeThrough = false): Promise<void> {
     const file = ledgerFile(this.version, { packages: [...next.values()], pendingInstall: pending ?? undefined,
+      selectionPublication: process.platform === "win32" ? writeThrough ? "write-through" : "rename" : undefined,
       settingsRevisions: revisions.length > 0 ? revisions : undefined, legacySettings: this.legacySettings,
       retainedEntries: retained.length > 0 ? retained : undefined,
       settingsRepairs: Object.keys(repairs).length > 0 ? repairs : undefined });
@@ -1410,6 +1524,7 @@ export class ContentLedger {
       || !isDeepStrictEqual(before?.pendingInstall, this.pendingInstall)
       || !isDeepStrictEqual(before?.settingsRevisions ?? [], this.settingsRevisions)
       || !isDeepStrictEqual(before?.retainedEntries ?? [], this.retainedEntries)
+      || before?.selectionPublication !== this.#selectionPublication
       || !isDeepStrictEqual(before?.settingsRepairs ?? {}, this.settingsRepairs)) throw new Error("Content ledger differs from the admitted snapshot");
     file.legacySettingsSupersessions = before?.legacySettingsSupersessions;
 
@@ -1434,6 +1549,8 @@ export class ContentLedger {
       this.settingsRevisions = revisions;
       this.retainedEntries = retained;
       this.settingsRepairs = repairs;
+      this.#selectionPublication = file.selectionPublication;
+      this.#publishedInSession = true;
       this.#selectionDurable = false;
       this.missing = false;
       this.version = file.version;
@@ -1454,7 +1571,7 @@ export class ContentLedger {
       }, currentMatches);
       if (!proof) throw new Error("Content ledger changed before selection");
       await removeContent(proof);
-      this.#selectionDurable = process.platform !== "win32" || writeThrough;
+      this.#selectionDurable = durableSelection(file.version, file.selectionPublication, pending);
       this.#unsyncedEntries = [];
     } catch (error) {
       if (!isCommittedAtomicWriteError(error)) throw error;

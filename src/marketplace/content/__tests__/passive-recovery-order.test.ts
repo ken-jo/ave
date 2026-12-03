@@ -1,5 +1,5 @@
 import "../../../__tests__/support/mutation-admission-mocks.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
@@ -40,7 +40,10 @@ describe("legacy passive recovery ordering", () => {
     if (previous) expect(existsSync(store.packageDir(previous))).toBe(true);
     const candidatePath = store.packageDir(candidate);
     const ledgerPath = join(fixture.root, "packages", "ledger.json");
-    const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId: candidate.origin.installId, previous } });
+    const journal = JSON.stringify({
+      version, packages: [candidate], pendingInstall: { installId: candidate.origin.installId, previous },
+      ...(process.platform === "win32" && { legacySettings: {} }),
+    });
     await featureNamespace.writeAuthorityFileAtomicAtPath(ledgerPath, journal);
     expect(existsSync(candidatePath)).toBe(true);
     const reopened = await ContentLedger.open(ledgerPath);
@@ -62,6 +65,12 @@ describe("legacy passive recovery ordering", () => {
     if (process.platform === "win32") {
       expect(await repaired.sweep()).toEqual([]);
       expect(existsSync(candidatePath)).toBe(true);
+      const restarted = await ContentStore.open({ root: join(fixture.root, "packages"), activation: fixture.activation });
+      const canonicalCandidate = realpathSync(candidatePath);
+      expect(await restarted.sweep()).toEqual([canonicalCandidate]);
+      expect(existsSync(candidatePath)).toBe(false);
+      expect(JSON.parse(readFileSync(ledgerPath, "utf8"))).not.toHaveProperty("retainedEntries");
+      expect(restarted.hasCurrentInventory()).toBe(true);
     } else {
       expect(await repaired.sweep()).toEqual([candidatePath]);
       expect(existsSync(candidatePath)).toBe(false);

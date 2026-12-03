@@ -509,7 +509,14 @@ export class ContentStore {
 
   /** Collect payloads whose verified boot rollback has committed durably. */
   async sweep(): Promise<string[]> {
-    return this.mutate(() => this.ledger.sweepRetired());
+    return this.mutate(async () => {
+      try { return await this.ledger.sweepRetired(); }
+      catch (error) {
+        if (!(error instanceof WindowsAveHomeDaclRefusedError)) throw error;
+        log.warn("Content retirement awaits home permissions");
+        return [];
+      }
+    });
   }
 
   /** Font-family providers must be unique so removing one cannot clear another selection. */

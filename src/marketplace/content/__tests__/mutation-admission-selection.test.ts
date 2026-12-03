@@ -754,11 +754,13 @@ describe("installed content mutation admission", () => {
       expect(backups.map((file) => readFileSync(join(mutationFixture.root, file)))).toEqual([original]);
       const { settings, content } = await reopen();
       expect(settings.get("features")?.onboardingCompleted).toBe(true);
-      expect(content.hasVerifiedInventory()).toBe(false);
+      expect(content.hasVerifiedInventory()).toBe(true);
       const selection = settings.getSavedMarketplaceContentSelection();
       expect(selection).toMatchObject({ status: "verified" });
       expect(selection).not.toHaveProperty("repair");
       const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
+      expect(ledger.selectionPublication).toBe("write-through");
+      expect(ledger).not.toHaveProperty("settingsRepairs");
       expect(ledger.settingsRevisions).toHaveLength(1);
       const [revision] = ledger.settingsRevisions as ledgerModule.LedgerEntry[];
       expect(selection).toMatchObject({ selections: { [selectionKey]: revision.origin.installId } });
