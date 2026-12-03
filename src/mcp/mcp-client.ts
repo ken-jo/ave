@@ -1,6 +1,7 @@
 import { windowsExtensionJobHolder, type WindowsExtensionJobHolder } from "../permissions/windows-extension-job.js";
 import { startTrustedWindowsExtension, windowsExtensionPlatformCandidate } from "../permissions/windows-extension-launch.js";
-import { MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProtectedNameLimitationError } from "../permissions/mxc-extension-errors.js";
+import { raceWithTimeout } from "../shared/abortable-deadline.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
@@ -1750,6 +1751,7 @@ export class McpClient {
 const quarantinedContainedMcpServers = new Set<string>();
 /** The pending termination of each server's last contained incarnation; a replacement starts only after it settles. */
 const terminatingContainedMcpServers = new Map<string, Promise<void>>();
+const ownedWindowsStdioStarts = new Map<string, StdioTransport>();
 
 class StdioTransport implements McpTransport {
   readonly kind = "stdio" as const;
@@ -1787,6 +1789,30 @@ class StdioTransport implements McpTransport {
   }
 
   async open(): Promise<void> {
+    if (process.platform !== "win32") return this.openStdio();
+    const id = this.config.id;
+    await terminatingContainedMcpServers.get(id);
+    if (quarantinedContainedMcpServers.has(id) || ownedWindowsStdioStarts.has(id)) throw new MxcHolderQuarantinedError(`mcp:${id}`);
+    if (this.closedExternally) throw new Error("MCP transport is closing");
+    ownedWindowsStdioStarts.set(id, this);
+    try {
+      await this.openStdio();
+      if (this.closedExternally) {
+        await this.close();
+        throw new Error("MCP transport is closing");
+      }
+    } catch (error) {
+      if (error instanceof MxcProcessCleanupError) quarantinedContainedMcpServers.add(id);
+      if (!this.native && !this.process && !terminatingContainedMcpServers.has(id)) this.releaseWindowsStart();
+      throw error;
+    }
+  }
+
+  private releaseWindowsStart(): void {
+    if (ownedWindowsStdioStarts.get(this.config.id) === this) ownedWindowsStdioStarts.delete(this.config.id);
+  }
+
+  private async openStdio(): Promise<void> {
     if (!this.config.command) {
       throw new Error(`[mcp-client] ${t("be_mcpClient.stdioCommandRequired")}`);
     }
@@ -2025,8 +2051,10 @@ class StdioTransport implements McpTransport {
     if (process.platform === "win32" && this.config.cwd === "") throw new Error("Invalid Windows stdio MCP working directory");
     const id = this.config.id;
     const label = `mcp:${id}`;
-    await terminatingContainedMcpServers.get(id);
-    if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(label);
+    if (process.platform !== "win32") {
+      await terminatingContainedMcpServers.get(id);
+      if (quarantinedContainedMcpServers.has(id)) throw new MxcHolderQuarantinedError(label);
+    }
     // Git Bash cannot start in a Windows container; a POSIX shell is an ordinary macOS holder command.
     if (process.platform === "win32") assertMxcHolderNotBashForm(spawnCommand.command);
     const allowWrite = [...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
@@ -2108,6 +2136,7 @@ class StdioTransport implements McpTransport {
     terminatingContainedMcpServers.set(id, pending);
     void pending.finally(() => {
       if (terminatingContainedMcpServers.get(id) === pending) terminatingContainedMcpServers.delete(id);
+      this.releaseWindowsStart();
     });
   }
 
@@ -2162,6 +2191,7 @@ class StdioTransport implements McpTransport {
         this.nativeEnded = true;
         this.releaseContained(contained);
       }
+      if (process.platform === "win32") await terminatingContainedMcpServers.get(this.config.id);
       return;
     }
     // Capture the process reference BEFORE nulling `this.process` so the SIGKILL fallback timer can still reach it. Without this,
@@ -2182,6 +2212,17 @@ class StdioTransport implements McpTransport {
     const clearForceKill = (): void => clearTimeout(forceKillTimer);
     proc.once("exit", clearForceKill);
     proc.once("close", clearForceKill);
+    if (process.platform === "win32" && ownedWindowsStdioStarts.get(this.config.id) === this) {
+      const exited = new Promise<void>(resolve => {
+        proc.once("exit", resolve);
+        proc.once("close", resolve);
+      });
+      try {
+        await raceWithTimeout(exited, TOOL_TIMEOUT_POLICY.windowsHoldStopMs, () => new Error("MCP stdio exit was not confirmed"));
+      } catch {
+        quarantinedContainedMcpServers.add(this.config.id);
+      }
+    }
   }
 
   isAlive(): boolean {
@@ -2210,6 +2251,7 @@ class StdioTransport implements McpTransport {
     });
 
     this.process.on("exit", (code, signal) => {
+      this.releaseWindowsStart();
       log.warn(`${this.config.id} process exited: code=${code}, signal=${signal}`);
       // Fire ASRT cleanup on ANY child termination, including unexpected crashes/kills. The
       // idempotent one-shot helper ensures exit and the later close event do not double-run the cleanup.
@@ -2236,6 +2278,7 @@ class StdioTransport implements McpTransport {
     // Node emits `close` after `exit` once stdio has closed. A transient Windows lock can make the
     // first HOME removal fail; the cleanup helper deliberately remains retryable until deletion succeeds.
     this.process.on("close", () => {
+      this.releaseWindowsStart();
       this.runAsrtCleanupOnce();
       this.cleanupSandboxHome();
     });

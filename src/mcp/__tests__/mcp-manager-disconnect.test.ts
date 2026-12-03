@@ -108,6 +108,17 @@ describe("teardown paths EMIT onServerDisconnected (exactly once each)", () => {
 });
 
 describe("reconnect/replace paths EMIT ZERO (MINOR-1 regression)", () => {
+  it.runIf(process.platform === "win32")("waits for the incumbent stdio transport before forced reconnect", async () => {
+    const mgr = await makeManager(vi.fn());
+    const config: McpServerConfig = { id: "stdio-reconnect", transport: "stdio", command: "node", args: ["server.js"] };
+    await mgr.connectServer(config);
+    const events: string[] = [];
+    mockDisconnect.mockImplementationOnce(async () => { events.push("incumbent exited"); });
+    mockConnect.mockImplementationOnce(async () => { events.push("replacement started"); });
+    await mgr.connectServer(config, { force: true });
+    expect(events).toEqual(["incumbent exited", "replacement started"]);
+  });
+
   it("setApiKey does NOT emit (disconnect immediately followed by reconnect)", async () => {
     const servers: McpServerConfig[] = [
       { id: "key-srv", transport: "http", url: "https://example.com/mcp", auth: "api-key", apiKey: "throwaway-prior-key", apiKeyEnv: "MY_KEY" },

@@ -124,7 +124,7 @@ describe("an MCP server start that nothing confines", () => {
       await manager.connectServer(config);
       const original = mockConnect.mock.contexts[0];
       await expect(manager.connectServer(config, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
-      expect(mockDisconnect.mock.contexts).not.toContain(original);
+      expect(mockDisconnect.mock.contexts).toContain(original);
 
       const ask = vi.fn(answerEachStart(() => "yes"));
       setExtensionStartAsker({ ask, notify: vi.fn() });
@@ -134,8 +134,8 @@ describe("an MCP server start that nothing confines", () => {
       expect(ask).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
       expect(mockConnect).toHaveBeenCalledTimes(3);
       expect(setPublicationTargets.mock.contexts.at(-1)).toBe(mockConnect.mock.contexts[2]);
-      expect(mockDisconnect.mock.contexts.at(-1)).toBe(original);
-      expect(mockDisconnect.mock.invocationCallOrder.at(-1) ?? -1).toBeGreaterThan(setPublicationTargets.mock.invocationCallOrder.at(-1) ?? Infinity);
+      const retiredAt = mockDisconnect.mock.contexts.indexOf(original);
+      expect(mockDisconnect.mock.invocationCallOrder[retiredAt] ?? Infinity).toBeLessThan(mockConnect.mock.invocationCallOrder[1] ?? -1);
       expect(listPendingExtensionStarts()).toEqual([]);
     },
   );

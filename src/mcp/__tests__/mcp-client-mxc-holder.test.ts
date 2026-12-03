@@ -116,6 +116,32 @@ afterEach(() => {
 });
 
 describe.runIf(REAL_PLATFORM === "win32")("ordinary Windows MCP transport", () => {
+  it("reserves the server across ordinary and MXC routes until it exits", async () => {
+    state.selected = false;
+    const incumbent = containedServer(LEGACY_HANDSHAKE);
+    const replacement = containedServer(LEGACY_HANDSHAKE);
+    const current = client({ id: "cross-route", command: process.execPath });
+    const next = client({ id: "cross-route", command: process.execPath });
+    const { process: pipes } = incumbent.holder;
+    state.startTrusted.mockResolvedValue({ route: "ordinary-windows", process: {
+      ...pipes, pid: pipes.id, exit: pipes.completion.then(result => ({ kind: "verified", code: result.exitCode })),
+      stop: async () => { await incumbent.holder.release(); return { kind: "verified", code: 0 }; },
+    } });
+    state.holderSpawn.mockResolvedValue(replacement.holder);
+    try {
+      await current.connect();
+      state.selected = true;
+      await expect(next.connect()).rejects.toThrow();
+      expect(state.holderSpawn).not.toHaveBeenCalled();
+      await current.disconnect();
+      await next.connect();
+      expect(state.holderSpawn).toHaveBeenCalledOnce();
+    } finally {
+      await current.disconnect();
+      await next.disconnect();
+    }
+  });
+
   it.each([
     ["node.exe", ["server"], ["server"], true],
     ["pwsh.exe", ["-NoProfile", "-File:server"], ["server"], true],

@@ -748,7 +748,7 @@ export class McpManager {
     const stageWindows = process.platform === "win32";
     const approval = await this.installUserServerApproval(config, stageWindows);
     const epoch = this.oauthEpoch(config.id);
-    const existing = this.clients.get(config.id);
+    let existing = this.clients.get(config.id);
     if (existing && existing.getState().status === "connected" && !force) {
       log.info(`${config.id}: already connected — skipping`);
       return;
@@ -833,6 +833,14 @@ export class McpManager {
     let finalizePublication: Promise<void> | undefined;
     try {
       runMcpAdmittedTurn(() => undefined, admitStart);
+      const retireStdio = stageWindows && config.transport === "stdio" && existing !== undefined;
+      if (retireStdio) {
+        await existing.disconnect();
+        if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
+        this.clients.delete(config.id);
+        existing = undefined;
+        runMcpAdmittedTurn(() => undefined, admitStart);
+      }
       await client.connect();
       if (epoch !== this.oauthEpoch(config.id)) {
         if (!stageWindows) {
