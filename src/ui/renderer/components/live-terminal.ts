@@ -499,8 +499,10 @@ export class LiveTerminal {
   /** Paste only into the first live prompt; the input is never submitted. */
   private prefillCommand(): void {
     if (this.disposed || !this.liveRef || this.state.ended !== null || this.historyDepth !== 0 || !this.initialPromptReady || this.initialCommand === undefined) return;
-    const command = this.initialCommand;
+    // Drop trailing submission characters before paste normalizes line feeds to carriage returns.
+    const command = this.initialCommand.replace(/\n+$/u, "");
     this.initialCommand = undefined;
+    if (command === "") return;
     // Control characters are keystrokes outside a paste and can also close the paste wrapper.
     // Without bracketed paste, embedded line breaks would be submitted as Enter.
     const unsafe = [...command].some((character) => {

@@ -10,6 +10,7 @@ import { OBSERVATION_LIMITS, type AgentObservationEvent, type TerminalObservedCo
 import { en } from "../../../../i18n/messages/en.js";
 import type { EgressGrantScope } from "../../../../shared/egress-grant-scopes.js";
 import type { EgressDecisionBasis } from "../../../../permissions/egress-observation.js";
+import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 
 function TerminalObservationHarness({ sessionId, observe, retryKey }: { sessionId?: string; observe: boolean; retryKey?: number }) {
@@ -244,6 +245,19 @@ describe("agent terminal observation view", () => {
     await open();
     await emit(snapshot(1, [command({ outputAvailability: "on-completion" })]));
     expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain("완료 시 출력 제공");
+  });
+
+  it("ignores a synthetic click on the command handoff button", async () => {
+    const openTerminal = vi.fn();
+    const unregister = handleTerminalAtRequests(openTerminal);
+    try {
+      await open();
+      await emit(snapshot(1, [command({ canPrefill: true, status: "completed" })]));
+      fireEvent.click(screen.getByRole("button", { name: ko["terminalObservation.openInTerminal"] }));
+      expect(openTerminal).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
   });
 
   it("provides both locale labels for running and completed activity", () => {
