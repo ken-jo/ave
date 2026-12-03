@@ -639,6 +639,21 @@ interface HolderStaging {
   readonly home: string;
   readonly temp: string;
   readonly owner: Readonly<StagingOwner>;
+  readonly directories: readonly { path: string; identity: StagingDirectoryIdentity | undefined }[];
+}
+
+type StagingDirectoryIdentity = { readonly dev: bigint; readonly ino: bigint };
+
+function readStagingDirectoryIdentity(path: string): StagingDirectoryIdentity | undefined {
+  try {
+    const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (entry?.isDirectory() && !entry.isSymbolicLink() && entry.ino !== 0n) {
+      return { dev: entry.dev, ino: entry.ino };
+    }
+  } catch {
+    // A directory without a proven identity cannot back a retained preflight.
+  }
+  return undefined;
 }
 
 /** Resolve the staging parent again, which re-reads the runtime root's path, and refuse one that is no longer `parent`. */
@@ -680,9 +695,13 @@ function createHolderStaging(): HolderStaging {
   assertSameStagingParent(parent);
   writeFileSync(`${root}${STAGING_OWNER_SUFFIX}`, JSON.stringify(owner), { flag: "wx" });
   liveStaging.add(root);
+  const directories: HolderStaging["directories"][number][] = [];
   try {
     // Exclusive: an existing entry under a fresh random name is not this holder's.
-    for (const directory of [root, home, temp]) mkdirSync(directory);
+    for (const path of [root, home, temp]) {
+      mkdirSync(path);
+      if (windowsHost()) directories.push({ path, identity: readStagingDirectoryIdentity(path) });
+    }
     // Ave owns this fresh staging directory and can prepare the carrier here. Windows denies the absent name instead, so
     // no writable directory sits between the staging root and a protected .ave child (confined-child.ts).
     if (!windowsHost()) mkdirSync(hostPath().join(root, ".ave"));
@@ -701,7 +720,7 @@ function createHolderStaging(): HolderStaging {
   }
   // The one directory under the runtime root this holder may use as its working directory.
   recordIssuedContainerHome(home, hostPath().dirname(parent));
-  return Object.freeze({ root, home, temp, owner: Object.freeze(owner) });
+  return Object.freeze({ root, home, temp, owner: Object.freeze(owner), directories: Object.freeze(directories) });
 }
 
 /** Delete a tree without following links: a confined child may have planted a junction there, and a recursive removal
@@ -940,11 +959,15 @@ export function prepareMxcHolderStart(input: {
 }
 
 function assertHolderStagingCurrent(staging: HolderStaging): void {
-  const { root, home, temp, owner } = staging;
+  const { root, home, temp, owner, directories } = staging;
   const marker = readStagingOwner(`${root}${STAGING_OWNER_SUFFIX}`);
   if (!liveStaging.has(staging.root)
     || assertMxcHolderStaging({ stagingParent: mxcStagingParent(process.platform), home, temp }) !== root
     || marker?.pid !== owner.pid || marker.start !== owner.start || marker.instance !== owner.instance
+    || directories.some(({ path, identity }) => {
+      const current = readStagingDirectoryIdentity(path);
+      return identity === undefined || current?.dev !== identity.dev || current.ino !== identity.ino;
+    })
     || [root, home, temp].some(path => !lstatSync(path, { throwIfNoEntry: false })?.isDirectory())) {
     throw new MxcProcessContractError("Container staging is no longer admitted");
   }

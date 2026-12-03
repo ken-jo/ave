@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   spawn: vi.fn(),
   files: new Set<string>(),
   dirs: new Set<string>(),
+  replacedDirs: new Set<string>(),
   links: new Map<string, string>(),
   removed: [] as string[],
   readonly: new Set<string>(),
@@ -135,7 +136,10 @@ vi.mock("node:fs", async (original) => {
     lstatSync: ((path: unknown, options?: unknown) => {
       if (!isDrive(path)) return actual.lstatSync(path as string, options as never);
       if (linkOf(path) !== undefined) return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
-      if (has(state.dirs, path)) return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false };
+      if (has(state.dirs, path)) return {
+        isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false,
+        dev: 1n, ino: state.replacedDirs.has(fold(path)) ? 2n : 1n,
+      };
       if (has(state.files, path)) {
         return { isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true, nlink: 1, size: state.contents.get(fold(path))?.length ?? 0 };
       }
@@ -269,6 +273,7 @@ beforeEach(() => {
     "C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files\\nodejs\\npx.cmd", "D:\\work\\tool.exe", "C:\\ave\\mcp\\fs\\sandbox\\tool.exe"]);
   // The drive roots exist, so write admission can resolve any missing path under them.
   state.dirs = new Set(["C:\\", "D:\\", "C:\\ave\\mcp\\fs\\sandbox", "C:\\ave\\plugins\\fs\\gen", "D:\\work"]);
+  state.replacedDirs.clear();
   state.links = new Map();
   state.removed = [];
   state.readonly = new Set();
@@ -891,6 +896,34 @@ describe("teardown", () => {
       await proof.release();
     }
     expect(state.dirs.has(home)).toBe(false);
+  });
+
+  it("writes no AVJC after the retained staging temp is replaced", async () => {
+    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError("D:\\work\\.ave\\commands", "D:\\work"), [], 0);
+    const retain = vi.fn<(proof: MxcProtectedNameProof) => void>();
+    const invocation: MxcProtectedNameProof["invocation"] = {
+      image: { path: NODE, volumeSerial: "1", fileId: "2", digest: "fixture" },
+      cwd: { path: "D:\\work", volumeSerial: "3", fileId: "4" }, argv: [], environment: {},
+    };
+    state.spawn.mockImplementationOnce(async ({ onProtectedNamePreflight }: MxcConfinedChildSpec) => {
+      onProtectedNamePreflight?.({ invocation, assertCurrent: () => {} });
+      throw limitation;
+    });
+    await expect(spawnMxcBundledHolder(input({ allowProtectedNameLimitation: true, retainProtectedNameProof: retain }))).rejects.toBe(limitation);
+    const proof = retain.mock.calls[0]?.[0];
+    if (!proof) throw new Error("Expected retained staging proof");
+    const writeAvjc = vi.fn();
+    const create = () => {
+      proof.assertCurrent();
+      writeAvjc("AVJC");
+    };
+    try {
+      state.replacedDirs.add(lastSpec().temp.toLowerCase());
+      expect(create).toThrow("Container staging is no longer admitted");
+      expect(writeAvjc).not.toHaveBeenCalled();
+    } finally {
+      await proof.release();
+    }
   });
 });
 
