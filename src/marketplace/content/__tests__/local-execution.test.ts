@@ -26,7 +26,7 @@ import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
-import { policySource } from "../../__tests__/fixtures/policy.js";
+import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 
 const calls = vi.hoisted(() => ({
   call: vi.fn(async () => ({ output: "retained", isError: false })),
@@ -479,4 +479,128 @@ it("hashes transitive literal references and reports whole-package coverage for 
   expect(first.hooks).toEqual(textEdit.hooks);
   expect(first.hooks).not.toEqual(dependencyEdit.hooks);
   expect(first.mcpServers.review).not.toBe(textEdit.mcpServers.review);
+});
+
+it.each([
+  "managed revocation", "managed block at restore", "unlink", "definition removal", "failed capture", "warning", "fallback only",
+])("reconciles local component review after %s", async (variant) => {
+  const source = join(workspace, ".agents", "plugins");
+  const plugin = join(source, "review");
+  const files = join(plugin, "ai.agent-connector.ave");
+  await mkdir(files, { recursive: true });
+  await mkdir(join(plugin, "server"));
+  await writeFile(join(plugin, "plugin.json"), JSON.stringify({
+    $schema: AGENT_PLUGINS_SCHEMA_URL, name: "review", version: "1.0.0",
+    ...(variant === "warning" ? { extraFixtureField: true } : {}),
+  }));
+  await writeFile(join(files, "hooks.json"), JSON.stringify({
+    version: 1, hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", "./server/check.cjs"] }] }] },
+  }));
+  await writeFile(join(plugin, "server", "check.cjs"), variant === "warning" || variant === "fallback only"
+    ? 'console.log(String("benign"));'
+    : 'process.stdout.write(JSON.stringify({action:"allow", reason:"original"}));');
+  const policy = policySource();
+  let captureInterrupted = false;
+  const startContent = () => new LocalContent({
+    activity, execution: runtime, policy,
+    skills: new SkillStore({ userDir: join(home, "skills") }),
+    agents: new AgentProfileStore({ userDir: join(home, "agents") }),
+    prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
+    checkFiles: async () => { if (captureInterrupted) throw new Error("Capture interrupted"); },
+    onPublished: () => {}, workspaceAllowed: (path) => path === workspace,
+  });
+  let content = startContent();
+  try {
+    const linked = await content.add(source, "plugins", { workspace });
+    const [row] = await content.reload(workspace);
+    const review = row?.reviews[0];
+    const hook = review?.components.hooks[0];
+    if (!hook || !review) throw new Error("Expected a pending hook review");
+    if (variant === "warning" || variant === "fallback only") {
+      if (variant === "warning") expect(row.warning).toContain("Ignoring unknown top-level field");
+      expect(row.warning).toContain("Approval covers the entire package");
+      return;
+    }
+    await content.approveExecution(review.previewId, [{ kind: "hook", index: 0, digest: hook.digest }], workspace);
+    content.close();
+    await vi.waitFor(async () => expect(await readdir(generationRoot())).toEqual([]));
+    await manager.disconnectAll();
+    hooks = new ScriptHookManager();
+    startRuntime();
+    content = startContent();
+    if (variant === "managed block at restore") policy.change(policyLoad({ allowLocalSources: false }));
+    await content.restore();
+    if (variant === "unlink") {
+      expect(await content.detach(linked.id)).toEqual([]);
+      await content.add(source, "plugins", { workspace });
+    } else if (variant === "definition removal") {
+      const definition = join(files, "hooks.json");
+      const bytes = await readFile(definition);
+      await rm(definition);
+      expect((await content.reload(workspace))[0]?.reviews).toEqual([]);
+      await writeFile(definition, bytes);
+    } else if (variant === "failed capture") {
+      captureInterrupted = true;
+      expect((await content.reload(workspace))[0]?.warning).toBe("Capture interrupted");
+      captureInterrupted = false;
+    } else {
+      policy.change(policyLoad({ allowLocalSources: false }));
+      const [blocked] = await content.reload(workspace);
+      expect(blocked?.warning).toMatch(/policy/iu);
+      expect(blocked?.reviews).toEqual([]);
+      policy.change(policyLoad());
+    }
+    const [opened] = await content.reload(workspace);
+    if (variant === "failed capture") expect(opened?.reviews).toEqual([]);
+    else expect(opened?.reviews[0]?.pendingHooks).toEqual([0]);
+  } finally {
+    content.close();
+  }
+});
+
+it("cancels the attended one-start retry during handshake", async () => {
+  const item = candidate("fixture");
+  item.content.components.mcpServers.review = {
+    transport: "stdio", command: "node", args: [`${PLUGIN_ROOT}/scripts/check.cjs`], cwd: PLUGIN_ROOT, digest: MCP_DIGEST,
+  };
+  vi.spyOn(sandbox, "probeExtensionStart").mockReturnValue("no-backend");
+  const gate = async (config: McpServerConfig) => {
+    if (config.transport !== "stdio") throw new Error("Expected stdio");
+    const key = mcpStdioStartKey(config.id);
+    const identity = mcpStdioStartIdentity(config);
+    if (!presentExtensionStartConsent({ key, identity, authority: takeExtensionStartGrant(key), spend: true })) {
+      throw new ExtensionStartConsentRequiredError("no-backend", { key, identity });
+    }
+  };
+  const controller = new AbortController();
+  const entered = deferred<void>();
+  const finish = deferred<void>();
+  calls.connect.mockImplementationOnce(gate).mockImplementationOnce(async (config, signal) => {
+    await gate(config);
+    entered.resolve();
+    await Promise.race([finish.promise, new Promise((_, reject) =>
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true }))]);
+  });
+  const ask = vi.fn(async (starts: readonly PendingExtensionStart[]) =>
+    new Map(starts.map(({ key }) => [key, "yes"] as const)));
+  setExtensionStartAsker({ ask, notify: () => {} });
+  await runtime.replace(item, reloadSignal);
+  await runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], workspace, reloadSignal);
+  expect(listPendingExtensionStarts()).toHaveLength(1);
+  expect(manager.listServers()).toEqual([]);
+
+  calls.disconnect.mockClear();
+  const retry = settlePendingExtensionStarts({ sessionId: "fixture", attended: true, abortSignal: controller.signal });
+  try {
+    await entered.promise;
+    controller.abort(new Error("Attended turn cancelled"));
+    const state = await Promise.race([retry.then(() => "settled"), new Promise((resolve) => setTimeout(() => resolve("connecting"), 120))]);
+    expect(state).toBe("settled");
+  } finally {
+    finish.resolve();
+    await retry;
+  }
+  expect(calls.disconnect).toHaveBeenCalledOnce();
+  expect(manager.listServers()).toEqual([]);
+  expect(tools.getModelVisibleTools(workspace)).toEqual([]);
 });

@@ -64,6 +64,7 @@ function rootIdentity({ root }: FolderTree): string {
 }
 
 type Capture = NonNullable<Awaited<ReturnType<typeof captureLocalCandidate>>>;
+type CapturedExecution = LocalExecutionCandidate["content"];
 
 interface LocalSource {
   id: string;
@@ -138,14 +139,43 @@ export class LocalContent {
   }
 
   private checkPolicy = (): Promise<void> => {
-    this.policyCheck ??= this.options.policy.check().then((update) => {
-      if (update) {
-        this.options.policy.apply(update);
-        this.options.execution?.revokeUnavailable();
-      }
+    this.policyCheck ??= this.options.policy.check().then(async (update) => {
+      if (update) this.options.policy.apply(update);
+      await this.reconcileAdmission();
     }).finally(() => { this.policyCheck = undefined; });
     return this.policyCheck;
   };
+
+  private async reconcileAdmission(): Promise<void> {
+    const execution = this.options.execution;
+    if (!execution) return;
+    const reconciliations: Promise<void>[] = [];
+    for (const source of this.sources.values()) {
+      const root = source.root;
+      const physicalPath = root?.root.path ?? source.registration?.physicalPath;
+      const binding = source.registration?.workspace;
+      if (this.revoking.has(source.id) || !this.policyAllows(source.path)
+        || (physicalPath && !this.policyAllows(physicalPath))
+        || (binding && (!this.options.workspaceAllowed?.(binding.path)
+          || (source.workspaceRoot && !localFolderIsCurrent(source.workspaceRoot))))
+        || (root && !localFolderIsCurrent(root))) {
+        source.admitted = false;
+        reconciliations.push(execution.reconcileReceipts(source.id, () => undefined));
+      } else if (root) {
+        const withdrawn = new Set([...source.candidates].flatMap(([key, { folder }]) =>
+          this.candidateIsAdmitted(source, key, folder) ? [] : [this.executionName(source, key, root, folder)]));
+        if (withdrawn.size) {
+          reconciliations.push(execution.reconcileReceipts(source.id, (name) => withdrawn.has(name) ? undefined : "unobserved"));
+        }
+      }
+    }
+    await Promise.all([...reconciliations, execution.revokeUnavailable()]);
+  }
+
+  private candidateIsAdmitted(source: LocalSource, key: string, folder: FolderTree): boolean {
+    return this.policyAllows(key ? join(source.path, key) : source.path)
+      && this.policyAllows(folder.root.path) && localFolderIsCurrent(folder);
+  }
 
   async restore(): Promise<void> {
     const stored = readAveHomeInputSync(join(SOURCE_REGISTRY.dir, SOURCE_REGISTRY_FILE), { requireRegularFile: true });
@@ -261,7 +291,7 @@ export class LocalContent {
           }
         }
         const present = new Set(candidates.map(({ item }) => item.name));
-        execution.revokeUnavailable();
+        await execution.revokeUnavailable();
         await execution.removeMissing(present, workspace, signal);
         this.options.onPublished();
       }
@@ -301,7 +331,7 @@ export class LocalContent {
   }
 
   private view(source: LocalSource): LocalContentSourceView {
-    const warning = source.warning ?? this.options.execution?.warning(source.id);
+    const warning = [source.warning, this.options.execution?.warning(source.id)].filter(Boolean).join(" ");
     return {
       id: source.id, path: source.path, scope: source.registration?.workspace ? "project" : "profile", automatic: source.automatic === true && !source.registration,
       candidates: [...source.candidates.values()].map(({ capture }) => capture.kind === "plugin" ? capture.record.descriptor().name : capture.name),
@@ -350,9 +380,9 @@ export class LocalContent {
       watcher.close();
       this.watchers.delete(path);
     }
+    await this.reconcileAdmission();
     const candidates = this.preparePublication();
     this.publishWhenIdle();
-    this.options.execution?.revokeUnavailable();
     return candidates;
   }
 
@@ -366,7 +396,8 @@ export class LocalContent {
   private async refreshSource(source: LocalSource, watched: Set<string>, explicitReload: boolean): Promise<void> {
     source.warning = undefined;
     source.captureFailed = false;
-    source.failedCandidates = new Set();
+    const failedCandidates = new Set<string>();
+    source.failedCandidates = failedCandidates;
     let root: FolderTree;
     try {
       const binding = source.registration?.workspace;
@@ -400,6 +431,7 @@ export class LocalContent {
     } catch (error) {
       source.admitted = false;
       source.candidates.clear();
+      await this.options.execution?.reconcileReceipts(source.id, () => undefined);
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
         if (parent) this.watchDirectory(parent.root.path, watched);
@@ -416,39 +448,53 @@ export class LocalContent {
     this.watchDirectory(root.root.path, watched);
     if (!source.studioGuard && source.path !== root.root.path) this.watchDirectory(dirname(source.path), watched);
     if (source.studioGuard) this.watchDirectory(dirname(root.root.path), watched);
+    const observed = new Map<string, CapturedExecution | "unobserved">();
     try {
       const stillComplete = await source.studioGuard?.();
       const direct = await captureLocalCandidate(root, source.kind);
       if (direct || source.studioGuard || source.candidates.has("")) {
-        await this.acceptCandidate(source, "", root, direct, watched, stillComplete);
+        const content = await this.acceptCandidate(source, "", root, direct, watched, stillComplete);
+        if (content) observed.set(this.executionName(source, "", root, root), content);
         for (const key of source.candidates.keys()) if (key !== "") source.candidates.delete(key);
-        return;
-      }
-      const entries = await root.localEntries();
-      const children = entries.filter(({ kind }) => kind === "directory" || kind === "link");
-      if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
-      if (!children.length && !source.automatic) source.warning = "No Agent Plugins or portable skills found";
-      const present = new Set(children.map(({ name }) => name));
-      for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
-      for (const { name } of children) {
-        try {
-          const folder = await this.open(source, join(source.path, name));
-          const previous = source.candidates.get(name);
-          if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
-          this.watchDirectory(folder.root.path, watched);
-          await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
-        } catch (error) {
-          source.warning = message(error);
-          source.failedCandidates.add(name);
-        }
+      } else {
+        await this.captureChildren(source, root, watched, observed, failedCandidates);
       }
     } catch (error) {
       source.warning = message(error);
       source.captureFailed = true;
+      return;
+    }
+    await this.options.execution?.reconcileReceipts(source.id, (name) => observed.get(name));
+  }
+
+  private async captureChildren(
+    source: LocalSource, root: FolderTree, watched: Set<string>,
+    observed: Map<string, CapturedExecution | "unobserved">, failedCandidates: Set<string>,
+  ): Promise<void> {
+    const children = (await root.localEntries()).filter(({ kind }) => kind === "directory" || kind === "link");
+    if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
+    if (!children.length && !source.automatic) source.warning = "No Agent Plugins or portable skills found";
+    const present = new Set(children.map(({ name }) => name));
+    for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
+    for (const { name } of children) {
+      let executionName: string | undefined;
+      try {
+        const folder = await this.open(source, join(source.path, name));
+        executionName = this.executionName(source, name, root, folder);
+        const previous = source.candidates.get(name);
+        if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
+        this.watchDirectory(folder.root.path, watched);
+        const content = await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
+        if (content) observed.set(executionName, content);
+      } catch (error) {
+        source.warning = message(error);
+        failedCandidates.add(name);
+        if (executionName) observed.set(executionName, "unobserved");
+      }
     }
   }
 
-  private async acceptCandidate(source: LocalSource, key: string, folder: FolderTree, capture: Capture | null, watched: Set<string>, stillComplete?: () => Promise<void>): Promise<void> {
+  private async acceptCandidate(source: LocalSource, key: string, folder: FolderTree, capture: Capture | null, watched: Set<string>, stillComplete?: () => Promise<void>): Promise<CapturedExecution | undefined> {
     if (!capture) {
       source.candidates.delete(key);
       return;
@@ -465,15 +511,24 @@ export class LocalContent {
     }
     await this.options.checkFiles(files);
     await stillComplete?.();
+    let content: CapturedExecution | undefined;
     if (capture.kind === "plugin") {
       const staged = stageAgentPluginRecord(capture.record);
       if (staged.minAppVersion && !appVersionSatisfiesMin(getAveAppVersion(), staged.minAppVersion)) {
         throw new Error(`Local package requires app version ${staged.minAppVersion}`);
       }
+      content = staged.content;
       const diagnostics = [...capture.record.diagnostics, ...capture.record.ignoredManifestFields];
       source.warning = diagnostics[0] ? message(new Error(diagnostics[0].message)) : undefined;
     }
     source.candidates.set(key, { folder, capture, bytes });
+    return content;
+  }
+
+  private executionName(source: LocalSource, key: string, root: FolderTree, folder: FolderTree): string {
+    const originId = localId(`${source.id}\0${key}`);
+    return localId([originId, rootIdentity(root), rootIdentity(folder), folder.root.path,
+      source.registration?.workspace?.identity ?? ""].join("\0"));
   }
 
   private preparePublication(): Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }> {
@@ -482,6 +537,7 @@ export class LocalContent {
     const skills: LocalStandaloneSkill[] = [];
     for (const source of this.sources.values()) for (const [key, { folder, capture }] of source.candidates) {
       const root = source.root;
+      if (!root) throw new Error("Captured local content has no source root");
       const origin: LocalContentOrigin = {
         id: localId(`${source.id}\0${key}`),
         label: capture.kind === "plugin" ? capture.record.descriptor().name : basename(folder.root.path),
@@ -490,9 +546,9 @@ export class LocalContent {
           && (!source.registration?.workspace || (projectRootEquals(workspace, source.registration.workspace.path)
             && !!source.workspaceRoot && localFolderIsCurrent(source.workspaceRoot)
             && this.options.workspaceAllowed?.(source.registration.workspace.path) === true))
-          && source.admitted === true && source.root !== undefined && root !== undefined && sameRoot(source.root, root)
-          && this.policyAllows(source.path) && this.policyAllows(folder.root.path) && this.policyAllows(root.root.path)
-          && localFolderIsCurrent(root) && localFolderIsCurrent(folder),
+          && source.admitted === true && source.root !== undefined && sameRoot(source.root, root)
+          && this.policyAllows(source.path) && this.policyAllows(root.root.path) && localFolderIsCurrent(root)
+          && this.candidateIsAdmitted(source, key, folder),
       };
       if (capture.kind === "skill") {
         skills.push({ ...capture, localOrigin: origin });
@@ -503,7 +559,7 @@ export class LocalContent {
         const workspace = source.registration?.workspace;
         candidates.push({ source, key, item: {
           ...plugin,
-          name: localId([origin.id, root && rootIdentity(root), rootIdentity(folder), folder.root.path, workspace?.identity ?? ""].join("\0")),
+          name: this.executionName(source, key, root, folder),
           path: folder.root.path,
           source: {
             sourceId: source.id, scope: workspace ? "project" : "profile", workspace: workspace?.path,

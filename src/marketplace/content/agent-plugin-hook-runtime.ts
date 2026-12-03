@@ -6,7 +6,7 @@ import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PluginHookTrustStore, type PreparedPluginHookProjection } from "../../hooks/plugin-hook-projection.js";
 import { resolveBundledArgv } from "../../plugins/resolve-bundled-argv.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { assertCarriedApprovalsHold, carryApprovals } from "../../plugins/plugin-contribution-trust.js";
+import { assertCarriedApprovalsHold, carryApprovals, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
 import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
@@ -61,15 +61,14 @@ export class AgentPluginHookRuntime {
   private async trustStore(): Promise<PluginHookTrustStore> {
     if (this.trust) return this.trust;
     const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("hooks");
-    this.trust = new PluginHookTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
+    this.trust ??= new PluginHookTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
     return this.trust;
   }
 
-  async revokeLocalSource(sourceId: string, name?: string): Promise<void> {
-    await this.serialize(async () => {
-      const trust = await this.trustStore();
-      trust.revokeLocalSource(sourceId, name === undefined ? undefined : this.ownerPrefix + name);
-    });
+  async reconcileLocalReceipts(sourceId: string, keep: LocalReceiptSelector): Promise<void> {
+    const trust = await this.trustStore();
+    trust.reconcileLocalReceipts(sourceId, (pluginId, localId, digest) =>
+      keep(pluginId.slice(this.ownerPrefix.length), localId, digest));
   }
 
   private async dataDir(name: string): Promise<string> {
@@ -172,10 +171,6 @@ export class AgentPluginHookRuntime {
         throw new Error(`hook consent does not match installed component ${consent.index}`);
       }
       selected.add(consent.index);
-    }
-    if (item.localExecution) {
-      const kept = new Set(item.content.components.hooks.map((_, index) => String(index)));
-      (await this.trustStore()).revokeLocalSource(item.localExecution.sourceId, this.ownerPrefix + item.name, kept);
     }
     if (item.content.components.hooks.length === 0) {
       if (commit) return this.prepareRemoval(item.name, commit);

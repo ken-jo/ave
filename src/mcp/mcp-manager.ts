@@ -1080,13 +1080,17 @@ export class McpManager {
 
   async reconnectLocalBundledServer(
     projection: PreparedPluginMcpProjection, trust: PluginMcpTrustStore,
-    retryLocalStart: (projection: PreparedPluginMcpProjection) => Promise<boolean>,
+    retryLocalStart: (projection: PreparedPluginMcpProjection, signal?: AbortSignal) => Promise<boolean>,
+    turnSignal?: AbortSignal,
   ): Promise<void> {
     const { owner, serverId, approval } = projection;
     const local = owner.localExecution;
     const bundled = approval.bundled;
     if (!local || !bundled) throw new Error("Local MCP execution authority is unavailable");
+    const signal = turnSignal ? AbortSignal.any([turnSignal, local.signal]) : local.signal;
+    signal.throwIfAborted();
     await local.refreshPolicy();
+    signal.throwIfAborted();
     local.assertReconnect();
     const stableId = bundledConfigId(this.packageRefFromApproval(bundled.package), bundled.server);
     const finalizations: Promise<Error | undefined>[] = [];
@@ -1094,8 +1098,9 @@ export class McpManager {
     const oauthCandidate = inherited?.stableId === stableId ? inherited.oauthCandidate : undefined;
     await this.bundledReconnect.run({ stableId, finalizations, oauthCandidate }, async () => {
       const prepared = await this.prepareBundledGeneration({ pluginId: owner.pluginId, generationId: owner.activationId },
-        [projection], trust, { retryLocalStart, localServerId: serverId });
+        [projection], trust, { signal, retryLocalStart, localServerId: serverId });
       try {
+        signal.throwIfAborted();
         local.assertReconnect();
         this.publishBundledGeneration(prepared);
       } catch (error) {
@@ -1126,7 +1131,7 @@ export class McpManager {
     owner: { pluginId: string; generationId: string },
     projections: readonly PreparedPluginMcpProjection[],
     trust: PluginMcpTrustStore,
-    options?: { signal?: AbortSignal; retryLocalStart?: (projection: PreparedPluginMcpProjection) => Promise<boolean>; localServerId?: string },
+    options?: { signal?: AbortSignal; retryLocalStart?: (projection: PreparedPluginMcpProjection, signal?: AbortSignal) => Promise<boolean>; localServerId?: string },
   ): Promise<PreparedBundledMcpGeneration> {
     await this.retryPendingBundledCandidateCleanup("before bundled preparation");
     options?.signal?.throwIfAborted();
@@ -1296,8 +1301,8 @@ export class McpManager {
                 catch { return "refused"; }
                 return probeExtensionStart();
               },
-              retry: async () => {
-                if (!await retry(projection)) this.deferLocalStart(projection, start);
+              retry: async (turnSignal) => {
+                if (!await retry(projection, turnSignal) && !turnSignal?.aborted) this.deferLocalStart(projection, start);
               },
             };
             localStarts.push({ projection, start });

@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 
+export type LocalReceiptSelector = (pluginId: string, localId: string, digest: string | null) => boolean;
+
 export type PluginContributionTrustKind = "hook" | "mcpServer";
 
 export interface PluginContributionTrustIdentity {
@@ -179,11 +181,12 @@ export class PluginContributionTrustStore {
     if (current && this.record(identity)?.approvalDigest === current.approvalDigest) this.revoke(identity);
   }
 
-  revokeLocalSource(sourceId: string, pluginId?: string, keep?: ReadonlySet<string>): void {
+  reconcileLocalReceipts(sourceId: string, keep: LocalReceiptSelector): void {
+    const prefix = `${sourceId}/`;
     const next = new Map(this.approvals);
     for (const [id, record] of next) {
-      if (record.pluginId.startsWith(`${sourceId}/`) && (pluginId === undefined || record.pluginId === `${sourceId}/${pluginId}`)
-        && !keep?.has(record.localId)) next.delete(id);
+      if (record.pluginId.startsWith(prefix)
+        && !keep(record.pluginId.slice(prefix.length), record.localId, record.approvalDigest)) next.delete(id);
     }
     if (next.size === this.approvals.size) return;
     this.persist(next);

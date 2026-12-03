@@ -9,6 +9,7 @@ import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordi
 import { resolveBundledArgv } from "../plugins/resolve-bundled-argv.js";
 import {
   PluginContributionTrustStore,
+  type LocalReceiptSelector,
   type PluginContributionTrustRecord,
   type ProjectionTrust,
 } from "../plugins/plugin-contribution-trust.js";
@@ -58,8 +59,8 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     this.store.forgetLocalGeneration(projection.owner);
   }
 
-  revokeLocalSource(sourceId: string, pluginId?: string, keep?: ReadonlySet<string>): void {
-    this.store.revokeLocalSource(sourceId, pluginId, keep);
+  reconcileLocalReceipts(sourceId: string, keep: LocalReceiptSelector): void {
+    this.store.reconcileLocalReceipts(sourceId, keep);
   }
 
   revoke(projection: PreparedPluginHookProjection): void {

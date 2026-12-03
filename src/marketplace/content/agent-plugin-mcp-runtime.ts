@@ -7,7 +7,7 @@ import { resolveRuntimeMcp } from "../../mcp/agent-plugin-mcp.js";
 import type { McpManager } from "../../mcp/mcp-manager.js";
 import { PluginMcpTrustStore, type PreparedPluginMcpProjection } from "../../mcp/plugin-mcp-projection.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
-import { assertCarriedApprovalsHold, carryApprovals } from "../../plugins/plugin-contribution-trust.js";
+import { assertCarriedApprovalsHold, carryApprovals, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { bundledCredentialDeclaration } from "../../mcp/bundled-credential.js";
 import type { McpComponentConsent } from "../../shared/git-marketplace.js";
 import { createLogger } from "../../lib/logger.js";
@@ -124,15 +124,14 @@ export class AgentPluginMcpRuntime {
   private async trustStore(): Promise<PluginMcpTrustStore> {
     if (this.trust) return this.trust;
     const dir = await openFeatureNamespace("agent-plugin-trust", undefined, { role: "authority" }).childDir("mcp");
-    this.trust = new PluginMcpTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
+    this.trust ??= new PluginMcpTrustStore(join(dir, this.options.local ? "local-approvals.json" : "approvals.json"));
     return this.trust;
   }
 
-  async revokeLocalSource(sourceId: string, name?: string): Promise<void> {
-    await this.serialize(async () => {
-      const trust = await this.trustStore();
-      trust.revokeLocalSource(sourceId, name === undefined ? undefined : this.ownerPrefix + name);
-    });
+  async reconcileLocalReceipts(sourceId: string, keep: LocalReceiptSelector): Promise<void> {
+    const trust = await this.trustStore();
+    trust.reconcileLocalReceipts(sourceId, (pluginId, localId, digest) =>
+      keep(pluginId.slice(this.ownerPrefix.length), localId, digest));
   }
 
   private async dataDir(name: string): Promise<string> {
@@ -215,9 +214,6 @@ export class AgentPluginMcpRuntime {
       selected.add(consent.name);
     }
     const serverIds = Object.keys(item.content.components.mcpServers);
-    if (item.localExecution) {
-      (await this.trustStore()).revokeLocalSource(item.localExecution.sourceId, pluginId, new Set(serverIds));
-    }
     if (serverIds.length === 0) {
       if (commit && !stageCredentials) return this.prepareRemoval(item.name, commit);
       const restoreCredentials = await this.stageChangedCredentials(item.name, previous, nextCredentials, []);
@@ -276,7 +272,7 @@ export class AgentPluginMcpRuntime {
       for (const { to } of carried) newApprovals.push(to);
       const prepared = await this.manager.prepareBundledGeneration(
         { pluginId, generationId: activationId }, projections, trust, item.localExecution ? {
-          signal, retryLocalStart: (projection) => this.retryLocalStart(item.name, projection),
+          signal, retryLocalStart: (projection, turnSignal) => this.retryLocalStart(item.name, projection, turnSignal),
         } : undefined,
       );
       try {
@@ -364,21 +360,23 @@ export class AgentPluginMcpRuntime {
     await this.serialize(() => this.removeOne(name, revoke));
   }
 
-  private async retryLocalStart(name: string, projection: PreparedPluginMcpProjection): Promise<boolean> {
+  private async retryLocalStart(name: string, projection: PreparedPluginMcpProjection, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
     // An attended turn may be the lease a queued Reload is waiting for.
     if (this.queued > 0) return false;
-    await this.reconnectLocal(name, projection.owner.localId, projection.serverId);
+    await this.reconnectLocal(name, projection.owner.localId, projection.serverId, signal);
     return true;
   }
 
-  async reconnectLocal(name: string, server: string, expectedServerId?: string): Promise<void> {
+  async reconnectLocal(name: string, server: string, expectedServerId?: string, signal?: AbortSignal): Promise<void> {
     await this.serialize(async () => {
+      signal?.throwIfAborted();
       const projection = this.active.get(name)?.projections.find(({ owner }) => owner.localId === server);
       if (!projection || (expectedServerId !== undefined && projection.serverId !== expectedServerId)) {
         throw new Error("Local MCP generation changed; reload local content");
       }
       await this.manager.reconnectLocalBundledServer(projection, await this.trustStore(),
-        (next) => this.retryLocalStart(name, next));
+        (next, turnSignal) => this.retryLocalStart(name, next, turnSignal), signal);
     });
   }
 

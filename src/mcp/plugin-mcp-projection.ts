@@ -5,6 +5,7 @@ import type { McpServerApproval, McpServerConfig } from "./types.js";
 import { anchorBundledCommand } from "../plugins/plugin-bundled-command.js";
 import {
   PluginContributionTrustStore,
+  type LocalReceiptSelector,
   type PluginContributionTrustRecord,
   type ProjectionTrust,
 } from "../plugins/plugin-contribution-trust.js";
@@ -63,8 +64,8 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
     this.store.forgetLocalGeneration(projection.owner);
   }
 
-  revokeLocalSource(sourceId: string, pluginId?: string, keep?: ReadonlySet<string>): void {
-    this.store.revokeLocalSource(sourceId, pluginId, keep);
+  reconcileLocalReceipts(sourceId: string, keep: LocalReceiptSelector): void {
+    this.store.reconcileLocalReceipts(sourceId, keep);
   }
 
   revoke(projection: PreparedPluginMcpProjection): void {
