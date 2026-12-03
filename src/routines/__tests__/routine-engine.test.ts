@@ -62,7 +62,7 @@ describe("RoutineEngine.runRoutine", () => {
       expect(await engine.runRoutine({ id: "delegation", trigger: "schedule", prePrompt: "run" })).toMatchObject({ summary: "done" });
       expect(turnExtensionPolicyContext.getStore()).toBe(policy);
     });
-    expect(loop.runTurn).toHaveBeenCalledWith("run", undefined, undefined, { inputOrigin: "plugin-emitted" });
+    expect(loop.runTurn).toHaveBeenCalledWith("run", expect.objectContaining({ onToolEnd: expect.any(Function) }), undefined, { inputOrigin: "plugin-emitted" });
   });
 
   it("returns RoutineResult with correct routineId, trigger, and generatedAt", async () => {
@@ -86,7 +86,7 @@ describe("RoutineEngine.runRoutine", () => {
     );
     expect(loop.runTurn).toHaveBeenCalledWith(
       "오늘 하루 알려줘.",
-      undefined,
+      expect.objectContaining({ onToolEnd: expect.any(Function) }),
       undefined,
       { inputOrigin: "plugin-emitted" },
     );
@@ -416,7 +416,7 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect(loop.loadSession).toHaveBeenCalledWith(TARGET);
     expect(loop.startRoutineConversation).not.toHaveBeenCalled();
     // The chat shows the scheduled-prompt marker, as it does when the turn runs in an open tile.
-    expect(loop.runTurn).toHaveBeenCalledWith("check", undefined, undefined, { inputOrigin: "plugin-emitted", displayText: "Scheduled prompt · check" });
+    expect(loop.runTurn).toHaveBeenCalledWith("check", expect.objectContaining({ onToolEnd: expect.any(Function) }), undefined, { inputOrigin: "plugin-emitted", displayText: "Scheduled prompt · check" });
     expect(result).toMatchObject({ summary: "checked", sessionId: TARGET });
     expect(loop.cleanupSession).toHaveBeenCalledOnce();
   });

@@ -4,6 +4,7 @@ import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
+import { HEADLESS_HOST_RULE_REASON_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { dispatchReviewerForInteractiveAuto } from "./pipeline/reviewer-dispatch.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -674,7 +675,13 @@ export async function executeAuthorizedToolInvocation(
   // request only, the matching exact allow-rule decision (owner 2026-10-25, unsandboxed shell exact-rule requirement).
   // On Windows a permit-bearing Bash/PowerShell launch also runs in a job tied to a held cwd chain and is refused or
   // fails on identity change or hold loss; nothing is checked inside the child (holdHostShellSpawnDirectory).
-  const requiresShellPermit = () => hostShellRequiresExplicitApproval ||
+  const attendedHostDecision = permissionResult?.pipelineRequest?.shell?.ordinaryHost === true &&
+    permissionResult.pipelineRequest.headless === false;
+  const assertShellAttendance = (): void => {
+    if (attendedHostDecision && invocationPermissionContext.headless) throw new Error("The approval recipient disconnected before host execution.");
+  };
+  const requireSavedHeadlessRule = permissionResult?.reasonCode === HEADLESS_HOST_RULE_REASON_CODE;
+  const requiresShellPermit = () => requireSavedHeadlessRule || hostShellRequiresExplicitApproval ||
     (processCwd !== undefined && "directory" in processCwd && processCwd.directory.held);
   const hostShellExecutionPermit =
     requiresShellPermit() &&
@@ -683,7 +690,7 @@ export async function executeAuthorizedToolInvocation(
       ? mintHostShellExecutionPermit({
           plan: hostShellExecutionPlan,
           answer: hostShellAnswer,
-          allowRuleDecision: hostShellAllowRuleDecision,
+          allowRuleDecision: hostShellAllowRuleDecision, requireSavedHeadlessRule,
           floorSessionDecision: permissionResult,
           permissionManager: services.permissionManager,
           binding: hostShellExecutionPermitBinding,
@@ -1290,7 +1297,8 @@ export async function executeAuthorizedToolInvocation(
         runWithEffectLedger(effectLedger, () =>
           runWithEffectGateContext(
             {
-              headless: invocationPermissionContext.headless === true,
+              headless: permissionResult?.pipelineRequest?.headless ?? invocationPermissionContext.headless === true,
+              ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
               permissionContext: { admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
@@ -1301,6 +1309,7 @@ export async function executeAuthorizedToolInvocation(
               ...(sessionId === undefined ? {} : { sessionId }),
             },
             () => {
+              assertShellAttendance();
               assertHandlerAdmission(signal);
               if (context.replayRootBinding) {
                 const replayRoot = checkReplayRootBinding(context.replayRootBinding);

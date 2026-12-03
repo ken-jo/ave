@@ -922,6 +922,7 @@ export interface PendingApprovalView {
 
 // Host-internal observer of the gate's pending set. `onPending` fires when a request is parked for an interactive answer — after transport and card-integrity checks, so an observer can never offer a decision the desk was never offered. `onSettled` fires exactly when the parked request stops being answerable, whatever settled it: a desk answer, a remote answer, the timeout, a turn abort, a cancel, or shutdown. Observers must tolerate `onSettled` for ids they never saw and must never throw; a throwing observer is swallowed so it cannot alter approval flow.
 export interface PendingApprovalObserver {
+  canReceiveToolApproval?(sessionId: string, authority: RemoteControllerAuthority): boolean;
   onPending(view: PendingApprovalView): void;
   onSettled(requestId: string, decision: ApprovalDecision): void;
 }
@@ -1437,6 +1438,17 @@ export class ApprovalGate {
     return surface && !surface.isDestroyed() ? surface : null;
   }
 
+  hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
+    if (!sessionId || !authority || this.lifetime.signal.aborted || !isRemoteControllerBoundToSession(authority, sessionId)) return false;
+    return [...this.pendingObservers].some(observer => observer.canReceiveToolApproval?.(sessionId, authority) === true);
+  }
+
+  hasToolApprovalRecipient(sessionId: string | undefined): boolean {
+    if (this.lifetime.signal.aborted) return false;
+    const project = this.resolveSurface?.projectOf?.(sessionId);
+    return this.liveSurfaceFor(sessionId) !== null || project !== undefined && this.projectRecipient(project) !== null;
+  }
+
   private projectRecipient(project: WorkBoardApprovalProject): WebContents | null {
     const candidate = this.resolveSurface?.findProjectRecipient?.(project.projectRoot);
     return candidate && this.resolveSurface?.projectAllows?.(candidate, project.projectRoot) ? candidate : null;
@@ -1879,7 +1891,10 @@ export class ApprovalGate {
 
     // A project ask can wait for its desktop surface to open.
     const canDeliverToPhone = () => requestedOutput !== undefined && this.hasRequestedOutputPage(requestedOutput.projectRoot);
-    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId) === null && !canDeliverToPhone()) {
+    const canDeliverRemotely = () => req.category === "tool" && (req.kind === undefined || req.kind === "tool") &&
+      hostTerminal === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" &&
+      this.hasRemoteToolApprovalRecipient(req.sessionId, remoteControllerAuthority);
+    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
       if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
@@ -2239,7 +2254,7 @@ export class ApprovalGate {
         // Resolve the live owner again before sending; a conversation may have moved.
         const surface = this.liveSurfaceFor(fullReq.sessionId, fullReq.egressHost?.terminalTabId);
         if (!surface) {
-          if (canDeliverToPhone()) return;
+          if (canDeliverToPhone() || canDeliverRemotely()) return;
           surfaceUnavailable = true;
           throw new Error("no approval surface");
         }
@@ -2270,7 +2285,7 @@ export class ApprovalGate {
         sentTo = surface;
         requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq);
       } catch (sendErr) {
-        if (!canDeliverToPhone()) denySendFailure(sendErr, surfaceUnavailable);
+        if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
       }
     });
     // The wait wrapper can throw before running the callback (a budget that cannot pause), so the catch sits outside it.

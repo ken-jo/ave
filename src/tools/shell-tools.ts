@@ -2585,6 +2585,7 @@ async function refreshShellRemoteAuthority(): Promise<void> {
 
 function assertShellRemoteAuthority(): void {
   const gate = currentEffectGateContext();
+  gate?.assertShellAttendance?.();
   if (!isRemoteControllerBoundToSession(gate?.permissionContext?.remoteControllerAuthority, gate?.sessionId)) throw new Error("remote-controller-revoked");
 }
 

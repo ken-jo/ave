@@ -378,3 +378,20 @@ describe("plugin read declarations at the existing ordinary-read edge", () => {
     expect(decidePermission(request({ tool: { ...tool, kind }, mode: "strict" })).outcome).toBe("ask");
   });
 });
+
+describe("ordinary host commands without an approver", () => {
+  it.each(MODES)("requires a saved rule before grants and mode in %s", mode => {
+    const host = request({
+      mode, headless: true, tool: SHELL,
+      shell: { ...SAFE_SHELL, sandboxed: false, ordinaryHost: true },
+      rules: { allow: "Process-local rule", remembered: "Previous approval" },
+      reviewer: { status: "success", level: "low" },
+    });
+    expect(decidePermission(host)).toMatchObject({ outcome: "deny", reasonCode: "headless-host-rule-required" });
+    const saved = { ...host, rules: { ...host.rules, savedHostAllow: "Bash(echo *)" } };
+    expect(decidePermission(saved)).toMatchObject({ outcome: "allow", reasonCode: "headless-host-saved-rule" });
+    expect(decidePermission({ ...saved, rules: { ...saved.rules, ask: "Ask." } })).toMatchObject({ outcome: "deny", reasonCode: "rule-ask-no-approver" });
+    expect(decidePermission({ ...saved, floor: { code: "sandbox-unavailable", reason: "Unavailable." } })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+    expect(decidePermission({ ...saved, userOwnedSurface: { kind: "host-terminal", choice: "allow" } })).toMatchObject({ outcome: "deny", reasonCode: "no-approver" });
+  });
+});

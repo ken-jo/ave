@@ -1,6 +1,8 @@
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { BrowserSitePermissions } from "./browser-site-permissions.js";
 import { inspectShellPermissionPaths } from "./rules/literal-shell-inspection.js";
+import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
+import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { isReadOnlyCommand } from "./reviewer/host-risk-inspector.js";
 import { wrapperCommand } from "./rules/shell-prefix-policy.js";
 import { verifiedShellParsed } from "./verified-shell-command.js";
@@ -52,7 +54,7 @@ import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGT
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
-import { decidePermission, EXACT_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { decidePermission, EXACT_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, SHELL_ANALYSIS_LIMIT_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
@@ -77,6 +79,7 @@ import {
 } from "./sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
+  isOrdinaryHostShellPlan,
   requiresUnsandboxedShellAsk,
   exactRulePassesUnsandboxedShellAsk,
   isHomePrivacyHelperUnavailablePlan,
@@ -276,6 +279,7 @@ export interface PermissionCheckContext {
   // project whose per-project rule file applies. The caller must have awaited PermissionManager.ensureProjectRulesLoaded for it.
   projectRulesCwd?: string;
   // Host-only per-invocation route; a missing shell route is plain (no sandbox). pathPolicyRelaxations comes from the selected execution plan (executionPlanPathPolicyRelaxations); missing means none.
+  disposableShellRoute?: boolean;
   shellExecution?: { runsSandboxed: boolean; pathPolicyRelaxations?: readonly DisposablePathPolicyRelaxation[]; environmentSnapshot?: Readonly<Record<string, string | undefined>> };
   // Conversation the invocation belongs to: selects its "This session" shell rules (`addSessionRule`).
   sessionId?: string;
@@ -464,13 +468,16 @@ export interface ShellAllowRuleAuthorization extends ShellAllowRuleSubject {
   readonly persistedPolicyVersions: readonly PersistedPolicyVersion[];
   // Set when the rule passed the sandbox-unavailable ask (reason `exact-host-rule`): the identity of the plan it passed on.
   readonly floorPlanIdentity?: string;
+  readonly headlessPlan?: HostShellExecutionPlan;
 }
 
 export function isShellAllowRulePolicyCurrent(
   authorization: ShellAllowRuleAuthorization,
 ): boolean {
   return authorization.issuer.getPolicyEpoch() === authorization.policyEpoch &&
-    authorization.persistedPolicyVersions.every(isPersistedPolicyVersionCurrent);
+    authorization.persistedPolicyVersions.every(isPersistedPolicyVersionCurrent) &&
+    (authorization.headlessPlan === undefined || (isCurrentIssuedHostShellExecutionPlan(authorization.headlessPlan) &&
+      (authorization.dialect !== "powershell" || isPowerShellStartupPinned(authorization.headlessPlan.platform, authorization.headlessPlan))));
 }
 
 // Remains live only under the issuing manager's policy and physical directory.
@@ -648,6 +655,7 @@ export class PermissionManager {
 
   private readonly permissionsFilePath: string;
   private userRulesVersion: PersistedPolicyVersion | undefined;
+  private persistedUserRules: readonly PermissionRule[] = [];
   // Reviewer evidence services, wired at boot.
   private reviewerClassifier: TracingRiskClassifier | null = null;
   private surfaceReviewer: RiskClassifier["reviewUserOwnedSurface"];
@@ -1564,6 +1572,7 @@ export class PermissionManager {
     }
     this.policyGeneration += 1;
     this.userRulesVersion = loadedUserRulesVersion(policyVersion, file);
+    this.persistedUserRules = file?.rules ?? [];
     this.rulesLoadError = undefined;
     if (!file) return;
 
@@ -1606,6 +1615,7 @@ export class PermissionManager {
       if (!this.rules.some((r) => sameRule(r, rule) && !r.source)) this.rules.unshift({ ...rule });
     }
     this.userRulesVersion = loadedUserRulesVersion(policyVersion, file);
+    this.persistedUserRules = file?.rules ?? [];
     this.rulesLoadError = undefined;
     this.policyGeneration += 1;
   }
@@ -1677,6 +1687,7 @@ export class PermissionManager {
       await mutator(file);
       written = file;
     }, authority);
+    this.persistedUserRules = knownPolicy && written !== undefined ? written.rules : [];
     this.userRulesVersion = knownPolicy && written !== undefined
       ? persistedPolicyVersionForContent(this.permissionsFilePath, `${JSON.stringify(written, null, 2)}\n`)
       : undefined;
@@ -1913,7 +1924,14 @@ export class PermissionManager {
     if (requestedRuleSubject && requestedRuleSubject.dialect !== "bash" && requestedRuleSubject.dialect !== "powershell") {
       throw new Error("Shell rule subject has no known dialect");
     }
-    const hostCwd = context.hostShellExecutionPlan?.executionRequest === "host" ? requestedRuleSubject?.cwd : undefined;
+    const hostPlan = context.hostShellExecutionPlan;
+    const ordinaryHost = category === "shell" && source === "builtin" && requestedRuleSubject !== undefined &&
+      requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
+      context.disposableSubstrate === undefined && !context.disposableShellRoute &&
+      !context.shellExecution?.runsSandboxed && isOrdinaryHostShellPlan(hostPlan);
+    const headless = context.headless === true || context.approvalSurface === "unavailable" ||
+      category === "shell" && turnExtensionPolicyContext.getStore()?.autonomousHostCommands === true;
+    const hostCwd = hostPlan?.executionRequest === "host" || ordinaryHost && headless ? requestedRuleSubject?.cwd : undefined;
     const cwdBatch = hostCwd !== undefined && requestedRuleSubject?.dialect === "bash" && windowsObligationsApply()
       ? batchWindowsShellWorkingDirectories(requestedRuleSubject.command, hostCwd, {
         dialect: "bash", environment: context.shellExecution?.environmentSnapshot ?? {},
@@ -2067,7 +2085,8 @@ export class PermissionManager {
       (requestedRuleSubject.dialect === toolName || terminalFloorSubject) &&
       this.holdsFloorSessionGrant(context.sessionId);
     const sessionRules = unattended ? [] : this.sessionRulesInScope(context.sessionId);
-    const ruleScopes = [userRules, applicableProjectRules, sessionRules];
+    const ruleScopes = [userRules, applicableProjectRules, sessionRules,
+      ...(headless && ordinaryHost ? [this.persistedUserRules.filter(rule => rule.action !== "allow")] : [])];
     const approvalKey = normalizeApprovalCacheKey(context.approvalCacheKey);
     const denyTargets = approvalKey ? [toolName, approvalKey] : [toolName];
     const allowTarget = approvalKey ?? toolName;
@@ -2081,6 +2100,7 @@ export class PermissionManager {
     });
     const rules: NonNullable<PermissionDecisionRequest["rules"]> = {};
     let ruleAnalysisAsk: string | undefined;
+    let savedHostProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
     let exactHostRuleProof: Pick<ShellAllowRuleAuthorization, "cwdIdentity" | "persistedPolicyVersions"> | undefined;
     const networkRule = context.unattendedNetworkRule;
     if (deny || shellDeny?.pattern !== undefined || scopedRules?.decision === "deny" || networkRule?.decision === "deny") rules.deny = deny?.pattern ?? shellDeny?.pattern ?? scopedRules?.pattern ?? networkRule?.pattern ?? "Deny rule matched";
@@ -2088,9 +2108,14 @@ export class PermissionManager {
       admissionDenial ??= { code: "shell-analysis-limit", reason: "Shell analysis could not check saved deny rules for this command." };
     } else {
       const shellRuleScopes = ruleScopes.map(scope => scope.filter(rule => rule.action !== "deny"));
-      const shellRules = !shellAnalysisLimited && parsed ? evaluateShellSubject({ command: parsed, cwd: ruleSubject?.cwd, exactAllowOnly: shellSignals?.exactLiteralEvaluation === true,
-          ...(ruleSubject?.hostTerminal === undefined ? {} : { hostTerminal: ruleSubject.hostTerminal }) }, ...shellRuleScopes)
-        : !shellAnalysisLimited && parsedPowerShell ? evaluatePowerShellSubject({ command: parsedPowerShell, cwd: ruleSubject?.cwd, hostShellExecutionPlan: context.hostShellExecutionPlan, exactAllowOnly: shellSignals?.exactLiteralEvaluation === true }, ...shellRuleScopes) : undefined;
+      const evaluateCommandRules = (scopes: ReadonlyArray<readonly PermissionRule[]>) => !shellAnalysisLimited && parsed
+        ? evaluateShellSubject({ command: parsed, cwd: ruleSubject?.cwd, exactAllowOnly: shellSignals?.exactLiteralEvaluation === true,
+          ...(ruleSubject?.hostTerminal === undefined ? {} : { hostTerminal: ruleSubject.hostTerminal }) }, ...scopes)
+        : !shellAnalysisLimited && parsedPowerShell
+          ? evaluatePowerShellSubject({ command: parsedPowerShell, cwd: ruleSubject?.cwd, hostShellExecutionPlan: hostPlan,
+            exactAllowOnly: shellSignals?.exactLiteralEvaluation === true }, ...scopes)
+          : undefined;
+      const shellRules = evaluateCommandRules(shellRuleScopes);
       // The exact saved rule can answer the sole no-confinement floor with verified boot home privacy.
       // A bound terminal still needs its surface decision. A shell launch also needs the physical cwd and persisted rule proof.
       const exactRuleCwdIdentity = floorSessionEligible && exactRulePassesUnsandboxedShellAsk(context.hostShellExecutionPlan) && !shellAnalysisLimited &&
@@ -2120,6 +2145,19 @@ export class PermissionManager {
       }
       if (shellRules?.decision === "ask" && shellRules.pattern === null) ruleAnalysisAsk = shellRules.reason;
       if (!shellAnalysisLimited && shellDeny?.unreadable) ruleAnalysisAsk ??= "Shell analysis could not inspect every command for restrictions.";
+      if (headless && ordinaryHost && hostPlan && !unattended && !floor && !exfiltration && !secretRead &&
+          !admissionDenial && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
+          cwdIdentity && !shellAnalysisLimited && !ruleProofLimited && isCurrentIssuedHostShellExecutionPlan(hostPlan) &&
+          (toolName !== "powershell" || isPowerShellStartupPinned(hostPlan.platform, hostPlan)) &&
+          this.userRulesVersion && !this.userRulesVersion.withheld && projectPolicyVersion && !projectPolicyVersion.withheld &&
+          isPersistedPolicyVersionCurrent(this.userRulesVersion) && isPersistedPolicyVersionCurrent(projectPolicyVersion)) {
+        const durableProject = this.projectRuleScopes.stateFor(cwdIdentity.realpath);
+        const saved = evaluateCommandRules([this.persistedUserRules, durableProject?.ok ? durableProject.rules : []]);
+        if (saved?.decision === "allow") {
+          rules.savedHostAllow = saved.patterns.join(", ");
+          savedHostProof = { cwdIdentity, persistedPolicyVersions: Object.freeze([this.userRulesVersion, projectPolicyVersion]) };
+        }
+      }
       if (!unattended) {
         const allow = matchingRule("allow");
         if (allow || shellRules?.decision === "allow" || scopedRules?.decision === "allow" || networkRule?.decision === "allow") rules.allow = allow?.pattern ?? (shellRules?.decision === "allow" ? shellRules.patterns.join(", ") : scopedRules?.decision === "allow" ? scopedRules.pattern : networkRule?.pattern) ?? "Allow rule matched";
@@ -2173,7 +2211,7 @@ export class PermissionManager {
           : command !== undefined && unattendedPowerShell?.ok && unattendedPowerShell.opaque === null && unattendedPowerShell.commands.length === 1
             ? [command] : undefined,
       } : {}),
-      headless: context.headless === true || context.approvalSurface === "unavailable", ownerAway: context.ownerUnattended,
+      headless, ownerAway: context.ownerUnattended,
       paths: [...(context.paths ?? []), ...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map(({ lexical, canonical, runtimePath, effect }) => ({
         lexical, canonical, effect, ...(runtimePath === undefined ? {} : { runtimePath }),
       })),
@@ -2183,12 +2221,18 @@ export class PermissionManager {
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy ? { fileWrite: { ...context.fileWritePolicy, checkpointAvailable: context.fileWritePolicy.checkpointAvailable === true } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(ordinaryHost ? { ordinaryHost: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
     if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {
       issuedFloorSessionDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
         planIdentity: context.hostShellExecutionPlan.identity, issuer: this, policyEpoch: this.getPolicyEpoch() }));
+    }
+    if (result.decision === "allow" && result.reasonCode === HEADLESS_HOST_RULE_REASON_CODE && requestedRuleSubject?.cwd !== undefined && savedHostProof && hostPlan) {
+      issuedShellAllowRuleDecisions.set(result, Object.freeze({
+        toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd,
+        ...savedHostProof, issuer: this, policyEpoch: this.getPolicyEpoch(), headlessPlan: hostPlan,
+      }));
     }
     if (result.decision === "allow" && result.reasonCode === EXACT_HOST_RULE_REASON_CODE && requestedRuleSubject?.cwd !== undefined && exactHostRuleProof && context.hostShellExecutionPlan !== undefined) {
       issuedShellAllowRuleDecisions.set(result, Object.freeze({ toolName, dialect: requestedRuleSubject.dialect, command: requestedRuleSubject.command, cwd: requestedRuleSubject.cwd, ...exactHostRuleProof, issuer: this, policyEpoch: this.getPolicyEpoch(), floorPlanIdentity: context.hostShellExecutionPlan.identity }));

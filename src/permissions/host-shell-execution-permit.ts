@@ -181,6 +181,7 @@ export function mintHostShellExecutionPermit(input: {
   plan: HostShellExecutionPlan;
   answer: StandingAnswer | undefined;
   allowRuleDecision?: PermissionCheckResult | undefined;
+  requireSavedHeadlessRule?: boolean;
   // A floor session allow `checkDetailed` issued for this action: the person's own "This session" answer on the sandbox-unavailable floor card.
   floorSessionDecision?: PermissionCheckResult | undefined;
   permissionManager?: Pick<PermissionManager, "getPolicyEpoch"> | undefined;
@@ -205,6 +206,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
   const approvalDecision = spendStandingAnswer(input.answer, "shell-permit", toolUseAction(input.binding.toolUseId))?.decision;
   if (input.answer !== undefined && approvalDecision === undefined) return undefined;
   let floorSessionAuthorized = false;
+  if (input.requireSavedHeadlessRule && (approvalDecision !== undefined || policyApproved)) return undefined;
   if (approvalDecision === undefined && policyApproved) {
     // The policy lane already decided this exact action.
   } else if (approvalDecision === undefined && isIssuedFloorSessionDecision(input.floorSessionDecision, input.permissionManager)) {
@@ -227,7 +229,7 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
       cwd: input.binding.resolvedCwd,
     }, input.permissionManager);
     if (allowRuleAuthorization === undefined) return undefined;
-    if (input.plan.executionRequest !== "host" && allowRuleAuthorization.floorPlanIdentity === undefined) return undefined;
+    if (input.plan.executionRequest !== "host" && allowRuleAuthorization.floorPlanIdentity === undefined && allowRuleAuthorization.headlessPlan === undefined) return undefined;
   } else if (
     !consumeHostApprovedOneShotExecutionBinding(
       approvalDecision,
@@ -235,7 +237,8 @@ function authorizeHostShellExecutionPermit(input: Parameters<typeof mintHostShel
     )
   ) return undefined;
   // Any receipt-bearing mint attempt consumes its receipt before checking plan compatibility, so a mismatch cannot be probed or replayed.
-  if (!requiresExplicitHostShellApproval(input.plan, input.binding.toolName) && !policyApproved) return undefined;
+  if (input.requireSavedHeadlessRule ? allowRuleAuthorization?.headlessPlan !== input.plan : allowRuleAuthorization?.headlessPlan !== undefined) return undefined;
+  if (!requiresExplicitHostShellApproval(input.plan, input.binding.toolName) && !policyApproved && !input.requireSavedHeadlessRule) return undefined;
   // On a plan under the sandbox-unavailable floor a saved rule stands in for fresh consent only as the exact-rule pass issued on this very plan
   // (tree T:151); policy records are made only after a human card. A pass proof answers no other plan.
   if (allowRuleAuthorization !== undefined && (requiresUnsandboxedShellAsk(input.plan)

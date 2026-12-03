@@ -1,6 +1,7 @@
 import { approvalPresentationDenial, presentRemoteApprovalCard } from "../permissions/approval-presentation.js";
 // Verified button presses resolve through the same ApprovalGate checks as desktop decisions. Cards contain fixed host text and coarse tool IDs only;
 // callback tokens map to pending approvals in memory.
+import type { PlatformBridgeBinding } from "../shared/chat-origin.js";
 import { randomBytes } from "node:crypto";
 import {
   admitApprovalAnswer,
@@ -84,7 +85,7 @@ export interface CreateTelegramRemoteApprovalCoordinatorOptions {
   readonly gate: TelegramRemoteApprovalGatePort;
   // The egress fence, re-checked per card: the chat id of the CURRENT route bound to this conversation, or null when the approval's conversation is not
   // the paired, shared, on-screen one. Null means no card is sent at all.
-  readonly routeChatIdForConversation: (conversationId: string) => string | null;
+  readonly routeChatIdForConversation: (conversationId: string, binding?: PlatformBridgeBinding) => string | null;
   // Same trust derivation as message inbound: the sender id digests to the currently paired owner. A press failing this is acknowledged (to clear the
   // client spinner) and otherwise ignored without any distinguishable reply.
   readonly isPairedOwner: (senderId: string) => boolean;
@@ -220,6 +221,11 @@ export function createTelegramRemoteApprovalCoordinator(
   };
 
   const observer: PendingApprovalObserver = {
+    canReceiveToolApproval: (sessionId, authority) => {
+      if (disposed || authority.kind !== "platform-bridge" || activeCardCount() >= MAX_ACTIVE_CARDS) return false;
+      try { return options.routeChatIdForConversation(sessionId, authority.bridgeBinding) !== null; }
+      catch { return false; }
+    },
     onPending: (view) => {
       if (disposed || approvalPresentationDenial()) return;
       const offer = remoteApprovalOffer(view);

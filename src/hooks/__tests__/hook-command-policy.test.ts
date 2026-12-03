@@ -710,27 +710,14 @@ describe("hook command permission admission", () => {
     expect(p.requestAndWait).not.toHaveBeenCalled();
   });
 
-  it.each(["low", "medium"] as const)("reviews an unattended hook before allowing its %s verdict", async (level) => {
+  it.each(["low", "medium", "high"] as const)("denies an unattended host hook before a %s review", async (level) => {
     const p = policy();
     const classify = reviewPolicy(p, level);
     const result = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true),
       () => runOneHookScript(hook, payload, { authorizeCommand: p.authorizeCommand }));
-    expect(result.decision, result.reason).toBe("allow");
-    expect(JSON.parse(result.rawStdout).reason).toBe("received");
-    expect(classify).toHaveBeenCalledOnce();
-    expect(classify.mock.calls[0]?.[0]).toMatchObject({ toolName: "bash", finalInput: {
-      command: expect.stringContaining(COMMAND), cwd: process.cwd(),
-    } });
-    expect(p.requestAndWait).not.toHaveBeenCalled();
-  });
-
-  it("denies unattended high-risk hooks with the no-retry message after review", async () => {
-    const p = policy("allow-once");
-    const classify = reviewPolicy(p, "high");
-    const result = await turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true),
-      () => runOneHookScript(hook, payload, { authorizeCommand: p.authorizeCommand }));
-    expect(result).toMatchObject({ decision: "deny", rawStdout: "", reason: `hook command denied: ${NO_APPROVER_MESSAGE}` });
-    expect(classify).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ decision: "deny", rawStdout: "",
+      reason: expect.stringContaining("no approver and no matching saved allow rule; do not retry") });
+    expect(classify).not.toHaveBeenCalled();
     expect(p.requestAndWait).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,4 @@
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
@@ -31,6 +32,7 @@ vi.mock("node:child_process", { spy: true });
 vi.mock("../../permissions/verified-shell-command.js", { spy: true });
 vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutable: vi.fn(), resolveVerifiedExecutableAsync: vi.fn() }));
 vi.mock("../../lib/shell-resolver.js", { spy: true });
+withSourceHostResources();
 const originalPlatform = process.platform;
 const COMMAND = "bash --noprofile --norc -p -c 'printf ready'";
 const EXACT_RULE = "Bash(bash --noprofile --norc -p -c 'printf ready')";
@@ -106,7 +108,7 @@ function fixture(command = COMMAND) {
 
 it("carries the issued native proof through canonical executor authorization to execution", async () => {
   const f = fixture();
-  manager.setRules([withCurrentShellRuleVersion({ pattern: EXACT_RULE, action: "allow" })]);
+  await manager.addRulePersist({ pattern: EXACT_RULE, action: "allow" }, { kind: "user" });
   const [result] = await f.run(true);
   expect(result!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
@@ -152,12 +154,13 @@ it.each([
   ["git branch --list", "Bash(git branch *)"],
 ])("executes checked %s headlessly under prefix and exact grants", async (command, broadRule) => {
   const f = fixture(command);
-  manager.setRules([withCurrentShellRuleVersion({ pattern: broadRule, action: "allow" })]);
+  await manager.addRulePersist({ pattern: broadRule, action: "allow" }, { kind: "user" });
   const [prefixed] = await f.run(true);
   expect(prefixed!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();
   f.execute.mockClear();
-  manager.setRules([withCurrentShellRuleVersion({ pattern: `Bash(${command})`, action: "allow" })]);
+  await manager.removeRulePersist({ pattern: broadRule, action: "allow" }, { kind: "user" });
+  await manager.addRulePersist({ pattern: `Bash(${command})`, action: "allow" }, { kind: "user" });
   const [allowed] = await f.run(true);
   expect(allowed!.is_error).not.toBe(true);
   expect(f.execute).toHaveBeenCalledOnce();

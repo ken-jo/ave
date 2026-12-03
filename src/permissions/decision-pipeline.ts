@@ -32,7 +32,7 @@ export interface PermissionDecisionRequest {
   exfiltration?: { reason: string };
   // `floorSession`: a "This session" allow approved on this floor's own card in this conversation; ordinary rules never pass a floor.
   // `exactHostRule`: the saved exact rule (its pattern) that matches this whole command when shell containment is unavailable and boot home privacy is verified.
-  rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string };
+  rules?: { deny?: string; ask?: string; allow?: string; remembered?: string; floorSession?: string; exactHostRule?: string; savedHostAllow?: string };
   ruleAnalysisAsk?: string;
   askRuleSubject?: string;
   askRuleGranted?: true;
@@ -40,7 +40,7 @@ export interface PermissionDecisionRequest {
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
   pathFacts?: { protectedEntry?: string; secretPattern?: string };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; ordinaryHost?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -63,6 +63,10 @@ export function offersFloorSessionAllow(result: { readonly pipelineRequest?: Per
 
 // An exact saved rule passed the no-confinement floor; the reason names the rule.
 export const EXACT_HOST_RULE_REASON_CODE = "exact-host-rule";
+
+export const HEADLESS_HOST_RULE_REASON_CODE = "headless-host-saved-rule";
+export const HEADLESS_HOST_RULE_REQUIRED_CODE = "headless-host-rule-required";
+export const HEADLESS_HOST_RULE_REQUIRED_MESSAGE = "Host command skipped: no approver and no matching saved allow rule; do not retry. Run it in an attended session or save an applicable allow rule.";
 
 export const NO_APPROVER_MESSAGE = "Nobody can approve this request; do not retry.";
 
@@ -160,6 +164,11 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
     if (request.headless) return { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
     if (request.exfiltration) return askHuman(request, "exfiltration-guardrail", request.exfiltration.reason);
     return { outcome: "allow", reasonCode: "agent-browser-tool", reason: "Browser tool use is allowed; site loads require separate consent." };
+  }
+  if (request.headless && request.shell?.ordinaryHost) {
+    return request.rules?.savedHostAllow === undefined
+      ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
+      : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
   }
   if (request.rules?.allow !== undefined) {
     return { outcome: "allow", reasonCode: "rule-allow", reason: request.rules.allow };

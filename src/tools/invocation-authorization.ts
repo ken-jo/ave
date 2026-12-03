@@ -1,4 +1,4 @@
-import { isDirectRuleAsk } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk } from "../permissions/decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, userOwnedBrowserScopeOf } from "./browser-tools.js";
@@ -398,8 +398,9 @@ export async function authorizeToolInvocation(
       ? undefined : scopedSubjectCandidate;
     const projectRulesCwd = hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? shellRuleSubject?.cwd ?? executionCwd;
     if (services.permissionManager && projectRulesCwd !== undefined) {
-      if (hostTerminalScope) await services.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
-      else await services.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
+      if (hostTerminalScope || (!invocationPermissionContext.disposableShellRoute && hostShellExecutionPlan?.mode === "plain")) {
+        await services.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
+      } else await services.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
     }
     const readPermission = (requireHuman?: true, candidatePaths?: PermissionDecisionRequest["paths"]): PermissionCheckResult => services.permissionManager
       ? services.permissionManager.checkDetailed(
@@ -493,7 +494,7 @@ export async function authorizeToolInvocation(
     }
     // Retain the host-issued rule receipt where one exists. Other central
     // allows receive an exact live-action policy permit below.
-    if ((hostShellExecutionPlan?.executionRequest === "host" || permissionResult.reasonCode === EXACT_HOST_RULE_REASON_CODE) &&
+    if ((hostShellExecutionPlan?.executionRequest === "host" || permissionResult.reasonCode === EXACT_HOST_RULE_REASON_CODE || permissionResult.reasonCode === HEADLESS_HOST_RULE_REASON_CODE) &&
         isIssuedShellAllowRuleDecision(permissionResult, services.permissionManager)) {
       hostShellAllowRuleDecision = permissionResult;
     }
@@ -512,7 +513,7 @@ export async function authorizeToolInvocation(
     // precedence when it incorporates a matching grant.
     const ordinaryRequest = permissionResult.pipelineRequest;
     if (permissionResult.decision !== "allow" && ordinaryRequest !== undefined && !ordinaryRequest.unattended && !ordinaryRequest.admissionDenial &&
-        !ordinaryRequest.floor && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined && ordinaryRequest.ruleAnalysisAsk === undefined &&
+        !ordinaryRequest.floor && !(ordinaryRequest.headless && ordinaryRequest.shell?.ordinaryHost) && ordinaryRequest.rules?.deny === undefined && ordinaryRequest.rules?.ask === undefined && ordinaryRequest.ruleAnalysisAsk === undefined &&
         ordinaryRequest.manualRerun !== true && !context.hostTerminalReapproval && context.reviewedPermissionForCard === undefined && rationaleResumeContext === undefined &&
         rationaleBatchContext === undefined && services.permissionManager !== undefined) {
       const memorySkip = await services.tryUserApprovalMemorySkip(
@@ -754,12 +755,8 @@ export async function authorizeToolInvocation(
           invocationPermissionContext.approvalSurface === "unavailable") {
         return returnAuthorizationRequired(permissionResult);
       }
-      const msg = t("be_executor.permBlockDeny", {
-        name: toolUse.name,
-        source,
-        trust,
-        reason: permissionResult.reason,
-      });
+      const msg = permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? permissionResult.reason
+        : t("be_executor.permBlockDeny", { name: toolUse.name, source, trust, reason: permissionResult.reason });
       const durationMs = Date.now() - startTime;
       // Use finalInput (post-PreToolUse hook) so audit/UI never show stale
       // pre-hook args for a hook-modified invocation.
@@ -768,7 +765,7 @@ export async function authorizeToolInvocation(
         toolUse.name,
         msg,
         true,
-        meta,
+        permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? { ...meta, hostDenial: HEADLESS_HOST_RULE_REQUIRED_CODE } : meta,
         undefined,
         durationMs,
       );
@@ -1475,7 +1472,7 @@ export async function authorizeToolInvocation(
   const ruleProofStands = hostShellAllowRuleDecision !== undefined && permissionResult === hostShellAllowRuleDecision;
   const boundCard = processCwd !== undefined && "directory" in processCwd && processCwd.directory.held;
   if (hostShellExecutionPermitBinding !== undefined && (hostShellRequiresExplicitApproval || boundCard) &&
-      hostShellAnswer === undefined && !(personAsked && hostShellRequiresExplicitApproval) && !ruleProofStands &&
+      hostShellAnswer === undefined && !(personAsked && hostShellRequiresExplicitApproval) && !ruleProofStands && permissionResult?.reasonCode !== HEADLESS_HOST_RULE_REASON_CODE &&
       permissionResult?.decision === "allow") {
     recordHostShellPolicyAuthorization(hostShellExecutionPermitBinding, humanApproved);
   }

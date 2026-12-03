@@ -397,3 +397,44 @@ describe("floor and deny rules on every uncontained route", () => {
     expect(result.is_error).toBe(true);
   });
 });
+
+describe("headless saved shell rules", () => {
+  it("refuses a headless project rule revoked between decision and spawn", async () => {
+    mkdirSync(join(dir, ".git"));
+    const marker = join(dir, "marker");
+    const pm = new PermissionManager(join(dir, "permissions.json"));
+    const rule = { pattern: "Bash(touch *)", action: "allow" as const };
+    const scope = { kind: "project" as const, projectCwd: dir };
+    await pm.addRulePersist(rule, scope);
+    const outcome = await run({ substrate: "sandbox-off", rules: [], command: "touch marker", executionMode: "default",
+      answer: "deny-once", headless: true, pm, beforeExecute: () => pm.removeRulePersist(rule, scope) });
+    expect(outcome.decision).toMatchObject({ decision: "allow", reasonCode: "headless-host-saved-rule" });
+    expect(outcome.result.is_error).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    expect(outcome.cards).toHaveLength(0);
+  });
+
+  it.each([
+    { executionMode: "default", pattern: "Bash(printf *)" },
+    { executionMode: "host", pattern: "Bash(printf *)" },
+    { executionMode: "default", pattern: "Bash(printf saved-rule)" },
+    { executionMode: "host", pattern: "Bash(printf saved-rule)" },
+  ] as const)("requires a durable $pattern rule on the $executionMode route", async ({ executionMode, pattern }) => {
+    const command = "printf saved-rule";
+    const substrate: Substrate = executionMode === "host" ? "sandbox-active" : "sandbox-off";
+    const context = { substrate, executionMode, command, answer: "deny-once" as const, headless: true };
+    const memory = await run({ ...context, mode: "allow", rules: [{ pattern, action: "allow" }] });
+    expect(memory.result.content).toContain("no matching saved allow rule; do not retry");
+    expect(memory.cards).toHaveLength(0);
+    expect(memory.review).not.toHaveBeenCalled();
+    expect(memory.execute).not.toHaveBeenCalled();
+
+    const pm = new PermissionManager(join(dir, "saved-rules.json"));
+    await pm.addRulePersist({ pattern, action: "allow" }, { kind: "user" });
+    const saved = await run({ ...context, pm, rules: [] });
+    expect(saved.decision).toMatchObject({ decision: "allow", reasonCode: "headless-host-saved-rule" });
+    expect(saved.cards).toHaveLength(0);
+    expect(saved.result.is_error).toBeUndefined();
+    expect(saved.result.content).toContain("saved-rule");
+  });
+});

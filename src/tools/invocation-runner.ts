@@ -1280,6 +1280,8 @@ async function runToolInvocationAttempt(
     }
     const brokeredHostShellRouteSelected = (): boolean =>
       hostShellToolName !== undefined && isBrokerGuestRoutePlan(executionRoutePlan);
+    const disposableShellRouteSelected = (): boolean =>
+      hostShellToolName !== undefined && executionRoutePlan?.route === "disposable-container";
     const hostShellRequiresExplicitApproval =
       hostShellExecutionPlan !== undefined &&
       requiresExplicitHostShellApproval(hostShellExecutionPlan, hostShellToolName) &&
@@ -1534,14 +1536,24 @@ async function runToolInvocationAttempt(
         : brokeredFileRouteSelected && brokeredFileCapability !== undefined
           ? { authority: "workload-broker", id: brokeredFileCapability.workload.id }
           : undefined;
+    const hasRemoteShellApprover = () => hostShellToolName !== undefined && hostShellExecutionPlan?.mode === "plain" &&
+      hostShellExecutionPlan.executionRequest === "default" && !disposableShellRouteSelected() && !permissionContext.unattributedApproval &&
+      services.approvalGate?.hasRemoteToolApprovalRecipient?.(sessionId, permissionContext.remoteControllerAuthority) === true;
     const invocationPermissionContext: ToolPermissionContext = {
       ...permissionContext,
-      headless: permissionContext.headless === true,
+      get approvalSurface() { return hasRemoteShellApprover() ? "interactive" : permissionContext.approvalSurface; },
+      get headless() {
+        if (hasRemoteShellApprover()) return false;
+        if (permissionContext.headless === true) return true;
+        if (hostShellToolName === undefined || disposableShellRouteSelected() || hostShellExecutionPlan?.mode !== "plain") return false;
+        return services.approvalGate?.hasToolApprovalRecipient?.(permissionContext.unattributedApproval ? undefined : sessionId) === false;
+      },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
       approvalMemory,
       shellAnalysisLimited: undefined,
       disposableSubstrate,
+      get disposableShellRoute() { return disposableShellRouteSelected(); },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
@@ -1697,14 +1709,15 @@ async function runToolInvocationAttempt(
             cwd: terminalScope?.cwd ?? resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined) }
         : undefined;
       const projectRulesCwd = hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? shellSubject?.cwd ?? executionCwd;
-      await manager.ensureProjectRulesLoaded(projectRulesCwd);
+      if (!disposableShellRouteSelected() && hostShellExecutionPlan?.mode === "plain") await manager.ensurePermissionRulesLoaded(projectRulesCwd);
+      else await manager.ensureProjectRulesLoaded(projectRulesCwd);
       const checkDirectoryPermission = (): PermissionCheckResult => withLocalityDecision(() => {
         assertFileTargetsUnchanged();
         return manager.checkDetailed(toolUse.name, source, invocationCategory, overlayTriggerOrigin, {
           ...invocationPermissionContext, sessionId, projectRulesCwd,
           unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
           unattendedCallInput: auditInput,
-            invocationSubject: finalInput, invocationCwd: executionCwd,
+          invocationSubject: finalInput, invocationCwd: executionCwd,
           ...(hostShellExecutionPermitBinding ? { hostShellCwdIdentity: hostShellExecutionPermitBinding.cwdIdentity ?? null } : {}),
           userOwnedBrowser: userOwnedBrowserScopeOf(tool, approvalMemory),
           agentBrowser: agentBrowserScopeOf(tool, approvalMemory),

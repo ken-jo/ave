@@ -70,6 +70,7 @@ export function wireRoutinesScheduler(ctx: BootContext): void {
       allowExternalHooks: inherited?.allowExternalHooks ?? true,
       remoteControllerAuthority: undefined,
       withholdSessionAuthority: true,
+      autonomousHostCommands: true,
     }), async (): Promise<RunResult> => {
       const prompt = routine.prePrompt ?? "";
       const displayText = t("be_boot.routineWakeNote", { title, prompt });
