@@ -14,7 +14,7 @@ import { readWindowsDacls } from "../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "./sandbox-path-spelling.js";
 import { admitWindowsLookupPaths } from "./admitted-obligation.js";
 import { authorizeTrustedWindowsStart, getTrustedWindowsRetry, trustedWindowsDesktopOwner, TrustedWindowsDesktopRequiredError } from "./extension-start-consent.js";
-import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, type ProtectedNameScope } from "./mxc-extension-errors.js";
+import { MxcProcessCleanupError, MxcProcessContractError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, type ProtectedNameScope } from "./mxc-extension-errors.js";
 import { assertMxcExtensionSupervisorArtifacts } from "./mxc-extension-process.js";
 import { protectedNameScopeIsCurrent } from "./mxc-ranked-holder-filesystem.js";
 import { getUserReadDenies, getUserWriteDenies, isWindowsExtensionAccountConfinementActive, userReadDenyCovering } from "./asrt-sandbox.js";
@@ -162,9 +162,9 @@ interface WindowsExtensionStart {
   readonly limitation?: MxcProtectedNameLimitationError;
 }
 
-function currentWindowsOwner(path: string): string {
+function currentWindowsOwner(path: string, ineligible = refusal): string {
   const [facts] = readWindowsDacls([path]);
-  if (!facts?.exists || !facts.currentUserSid || facts.elevated) throw refusal();
+  if (!facts?.exists || !facts.currentUserSid || facts.elevated) throw ineligible();
   return facts.currentUserSid;
 }
 
@@ -261,10 +261,11 @@ export async function startTrustedWindowsExtension<T>(
   const startKey = `${input.kind}:${input.componentId}`;
   const limitation = input.limitation;
   const hasLimitation = limitation !== undefined;
+  const ineligible = () => limitation === undefined ? refusal() : new MxcWritableDenyAncestorError(limitation.denied, limitation.grant);
   const isolationAllowsHost = () => input.isolation !== "required" && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1" && !input.confinedAncestor;
   if (process.platform !== "win32" || !services || !isolationAllowsHost() || !windowsExtensionBackendAllowsHost(hasLimitation)
     || policy?.headless || policy?.ownerUnattended || policy?.remoteControllerAuthority
-    || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) throw refusal();
+    || policy?.unattendedStage || policy?.floor || (session !== undefined && sessionAuthorityWithheld(session.sessionId))) throw ineligible();
   const signal = AbortSignal.any([input.signal, session?.signal, policy?.abortSignal].filter((value): value is AbortSignal => value !== undefined));
   signal.throwIfAborted();
   const scripts = input.scripts ?? [];
@@ -326,9 +327,11 @@ export async function startTrustedWindowsExtension<T>(
     if (retry && (retry.generation !== input.generation || canonicalStringify(retry.cause) !== canonicalStringify(cause))) throw refusal();
     const ordinaryCurrent = () => isolationAllowsHost() && windowsExtensionBackendAllowsHost(hasLimitation)
       && attempt.isHostCurrent();
-    if (!ordinaryCurrent() || getAveHomePrivacyFailure() !== undefined || signal.aborted) throw refusal();
+    if (!ordinaryCurrent()) throw refusal();
+    if (getAveHomePrivacyFailure() !== undefined) throw ineligible();
+    if (signal.aborted) throw refusal();
     if (!session) {
-      if (policy !== undefined || input.waitingKey === undefined) throw refusal();
+      if (policy !== undefined || input.waitingKey === undefined) throw ineligible();
       throw new TrustedWindowsDesktopRequiredError(
         { key: input.waitingKey, identity: startKey }, { cause, generation: input.generation },
         () => {
@@ -339,8 +342,8 @@ export async function startTrustedWindowsExtension<T>(
       );
     }
     const surface = services.surface(session.sessionId);
-    if (!surface) throw refusal();
-    const owner = currentWindowsOwner(input.cwd);
+    if (!surface) throw ineligible();
+    const owner = currentWindowsOwner(input.cwd, ineligible);
     const key = windowsExtensionFingerprintKey(await services.secrets());
     const launchEnvironment = Object.freeze({ ...input.environment });
     const environmentFingerprint = fingerprintWindowsExtensionEnvironment(hookInvocation?.environmentConfiguration ?? launchEnvironment, key);

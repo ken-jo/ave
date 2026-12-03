@@ -24,6 +24,7 @@ import { PluginMcpTrustStore, prepareBundledMcpProjection } from "../../mcp/plug
 import { userServerFingerprint } from "../../mcp/user-server-trust.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import { turnExtensionPolicyContext, type TurnExtensionPolicy } from "../../shared/turn-extension-policy.js";
 import type { ApprovalRequestInput } from "../approval-gate.js";
 import { createExtensionStartAsker } from "../extension-start-asker.js";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -1400,6 +1401,44 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     startMxc.mockRejectedValue(limitation);
     return limitation;
   }
+
+  it.each<{ kind: string; policy?: Omit<TurnExtensionPolicy, "allowExternalHooks"> }>([
+    { kind: "headless", policy: { headless: true } },
+    { kind: "remote", policy: { remoteControllerAuthority: { kind: "tailnet-controller", actorId: "tailnet:fixture" } } },
+    { kind: "unattended owner", policy: { ownerUnattended: true } },
+    { kind: "scheduled stage", policy: { unattendedStage: true } },
+    { kind: "permission floor", policy: { floor: { code: "other-principal", reason: "Fixture floor" } } },
+    { kind: "withheld authority", policy: { withholdSessionAuthority: true } },
+    { kind: "no desktop surface" },
+    { kind: "no desktop owner in a turn", policy: {} },
+    { kind: "required isolation" },
+    { kind: "backend ineligible" },
+  ])("preserves the ranked stdio MCP refusal for $kind", async ({ kind, policy }) => {
+    const limitation = setupProtectedNameLimitation();
+    runtime.spawnHolder.mockImplementationOnce(async () => {
+      if (kind === "backend ineligible") runtime.releaseRefused = true;
+      throw limitation;
+    });
+    if (kind === "no desktop surface") {
+      configureWindowsExtensionDesktop({ secrets: async () => { throw new Error("Unexpected secret read"); },
+        surface: () => undefined, policyEpoch: () => policyEpoch });
+    }
+    if (kind === "required isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
+    const id = "ineligible-protected-name";
+    const governance = governanceWithPolicy(buildPolicy([stdioApproval(id, command)]));
+    const client = new McpClient({ id, transport: "stdio", command, cwd }, governance, new ToolRegistry(), unusedNetworkFetch);
+    const ask = vi.fn(async () => new Map<string, "no">());
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const connect = () => policy === undefined ? client.connect()
+      : turnExtensionPolicyContext.run({ allowExternalHooks: true, ...policy }, () => client.connect());
+    const failure = await (kind === "no desktop owner in a turn" ? connect()
+      : runWithWindowsExtensionDesktopOwner("local", signal.signal, connect)).catch((error: unknown) => error);
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+    expect(failure).toMatchObject(new MxcWritableDenyAncestorError(limitation.denied, limitation.grant));
+  });
 
   it("keeps the incumbent when only the configured-deny policy epoch changes during the card", async () => {
     const limitation = setupProtectedNameLimitation();
