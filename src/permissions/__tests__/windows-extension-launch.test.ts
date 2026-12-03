@@ -784,14 +784,15 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   });
 
   it.each([
-    { route: "trusted", closing: false, verified: true, backendChanged: false },
-    { route: "mxc", closing: false, verified: true, backendChanged: false },
-    { route: "mxc", closing: true, verified: true, backendChanged: false },
-    { route: "mxc", closing: true, verified: false, backendChanged: false },
-    { route: "mxc", closing: false, verified: true, backendChanged: true },
-  ])("gates trusted bundled MCP handoff from $route (closing=$closing, verified=$verified, backendChanged=$backendChanged)", async ({ route, closing, verified, backendChanged }) => {
+    { route: "trusted", successor: "trusted", closing: false, verified: true, backendChanged: false },
+    { route: "trusted", successor: "mxc", closing: false, verified: true, backendChanged: false },
+    { route: "mxc", successor: "trusted", closing: false, verified: true, backendChanged: false },
+    { route: "mxc", successor: "trusted", closing: true, verified: true, backendChanged: false },
+    { route: "mxc", successor: "trusted", closing: true, verified: false, backendChanged: false },
+    { route: "mxc", successor: "trusted", closing: false, verified: true, backendChanged: true },
+  ])("gates bundled MCP handoff across activations from $route to $successor (closing=$closing, verified=$verified, backendChanged=$backendChanged)", async ({ route, successor, closing, verified, backendChanged }) => {
     runtime.realEvidence = true;
-    const pluginId = `mcp-handoff-${route}-${closing}-${verified}`;
+    const pluginId = `mcp-handoff-${route}-${successor}-${closing}-${verified}`;
     const project = (activationId: string) => prepareBundledMcpProjection({
       pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId, localId: "notes", fingerprint: "b".repeat(64),
     }, { transport: "stdio", command, cwd }, "d".repeat(64));
@@ -838,7 +839,11 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       return { pid: 1, stdin, stdout, stderr: new PassThrough(), exit: exit.promise, stop };
     };
     runtime.ready = route === "mxc";
-    runtime.spawnHolder.mockImplementation(async ({ assertStillValid }: { assertStillValid(phase: "create"): void }) => {
+    runtime.spawnHolder.mockImplementation(async ({ beforeCreate, assertStillValid }: {
+      beforeCreate?: () => Promise<void>;
+      assertStillValid(phase: "create"): void;
+    }) => {
+      await beforeCreate?.();
       assertStillValid("create");
       const incumbent = calls.length === 0;
       const target = create(incumbent);
@@ -863,7 +868,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(initial.records).toHaveLength(1);
     manager.publishBundledGeneration(initial);
     expect(isMcpServerWrapped(first.serverId)).toBe(route === "mxc");
-    runtime.ready = false;
+    runtime.ready = successor === "mxc";
     const retirement = closing ? manager.disconnectBundledGeneration(pluginId, "first") : undefined;
     await retirement;
     try {
@@ -887,6 +892,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
         expect(prepared.degraded).toEqual([]);
         expect(prepared.records.map(record => record.projection.serverId)).toEqual([second.serverId]);
         expect(calls).toEqual(["create incumbent", "stop incumbent", "verify incumbent exit", "create replacement"]);
+        if (successor === "mxc") {
+          expect(runtime.spawn).toHaveBeenCalledOnce();
+          expect(runtime.spawnHolder).toHaveBeenCalledOnce();
+        }
       } else {
         expect(prepared.records).toEqual([]);
         expect(prepared.degraded).toHaveLength(1);
