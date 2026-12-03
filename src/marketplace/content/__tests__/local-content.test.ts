@@ -137,24 +137,26 @@ describe("local content capture", () => {
 });
 
 describe("local content publication", () => {
-  it("drains an edited extension before restaging and aborts it on detach", async () => {
-    const home = join(fixture, "profile");
-    const root = join(fixture, "build");
-    const activity = createConversationActivityCoordinator();
-    vi.stubEnv("AVE_HOME", home);
+  async function writeBuild(root: string, program: string) {
     await mkdir(root);
     await writeFile(join(root, "plugin.json"), JSON.stringify({
       $schema: AGENT_PLUGINS_SCHEMA_URL, name: "local-build", description: "Local build", version: "1.0.0",
       extensions: { [AVE_EXTENSION_NAMESPACE]: { displayName: "Local Build", entry: "entry.mjs", tools: [] } },
     }));
-    const program = join(root, "entry.mjs");
-    await writeFile(program, "first");
+    await writeFile(join(root, "entry.mjs"), program);
+  }
+
+  function linkedExtensions(home: string) {
+    const activity = createConversationActivityCoordinator();
     const store = new PluginArtifactStore({ installRoot: join(home, "plugins"), cacheRoot: join(home, "cache") });
     let admitted: LocalExtensionStartBinding | undefined;
     const activateLocalArtifact = vi.fn(async (input: { localCapture: LocalExtensionStartBinding; assertPublicationAllowed(): void }) => {
       assertLocalExtensionStart(input.localCapture);
       input.assertPublicationAllowed();
+      await input.localCapture.capture.verify();
+      const displaced = admitted;
       admitted = input.localCapture;
+      await displaced?.capture.release();
       return { result: undefined, completion: Promise.resolve(), retirement: Promise.resolve(), retirementDeferred: false };
     });
     const retireLocalArtifact = vi.fn(async () => {
@@ -171,6 +173,15 @@ describe("local content publication", () => {
       agents: new AgentProfileStore({ userDir: join(home, "agents") }),
       policy: policySource(), checkFiles: async () => {}, onPublished: () => {},
     });
+    return { content, extensions, activateLocalArtifact, retireLocalArtifact, current: () => admitted };
+  }
+
+  it("drains an edited extension before restaging and aborts it on detach", async () => {
+    const home = join(fixture, "profile");
+    const root = join(fixture, "build");
+    vi.stubEnv("AVE_HOME", home);
+    await writeBuild(root, "first");
+    const { content, extensions, activateLocalArtifact, retireLocalArtifact, current } = linkedExtensions(home);
     const confirm = vi.fn(async () => true);
     const getReview = async () => {
       const review = (await content.reload())[0]?.extensionBuilds?.[0];
@@ -182,19 +193,19 @@ describe("local content publication", () => {
       const first = await getReview();
       await content.decideExtension(first.id, { kind: "extension", digest: first.digest, action: "use" }, undefined, confirm);
       expect(activateLocalArtifact).toHaveBeenCalledOnce();
-      const prior = admitted;
+      const prior = current();
       if (!prior) throw new Error("Local build was not admitted");
-      await writeFile(program, "second");
+      await writeFile(join(root, "entry.mjs"), "second");
       const retirementStarted = deferred<void>();
       const finishWork = deferred<void>();
+      const retireCurrent = retireLocalArtifact.getMockImplementation();
       retireLocalArtifact.mockImplementationOnce(async () => {
         retirementStarted.resolve();
         await finishWork.promise;
         try {
           prior.signal.throwIfAborted();
         } finally {
-          await prior.capture.release();
-          admitted = undefined;
+          await retireCurrent?.();
         }
       });
       const reload = getReview();
@@ -214,10 +225,51 @@ describe("local content publication", () => {
         .rejects.toThrow("review changed");
       await content.decideExtension(next.id, { kind: "extension", digest: next.digest, action: "use" }, undefined, confirm);
       expect(confirm).toHaveBeenCalledTimes(2);
-      const detached = admitted;
+      const detached = current();
       await content.detach(source.id);
       expect(detached?.signal.aborted).toBe(true);
       expect(retireLocalArtifact).toHaveBeenCalledTimes(2);
+    } finally {
+      await extensions.withdraw();
+      content.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("switches back to a previously selected same-ID linked folder without reload", async () => {
+    const home = join(fixture, "profile");
+    const firstRoot = join(fixture, "first");
+    const secondRoot = join(fixture, "second");
+    vi.stubEnv("AVE_HOME", home);
+    await writeBuild(firstRoot, "first");
+    await writeBuild(secondRoot, "second");
+    const { content, extensions, activateLocalArtifact, current } = linkedExtensions(home);
+    try {
+      const firstSource = await content.add(firstRoot, "plugins");
+      const secondSource = await content.add(secondRoot, "plugins");
+      await content.reload();
+      const first = extensions.reviews(firstSource.id)[0];
+      const second = extensions.reviews(secondSource.id)[0];
+      if (!first || !second) throw new Error("Expected both linked folders to have a build review");
+      const confirm = vi.fn(async () => true);
+      const use = (review: typeof first) => content.decideExtension(
+        review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, confirm,
+      );
+
+      await use(first);
+      const original = current()?.capture;
+      expect(original?.receipt.artifactSha256).toBe(first.digest);
+      await use(second);
+      expect(current()?.capture.receipt.artifactSha256).toBe(second.digest);
+      await use(first);
+      expect(current()?.capture.receipt.artifactSha256).toBe(first.digest);
+      expect(current()?.capture).not.toBe(original);
+      expect(extensions.reviews(firstSource.id)[0]?.active).toBe(true);
+      expect(extensions.reviews(secondSource.id)[0]?.active).toBe(false);
+
+      await use(first);
+      expect(activateLocalArtifact).toHaveBeenCalledTimes(3);
+      expect(confirm).toHaveBeenCalledTimes(2);
     } finally {
       await extensions.withdraw();
       content.close();
