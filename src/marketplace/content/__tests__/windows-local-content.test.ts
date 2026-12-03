@@ -152,13 +152,13 @@ function save(body: string) {
   return fs.writeFile(fixturePath(ENTRY), `---\nname: review\ndescription: Review code\n---\n${body}`);
 }
 
-function createRuntime(activity = createConversationActivityCoordinator(), skills = new SkillStore({ userDir: join(fixture, "profile", "skills") })) {
+function createRuntime(activity = createConversationActivityCoordinator(), skills = new SkillStore({ userDir: join(fixture, "profile", "skills") }), onPublished = () => {}) {
   const home = join(fixture, "profile");
   return new LocalContent({
     activity, skills,
     agents: new AgentProfileStore({ userDir: join(home, "agents") }),
     prompts: new PersonaPromptStore({ userDir: join(home, "prompts") }),
-    policy: policySource(), onPublished: () => {}, checkFiles: async () => {},
+    policy: policySource(), onPublished, checkFiles: async () => {},
     workspaceAllowed: (path) => path === WORKSPACE,
   });
 }
@@ -404,6 +404,34 @@ describe.skipIf(originalPlatform === "win32")("local content on a Windows drive"
       });
       expect(accessed.some((path) => path.startsWith("\\\\remote"))).toBe(false);
       expect(openWatches.size).toBe(0);
+    } finally {
+      runtime.close();
+    }
+  });
+
+  it("publishes idle discovery only when a missing root is admitted", async () => {
+    const activity = createConversationActivityCoordinator();
+    const onPublished = vi.fn();
+    const runtime = createRuntime(activity, undefined, onPublished);
+    const finishIdleTurn = async () => {
+      await activity.trackTurn(async () => {});
+      // biome-ignore lint/complexity/useLiteralKeys: Wait for idle work without exposing the private queue.
+      await runtime["tail"];
+    };
+    try {
+      await fs.mkdir(fixturePath(PROFILE_DISCOVERY), { recursive: true });
+      await runtime.restore(PROFILE_DISCOVERY);
+      onPublished.mockClear();
+
+      await finishIdleTurn();
+      await finishIdleTurn();
+      expect(onPublished).not.toHaveBeenCalled();
+
+      const root = join(PROFILE_DISCOVERY, "skills");
+      await fs.mkdir(fixturePath(root));
+      await finishIdleTurn();
+      expect([...openWatches.keys()]).toEqual([root]);
+      expect(onPublished).toHaveBeenCalledTimes(1);
     } finally {
       runtime.close();
     }

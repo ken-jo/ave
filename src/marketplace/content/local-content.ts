@@ -472,39 +472,42 @@ export class LocalContent {
         for (const id of this.dirtySources) dirty.add(id);
         this.dirtySources.clear();
       }
-      if (discoverMissing) {
-        for (const source of this.sources.values()) {
-          if (source.missingRoot) dirty.add(source.id);
-        }
+      if (dirty.size || (discoverMissing && [...this.sources.values()].some((source) => source.missingRoot))) {
+        await this.refresh(false, dirty, discoverMissing);
       }
-      if (dirty.size) await this.refresh(false, dirty);
     }).catch((error: unknown) => {
       for (const source of this.sources.values()) source.warning = message(error);
     });
   }
 
-  private async refresh(explicitReload = false, dirty?: ReadonlySet<string>): Promise<Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }>> {
+  private async refresh(explicitReload = false, dirty?: ReadonlySet<string>, discoverMissing = false): Promise<Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }>> {
     if (!dirty) {
       clearTimeout(this.timer);
       this.timer = undefined;
       this.dirtySources.clear();
     }
-    this.pending = undefined;
+    let shouldPublish = !dirty || dirty.size > 0;
+    if (shouldPublish) this.pending = undefined;
     await this.checkPolicy();
     for (const source of this.sources.values()) {
-      if (this.closed || this.revoking.has(source.id) || (dirty && !dirty.has(source.id))) continue;
+      if (this.closed || this.revoking.has(source.id)) continue;
+      const watchDirty = dirty?.has(source.id);
+      if (dirty && !watchDirty && !(discoverMissing && source.missingRoot)) continue;
       if (dirty && this.options.activity.isBusy()) {
-        this.dirtySources.add(source.id);
+        if (watchDirty) this.dirtySources.add(source.id);
         continue;
       }
+      const wasAdmitted = source.admitted === true;
       const watched = new Set<string>();
       try {
         await this.refreshSource(source, watched, explicitReload);
+        shouldPublish ||= wasAdmitted !== (source.admitted === true);
       } finally {
         this.pruneWatches(source.id, watched);
       }
     }
     this.options.execution?.retireUnavailable();
+    if (!shouldPublish) return [];
     const candidates = this.preparePublication();
     this.publishWhenIdle();
     return candidates;
