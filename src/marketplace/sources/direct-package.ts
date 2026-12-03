@@ -1,12 +1,13 @@
 /** Direct packages prefer descriptors, then manifests, skills, profiles and server specs.
  * Missing versions are synthesized from commit or tree digests so byte changes offer updates. */
+import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { parse as parseYaml } from "yaml";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFrontmatterBlock } from "../../main/skill-store.js";
-import { AVE_EXTENSION_NAMESPACE } from "../../plugins/public-contract.js";
-import { isStableAgentPluginVersion, localAgentPluginVersion, validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
+import { AVE_EXTENSION_NAMESPACE, type AgentPluginPackageManifest } from "../../plugins/public-contract.js";
+import { isStableAgentPluginVersion, localAgentPluginVersion, projectAgentPluginManifest, validatePluginManifestShape } from "../../plugins/agent-plugin-manifest.js";
 import {
   hasProcessEntry,
   PROCESS_ENTRY_REQUIRES_PINNED_ARTIFACT_CODE,
@@ -15,11 +16,13 @@ import {
 import { parseStrictJson } from "../catalog/strict-json.js";
 import { isPackageName, MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../catalog/types.js";
 import { validateDescriptorText, validatePortableFolderDescriptor, validateSynthesizedDescriptor, type CredentialDetail } from "../catalog/validate.js";
-import type { MarketplaceErrorCode, MarketplaceErrorDetail } from "../errors.js";
+import { MarketplaceError, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { assertRepoPath } from "../git/repo.js";
 import type { SourceTree } from "./source-tree.js";
 import { manifestAuthority } from "../resolve/manifest-rules.js";
 import { deriveAgentPluginComponents } from "../content/agent-plugin-components.js";
+import { buildAgentPluginPackageRecord, type AgentPluginPackageRecord } from "./agent-plugin-package-record.js";
+import { FolderTree } from "./folder-tree.js";
 import { checkContentFiles, CONTENT_RULES } from "../content/rules.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -44,6 +47,7 @@ interface DirectPackage {
   detectedFrom: DirectDetectedFile;
   versionSynthesized: boolean;
   authoredVersion?: string | null;
+  folderReview?: AgentPluginPackageRecord;
 }
 
 export type DirectRead =
@@ -55,6 +59,8 @@ export interface DirectReadInput {
   path: string;
   rootName: string;
   portableFolder?: boolean;
+  /** Add Source authorizes direct capture before any payload walk. */
+  authorizeFolderReview?: () => void;
 }
 
 function filePath(dir: string, file: string): string {
@@ -84,7 +90,19 @@ function presentation(displayName: unknown, description: unknown): Pick<PackageD
   return { ...(label ? { displayName: label } : {}), ...(about ? { description: about } : {}) };
 }
 
-type Synthesis = { ok: true; descriptor: PackageDescriptor; versionSynthesized: boolean; authoredVersion?: string | null } | { ok: false; code: MarketplaceErrorCode; error: string };
+type Synthesis = ({ ok: true } & Omit<DirectPackage, "detectedFrom">) | { ok: false; code: MarketplaceErrorCode; error: string };
+
+async function captureFolderRecord(input: DirectReadInput, authored: PackageDescriptor | null, manifest?: AgentPluginPackageManifest): Promise<AgentPluginPackageRecord> {
+  if (!(input.tree instanceof FolderTree)) throw new Error("Direct folder review requires a guarded capture");
+  input.authorizeFolderReview?.();
+  const capture = await input.tree.readAgentPluginPackage(input.path);
+  try {
+    return buildAgentPluginPackageRecord(capture, authored, "marketplace", manifest);
+  } catch (error) {
+    if (!(error instanceof MarketplaceError) || error.code !== "CONTENT_RULE_VIOLATION" || error.detail) throw error;
+    throw new MarketplaceError("SOURCE_INDEX_INVALID", error.message, { cause: error });
+  }
+}
 
 async function fromPluginManifest(source: Buffer, input: DirectReadInput): Promise<Synthesis> {
   let intake: ReturnType<typeof validatePluginManifestShape>;
@@ -101,6 +119,13 @@ async function fromPluginManifest(source: Buffer, input: DirectReadInput): Promi
   if (!executable) {
     if (!input.portableFolder && (!manifest.version || !manifest.description?.trim())) {
       return { ok: false, code: "SOURCE_INDEX_INVALID", error: "plugin.json needs version and description for direct repository install" };
+    }
+    if (input.tree instanceof FolderTree) {
+      const folderReview = await captureFolderRecord(input, null, projectAgentPluginManifest(intake));
+      return {
+        ok: true, folderReview, descriptor: folderReview.descriptor(), versionSynthesized: folderReview.versionSynthesized,
+        ...(folderReview.authoredVersion !== undefined ? { authoredVersion: folderReview.authoredVersion } : {}),
+      };
     }
     const rule = CONTENT_RULES["agent-plugin"];
     const dest = await mkdtemp(join(tmpdir(), "ave-agent-plugin-direct-"));
@@ -229,14 +254,20 @@ export async function readDirectPackage(input: DirectReadInput): Promise<DirectR
   const paths = DIRECT_FILES.map((file) => filePath(input.path, file));
   await input.tree.ensure(paths);
   for (const file of DIRECT_FILES) {
-    const bytes = await input.tree.readFile(filePath(input.path, file), LIMITS[file]);
+    const bytes = input.tree instanceof FolderTree && (file === MARKETPLACE_DESCRIPTOR_FILE || file === "plugin.json")
+      ? await input.tree.readAgentPluginSlot(input.path, file, LIMITS[file])
+      : await input.tree.readFile(filePath(input.path, file), LIMITS[file]);
     if (bytes === null) continue;
     const source = bytes.toString("utf8");
     if (file === MARKETPLACE_DESCRIPTOR_FILE) {
       const checked = validateDescriptorText(source, { direct: true });
-      return checked.ok
-        ? { ok: true, found: { descriptor: checked.value, detectedFrom: file, versionSynthesized: false } }
-        : refused(checked);
+      if (!checked.ok) return refused(checked);
+      const descriptor = checked.value;
+      const review = descriptor.kind === "agent-plugin" && input.tree instanceof FolderTree
+        ? await captureFolderRecord(input, descriptor)
+        : null;
+      if (!review && input.tree instanceof FolderTree) input.tree.reads.set(filePath(input.path, file), sha256Hex(bytes));
+      return { ok: true, found: { descriptor: review?.descriptor() ?? descriptor, detectedFrom: file, versionSynthesized: false, ...(review ? { folderReview: review } : {}) } };
     }
     const synthesized: Synthesis = file === "plugin.json"
       ? await fromPluginManifest(bytes, input)
@@ -246,6 +277,7 @@ export async function readDirectPackage(input: DirectReadInput): Promise<DirectR
           ? await fromMarkdown("agent", file, source, placeName(input.path, input.rootName), input)
           : fromServerJson(source);
     if (!synthesized.ok) return synthesized;
+    if (synthesized.folderReview) return { ok: true, found: { ...synthesized, detectedFrom: file } };
     const checked = input.portableFolder && synthesized.descriptor.kind === "agent-plugin"
       ? validatePortableFolderDescriptor(synthesized.descriptor)
       : validateSynthesizedDescriptor(synthesized.descriptor, file);

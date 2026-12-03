@@ -10,12 +10,13 @@ import type {
   PluginAuthority,
   Revocation,
 } from "../catalog/types.js";
-import { MARKETPLACE_INDEX_FILE as INDEX_PATH, MARKETPLACE_DESCRIPTOR_FILE, type ConditionalRevocation } from "../catalog/types.js";
+import { CONDITIONAL_REVOCATIONS_FILE, MARKETPLACE_INDEX_FILE as INDEX_PATH, MARKETPLACE_DESCRIPTOR_FILE, REVOCATIONS_FILE, REVOCATIONS_FILE_LIMIT, type ConditionalRevocation } from "../catalog/types.js";
 import type { AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { validateConditionalRevocationsText, validateDescriptorText, validateIndexText, validateRevocationsText, type CatalogDiagnostic } from "../catalog/validate.js";
 import { isMarketplaceError, type MarketplaceErrorCode, type MarketplaceErrorDetail } from "../errors.js";
 import { descriptorDiffersFromIndex } from "../resolve/descriptor.js";
-import { DIRECT_FILES, readDirectPackage } from "./direct-package.js";
+import { DIRECT_FILES, readDirectPackage, type DirectRead } from "./direct-package.js";
+import { buildAgentPluginPackageRecord, type AgentPluginPackageRecord } from "./agent-plugin-package-record.js";
 import { FolderTree } from "./folder-tree.js";
 import type { SourceOrigin } from "./registry.js";
 import { folderRevision, type GitTree, type SourceTree } from "./source-tree.js";
@@ -53,16 +54,13 @@ export interface SourceSnapshot {
 type MarketplaceIdentity = Pick<MarketplaceIndex, "name" | "displayName" | "description" | "owner">;
 
 export type SnapshotResult =
-  | { ok: true; snapshot: SourceSnapshot }
+  | { ok: true; snapshot: SourceSnapshot; indexedAgentPlugins?: boolean }
   | { ok: false; code: MarketplaceErrorCode; message: string; detail?: MarketplaceErrorDetail };
 
 const SNAPSHOT_FILE_LIMITS = {
   index: 16 * 1024 * 1024,
   descriptor: 256 * 1024,
-  revocations: 1024 * 1024,
 } as const;
-
-const REVOCATIONS_PATH = "policy/revocations.json";
 
 class Rejection extends Error {
   constructor(
@@ -143,10 +141,20 @@ function dropAmbiguous(packages: CatalogPackage[], diagnostics: CatalogDiagnosti
 
 export class SnapshotBuilder {
   private readonly folder: FolderTree | null;
+  private readonly recordDigests = new Map<string, string>();
+  private readonly capturedPackageRoots = new Set<string>();
+  private selectedRecord: { path: string; record: AgentPluginPackageRecord } | undefined;
+  private indexedAgentPlugins = false;
+
+  folderRecord(path: string): AgentPluginPackageRecord | undefined {
+    return this.selectedRecord?.path === path ? this.selectedRecord.record : undefined;
+  }
+
 
   constructor(
     private readonly tree: GitTree | FolderTree,
     private readonly source: SnapshotSubject,
+    private readonly retain?: { kind: PackageKind; name: string },
   ) {
     this.folder = tree instanceof FolderTree ? tree : null;
   }
@@ -197,6 +205,21 @@ export class SnapshotBuilder {
     return found;
   }
 
+  private async indexedAgentPlugin(folder: FolderTree, path: string, name: string) {
+    const bytes = await folder.readAgentPluginSlot(path, MARKETPLACE_DESCRIPTOR_FILE, SNAPSHOT_FILE_LIMITS.descriptor);
+    if (!bytes) throw new Rejection("SOURCE_INDEX_INVALID", `${descriptorPath(path)} is missing`);
+    const checked = validateDescriptorText(bytes.toString("utf8"), { expected: { kind: "agent-plugin", name }, direct: false });
+    if (!checked.ok) throw new Rejection("SOURCE_INDEX_INVALID", checked.error);
+    return checked.value;
+  }
+
+  private keepRecord(path: string, record: AgentPluginPackageRecord): void {
+    this.recordDigests.set(path, record.recordDigest);
+    if (this.retain?.kind === "agent-plugin" && this.retain.name === record.descriptor().name) {
+      this.selectedRecord = { path, record };
+    }
+  }
+
   private async fromIndex(text: string, diagnostics: CatalogDiagnostic[], excluded: CatalogExclusion[]): Promise<{ identity: MarketplaceIdentity; packages: CatalogPackage[] }> {
     const validated = validateIndexText(text, { sourceId: this.source.id, official: this.source.origin === "official" });
     if (!validated.ok) throw new Rejection("SOURCE_INDEX_INVALID", validated.error);
@@ -205,7 +228,12 @@ export class SnapshotBuilder {
     excluded.push(...validated.value.excluded);
     const publishedAt = await this.reader.revisionTime();
     const listed: CatalogPackage[] = [];
-    const described = this.folder ? index.packages : index.packages.filter((entry) => !entry.versions);
+    this.indexedAgentPlugins = Boolean(this.folder && validated.value.hasAgentPluginEntries);
+    if (this.folder && this.indexedAgentPlugins) {
+      await this.folder.readPolicySlot(REVOCATIONS_FILE);
+      await this.folder.readPolicySlot(CONDITIONAL_REVOCATIONS_FILE);
+    }
+    const described = this.folder ? index.packages.filter(({ kind }) => kind !== "agent-plugin") : index.packages.filter((entry) => !entry.versions);
     const read = await this.descriptors(
       described.map((entry) => ({ path: entry.path, expected: { kind: entry.kind, name: entry.name }, subject: subjectOf(entry) })),
       diagnostics,
@@ -213,6 +241,30 @@ export class SnapshotBuilder {
     const readByPath = new Map(read.map((item) => [item.path, item.descriptor]));
     for (const entry of index.packages) {
       const { versions, ...rest } = entry;
+      if (this.folder && entry.kind === "agent-plugin") {
+        try {
+          const original = await this.indexedAgentPlugin(this.folder, entry.path, entry.name);
+          const indexed = versions?.find(({ version }) => version === original.version);
+          if (versions && !indexed) throw new Rejection("SOURCE_INDEX_INVALID", `the folder holds ${original.version}, which the index does not list`);
+          const differs = indexed ? descriptorDiffersFromIndex(original, { kind: entry.kind, name: entry.name, ...indexed }) : [];
+          if (differs.length) throw new Rejection("SOURCE_INDEX_INVALID", `the index copy of ${original.version} differs from the folder in ${differs.join(", ")}`);
+          const key = await this.folder.packageKey(entry.path);
+          if (this.capturedPackageRoots.has(key)) throw new Rejection("SOURCE_INDEX_INVALID", "Another entry uses the same package directory");
+          this.capturedPackageRoots.add(key);
+          const capture = await this.folder.readAgentPluginPackage(entry.path);
+          const record = buildAgentPluginPackageRecord(capture, original, "marketplace");
+          const effective = packageFromDescriptor(record.descriptor(), entry.path, this.versionCommit, publishedAt);
+          const version = effective.versions[0]!;
+          this.keepRecord(entry.path, record);
+          diagnostics.push(...record.diagnostics);
+          listed.push({ ...effective, ...rest, latest: version.version,
+            versions: [{ ...indexed, ...version }], treeSha256: record.installDigest });
+        } catch (error) {
+          if (!(error instanceof Rejection) && (!isMarketplaceError(error) || error.code !== "CONTENT_RULE_VIOLATION")) throw error;
+          diagnostics.push({ subject: subjectOf(entry), message: error.message });
+        }
+        continue;
+      }
       if (versions && this.folder) {
         const descriptor = readByPath.get(entry.path);
         if (!descriptor) continue;
@@ -247,16 +299,30 @@ export class SnapshotBuilder {
     };
   }
 
-  private async fromDirect(): Promise<CatalogPackage[]> {
+  readDirect(authorizeFolderReview?: () => void): Promise<DirectRead | null> {
+    return readDirectPackage({
+      tree: this.reader,
+      path: this.source.subdir ?? "",
+      rootName: this.source.rootName,
+      portableFolder: this.folder !== null,
+      ...(authorizeFolderReview ? { authorizeFolderReview } : {}),
+    });
+  }
+
+  private async fromDirect(reviewed?: Extract<DirectRead, { ok: true }>) {
     const path = this.source.subdir ?? "";
-    const read = await readDirectPackage({ tree: this.reader, path, rootName: this.source.rootName, portableFolder: this.folder !== null });
+    const read = reviewed ?? await this.readDirect();
     if (!read) {
       throw new Rejection("SOURCE_NOT_A_MARKETPLACE", `no ${DIRECT_FILES.join(", ")} at ${path || (this.folder ? "the folder" : "the repository root")}`);
     }
     if (!read.ok) throw new Rejection(read.code, read.error, read.detail);
-    const { descriptor, authoredVersion } = read.found;
+    const { descriptor, authoredVersion, folderReview } = read.found;
+    if (folderReview) this.keepRecord(path, folderReview);
     const pkg = packageFromDescriptor(descriptor, path, this.versionCommit, await this.reader.revisionTime());
-    return [{ ...pkg, ...(authoredVersion !== undefined ? { authoredVersion } : {}) }];
+    return {
+      package: { ...pkg, ...(authoredVersion !== undefined ? { authoredVersion } : {}), ...(folderReview ? { treeSha256: folderReview.installDigest } : {}) },
+      folderReview,
+    };
   }
 
   /** Digest folder payloads after validation, then replace temporary commit markers with the revision. */
@@ -266,13 +332,13 @@ export class SnapshotBuilder {
     for (const entry of packages) {
       let treeSha256: string;
       try {
-        treeSha256 = (await folder.packageAt(entry.path, entry.kind)).treeSha256;
+        treeSha256 = entry.treeSha256 ?? (await folder.packageAt(entry.path, entry.kind)).treeSha256;
       } catch (error) {
         if (!isMarketplaceError(error) || error.code !== "CONTENT_RULE_VIOLATION") throw error;
         diagnostics.push({ subject: subjectOf(entry), message: error.message });
         continue;
       }
-      digests.set(entry.path, treeSha256);
+      digests.set(entry.path, this.recordDigests.get(entry.path) ?? treeSha256);
       sealed.push({ ...entry, treeSha256 });
     }
     const revision = folderRevision(folder.reads, digests);
@@ -288,8 +354,13 @@ export class SnapshotBuilder {
     };
   }
 
+  private async readPolicy(path: string): Promise<string | null> {
+    if (this.folder && (this.indexedAgentPlugins || this.recordDigests.size > 0)) return (await this.folder.readPolicySlot(path))?.toString("utf8") ?? null;
+    return this.read(path, REVOCATIONS_FILE_LIMIT);
+  }
+
   private async revocations(): Promise<Revocation[]> {
-    const text = await this.read(REVOCATIONS_PATH, SNAPSHOT_FILE_LIMITS.revocations);
+    const text = await this.readPolicy(REVOCATIONS_FILE);
     if (text === null) return [];
     const result = validateRevocationsText(text);
     // Reject unreadable revocations so the previous pin retains the last good rules.
@@ -297,28 +368,28 @@ export class SnapshotBuilder {
     return result.value.revocations;
   }
 
-  async build(fetchedAt: string): Promise<SnapshotResult> {
+  async build(fetchedAt: string, reviewed?: Extract<DirectRead, { ok: true }>): Promise<SnapshotResult> {
     const diagnostics: CatalogDiagnostic[] = [];
     const excluded: CatalogExclusion[] = [];
     try {
       const direct = this.source.origin === "direct";
-      await this.ensure(direct ? [REVOCATIONS_PATH] : [INDEX_PATH, REVOCATIONS_PATH]);
+      await this.ensure(direct ? [REVOCATIONS_FILE] : [INDEX_PATH, REVOCATIONS_FILE]);
       let identity: MarketplaceIdentity;
       let packages: CatalogPackage[];
       const indexText = direct ? null : await this.read(INDEX_PATH, SNAPSHOT_FILE_LIMITS.index);
       if (indexText !== null) {
         ({ identity, packages } = await this.fromIndex(indexText, diagnostics, excluded));
       } else if (direct) {
-        packages = await this.fromDirect();
-        const only = packages[0]!;
+        const { package: only, folderReview: captured } = await this.fromDirect(reviewed);
+        if (captured) diagnostics.push(...captured.diagnostics);
+        packages = [only];
         identity = { name: this.source.id, displayName: this.source.label ?? only.displayName ?? only.name };
       } else {
         throw new Rejection("SOURCE_NOT_A_MARKETPLACE", `no ${INDEX_PATH}`);
       }
       const revocations = await this.revocations();
-      const conditionalPath = "policy/revocations-by-app.json";
-      await this.ensure([conditionalPath]);
-      const conditionalText = await this.read(conditionalPath, SNAPSHOT_FILE_LIMITS.revocations);
+      await this.ensure([CONDITIONAL_REVOCATIONS_FILE]);
+      const conditionalText = await this.readPolicy(CONDITIONAL_REVOCATIONS_FILE);
       const conditional = conditionalText === null ? null : validateConditionalRevocationsText(conditionalText);
       if (conditional && !conditional.ok) throw new Rejection("SOURCE_INDEX_INVALID", conditional.error);
       let kept = dropAmbiguous(packages, diagnostics);
@@ -330,6 +401,7 @@ export class SnapshotBuilder {
       }
       return {
         ok: true,
+        ...(this.indexedAgentPlugins ? { indexedAgentPlugins: true } : {}),
         snapshot: {
           formatVersion: 2,
           conditionalRevocations: conditional?.value.revocations ?? [],

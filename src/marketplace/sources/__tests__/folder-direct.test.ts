@@ -120,44 +120,32 @@ describe("a read failure inside a direct bundle keeps its own reason (§18.4.5, 
   }
   const harnessOf = (fs: FakeVolume) => folderService({ root, folders: { fs, platform: "win32", limits: TEST_FOLDER_LIMITS }, home: "C:\\Users\\example" });
 
-  it("previews a bundle whose link needs a broken classifier as classifier-unavailable, not as an invalid index", async () => {
-    const harness = await harnessOf(bundle("Z:\\other", "broken"));
+  it("skips a Windows skill link to a different network endpoint without probing it", async () => {
+    const fs = bundle("Z:\\other", "network");
+    const harness = await harnessOf(fs);
     try {
-      await expect(harness.service.previewSource({ input: "C:\\m", auth: "none" })).rejects.toMatchObject({
-        code: "SOURCE_LOCAL_UNREADABLE",
-        detail: { reason: "classifier-unavailable", path: "Z:\\other" },
+      const preview = await harness.service.previewSource({ input: "C:\\m", auth: "none" });
+      expect(preview).toMatchObject({
+        type: "package", diagnostics: ["skills/other: Component link was excluded (link-to-network). skill skipped"],
       });
+      expect(fs.paths("lstat")).not.toContain("Z:\\other");
+      expect(fs.paths("readlink")).toContain("C:\\m\\skills\\other");
     } finally {
       await harness.service.close();
     }
   });
 
-  it("previews a bundle linking to a share as link-to-network with its detail", async () => {
-    const harness = await harnessOf(bundle("Z:\\other", "network"));
-    try {
-      await expect(harness.service.previewSource({ input: "C:\\m", auth: "none" })).rejects.toMatchObject({
-        code: "CONTENT_RULE_VIOLATION",
-        detail: { reason: "link-to-network", path: "skills/other", target: "Z:\\other" },
-      });
-    } finally {
-      await harness.service.close();
-    }
-  });
-
-  it("keeps classifier-unavailable as a sync's stored result when the bundle gains such a link", async () => {
+  it("keeps the last good pin if a required Windows metadata link cannot be classified", async () => {
     const fs = bundle(null, "broken");
     const harness = await harnessOf(fs);
     try {
       const preview = await harness.service.previewSource({ input: "C:\\m", auth: "none" });
-      if (preview.type === "confirm") throw new Error("a local drive needs no confirmation");
+      if (preview.type !== "package") throw new Error("Expected package preview");
       await harness.service.addSource({ previewId: preview.previewId, id: "bundle" });
-      fs.link("C:\\m\\skills\\other", "Z:\\other");
+      fs.remove("C:\\m\\plugin.json").link("C:\\m\\plugin.json", "Z:\\other");
       const result = await harness.syncer.sync("bundle");
-      expect(result).toMatchObject({ status: "failed", code: "SOURCE_LOCAL_UNREADABLE", detail: { reason: "classifier-unavailable", path: "Z:\\other" } });
-      expect((await harness.registry.readState("bundle")).lastSync).toMatchObject({
-        result: "SOURCE_LOCAL_UNREADABLE",
-        detail: { reason: "classifier-unavailable", path: "Z:\\other" },
-      });
+      expect(result).toMatchObject({ status: "failed", pinnedCommit: preview.commit, detail: { reason: "classifier-unavailable" } });
+      expect(fs.paths("lstat")).not.toContain("Z:\\other");
     } finally {
       await harness.service.close();
     }

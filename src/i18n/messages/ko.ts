@@ -3205,6 +3205,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.error.contentRule": "패키지가 콘텐츠 규칙(파일 형식, 크기, 개수)을 어겨 아무것도 설치하지 않았습니다. 마켓플레이스 운영자에게 알리세요. 해당 파일은 세부 정보 복사로 확인할 수 있습니다.",
   "gitMarketplace.error.noArtifact.folderHasNoBuild": "폴더에 빌드된 {name} 익스텐션(plugin.json과 dist/)이 없어 아무것도 설치하지 않았습니다. 익스텐션을 dist/로 빌드하거나, 대신 git 저장소를 추가하세요.",
   "gitMarketplace.error.contentRule.linkOutsideFolder": "{path}이(가) 폴더 밖({target})을 가리키는 링크입니다. Ave는 폴더 안의 파일만 설치합니다. 링크 대신 파일을 폴더 안으로 복사하세요.",
+  "gitMarketplace.error.contentRule.unprovedLink": "{path}의 링크 대상이 선택한 폴더 안에 있는지 확인할 수 없습니다. 대상을 일반 파일로 폴더에 복사하세요.",
   "gitMarketplace.error.contentRule.linkToNetwork": "{path}이(가) 네트워크 위치({target})를 가리키는 링크입니다. Ave는 다른 컴퓨터를 가리키는 링크를 따라가지 않습니다. 링크 대신 파일을 폴더 안으로 복사하세요.",
   "gitMarketplace.error.contentRule.linkToSkipped": "{path}이(가) Ave가 읽지 않는 {target}(버전 관리 데이터나 시스템 파일)을 가리키는 링크입니다. 링크 대신 파일을 폴더 안으로 복사하세요.",
   "gitMarketplace.error.contentRule.specialFile": "{path}은(는) 파일이 아니라 장치, 소켓 또는 파이프여서 설치할 수 없습니다. 폴더에서 {path}을(를) 지우세요.",

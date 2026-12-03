@@ -1,3 +1,4 @@
+import { isSourcePin } from "../../marketplace/sources/source-tree.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { mainWindowForContents } from "../../main/app-state.js";
 // Compose the marketplace lazily behind host-renderer-only IPC; no network work starts before a request.
@@ -13,17 +14,17 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { t } from "../../i18n/index.js";
 import { createMarketplaceLogger } from "../../marketplace/log.js";
 import { getBootInstallNotice, getMarketplaceLifetime, setBootInstallNotice, takePendingGitMarketplaceLink } from "../../main/app-state.js";
-import { isPortablePluginName } from "../../plugins/agent-plugin-manifest.js";
+import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
-import type { ContentInstallerPort, InstallerPorts, PluginInstallerPort, TokenStore } from "../../marketplace/app/ports.js";
+import { contentInstallRecords, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
 import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
 import { loadInstallationId } from "../../marketplace/catalog/installation-id.js";
-import { contentLedgerOrigins, isSettingsOwnedContent } from "../../marketplace/content/ledger.js";
+import { contentLedgerOrigins } from "../../marketplace/content/ledger.js";
 import { isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { MarketplaceError, scrubMarketplaceErrorDetail, scrubMarketplaceStrings } from "../../marketplace/errors.js";
 import { MarketplaceGit } from "../../marketplace/git/marketplace-git.js";
@@ -77,6 +78,7 @@ export type GitMarketplacePort = Pick<
   MarketplaceService,
   | "listSources"
   | "previewSource"
+  | "cancelSourcePreview"
   | "addSource"
   | "acknowledgeSource"
   | "revealFolder"
@@ -188,16 +190,8 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     return loaded;
   };
   return {
-    list: async () =>
-      (await runtime()).store.list("management").map((entry) => ({
-        kind: entry.kind,
-        name: entry.name,
-        version: entry.origin.sourceId === null && isSettingsOwnedContent(entry.kind) ? null : entry.version,
-        sourceId: entry.origin.sourceId,
-        originCommit: entry.origin.commit,
-        authoredVersion: entry.origin.authoredVersion,
-        digest: entry.origin.contentSha256,
-      })),
+    list: async (purpose) => contentInstallRecords((await runtime()).store, purpose),
+    selected: async () => (await runtime()).store.list(),
     baseline: async (kind, name, descriptor) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
       return (await runtime()).store.installedConsent(kind, name, (entry) =>
@@ -207,6 +201,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);
       const { loaded } = await (await runtime()).store.load();
       const found = loaded.find((item) => item.entry.kind === kind && item.entry.name === name);
+      if (found?.content.kind === "agent-plugin" && found.content.references) return [...found.content.files];
       return found ? readPayloadFiles(found.dir) : null;
     },
     installId: async (kind, name) => {
@@ -242,7 +237,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
       const loaded = await runtime();
       const installed = options?.removeData && kind === "agent-plugin" ? (await loaded.store.load()).loaded : [];
       const content = installed.find((item) => item.entry.kind === "agent-plugin" && item.entry.name === name)?.content;
-      await loaded.store.uninstall(kind, name, policy());
+      await loaded.store.uninstall(kind, name, policy(), options?.expectedSelection);
       await loaded.reload();
       if (options?.removeData && kind === "agent-plugin") {
         await loaded.removeAgentPluginData(name, content?.kind === "agent-plugin" ? Object.keys(content.components.mcpServers) : []);
@@ -591,7 +586,11 @@ function planRequest(value: unknown): InstallPlanRequest {
   const request = record(value, "the plan request");
   const version = optionalText(request.version, "version", 256);
   const switchSource = optionalFlag(request.switchSource, "switchSource");
-  return { ...key, ...(version ? { version } : {}), ...(switchSource !== undefined ? { switchSource } : {}) };
+  const snapshotCommit = optionalText(request.snapshotCommit, "snapshotCommit", 70);
+  if (snapshotCommit && !isSourcePin(snapshotCommit)) {
+    throw new InvalidRequest("Invalid snapshot revision");
+  }
+  return { ...key, ...(snapshotCommit ? { snapshotCommit } : {}), ...(version ? { version } : {}), ...(switchSource !== undefined ? { switchSource } : {}) };
 }
 
 function uninstallRequest(value: unknown): UninstallRequest {
@@ -729,6 +728,10 @@ export function registerGitMarketplaceHandlers(
   handle(channels.sourcesList, (service) => service.listSources());
   const picks = new FolderPicks();
   handle(channels.sourcesPreview, (service, [request]) => service.previewSource(previewRequest(request, picks)));
+  handle(channels.sourcesCancelPreview, (service, [previewId]) => {
+    service.cancelSourcePreview(text(previewId, "previewId", 64));
+    return null;
+  });
   handle(channels.sourcesAdd, async (service, [request]) => {
     const added = await service.addSource(addRequest(request));
     picks.drop();

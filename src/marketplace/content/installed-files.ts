@@ -1,5 +1,6 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { treeDigest } from "../resolve/tree-digest.js";
 import type { ContentFile } from "./kinds.js";
@@ -64,11 +65,26 @@ async function scanInstalledTree(dir: string): Promise<{ files: ContentFile[]; d
     for (const entry of entries) {
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = join(current, entry.name);
-      if (entry.isDirectory()) {
+      const before = await lstat(full, { bigint: true });
+      if (entry.isDirectory() && before.isDirectory()) {
         directories.add(path);
         await walk(full, path);
-      } else if (entry.isFile()) files.push({ path, data: await readFile(full), executable: ((await lstat(full)).mode & 0o111) !== 0 });
-      else throw new Error(`${path} is not a regular file`);
+      } else if (entry.isFile() && before.isFile()) {
+        const handle = await openReadOnlyFile(full);
+        try {
+          const opened = await handle.stat({ bigint: true });
+          if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.mode !== before.mode) {
+            throw new Error(`${path} changed before installed content verification`);
+          }
+          files.push({ path, data: await handle.readFile(), executable: (opened.mode & 0o111n) !== 0n });
+        } finally {
+          await handle.close();
+        }
+      } else throw new Error(`${path} is not a regular file or directory`);
+      const after = await lstat(full, { bigint: true });
+      if (after.dev !== before.dev || after.ino !== before.ino || after.mode !== before.mode) {
+        throw new Error(`${path} changed during installed content verification`);
+      }
     }
   };
   await walk(dir, "");
@@ -80,13 +96,15 @@ export async function readInstalledFiles(dir: string): Promise<ContentFile[]> {
   return (await scanInstalledTree(dir)).files;
 }
 
-export async function readVerifiedInstalledFiles(dir: string, expectedDigest: string): Promise<ContentFile[]> {
+export async function readVerifiedInstalledFiles(dir: string, expectedDigest: string, executablePaths?: readonly string[]): Promise<ContentFile[]> {
   await assertInstalledDirectory(dir);
   const { files, directories } = await scanInstalledTree(dir);
-  const installed = process.platform === "win32"
-    ? files.map((file) => ({ ...file, executable: false }))
-    : files;
-  if (digestOf(installed) !== expectedDigest) throw new Error("the installed files changed after install");
-  assertInstalledDirectoryLayout(installed, directories);
-  return installed;
+  const executable = executablePaths && new Set(executablePaths);
+  for (const file of files) {
+    if (process.platform === "win32") file.executable = executable?.has(file.path) ?? false;
+    else if (executable && file.executable !== executable.has(file.path)) throw new Error("the installed files changed executable mode");
+  }
+  if (digestOf(files) !== expectedDigest) throw new Error("the installed files changed after install");
+  assertInstalledDirectoryLayout(files, directories);
+  return files;
 }

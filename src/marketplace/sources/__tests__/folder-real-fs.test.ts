@@ -19,10 +19,12 @@ const windows = process.platform === "win32";
 
 let scratch: string;
 let calls: string[];
+let nonStatCalls: string[];
 beforeEach(() => {
   // Use canonical long paths to avoid platform aliases changing the expected walk.
   scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-folder-real-")));
   calls = [];
+  nonStatCalls = [];
 });
 afterEach(() => {
   // Remove links before their targets without traversing them; Windows junctions need directory removal.
@@ -44,9 +46,9 @@ function recorded(): { fs: FolderFs; platform: NodeJS.Platform; limits: ReturnTy
   const real = nodeFolders();
   const fs: FolderFs = {
     lstat: (path) => (calls.push(path), real.fs.lstat(path)),
-    readlink: (path) => (calls.push(path), real.fs.readlink(path)),
-    readdir: (path) => (calls.push(path), real.fs.readdir(path)),
-    open: (path) => (calls.push(path), real.fs.open(path)),
+    readlink: (path) => (calls.push(path), nonStatCalls.push(path), real.fs.readlink(path)),
+    readdir: (path) => (calls.push(path), nonStatCalls.push(path), real.fs.readdir(path)),
+    open: (path) => (calls.push(path), nonStatCalls.push(path), real.fs.open(path)),
     fstat: (handle) => real.fs.fstat(handle),
     read: (handle, maxBytes) => real.fs.read(handle, maxBytes),
     close: (handle) => real.fs.close(handle),
@@ -73,7 +75,7 @@ describe(`folders on this machine (${process.platform})`, () => {
     expect(calls).toEqual([]);
   });
 
-  it("reads a link that stays in the folder, and refuses one that leaves it without touching the target", async () => {
+  it("reads a link that stays in the folder, and refuses one that leaves it without opening or listing the target", async () => {
     const market = join(scratch, "market");
     const outside = join(scratch, "outside");
     writeFolderFiles(market, { "ave-package.json": PLUGIN_DESCRIPTOR, "plugin.json": PLUGIN_JSON, "build/index.js": "export default {};\n" });
@@ -86,7 +88,7 @@ describe(`folders on this machine (${process.platform})`, () => {
     calls = [];
     const error = await marketplaceRefusal(previewOf(market));
     expect(error).toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder", path: "leak" } });
-    expect(calls.some((path) => path.startsWith(outside))).toBe(false);
+    expect(nonStatCalls.some((path) => path.startsWith(outside))).toBe(false);
   });
 
   it("fails a link to a directory the walk also reaches by itself, as a loop (§18.4.5 rule 4)", async () => {
@@ -253,7 +255,7 @@ describe("portable manifest folder admission", () => {
       linksMade.push(link);
     }
     await expect(previewOf(folder)).rejects.toMatchObject({ code: "CONTENT_RULE_VIOLATION", detail: { reason: "link-outside-folder" } });
-    expect(calls).not.toContain(join(scratch, "outside.json"));
+    expect(nonStatCalls).not.toContain(join(scratch, "outside.json"));
   });
 
   it("enforces the published descriptor name grammar for an authored folder descriptor", async () => {
@@ -285,4 +287,35 @@ it.runIf(windows)("enumerates a pinned Windows directory and refuses a junction 
   await expect(readPinnedFile(original, selected, 10)).resolves.toEqual(Buffer.from("notes"));
   await expect(readPinnedFile(original, { ...selected, ino: selected.ino + 1n }, 10)).rejects.toMatchObject({ code: "ESTALE" });
   await expect(readPinnedFile(join(junction, "notes.txt"), selected, 10)).rejects.toMatchObject({ code: "ESTALE" });
+});
+
+it.skipIf(windows)("captures contained descriptor, manifest and payload directory aliases as regular files", async () => {
+  const folder = join(scratch, "package");
+  const manifest = JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+    name: "bundle", version: "1.0.0", description: "A bundle" });
+  const packageDescriptor = JSON.stringify({ schemaVersion: 2, kind: "agent-plugin", name: "bundle", version: "1.0.0",
+    minAppVersion: "0.12.0", payload: { manifest: "plugin.json", components: {
+      skills: [], agents: [], prompts: [], mcpServers: {}, routineTemplates: [], hooks: [],
+    } } });
+  writeFolderFiles(folder, { "server/manifest.json": manifest, "server/descriptor.json": packageDescriptor, "server/docs/readme.md": "notes" });
+  symlinkSync("server/manifest.json", join(folder, "plugin.json"));
+  symlinkSync("server/descriptor.json", join(folder, "ave-package.json"));
+  linksMade.push(join(folder, "plugin.json"), join(folder, "ave-package.json"));
+  symlinkSync("docs", join(folder, "server", "alias"), "dir");
+  linksMade.push(join(folder, "server", "alias"));
+  const root = join(scratch, "state");
+  mkdirSync(root);
+  const { service, content } = await folderService({ root, folders: recorded() });
+  try {
+    const preview = await service.previewSource({ input: folder, auth: "none" });
+    if (preview.type !== "package") throw new Error("Expected package preview");
+    const added = await service.addSource({ previewId: preview.previewId });
+    const plan = await service.planInstall({ sourceId: added.id, kind: "agent-plugin", name: "bundle" });
+    await service.executeInstall(plan.planId);
+    expect(content[0]?.files.map(({ path }) => path)).toEqual([
+      "plugin.json", "server/alias/readme.md", "server/descriptor.json", "server/docs/readme.md", "server/manifest.json",
+    ]);
+  } finally {
+    await service.close();
+  }
 });

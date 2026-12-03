@@ -231,6 +231,40 @@ function addDialog(fake: ReturnType<typeof fakeMarketplace>, direct = false) {
 }
 
 describe("AddSourceDialog", () => {
+  it.each(["취소", "뒤로"])("releases the reviewed ticket when the user clicks %s", async (label) => {
+    const fake = fakeMarketplace();
+    fake.market.previewSource.mockResolvedValue({ ok: true, value: marketplacePreview });
+    addDialog(fake);
+    await checkSource("example/team");
+    await screen.findByTestId("git-marketplace:add:preview");
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(fake.market.cancelSourcePreview).toHaveBeenCalledExactlyOnceWith(marketplacePreview.previewId);
+  });
+
+  it("shows diagnostics from the reviewed direct folder before Add", async () => {
+    const fake = fakeMarketplace();
+    const diagnostic = "skills/notes/SKILL.md: Component location has the wrong kind";
+    fake.market.previewSource.mockResolvedValue({
+      ok: true,
+      value: {
+        type: "package", previewId: "reviewed-folder", expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        transport: "folder", url: null, path: "/bundles/notes", resolvedFrom: null, badges: ["local-folder"],
+        ref: null, subdir: null, commit: `local-${"a".repeat(64)}`, detectedFrom: "plugin.json",
+        kind: "agent-plugin", name: "notes", displayName: "Notes", description: null, version: "1.0.0",
+        versionSynthesized: false, runsCode: false, credentialHelper: false, suggestedId: "notes", diagnostics: [diagnostic],
+      },
+    });
+    addDialog(fake, true);
+    fireEvent.change(screen.getByTestId("git-marketplace:add:url"), { target: { value: "/bundles/notes" } });
+    const check = screen.getByTestId("git-marketplace:add:check");
+    await waitFor(() => expect(check).toBeEnabled());
+    fireEvent.click(check);
+    expect(await screen.findByTestId("git-marketplace:add:preview")).toHaveTextContent(diagnostic);
+    expect(screen.getByTestId("git-marketplace:add:confirm")).toBeEnabled();
+    expect(fake.market.addSource).not.toHaveBeenCalled();
+  });
+
   it("previews what the repository holds before adding it under the chosen name", async () => {
     const fake = fakeMarketplace();
     fake.market.previewSource.mockResolvedValue({ ok: true, value: marketplacePreview });
@@ -661,9 +695,10 @@ describe("confirmations, badges and Allow… (§18.5)", () => {
     expect(await screen.findByTestId("git-marketplace:add:url")).toHaveValue("http://deep.example/m");
     await waitFor(() => expect(screen.getByTestId("git-marketplace:add:check")).toBeEnabled());
 
-    // The old answer arrives: it belongs to the closed dialog, so it shows nothing and changes nothing.
-    answerFirst({ ok: true, value: { type: "confirm", warnings: [{ warning: "unencrypted", host: "first.example", address: null }] } });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The old answer belongs to the closed dialog. Release its ticket and leave the new dialog ready.
+    answerFirst({ ok: true, value: marketplacePreview });
+    await waitFor(() => expect(fake.market.cancelSourcePreview).toHaveBeenCalledExactlyOnceWith(marketplacePreview.previewId));
+    expect(screen.queryByTestId("git-marketplace:add:preview")).toBeNull();
     expect(screen.queryByTestId("git-marketplace:add:warnings")).toBeNull();
     expect(screen.getByTestId("git-marketplace:add:check")).toBeEnabled();
 

@@ -523,6 +523,7 @@ describe("preload contextBridge world shape lock", () => {
             "applyUpdatesNow",
             "approveComponents",
             "bootInstallNotice",
+            "cancelSourcePreview",
             "checkUpdates",
             "deleteToken",
             "dismissBootInstallNotice",

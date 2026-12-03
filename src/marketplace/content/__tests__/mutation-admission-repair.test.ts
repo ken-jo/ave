@@ -524,7 +524,7 @@ describe("installed content mutation admission", () => {
       sweep: () => fixture.store.sweep(),
       approveComponents: () => fixture.store.approveComponents("team-kit", installId, []),
     };
-    const reads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory"];
+    const reads = ["open", "list", "installed", "packageDir", "installedConsent", "load", "hasVerifiedInventory", "heldInstall"];
     expect(members(ContentStore, fixture.store)).toEqual([...reads, ...Object.keys(mutators), ...STORE_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
@@ -547,7 +547,7 @@ describe("installed content mutation admission", () => {
       put: () => ledger.put({ ...entry, version: "2.0.0" }),
       remove: () => ledger.remove(entry.kind, entry.name),
     };
-    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
+    expect(members(ContentLedger, ledger)).toEqual(["open", "get", "list", "hasPendingInstall", "heldInstall", "stageSettingsRevision", "sweepSettingsRevisions", "recoverPendingInstall", ...Object.keys(mutators), ...LEDGER_INTERNALS].sort());
     for (const mutate of Object.values(mutators)) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(ledger.list()).toEqual([entry]);

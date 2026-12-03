@@ -73,6 +73,11 @@ export class Tickets<T> {
     return value;
   }
 
+  cancel(id: string): void {
+    const item = this.held.get(id);
+    if (item) this.drop(id, item);
+  }
+
   clear(): void {
     for (const [id, item] of [...this.held]) this.drop(id, item);
   }

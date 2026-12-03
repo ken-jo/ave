@@ -1,20 +1,26 @@
 /** The installed-content IPC (blueprint P3): the `ave-content:` handler is registered with the IPC handlers, before any window loads (a frame binds its scheme loaders when it
  * commits); nothing is loaded until the renderer or an asset request first asks, the load runs once, and a failed load answers "unavailable" (IPC) or 404 (assets) instead of throwing. */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
-import { access, readFile, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
+  listeners: new Map<string, () => void>(),
   protocolHandle: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => electron.handlers.set(channel, handler) },
-  ipcRenderer: { invoke: async (channel: string) => electron.handlers.get(channel)?.({}) },
+  ipcRenderer: {
+    invoke: async (channel: string) => electron.handlers.get(channel)?.({}),
+    on: (channel: string, listener: () => void) => electron.listeners.set(channel, listener),
+    removeListener: (channel: string) => electron.listeners.delete(channel),
+  },
   protocol: { handle: electron.protocolHandle },
 }));
 
@@ -37,17 +43,21 @@ import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import type { ParsedContent } from "../../marketplace/content/kinds.js";
 import { deriveAgentPluginComponents } from "../../marketplace/content/agent-plugin-components.js";
-import { ContentLedger, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
+import { ContentLedger, contentLedgerOrigins, installPayloadDir, type MarketplaceContentSelection } from "../../marketplace/content/ledger.js";
 import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
 import type { PackagePlan } from "../../marketplace/resolve/descriptor.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../marketplace/sources/policy.js";
+import { retainedCommitsFrom } from "../../marketplace/sources/retained.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
+import { folderService } from "../../marketplace/__tests__/fixtures/folder-service.js";
+import { FakeVolume, TEST_FOLDER_LIMITS } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import { treeDigest } from "../../marketplace/resolve/plugin-ladder.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { buildInstalledContentApiSurface } from "../../preload/installed-content-api-surface.js";
 import { revocationRegistry, type RevocationRule } from "../../plugins/revocation/revocation-registry.js";
 import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { ToolRegistry } from "../../tools/registry.js";
-import { loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
+import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
 /** No installed package here has an MCP server: the runtime only registers its lease source. */
@@ -66,7 +76,7 @@ const port = {
   servedFile: () => null,
 };
 const runtime = (service: typeof port) => ({
-  store: {} as ContentStore,
+  store: { list: () => [] } as unknown as ContentStore,
   service,
   reload: async () => {},
   removeAgentPluginData: async () => {},
@@ -110,6 +120,21 @@ describe("registerMarketplaceContentHandlers", () => {
       ok: true, content: { routineTemplates: [template] },
     });
     expect(content.routineTemplates).toEqual([]);
+  });
+
+  it("carries keys-only repairs through preload while excluding a held journal key", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      const repair = new Map([["provider:fixture-router", null], ["messaging-connection:fixture-chat", null]]);
+      registerMarketplaceContentHandlers(installedDeps([], { status: "verified", selections: {}, repair }), TOKEN, async () => ({
+        ...runtime(port), store: { heldInstall: { kind: "messaging-connection", name: "fixture-chat" } } as unknown as ContentStore,
+      }));
+      await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
+        ok: true, content: { ...content, marketplaceRecoveryPackages: ["provider:fixture-router"] },
+      });
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it.runIf(process.platform === "win32").each(["verified", "unavailable"] as const)(
@@ -472,4 +497,150 @@ describe("loadInstalledContent", () => {
     expect(personaPromptStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([]);
     await expect(access(payloadDir)).rejects.toHaveProperty("code", "ENOENT");
   });
+});
+
+vi.mock("../../shared/windows-path-facts.js", async (original) =>
+  (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
+
+const journalRefusalCases = [1, 2].flatMap((version) => (["reinstall", "uninstall"] as const).map((action) => ({ version, action })));
+it.each(journalRefusalCases)("refuses v$version journal $action before any write and preserves retained snapshots and IPC rows", async ({ version, action }) => {
+  const root = mkdtempSync(join(tmpdir(), "ave-review-"));
+  const { settingsFilePath } = await import("../../data/settings-store.js");
+  const packages = join(root, "packages");
+  const profile = join(root, "profile");
+  const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
+  const connection = { connectionId: "fixture-chat", label: "Fixture", summary: "Messaging fixture", pairing: "one-time-code" as const,
+    credentials: [{ key: "token", label: "Token", secret: true }] };
+  const connectionFile = { path: "connection.json", data: Buffer.from(JSON.stringify(connection)), executable: false };
+  const files = [connectionFile];
+  const staged: StagedContent = {
+    plan: { kind: "messaging-connection", name: connection.connectionId, version: "1.0.0", sourceId: "fixture",
+      sourceOrigin: "custom", snapshotCommit: "a".repeat(40), versionCommit: "a".repeat(40), packagePath: "packages/fixture-chat",
+      minAppVersion: "0.12.0" },
+    content: { kind: "messaging-connection", connection }, files, contentSha256: treeDigest(files),
+    minAppVersion: "0.12.0", hostProtocol: null,
+  };
+  const store = await ContentStore.open({ root: packages, activation: {
+    activate: async () => ({ retired: Promise.resolve() }), deactivate: async () => {}, approveComponents: async () => {},
+  } });
+  const { entry: previous } = await store.install(staged);
+  const installId = randomUUID();
+  const { kind, name } = previous;
+  const candidate = { ...previous, origin: { ...previous.origin, commit: "b".repeat(40), installId, payloadDir: installPayloadDir(kind, name, installId) } };
+  await cp(store.packageDir(previous), store.packageDir(candidate), { recursive: true });
+  const ledgerPath = join(packages, "ledger.json");
+  const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
+  await writeFile(ledgerPath, journal);
+  await mkdir(profile);
+  const path = settingsFilePath(profile);
+  const original = JSON.stringify({
+    appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared"],
+    marketplace: { installedMessagingConnections: [connection] },
+  });
+  await writeFile(path, original);
+  const replacement = { ...connection, label: "Replacement" };
+  const replacementFiles = [{ ...connectionFile, data: Buffer.from(JSON.stringify(replacement)) }];
+  const update: StagedContent = {
+    ...staged,
+    plan: { ...staged.plan, version: "2.0.0" },
+    content: { kind: "messaging-connection", connection: replacement },
+    files: replacementFiles,
+    contentSha256: treeDigest(replacementFiles),
+  };
+  const key = `${kind}:${name}`;
+
+  vi.stubEnv("AVE_HOME", root);
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  try {
+    const makeSettings = () => new SettingsService(options);
+    const open = (settings: InstanceType<typeof SettingsService>) => ContentStore.open({ root: packages,
+      activation: createContentActivation({ settingsService: settings, getMainWindow: () => null } as Parameters<typeof createContentActivation>[0]),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    });
+
+    const settings = makeSettings();
+    const pending = await open(settings);
+    const savedBeforeAttempt = await readFile(path, "utf8");
+    let listedStore = pending;
+
+    const preload = buildInstalledContentApiSurface();
+    const refreshed: ReturnType<typeof preload.installed>[] = [];
+    const send = vi.fn((channel: string) => electron.listeners.get(channel)?.());
+    const getMainWindow = () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send } });
+    registerMarketplaceContentHandlers({ ...installedDeps(), settingsService: settings, getMainWindow } as unknown as IpcDeps,
+      TOKEN, async () => ({ ...runtime(port), store: listedStore }));
+
+    const retained = retainedCommitsFrom([contentLedgerOrigins(ledgerPath, () => settings.getSavedMarketplaceContentSelection(), "retained")]);
+    const expectHeld = async (service = settings, store = pending) => {
+      listedStore = store;
+      expect(store.list()).toEqual([]);
+      expect(store.heldInstall).toMatchObject({ kind, name });
+      expect(store.list("admission")).toEqual([]);
+      expect(store.list("management")).toMatchObject([{ kind, name }]);
+      const installed = await preload.installed();
+      expect(installed.ok).toBe(true);
+      if (!installed.ok) throw new Error("Expected the installed-content view");
+      expect(installed.content.marketplaceRecoveryPackages ?? []).not.toContain(key);
+      for (const view of [service.get("marketplace"), service.getSaved("marketplace"), service.getAll().marketplace]) {
+        expect(view.installedMessagingConnections).toEqual([]);
+        expect(view.contentSelections?.[key]).toBeUndefined();
+      }
+      expect(service.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", withheld: key });
+      expect(await contentLedgerOrigins(ledgerPath, () => service.getSavedMarketplaceContentSelection())()).toEqual([]);
+      expect(await retained("fixture")).toEqual(new Set(["a".repeat(40), "b".repeat(40)]));
+    };
+    await expectHeld();
+    const writer = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath");
+    const replace = vi.spyOn(aveHomeAuthority, "replaceAveHomeAuthorityFileIf");
+    const unsubscribe = preload.onChanged(() => { refreshed.push(preload.installed()); });
+    try {
+      if (action === "reinstall") {
+        const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
+        await expect(pending.install(update)).rejects.toMatchObject(refusal);
+      } else {
+        await expect(pending.uninstall(kind, name, EMPTY_MARKETPLACE_POLICY))
+          .rejects.toThrow("Marketplace content recovery required for selection");
+      }
+      expect(writer).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(refreshed).toEqual([]);
+      await expectHeld();
+      expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+      expect(await readFile(path, "utf8")).toBe(savedBeforeAttempt);
+      await expect(access(join(packages, "recovery-identities.json"))).rejects.toHaveProperty("code", "ENOENT");
+    } finally {
+      unsubscribe();
+      writer.mockRestore();
+      replace.mockRestore();
+    }
+
+    const volume = new FakeVolume("linux");
+    const harness = await folderService({ root, folders: { fs: volume, platform: volume.platform, limits: TEST_FOLDER_LIMITS },
+      retainedCommits: retained });
+    try {
+      const snapshots = join(root, "marketplaces", "fixture", "snapshots");
+      await mkdir(snapshots, { recursive: true });
+      const historical = ["a", "b"].map((letter) => join(snapshots, `${letter.repeat(40)}.json`));
+      const unreferenced = join(snapshots, `${"e".repeat(40)}.json`);
+      await Promise.all([...historical, unreferenced].map((snapshot) => writeFile(snapshot, "{}")));
+      // biome-ignore lint/complexity/useLiteralKeys: Exercise the source sync keep set with independently chosen pins.
+      await harness.syncer["prune"]("fixture", "c".repeat(40), "d".repeat(40));
+      for (const snapshot of historical) expect(await readFile(snapshot, "utf8")).toBe("{}");
+      await expect(access(unreferenced)).rejects.toHaveProperty("code", "ENOENT");
+    } finally {
+      await harness.service.close();
+    }
+    expect(await pending.load()).toEqual({ loaded: [], broken: [] });
+    expect(await pending.sweep()).toEqual([]);
+    expect(await readFile(join(store.packageDir(previous), "connection.json"))).toEqual(connectionFile.data);
+    expect(await readFile(join(store.packageDir(candidate), "connection.json"))).toEqual(connectionFile.data);
+    const restartedSettings = makeSettings();
+    await expectHeld(restartedSettings, await open(restartedSettings));
+    expect(await readFile(ledgerPath, "utf8")).toBe(journal);
+  } finally {
+    platform.mockRestore();
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 30 });
+  }
 });

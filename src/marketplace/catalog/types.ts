@@ -7,6 +7,9 @@ import type { RoutineSchedule } from "../../shared/routines-types.js";
 export const MARKETPLACE_INDEX_FILE = "marketplace.json";
 
 export const MARKETPLACE_DESCRIPTOR_FILE = "ave-package.json";
+export const REVOCATIONS_FILE = "policy/revocations.json";
+export const CONDITIONAL_REVOCATIONS_FILE = "policy/revocations-by-app.json";
+export const REVOCATIONS_FILE_LIMIT = 1024 * 1024;
 
 export const PACKAGE_KINDS = [
   "plugin",

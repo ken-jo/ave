@@ -63,6 +63,7 @@ export async function folderService(options: {
   home?: string;
   policy?: TestPolicySource;
   now?: () => Date;
+  retainedCommits?: (sourceId: string) => Promise<ReadonlySet<string>>;
   installed?: InstalledRecord[];
   onPackageTransactionsIdle?: () => void;
 }): Promise<FolderServiceHarness> {
@@ -86,7 +87,7 @@ export async function folderService(options: {
   const marketplaces = join(options.root, "marketplaces");
   const now = options.now ?? (() => new Date("2026-10-02T00:00:00.000Z"));
   const registry = await SourceRegistry.open({ root: marketplaces, policy, now, platform: options.folders.platform });
-  const syncer = new SourceSyncer({ registry, gate, runner: git, root: marketplaces, now, retainedCommits: async () => new Set(), folders: options.folders });
+  const syncer = new SourceSyncer({ registry, gate, runner: git, root: marketplaces, now, retainedCommits: options.retainedCommits ?? (async () => new Set()), folders: options.folders });
   const plugins: StagedPluginArtifact[] = [];
   const content: StagedContent[] = [];
   const installed = new Map<string, InstalledFixturePlugin>();
@@ -132,6 +133,7 @@ export async function folderService(options: {
     },
     content: {
       list: async () => [...(options.installed ?? [])],
+      selected: async () => [],
       installedComponents: async () => {
         throw new Error("no installed components in folder tests");
       },

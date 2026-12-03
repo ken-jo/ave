@@ -85,9 +85,10 @@ export class AgentProfileStore {
     const next = new Map<string, LoadedAgentProfile>();
     for (const { name: packageName, content } of packages) {
       const files = new Map(content.files.map((file) => [file.path, file.data]));
-      for (const component of content.components.agents) {
+      for (const [index, component] of content.components.agents.entries()) {
         const selector = `agent-plugin:${packageName}:${component.name}`;
-        const bytes = files.get(`ai.agent-connector.ave/agents/${component.name}/AGENTS.md`);
+        const path = content.references ? content.references.agents[index]?.entry : `ai.agent-connector.ave/agents/${component.name}/AGENTS.md`;
+        const bytes = path && files.get(path);
         if (!bytes) throw new Error(`installed agent plugin profile ${selector} is missing AGENTS.md`);
         const { fm, body } = parseAgentFrontmatter(bytes.toString("utf8"));
         if (fm.name !== component.name || !body.trim()

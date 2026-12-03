@@ -4,7 +4,7 @@ import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { canonicalZipEntryPathIdentity, sanitizeZipEntryPath } from "../../plugins/zip-entry-path.js";
-import { MARKETPLACE_DESCRIPTOR_FILE, type PackageKind } from "../catalog/types.js";
+import { CONDITIONAL_REVOCATIONS_FILE, MARKETPLACE_DESCRIPTOR_FILE, REVOCATIONS_FILE, REVOCATIONS_FILE_LIMIT, type PackageKind } from "../catalog/types.js";
 import { MarketplaceError } from "../errors.js";
 import type { ExportedFile, ExportLimits } from "../git/repo.js";
 import {
@@ -13,15 +13,18 @@ import {
   isNetworkLinkText,
   joinFolderPath,
   linkLeavesForNetwork,
+  linkUsesAnotherVolume,
   MAX_LINKS_PER_RESOLUTION,
   resolveLinkText,
+  splitLinkTarget,
   splitFolderPath,
   unreadable,
   type FolderRoot,
 } from "../net/source-input.js";
 import { treeDigest } from "../resolve/tree-digest.js";
-import { isAgentPluginComponentEntry, isAgentPluginComponentLocation, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
+import { isAgentPluginComponentEntry, type AgentPluginFolderEvidence } from "../content/agent-plugin-folder-evidence.js";
 import { PackageEntryIndex } from "../content/package-entry-index.js";
+import { CONTENT_RULES, DESCRIPTOR_ALLOWANCE_BYTES } from "../content/rules.js";
 import type { FolderFs, FolderIdentity, FolderStat } from "./folder-fs.js";
 import { packageInstalls, type SourceTree } from "./source-tree.js";
 
@@ -38,6 +41,7 @@ function folded(name: string): string {
 /** Descriptors are read separately and excluded from payload and left-out lists. */
 const PACKAGE_READ_FILES = [MARKETPLACE_DESCRIPTOR_FILE, "plugin.json", "SKILL.md", "AGENTS.md", "server.json"] as const;
 const PACKAGE_READ_LIMIT = 1024 * 1024;
+const POLICY_FILES = [REVOCATIONS_FILE, CONDITIONAL_REVOCATIONS_FILE] as const;
 
 export interface FolderFile {
   path: string;
@@ -51,10 +55,58 @@ export interface FolderPackage {
   notInstalled: string[];
 }
 
+export interface AgentPluginFolderCapture {
+  files: FolderFile[];
+  descriptor: Pick<CapturedSlot, "listedPath" | "data" | "executable"> | null;
+  manifest: Pick<CapturedSlot, "listedPath"> | null;
+  evidence: AgentPluginFolderEvidence;
+  directories: string[];
+}
+
+interface CapturedSlot {
+  listedPath: string;
+  data: Buffer;
+  executable: boolean;
+  target: Resolved;
+  scope: CaptureScope;
+}
+
+interface LinkTarget {
+  path: string;
+  dir: string;
+  text: string;
+}
+
+interface LinkObservation {
+  segments: string[];
+  stat: FolderStat;
+  text: string;
+}
+
+interface CaptureScope {
+  fence: readonly string[];
+  links: Map<string, LinkObservation>;
+  omitUnreadableLinkTarget?: boolean;
+}
+
+interface PackageWalk {
+  base: Resolved;
+  scope: CaptureScope;
+  evidence: AgentPluginFolderEvidence;
+  directories: string[];
+  metadata: ReadonlyMap<string, CapturedSlot | null>;
+  bytes: Map<string, CapturedBytes>;
+}
+
 export interface FolderCapture {
   treeSha256: string;
   notInstalled: string[];
   executable: Set<string>;
+}
+
+interface CapturedBytes {
+  stat: FolderStat;
+  data: Buffer;
 }
 
 interface Resolved {
@@ -77,6 +129,7 @@ export interface FolderTreeOptions {
   limits: ExportLimits;
   /** Network paths require network-folder consent before access. */
   networkConsented: boolean;
+  /** Keep host-selected archive and draft reads strict. Package captures have their own link fence. */
   rejectLinks?: boolean;
 }
 
@@ -84,9 +137,19 @@ function identity(stat: FolderIdentity): string {
   return `${stat.dev}:${stat.ino}`;
 }
 
+function refuseNetworkLink({ path, text }: LinkTarget): never {
+  throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} links to a network location (${text})`, {
+    detail: { reason: "link-to-network", path, target: text },
+  });
+}
+
 export class FolderTree implements SourceTree {
   readonly reads = new Map<string, string>();
   private readonly packages = new Map<string, Promise<FolderPackage>>();
+  private readonly slotReads = new Map<string, Promise<CapturedSlot | null>>();
+  private readonly metadataBytes = new Map<string, CapturedBytes>();
+  private readonly roots = new Map<string, Promise<{ base: Resolved; scope: CaptureScope }>>();
+  private readonly rootStat: FolderStat;
   private readonly dirs = new Map<string, FolderStat>();
   private readonly rootSplit: { root: string; segments: string[] };
   private readonly fs: FolderFs;
@@ -96,7 +159,8 @@ export class FolderTree implements SourceTree {
   constructor(private readonly options: FolderTreeOptions) {
     this.fs = fenceFolderFs(options.fs, options.platform, { consented: options.networkConsented, address: options.root.path });
     this.rootSplit = splitFolderPath(options.root.path, options.platform);
-    this.dirs.set("", { kind: "directory", dev: options.root.dev, ino: options.root.ino, size: 0, executable: false });
+    this.rootStat = { kind: "directory", dev: options.root.dev, ino: options.root.ino, size: 0, executable: false };
+    this.dirs.set("", this.rootStat);
   }
 
   get root(): FolderRoot {
@@ -107,16 +171,53 @@ export class FolderTree implements SourceTree {
     return joinFolderPath({ root: this.rootSplit.root, segments: [...this.rootSplit.segments, ...segments] }, this.options.platform);
   }
 
-  private inside(path: string): string[] | null {
-    const split = splitFolderPath(path, this.options.platform);
-    if (split.root !== this.rootSplit.root) return null;
-    const base = this.rootSplit.segments;
-    if (split.segments.length < base.length || base.some((segment, index) => split.segments[index] !== segment)) return null;
-    return split.segments.slice(base.length);
+  /** Walk absolute target ancestors without following links before the owning directory is proved.
+   * Hand the remaining components to the fenced resolver using the recorded directory's path. */
+  private async enterLinkFence(link: LinkTarget, stack: string[], scope?: CaptureScope): Promise<{ stack: string[]; remaining: string[] }> {
+    const { platform } = this.options;
+    const fence = scope?.fence ?? [];
+    const target = splitLinkTarget(link.dir, link.text, platform);
+    if (await isNetworkLinkText(link.text, platform, this.fs) ||
+      (target !== null && await isNetworkLinkText(joinFolderPath(target, platform), platform, this.fs))) {
+      refuseNetworkLink(link);
+    }
+    if (target === null || await linkUsesAnotherVolume(this.rootSplit.root, target.root, platform, this.fs)) {
+      return this.outsideLink(link);
+    }
+
+    const owner = this.recordedDirectory(fence);
+    if (owner.dev === 0n || owner.ino === 0n) return this.outsideLink(link);
+    if (target.relative) {
+      // The link's directory was reached from the recorded fence in this walk.
+      return { stack, remaining: target.segments.slice(this.rootSplit.segments.length + stack.length) };
+    }
+
+    const ancestors: string[] = [];
+    for (let depth = 0; depth <= target.segments.length; depth += 1) {
+      const at = joinFolderPath({ root: target.root, segments: ancestors }, platform);
+      if (platform !== "win32" && await isNetworkLinkText(at, platform, this.fs)) refuseNetworkLink(link);
+      const found = await this.lstatAt(at).catch((error: unknown) => {
+        if (scope?.omitUnreadableLinkTarget && at !== this.root.path &&
+          error instanceof MarketplaceError && error.code === "SOURCE_LOCAL_UNREADABLE" &&
+          (error.detail?.reason === "permission" || error.detail?.reason === "io")) return null;
+        throw error;
+      });
+      if (found?.kind !== "directory") break;
+      if (found.dev === owner.dev && found.ino === owner.ino) {
+        return { stack: [...fence], remaining: target.segments.slice(depth) };
+      }
+      const next = target.segments[depth];
+      if (next === "..") ancestors.pop();
+      else if (next !== undefined && next !== ".") ancestors.push(next);
+    }
+    return this.outsideLink(link);
   }
 
   private async lstat(segments: readonly string[]): Promise<FolderStat | null> {
-    const at = this.abs(segments);
+    return this.lstatAt(this.abs(segments));
+  }
+
+  private async lstatAt(at: string): Promise<FolderStat | null> {
     try {
       return await this.fs.lstat(at);
     } catch (error) {
@@ -128,6 +229,13 @@ export class FolderTree implements SourceTree {
 
   private changed(segments: readonly string[], why: string): MarketplaceError {
     return unreadable("changed-during-read", this.abs(segments), why);
+  }
+
+  private recordedDirectory(segments: readonly string[]): FolderStat {
+    const key = segments.join("/");
+    const recorded = this.dirs.get(key);
+    if (!recorded) throw new Error(`The folder walk did not record ${key || "the root"}`);
+    return recorded;
   }
 
   /** A previously recorded directory identity must not change during the read. */
@@ -146,8 +254,7 @@ export class FolderTree implements SourceTree {
     const at = this.abs(segments);
     let listing = fresh ? undefined : this.listings.get(at);
     if (!listing) {
-      const expected = this.dirs.get(segments.join("/"));
-      if (!expected) throw new Error("The walk did not record the directory before listing it");
+      const expected = this.recordedDirectory(segments);
       listing = this.fs.readdir(at, expected).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code === "ESTALE") throw this.changed(segments, "Directory changed before it could be listed");
         throw folderUnreadable(at, error);
@@ -173,61 +280,114 @@ export class FolderTree implements SourceTree {
     return null;
   }
 
-  /** Resolve links lexically before access; reject network, escaping and skipped targets without touching them. */
-  private async resolve(path: string): Promise<Resolved | null> {
+  private async outsideLink(link: LinkTarget, parent?: string, remaining?: string[]): Promise<never> {
+    const { path, dir, text } = link;
+    const target = resolveLinkText(parent ?? dir, remaining?.join("/") ?? text, this.options.platform);
+    if (target !== null && await linkLeavesForNetwork(dir, target, this.options.platform, this.fs)) {
+      refuseNetworkLink(link);
+    }
+    throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} links outside the folder (${text})`, {
+      detail: { reason: "link-outside-folder", path, target: text },
+    });
+  }
+
+  /** Follow each component before applying the next one, and keep every target inside its fence. */
+  private async resolve(path: string, scope?: CaptureScope, listedLeaf?: string[]): Promise<Resolved | null> {
     let stack: string[] = [];
-    let queue = path.split("/").filter((segment) => segment !== "").map((name) => ({ name, linked: null as string | null }));
+    const fence = scope?.fence ?? [];
+    let queue = path.split("/").filter((segment) => segment !== "").map((name) => ({ name, linked: null as LinkTarget | null }));
     let links = 0;
-    let stat: FolderStat = this.dirs.get("")!;
+    let stat: FolderStat = this.rootStat;
     while (queue.length > 0) {
       const { name: typed, linked } = queue.shift()!;
-      const found = await this.lstat([...stack, typed]);
-      if (!found) return null;
-      const name = await this.onDisk(stack, typed, found);
-      if (name === null) return null;
+      if (linked && typed === ".") continue;
+      if (linked && typed === "..") {
+        if (stack.length === fence.length) {
+          await this.outsideLink(linked, this.abs(stack), [typed, ...queue.map(({ name }) => name)]);
+        }
+        stack.pop();
+        stat = this.recordedDirectory(stack);
+        continue;
+      }
+      const candidate = [...stack, typed];
+      if (linked) {
+        if (this.options.platform !== "win32" &&
+          await linkLeavesForNetwork(linked.dir, this.abs(candidate), this.options.platform, this.fs)) {
+          refuseNetworkLink(linked);
+        }
+        if (scope && isSkippedFolderEntry(typed)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} links to an excluded name`, {
+            detail: { reason: "link-to-skipped", path: linked.path, target: candidate.join("/") },
+          });
+        }
+      }
+      const found = await this.lstat(candidate);
+      if (!found) {
+        if (scope && linked !== null) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} has a missing link target`, {
+          detail: { reason: "unproved-link", path: linked.path },
+        });
+        return null;
+      }
+      const names = scope && (linked === null || listedLeaf) ? await this.list(stack) : null;
+      const equivalents = names?.filter((entry) => folded(entry) === folded(typed));
+      if (equivalents && equivalents.length > 1) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path} collides with another name after NFC or ignoring case`, { detail: { reason: "case-collision", path } });
+      }
+      const name = equivalents && equivalents.length === 0 ? null : await this.onDisk(stack, typed, found);
+      if (name === null) {
+        if (scope) throw this.changed([...stack, typed], "Listed name could not be verified during capture");
+        return null;
+      }
       if (isSkippedFolderEntry(name)) {
         if (linked === null) return null;
-        const shown = linked;
+        const shown = linked.path;
         throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links into ${[...stack, name].join("/")}, which is never read`, {
           detail: { reason: "link-to-skipped", path: shown, target: [...stack, name].join("/") },
         });
       }
       const segments = [...stack, name];
+      if (listedLeaf && linked === null) listedLeaf.push(name);
       const entry = found;
       if (entry.kind === "link") {
+        if (stack.length < fence.length) throw this.changed(segments, "A directory on the way to the package fence became a link");
         links += 1;
         const shown = segments.join("/");
-        if (this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
+        if (!scope && this.options.rejectLinks) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `Symbolic link in package: ${shown}`);
+        if (scope && (entry.ino === 0n || entry.dev === 0n)) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown}: link identity cannot be proved on this filesystem`, {
+            detail: { reason: "unproved-link", path: shown },
+          });
+        }
         if (links > MAX_LINKS_PER_RESOLUTION) {
           throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown}: more than ${MAX_LINKS_PER_RESOLUTION} links, a link loop`, {
             detail: { reason: "limit", path: shown, limit: `${MAX_LINKS_PER_RESOLUTION} links in one resolution (a link loop)` },
           });
         }
-        const text = await this.readlink(segments);
-        const linkDir = this.abs(stack);
-        const target = resolveLinkText(linkDir, text, this.options.platform);
-        if (
-          (await isNetworkLinkText(text, this.options.platform, this.fs)) ||
-          (target !== null && (await linkLeavesForNetwork(linkDir, target, this.options.platform, this.fs)))
-        ) {
-          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links to a network location (${text})`, {
-            detail: { reason: "link-to-network", path: shown, target: text },
-          });
-        }
-        const within = target === null ? null : this.inside(target);
-        if (within === null) {
-          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} links outside the folder (${text})`, {
-            detail: { reason: "link-outside-folder", path: shown, target: text },
-          });
-        }
-        stack = [];
-        queue = [...within.map((segment) => ({ name: segment, linked: shown })), ...queue];
-        stat = this.dirs.get("")!;
+        const prior = scope?.links.get(shown);
+        const text = prior?.text ?? await this.readlink(segments);
+        if (prior && identity(prior.stat) !== identity(entry)) throw this.changed(segments, "Link was replaced during capture");
+        scope?.links.set(shown, { segments, stat: entry, text });
+        const dir = this.abs(stack);
+        const link = { path: shown, dir, text };
+        const entered = await this.enterLinkFence(link, stack, scope);
+        stack = entered.stack;
+        queue = [...entered.remaining.map((name) => ({ name, linked: link })), ...queue];
+        stat = this.recordedDirectory(stack);
         continue;
       }
       if (queue.length > 0) {
-        if (entry.kind !== "directory") return null;
+        if (entry.kind !== "directory") {
+          if (scope && linked !== null) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path} does not link to a directory`, {
+            detail: { reason: "unproved-link", path: linked.path },
+          });
+          return null;
+        }
         this.recordDir(segments, entry);
+      }
+      if (scope && linked !== null && (entry.ino === 0n || entry.dev === 0n)) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${linked.path}: link target identity cannot be proved`, {
+          detail: { reason: "unproved-link", path: linked.path },
+        });
       }
       stack = segments;
       stat = entry;
@@ -297,8 +457,7 @@ export class FolderTree implements SourceTree {
   private async recheckChain(segments: readonly string[]): Promise<void> {
     for (let depth = 0; depth <= segments.length; depth += 1) {
       const prefix = segments.slice(0, depth);
-      const recorded = this.dirs.get(prefix.join("/"));
-      if (!recorded) throw new Error(`the walk never recorded ${prefix.join("/") || "the root"}`);
+      const recorded = this.recordedDirectory(prefix);
       const now = await this.lstat(prefix);
       if (!now || now.kind !== "directory" || now.dev !== recorded.dev || now.ino !== recorded.ino) {
         throw this.changed(prefix, `${prefix.join("/") || "the folder"} changed while a file in it was read`);
@@ -362,12 +521,149 @@ export class FolderTree implements SourceTree {
     return files;
   }
 
-  /** Host-selected local packages retain component evidence from this exact walk. */
-  async readLocalAgentPluginFiles(): Promise<{ files: FolderFile[]; evidence: AgentPluginFolderEvidence }> {
-    if (!this.options.rejectLinks) throw new Error("Local package capture requires strict folder link policy");
+  private async verifyLinks(scope: CaptureScope): Promise<void> {
+    for (const { segments, stat, text } of scope.links.values()) {
+      await this.recheckChain(segments.slice(0, -1));
+      const current = await this.lstat(segments);
+      if (current?.kind !== "link" || identity(current) !== identity(stat) || await this.readlink(segments) !== text) {
+        throw this.changed(segments, "Link changed during capture");
+      }
+    }
+  }
+
+  private async readCapturedFile(segments: readonly string[], stat: FolderStat, maxBytes: number, shown: string, bytes = this.metadataBytes): Promise<Buffer> {
+    const key = segments.join("/");
+    const prior = bytes.get(key) ?? this.metadataBytes.get(key);
+    if (prior) {
+      if (identity(prior.stat) !== identity(stat) || prior.stat.executable !== stat.executable || prior.stat.size !== stat.size) {
+        throw this.changed(segments, "File changed during capture");
+      }
+      if (prior.data.length > maxBytes) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown} is larger than ${maxBytes} bytes`, {
+          detail: { reason: "limit", path: shown, limit: `${maxBytes} bytes per file` },
+        });
+      }
+      return prior.data;
+    }
+    const data = await this.readRegular(segments, stat, maxBytes, shown);
+    bytes.set(key, { stat, data });
+    return data;
+  }
+
+  private async readSlot(base: Resolved, slot: string, maxBytes: number): Promise<CapturedSlot | null> {
+    const scope: CaptureScope = { fence: base.segments, links: new Map() };
+    const listed: string[] = [];
+    const path = [...base.segments, slot].join("/");
+    let found: Resolved | null;
+    try {
+      found = await this.resolve(path, scope, listed);
+    } catch (error) {
+      if (!(error instanceof MarketplaceError) || error.code !== "CONTENT_RULE_VIOLATION") throw error;
+      throw new MarketplaceError(error.code, `${slot}: required metadata was refused (${error.detail?.reason ?? "unreadable"})`, { detail: error.detail });
+    }
+    if (!found) return null;
+    if (found.stat.kind !== "file" || listed.length === 0) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${slot}: required metadata is not a readable regular file`);
+    }
+    const data = await this.readCapturedFile(found.segments, found.stat, maxBytes, slot);
+    await this.verifyLinks(scope);
+    return { listedPath: listed.join("/"), data, executable: found.stat.executable, target: found, scope };
+  }
+
+  private slotAt(base: Resolved, slot: string, maxBytes: number): Promise<CapturedSlot | null> {
+    const key = [...base.segments, slot].join("/");
+    let read = this.slotReads.get(key);
+    if (!read) {
+      read = this.readSlot(base, slot, maxBytes);
+      this.slotReads.set(key, read);
+    }
+    return read;
+  }
+
+  private resolvePackageRoot(path: string): Promise<{ base: Resolved; scope: CaptureScope }> {
+    let pending = this.roots.get(path);
+    if (!pending) {
+      pending = (async () => {
+        if (!path && this.root.selectedLink) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Selected package folder is a symbolic link or reparse point");
+        const scope: CaptureScope = { fence: [], links: new Map() };
+        const base = await this.resolve(path, scope);
+        if (base?.stat.kind !== "directory") {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path || "."} is not a package directory`);
+        }
+        await this.verifyLinks(scope);
+        return { base, scope };
+      })();
+      this.roots.set(path, pending);
+    }
+    return pending;
+  }
+
+  async packageKey(path: string): Promise<string> {
+    return (await this.resolvePackageRoot(path)).base.segments.join("/");
+  }
+
+  /** Recognition keeps the same guarded bytes for the subsequent package capture. */
+  async readAgentPluginSlot(path: string, slot: string, maxBytes: number): Promise<Buffer | null> {
+    const base = path ? (await this.resolvePackageRoot(path)).base : { segments: [], stat: this.rootStat };
+    return (await this.slotAt(base, slot, maxBytes))?.data ?? null;
+  }
+
+  async readPolicySlot(slot: string): Promise<Buffer | null> {
+    const captured = await this.slotAt({ segments: [], stat: this.rootStat }, slot, REVOCATIONS_FILE_LIMIT);
+    this.reads.set(slot, captured ? sha256Hex(captured.data) : "absent");
+    return captured?.data ?? null;
+  }
+
+  async readAgentPluginPackage(path: string): Promise<AgentPluginFolderCapture> {
+    const { base, scope: rootScope } = await this.resolvePackageRoot(path);
+    const descriptor = await this.slotAt(base, MARKETPLACE_DESCRIPTOR_FILE, DESCRIPTOR_ALLOWANCE_BYTES);
+    const manifest = await this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT);
+    const metadata = new Map<string, CapturedSlot | null>();
+    const retained = [descriptor, manifest];
+    if (descriptor) metadata.set(descriptor.listedPath, null);
+    if (manifest) metadata.set(manifest.listedPath, manifest);
+    if (base.segments.length === 0) {
+      for (const slot of POLICY_FILES) {
+        await this.readPolicySlot(slot);
+        const sidecar = await this.slotAt(base, slot, REVOCATIONS_FILE_LIMIT);
+        if (sidecar) {
+          metadata.set(sidecar.listedPath, null);
+          retained.push(sidecar);
+        }
+      }
+    }
+    const rule = CONTENT_RULES["agent-plugin"];
+    const metadataFiles = retained.filter((slot): slot is CapturedSlot => slot !== null && slot !== manifest);
+    const metadataBytes = metadataFiles.reduce((size, slot) => size + slot.data.length, 0);
+    if (metadataBytes > this.options.limits.maxBytes || metadataFiles.length > this.options.limits.maxFiles) {
+      throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package metadata exceeds the source capture limit");
+    }
+    const limits = {
+      maxFiles: Math.min(this.options.limits.maxFiles - metadataFiles.length, rule.maxFiles),
+      maxBytes: Math.min(this.options.limits.maxBytes - metadataBytes, rule.maxBytes),
+    };
     const evidence: AgentPluginFolderEvidence = { directories: [], omissions: [] };
-    const { files } = await this.walk("", null, this.options.limits, true, evidence);
-    return { files, evidence };
+    const directories: string[] = [];
+    const scope: CaptureScope = { fence: base.segments, links: new Map(), omitUnreadableLinkTarget: true };
+    const { files } = await this.walk(path, null, limits, true, { base, scope, evidence, directories, metadata, bytes: new Map() });
+    await this.verifyLinks(scope);
+    for (const slot of retained) {
+      if (!slot) continue;
+      await this.verifyLinks(slot.scope);
+      await this.recheckChain(slot.target.segments.slice(0, -1));
+      const current = await this.lstat(slot.target.segments);
+      if (current?.kind !== "file" || identity(current) !== identity(slot.target.stat) || current.executable !== slot.executable) {
+        throw this.changed(slot.target.segments, "Metadata changed during capture");
+      }
+    }
+    await this.verifyLinks(rootScope);
+    const relativeSlot = (slot: CapturedSlot) => slot.listedPath.split("/").slice(base.segments.length).join("/");
+    return {
+      files, evidence, directories: directories.sort(),
+      descriptor: descriptor && { listedPath: relativeSlot(descriptor), executable: descriptor.executable, data: descriptor.data },
+      manifest: manifest && { listedPath: relativeSlot(manifest) },
+    };
+
   }
 
   async exportPath(path: string, dest: string, limits: ExportLimits): Promise<ExportedFile[]> {
@@ -392,21 +688,22 @@ export class FolderTree implements SourceTree {
     const key = `${kind}\u0000${path}`;
     let read = this.packages.get(key);
     if (!read) {
-      read = this.walk(path, kind, this.options.limits).then(({ files, notInstalled }) => ({ treeSha256: treeDigest(files), files, notInstalled }));
+      if (kind === "agent-plugin") throw new Error("Agent Plugin folder packages require a package record");
+      read = this.readFilteredPackage(path, kind);
       this.packages.set(key, read);
     }
     return read;
   }
 
-  async packageDigests(packages: ReadonlyArray<{ path: string; kind: PackageKind }>): Promise<Map<string, string>> {
-    const digests = new Map<string, string>();
-    for (const item of packages) digests.set(item.path, (await this.packageAt(item.path, item.kind)).treeSha256);
-    return digests;
+  private async readFilteredPackage(path: string, kind: PackageKind): Promise<FolderPackage> {
+    const { files, notInstalled } = await this.walk(path, kind, this.options.limits);
+    return { treeSha256: treeDigest(files), files, notInstalled };
   }
 
   /** Capture fresh package bytes and compare them with snapshot digests; concurrent changes fail the plan. */
   async capture(path: string, kind: PackageKind, dest: string): Promise<FolderCapture> {
-    const { files, notInstalled } = await this.walk(path, kind, this.options.limits);
+    if (kind === "agent-plugin") throw new Error("Agent Plugin folder plans require a package record");
+    const { files, notInstalled, treeSha256 } = await this.readFilteredPackage(path, kind);
     const executable = new Set<string>();
     const write = async (relative: string, data: Buffer, exec: boolean) => {
       const target = join(dest, ...relative.split("/"));
@@ -425,27 +722,30 @@ export class FolderTree implements SourceTree {
       if (seen !== undefined && seen !== sha256Hex(bytes)) throw unreadable("changed-during-read", this.abs(at.split("/")), `${at} changed after the folder was read`);
       await write(at, bytes, false);
     }
-    return { treeSha256: treeDigest(files), notInstalled, executable };
+    return { treeSha256, notInstalled, executable };
   }
 
   /** Read only installed payload when kind is specified; abort at the first resource limit. */
-  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false, evidence?: AgentPluginFolderEvidence): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
+  private async walk(path: string, kind: PackageKind | null, limits: ExportLimits, validateSourceRelative = false, packageWalk?: PackageWalk): Promise<{ files: FolderFile[]; notInstalled: string[] }> {
     const files: FolderFile[] = [];
     const notInstalled: string[] = [];
     const identities = new Set<string>();
+    const evidence = packageWalk?.evidence;
     const index = evidence && new PackageEntryIndex();
     const listings: CapturedDirectoryListing[] = [];
     const visited = new Set<string>();
+    const physicalDirectories = new Map<string, CapturedDirectoryListing>();
+    let entries = 0;
     let total = 0;
     const shown = (relative: readonly string[]) => [path, ...relative].filter(Boolean).join("/");
-    const base = await this.resolve(path);
+    const base = packageWalk?.base ?? await this.resolve(path);
     if (!base) return { files, notInstalled };
     if (base.stat.kind !== "directory") {
       throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${path || "the folder root"} is not a directory`, { detail: { reason: "special-file", path: path || "." } });
     }
 
-    const addFile = async (segments: readonly string[], stat: FolderStat, relative: readonly string[]) => {
-      const name = relative.map((segment) => segment.normalize("NFC")).join("/");
+    const addFile = async (segments: readonly string[], stat: FolderStat, relative: readonly string[], manifest?: CapturedSlot) => {
+      const name = manifest ? "plugin.json" : relative.map((segment) => segment.normalize("NFC")).join("/");
       try {
         const packagePath = validateSourceRelative && path ? `${path}/${name}` : name;
         if (sanitizeZipEntryPath(path || "folder", packagePath) === null) throw new Error("empty path");
@@ -464,7 +764,13 @@ export class FolderTree implements SourceTree {
           detail: { reason: "limit", path: shown([]) || ".", limit: `${limits.maxFiles} files` },
         });
       }
-      const data = await this.readRegular(segments, stat, Math.max(limits.maxBytes - total, 0), shown(relative), `${limits.maxBytes} bytes in ${shown([]) || "the folder"}`);
+      const remaining = Math.max(limits.maxBytes - total, 0);
+      const data = manifest?.data ?? (packageWalk
+        ? await this.readCapturedFile(segments, stat, remaining, shown(relative), packageWalk.bytes)
+        : await this.readRegular(segments, stat, remaining, shown(relative), `${limits.maxBytes} bytes in ${shown([]) || "the folder"}`));
+      if (data.length > remaining) {
+        throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package exceeds the capture byte limit");
+      }
       total += data.length;
       files.push({ path: name, data, executable: stat.executable });
     };
@@ -478,48 +784,81 @@ export class FolderTree implements SourceTree {
         });
       }
       visited.add(key);
-      const names = [...await this.list(segments, true)].sort();
-      const listing: CapturedDirectoryListing | undefined = evidence ? { segments, names, entries: [] } : undefined;
-      if (listing) listings.push(listing);
+      const physicalPath = segments.join("/");
+      const priorListing = packageWalk ? physicalDirectories.get(physicalPath) : undefined;
+      const names = priorListing?.names ?? [...await this.list(segments, true)].sort();
+      const listing: CapturedDirectoryListing | undefined = evidence && !priorListing ? { segments, names, entries: [] } : undefined;
+      if (listing) {
+        listings.push(listing);
+        if (packageWalk) physicalDirectories.set(physicalPath, listing);
+      }
+      const observed = priorListing && new Map(priorListing.entries.map(({ name, stat }) => [name, stat]));
       for (const name of names) {
         if (isSkippedFolderEntry(name)) continue;
         const childSegments = [...segments, name];
         const childRelative = [...relative, name];
-        let entry = await this.lstat(childSegments);
+        let entry = observed?.get(name) ?? await this.lstat(childSegments);
         if (!entry) throw this.changed(childSegments, `${shown(childRelative)} disappeared during the read`);
         listing?.entries.push({ name, stat: entry });
-        if (evidence && index) {
-          const logicalPath = childRelative.map((part) => part.normalize("NFC")).join("/");
-          if (sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
-            throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
-          }
-          if (logicalPath === MARKETPLACE_DESCRIPTOR_FILE && entry.kind !== "file") {
-            throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Package descriptor is not a regular file");
-          }
-          index.add(logicalPath, entry.kind === "file" || entry.kind === "directory" ? entry.kind : "excluded");
-          const componentLocation = isAgentPluginComponentLocation(logicalPath);
-          if (componentLocation && (entry.kind === "link" || entry.kind === "special")) {
-            evidence.omissions.push({ path: logicalPath, kind: entry.kind });
-            if (evidence.omissions.length > limits.maxFiles) {
-              throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many excluded package entries");
-            }
-            continue;
-          }
-          if (entry.kind === "directory" && isAgentPluginComponentEntry(logicalPath)) {
-            evidence.directories.push(logicalPath);
-            if (evidence.directories.length > limits.maxFiles) {
-              throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many component directories");
-            }
-          }
-        }
+        const logicalPath = childRelative.map((part) => part.normalize("NFC")).join("/");
         let at = childSegments;
-        if (entry.kind === "link") {
-          const target = await this.resolve(childSegments.join("/"));
-          if (!target) {
-            throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown(childRelative)} links to something that does not exist`);
+        const metadataSlot = packageWalk?.metadata.get([...base.segments, ...childRelative].join("/"));
+        if (packageWalk && ++entries > limits.maxFiles * 16 + POLICY_FILES.length + 2) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many package entries");
+        }
+        if (evidence && index && sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
+          throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Invalid package entry path");
+        }
+        if (packageWalk && metadataSlot === undefined && (logicalPath === MARKETPLACE_DESCRIPTOR_FILE || logicalPath === "plugin.json")) {
+          throw this.changed(childSegments, "Package metadata appeared during capture");
+        }
+        if (metadataSlot) {
+          index?.add(logicalPath, "file");
+          await addFile(metadataSlot.target.segments, metadataSlot.target.stat, childRelative, metadataSlot);
+          continue;
+        }
+        if (metadataSlot === null) {
+          index?.add(logicalPath, "excluded");
+          continue;
+        }
+        let omission: "link" | "special" | undefined;
+        let denialReason: string | undefined;
+        if (entry.kind === "link" && packageWalk) {
+          try {
+            const target = await this.resolve(childSegments.join("/"), packageWalk.scope);
+            if (!target || target.stat.kind === "special"
+              || target.stat.kind === "directory" && visited.has(identity(target.stat))) {
+              omission = "link";
+              denialReason = !target ? "missing-target" : target.stat.kind === "special" ? "special-target" : "cycle";
+            } else {
+              entry = target.stat;
+              at = target.segments;
+            }
+          } catch (error) {
+            if (!(error instanceof MarketplaceError) || error.code !== "CONTENT_RULE_VIOLATION") throw error;
+            if (error.detail?.reason === "case-collision") throw error;
+            omission = "link";
+            denialReason = error.detail?.reason ?? "unproved-target";
           }
+        } else if (entry.kind === "link") {
+          const target = await this.resolve(childSegments.join("/"));
+          if (!target) throw new MarketplaceError("CONTENT_RULE_VIOLATION", `${shown(childRelative)} links to something that does not exist`);
           entry = target.stat;
           at = target.segments;
+        }
+        if (entry.kind === "special" && packageWalk) omission = "special";
+        index?.add(logicalPath, omission ? "excluded" : entry.kind === "directory" ? "directory" : "file");
+        if (omission && evidence) {
+          evidence.omissions.push({ path: logicalPath, kind: omission, ...(denialReason ? { reason: denialReason } : {}) });
+          if (evidence.omissions.length > limits.maxFiles) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many excluded package entries");
+          continue;
+        }
+        if (entry.kind === "directory") {
+          packageWalk?.directories.push(logicalPath);
+          if (evidence && isAgentPluginComponentEntry(logicalPath)) {
+            evidence.directories.push(logicalPath);
+            if (evidence.directories.length > limits.maxFiles) throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many component directories");
+          }
         }
         if (relative.length === 0 && kind !== null && !packageInstalls(kind, name, entry.kind === "directory")) {
           if (kind === "plugin" && name !== MARKETPLACE_DESCRIPTOR_FILE) notInstalled.push(entry.kind === "directory" ? `${name}/` : name);
@@ -536,6 +875,7 @@ export class FolderTree implements SourceTree {
           });
         }
       }
+      if (packageWalk) visited.delete(key);
     };
     await walkDir(base.segments, base.stat, []);
     files.sort((a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")));

@@ -370,6 +370,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               </Badge>
             )}
             {target && <Badge variant="secondary" className="h-5 px-1.5 text-tiny">{kindLabel(t, target.key.kind)}</Badge>}
+            {state?.state === "unavailable" && <Badge variant="secondary">{stateLabel(t, state)}</Badge>}
           </DialogTitle>
           <DialogDescription>{entry?.description ?? ""}</DialogDescription>
           <DialogClose asChild>
@@ -452,7 +453,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   </p>
                 </Section>
               )}
-              <Section title={t("gitMarketplace.detail.versions")}>
+              {(state?.state !== "unavailable" || detail.versions.length > 0) && <Section title={t("gitMarketplace.detail.versions")}>
                 {detail.provenance.folder !== null && (
                   <p className="mb-1 text-xs text-muted-foreground" data-testid="git-marketplace:versions:folder">{t("gitMarketplace.detail.versionsFolder")}</p>
                 )}
@@ -488,7 +489,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                     );
                   })}
                 </ul>
-              </Section>
+              </Section>}
             </>
           )}
 
