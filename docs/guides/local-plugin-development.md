@@ -35,7 +35,11 @@ Before installing, follow the [Testing Checklist](./plugin-development.md#testin
 The development-build installer is the supported way to run an extension
 build folder today. The deployment model describes the
 [linked build capture](../architecture/plugin-deployment-model.md#linked-build-capture)
-used to verify candidate generations for the local-source workflow.
+used by **Link folder** and by discovery in user and trusted project plugin
+directories. The local content list can identify a captured extension build
+and reports that linked activation is unavailable. **Reload local content**
+recaptures the folder for inspection. The installer below still provides the
+execution loop.
 
 1. Build the extension so the folder contains `plugin.json` and its `dist/`
    output.

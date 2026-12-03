@@ -934,7 +934,9 @@ export class FolderTree implements SourceTree {
   private async capturePackage(path: string, kind: "agent-plugin" | "plugin"): Promise<AgentPluginFolderCapture> {
     const { base, scope: rootScope } = await this.resolvePackageRoot(path);
     const descriptor = await this.slotAt(base, MARKETPLACE_DESCRIPTOR_FILE, DESCRIPTOR_ALLOWANCE_BYTES);
-    const manifest = await this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT, kind === "plugin");
+    const manifestSlot = [...base.segments, "plugin.json"].join("/");
+    const manifest = await (this.slotReads.get(`build\0${manifestSlot}`)
+      ?? this.slotAt(base, "plugin.json", PACKAGE_READ_LIMIT, kind === "plugin"));
     const metadata = new Map<string, CapturedSlot | null>();
     const retained = [descriptor, manifest];
     if (descriptor) metadata.set(descriptor.listedPath, null);

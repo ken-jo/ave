@@ -400,7 +400,10 @@ export class LocalContent {
   }
 
   private view(source: LocalSource): LocalContentSourceView {
-    const warning = [source.warning, this.options.execution?.warning(source.id)].filter(Boolean).join(" ");
+    const extensionWarning = [...source.candidates.values()].some(({ capture }) => capture.kind === "extension")
+      ? "Extension builds were captured, but linked extension activation is unavailable."
+      : undefined;
+    const warning = [source.warning, extensionWarning, this.options.execution?.warning(source.id)].filter(Boolean).join(" ");
     return {
       id: source.id, path: source.path, scope: source.registration?.workspace ? "project" : "profile", automatic: source.automatic === true && !source.registration,
       candidates: [...source.candidates.values()].map(({ capture }) => capture.kind === "plugin" ? capture.record.descriptor().name : capture.name),
@@ -618,7 +621,7 @@ export class LocalContent {
   ): Promise<void> {
     const children = (await root.localEntries()).filter(({ kind }) => kind === "directory" || kind === "link");
     if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
-    if (!children.length && !source.automatic) source.warning = "No Agent Plugins or portable skills found";
+    if (!children.length && !source.automatic) source.warning = "No extension builds, Agent Plugins or portable skills found";
     const present = new Set(children.map(({ name }) => name));
     for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
     for (const { name } of children) {
@@ -704,7 +707,7 @@ export class LocalContent {
       };
       if (capture.kind === "skill") {
         skills.push({ ...capture, localOrigin: origin });
-      } else {
+      } else if (capture.kind === "plugin") {
         const { plan, content } = stageAgentPluginRecord(capture.record);
         const plugin = { name: plan.name, version: plan.version, content, localOrigin: origin };
         plugins.push(plugin);

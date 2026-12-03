@@ -116,7 +116,7 @@ export async function captureLocalExtensionBuild(folder: FolderTree) {
   if (!projected.version) throw new Error("An extension build needs a manifest version");
   const files = await folder.readExtensionBuildFiles("");
   if (!localFolderIsCurrent(folder)) throw new Error("Extension build identity changed during capture");
-  return { name: projected.name, version: projected.version, files, digest: treeDigest(files) };
+  return { kind: "extension" as const, name: projected.name, version: projected.version, files, digest: treeDigest(files) };
 }
 
 export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolderKind) {
@@ -124,7 +124,12 @@ export async function captureLocalCandidate(folder: FolderTree, kind: LocalFolde
   const entries = studioWindows ? [] : await folder.localEntries();
   const has = (slot: string) => studioWindows ? folder.statStudioPath(slot)
     : entries.some(({ name }) => name.toLowerCase() === slot.toLowerCase());
-  if (kind !== "skills" && (await has("plugin.json") || await has(MARKETPLACE_DESCRIPTOR_FILE))) {
+  const hasManifest = kind !== "skills" && await has("plugin.json");
+  if (hasManifest && folderObservations.get(folder)?.studio === false) {
+    const extension = await captureLocalExtensionBuild(folder);
+    if (extension) return extension;
+  }
+  if (kind !== "skills" && (hasManifest || await has(MARKETPLACE_DESCRIPTOR_FILE))) {
     const capture = await folder.readAgentPluginPackage("");
     let authored: PackageDescriptor | null = null;
     if (capture.descriptor) {

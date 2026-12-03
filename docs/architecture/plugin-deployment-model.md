@@ -122,7 +122,8 @@ The folder reader captures extension build payloads through the same guarded
 file and directory walk used for local content. It follows contained links
 using ordinary path admission on each platform. Recognition and capture share
 the manifest read. A change to a directory entry or file during capture
-invalidates the attempt.
+invalidates the attempt. Linked folders and discovered plugin directories
+report captured extension candidates through the local content list.
 
 The artifact store verifies the captured manifest and stages the captured bytes.
 A local capture receipt binds the file hashes, version and source identity.
@@ -134,7 +135,9 @@ Runtime admission for a linked build also requires consent tied to its
 definition and source, plus the start checks under
 [Extension starts in the permission decision tree](permission-decision-tree.md). The existing
 process-kind confinement requirement governs the launch independently of
-capture. The capture and sealing helpers currently have test callers.
+capture. Linked extension activation is unavailable. The existing holder
+route on the supported desktop platforms admits the host's extension runtime
+and refuses manifests that name their own process.
 
 ## Load-Time Checks
 
