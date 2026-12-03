@@ -883,7 +883,8 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
     if (!item) throw new Error("Expected installed projection");
     const ledger = join(packages, "ledger.json");
     const envelope = JSON.parse(await readFile(ledger, "utf8"));
-    expect(envelope.version).toBe(2);
+    expect(envelope).toMatchObject(process.platform === "win32"
+      ? { version: 3, selectionPublication: "write-through" } : { version: 2 });
     const origin = envelope.packages[0].origin;
     const entry = join(item.dir, "skills", "healthy", "SKILL.md");
     switch (tamper) {
@@ -909,7 +910,7 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
   },
 );
 
-it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload", async () => {
+it("preserves an eligible legacy v1 receipt through a current ledger write and reload", async () => {
   // Windows v1 digests were captured without executable bits.
   const { fs } = recordFixture("portable", { executable: process.platform !== "win32" });
   const { service, open, store, packages } = await useInstalledStore(fs);
@@ -929,7 +930,8 @@ it("preserves an eligible legacy v1 receipt through a v2 ledger write and reload
   const [legacy] = reopened.list();
   if (!legacy) throw new Error("Expected recovered legacy receipt");
   await ledger.put(legacy);
-  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toMatchObject({ version: 2,
+  expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toMatchObject({
+    ...(process.platform === "win32" ? { version: 3, selectionPublication: "write-through" } : { version: 2 }),
     packages: [{ origin: { agentPluginReceipt: { provenance: "legacy-v1" } } }] });
   expect((await (await open()).load()).loaded).toHaveLength(1);
 });
