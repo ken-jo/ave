@@ -62,6 +62,13 @@ interface Resolved {
   stat: FolderStat;
 }
 
+interface CapturedDirectoryListing {
+  segments: readonly string[];
+  /** Sorted raw names, including entries excluded from the payload. */
+  names: readonly string[];
+  entries: Array<{ name: string; stat: FolderStat }>;
+}
+
 export interface FolderTreeOptions {
   fs: FolderFs;
   platform: NodeJS.Platform;
@@ -299,6 +306,31 @@ export class FolderTree implements SourceTree {
     }
   }
 
+  private async verifyDirectoryNames(segments: readonly string[], names: readonly string[]): Promise<void> {
+    const current = [...await this.list(segments, true)].sort();
+    if (current.length !== names.length || current.some((name, index) => name !== names[index])) {
+      throw this.changed(segments, "Directory entries changed during package capture");
+    }
+  }
+
+  private async verifyDirectoryListings(listings: readonly CapturedDirectoryListing[]): Promise<void> {
+    for (const { segments, names, entries } of listings) {
+      await this.recheckChain(segments);
+      await this.verifyDirectoryNames(segments, names);
+      for (const { name, stat } of entries) {
+        const child = [...segments, name];
+        const current = await this.lstat(child);
+        if (!current || current.kind !== stat.kind || identity(current) !== identity(stat)) {
+          throw this.changed(child, "Directory entry changed during package capture");
+        }
+      }
+      // Entry and ancestor checks are asynchronous. Close with a fresh listing
+      // so a name added during those checks cannot hide behind the first one.
+      await this.recheckChain(segments);
+      await this.verifyDirectoryNames(segments, names);
+    }
+  }
+
   async ensure(): Promise<void> {}
 
   async readFile(path: string, maxBytes: number, directoryAsMissing = true): Promise<Buffer | null> {
@@ -402,7 +434,7 @@ export class FolderTree implements SourceTree {
     const notInstalled: string[] = [];
     const identities = new Set<string>();
     const index = evidence && new PackageEntryIndex();
-    const observed: Array<{ segments: string[]; stat: FolderStat }> = [];
+    const listings: CapturedDirectoryListing[] = [];
     const visited = new Set<string>();
     let total = 0;
     const shown = (relative: readonly string[]) => [path, ...relative].filter(Boolean).join("/");
@@ -446,13 +478,16 @@ export class FolderTree implements SourceTree {
         });
       }
       visited.add(key);
-      const names = await this.list(segments, true);
-      for (const name of [...names].sort()) {
+      const names = [...await this.list(segments, true)].sort();
+      const listing: CapturedDirectoryListing | undefined = evidence ? { segments, names, entries: [] } : undefined;
+      if (listing) listings.push(listing);
+      for (const name of names) {
         if (isSkippedFolderEntry(name)) continue;
         const childSegments = [...segments, name];
         const childRelative = [...relative, name];
         let entry = await this.lstat(childSegments);
         if (!entry) throw this.changed(childSegments, `${shown(childRelative)} disappeared during the read`);
+        listing?.entries.push({ name, stat: entry });
         if (evidence && index) {
           const logicalPath = childRelative.map((part) => part.normalize("NFC")).join("/");
           if (sanitizeZipEntryPath("package", logicalPath) !== logicalPath) {
@@ -465,7 +500,6 @@ export class FolderTree implements SourceTree {
           const componentLocation = isAgentPluginComponentLocation(logicalPath);
           if (componentLocation && (entry.kind === "link" || entry.kind === "special")) {
             evidence.omissions.push({ path: logicalPath, kind: entry.kind });
-            observed.push({ segments: childSegments, stat: entry });
             if (evidence.omissions.length > limits.maxFiles) {
               throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many excluded package entries");
             }
@@ -473,7 +507,6 @@ export class FolderTree implements SourceTree {
           }
           if (entry.kind === "directory" && isAgentPluginComponentEntry(logicalPath)) {
             evidence.directories.push(logicalPath);
-            observed.push({ segments: childSegments, stat: entry });
             if (evidence.directories.length > limits.maxFiles) {
               throw new MarketplaceError("CONTENT_RULE_VIOLATION", "Too many component directories");
             }
@@ -505,17 +538,9 @@ export class FolderTree implements SourceTree {
       }
     };
     await walkDir(base.segments, base.stat, []);
-    if (evidence) {
-      await this.recheckChain([]);
-      for (const { segments, stat } of observed) {
-        await this.recheckChain(segments.slice(0, -1));
-        const current = await this.lstat(segments);
-        if (!current || current.kind !== stat.kind || identity(current) !== identity(stat)) {
-          throw this.changed(segments, "Component location changed during package capture");
-        }
-      }
-    }
     files.sort((a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")));
-    return { files, notInstalled: notInstalled.sort() };
+    notInstalled.sort();
+    if (evidence) await this.verifyDirectoryListings(listings);
+    return { files, notInstalled };
   }
 }

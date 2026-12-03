@@ -1,4 +1,5 @@
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
+import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 const trust = vi.hoisted(() => ({ pending: new Set<string>() }));
 vi.mock("../../../shared/ave-home-trust.js", async (original) => {
   const actual = await original<typeof import("../../../shared/ave-home-trust.js")>();
@@ -50,6 +51,8 @@ const INSTALLATION = "3f1c2b8e-6a4d-4e2f-9b1a-0c5d7e8f9a0b";
 const instruction = (name: string) => `---\nname: harbor\ndescription: ${name} instructions.\n---\n${name} instructions.\n`;
 
 describe("content package store", () => {
+  withSourceHostResources();
+
   let serverRoot: string;
   let server: GitHttpServer;
   let git: TestGitRunner;

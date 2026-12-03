@@ -12,7 +12,7 @@ import AdmZip from "adm-zip";
 import { dialog } from "electron";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
-import { ContentStore, type ContentActivation } from "../../../marketplace/content/store.js";
+import { ContentStore, stageLocalAgentPlugin, type ContentActivation } from "../../../marketplace/content/store.js";
 import { PluginStudioStore } from "../../../studio/store.js";
 import { previewStudioConnector } from "../../../studio/connector.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
@@ -20,6 +20,7 @@ import { withSourceHostResources } from "../../../__tests__/support/source-host-
 import { setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
+import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
 
 vi.mock("node:fs/promises", { spy: true });
@@ -406,7 +407,10 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
   await writeFile(join(path, "skills", "z-valid", "SKILL.md"), "Changed since review");
   expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
   expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: false });
-  const { loaded, broken } = await content.load();
+  const reopened = await ContentStore.open({ root: join(root, "packages"), activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  const { loaded, broken } = await reopened.load();
   expect(broken).toEqual([]);
   expect(loaded[0]).toMatchObject({
     entry: { origin: { authoredVersion: null, contentSha256: preview.value.treeDigest } },
@@ -415,6 +419,134 @@ it("installs and reloads the healthy skill from a folder with refused entries", 
       expect.objectContaining({ path: "skills/README", data: Buffer.from("inert notes") }),
     ]) },
   });
+});
+
+it.each([false, true])("refuses extra installed directories on reload (legacy layout: %s)", async (legacy) => {
+  const path = join(root, "source");
+  await mkdir(join(path, "skills", "review"), { recursive: true });
+  await writeFile(join(path, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" }));
+  await writeFile(join(path, "skills", "review", "SKILL.md"), "---\nname: review\ndescription: Review\n---\nBody");
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  const channels = CHANNELS.pluginStudio;
+  const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+  expect(preview.ok).toBe(true);
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+
+  const storeRoot = join(root, "packages");
+  const open = () => ContentStore.open({ root: storeRoot, activation: {
+    activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
+  } });
+  const [installed] = (await content.load()).loaded;
+  if (!installed) throw new Error("Studio fixture did not install");
+  if (legacy) {
+    const { installId: _installId, payloadDir: _payloadDir, consent: _consent, ...origin } = installed.entry.origin;
+    const entry = { ...installed.entry, origin };
+    await fs.rename(installed.dir, content.packageDir(entry));
+    await writeFile(join(storeRoot, "ledger.json"), JSON.stringify({ version: 1, packages: [entry] }));
+  }
+  await rm(path, { recursive: true });
+  const baseline = await (await open()).load();
+  expect(baseline.broken).toEqual([]);
+  expect(baseline.loaded).toHaveLength(1);
+
+  const [reloaded] = baseline.loaded;
+  if (!reloaded) throw new Error("Studio fixture did not reload");
+  await mkdir(join(reloaded.dir, "skills", "late", "SKILL.md"), { recursive: true });
+  const after = await (await open()).load();
+  expect(after.loaded).toEqual([]);
+  expect(after.broken).toEqual([expect.objectContaining({ problem: expect.stringContaining("skills/late") })]);
+});
+
+it.each(["darwin", "win32"] as const)("rejects staged files with a mismatched package digest on %s", async (platform) => {
+  const staged = stageLocalAgentPlugin([{
+    path: "plugin.json",
+    data: Buffer.from(JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0" })),
+  }]);
+  setProcessPlatform(platform);
+  await expect(content.install({ ...staged, contentSha256: "0".repeat(64) }))
+    .rejects.toThrow(/staged files do not match the package digest|installed files changed after install/);
+  expect(content.list()).toEqual([]);
+  expect(activate).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("checks Windows install readback for an executable ZIP member (layout drift: %s)", async (drift) => {
+  const path = join(root, "package.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({
+    $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0", description: "Notes",
+  })));
+  zip.addFile("skills/review/SKILL.md", Buffer.from("---\nname: review\ndescription: Review\n---\nBody"), "", 0o755);
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  const channels = CHANNELS.pluginStudio;
+  const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+  expect(preview).toMatchObject({ ok: true });
+
+  setProcessPlatform("win32");
+  const actual = await vi.importActual<typeof fs>("node:fs/promises");
+  const write = vi.mocked(fs.writeFile);
+  let wroteExecutable = false;
+  write.mockImplementation(async (target, data, options) => {
+    if (typeof target === "string" && typeof options === "object" && options?.mode === 0o700) {
+      await actual.writeFile(target, data, { ...options, mode: 0o600 });
+      wroteExecutable = true;
+      if (drift) await actual.mkdir(join(target, "..", "unexpected"));
+    } else {
+      await actual.writeFile(target, data, options);
+    }
+  });
+  try {
+    const result = await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, []);
+    expect(wroteExecutable).toBe(true);
+    if (drift) {
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining("Unexpected installed directory: skills/review/unexpected") });
+      expect(content.list()).toEqual([]);
+      expect(activate).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true });
+      expect(content.list()).toHaveLength(1);
+      expect(activate).toHaveBeenCalledOnce();
+    }
+  } finally {
+    write.mockReset();
+  }
+});
+
+it.each([
+  { at: "root", reparseTag: 0x80000017, problem: "Installed package root failed Windows path evidence" },
+  { at: "ancestor", reparseTag: 0x80000017, problem: "Installed package root failed Windows path evidence" },
+  { at: "root junction", reparseTag: 0xa0000003, problem: "Installed package root is not a directory" },
+])("refuses Windows reparse evidence on an installed generation's $at before traversal", async ({ at, reparseTag, problem }) => {
+  const path = join(root, "package.zip");
+  const zip = new AdmZip();
+  zip.addFile("plugin.json", Buffer.from(JSON.stringify({
+    $schema: AGENT_PLUGINS_SCHEMA_URL, name: "team-kit", version: "1.0.0", description: "Notes",
+  })));
+  await writeFile(path, zip.toBuffer());
+  vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] });
+  const channels = CHANNELS.pluginStudio;
+  const preview = await invoke(channels.previewInstallFromFile, hostFrameEvent()) as { ok: boolean; value: { previewId: string } };
+  expect(preview).toMatchObject({ ok: true });
+  expect(await invoke(channels.installFromFile, hostFrameEvent(), preview.value.previewId, [])).toMatchObject({ ok: true });
+  const [installed] = (await content.load()).loaded;
+  if (!installed) throw new Error("Studio fixture did not install");
+  expect((await fs.lstat(installed.dir)).isDirectory()).toBe(true);
+
+  setProcessPlatform("win32");
+  const pin = windowsPathFacts.pinWindowsPaths;
+  const tag = { attributes: 0x410, reparseTag };
+  const probe = vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths) =>
+    pin(paths).map((row, index) => paths[index] !== installed.dir ? row : at === "ancestor"
+      ? { ...row, ancestors: [...row.ancestors.slice(0, -1), { ...row, ...tag }] } : { ...row, ...tag }));
+  vi.mocked(fs.readdir).mockClear();
+  try {
+    const result = await content.load();
+    expect(result.loaded).toEqual([]);
+    expect(result.broken).toEqual([expect.objectContaining({ problem })]);
+    expect(fs.readdir).not.toHaveBeenCalled();
+  } finally {
+    probe.mockRestore();
+  }
 });
 
 it.each([false, true])("finds wrong-kind SKILL.md in archives with explicit directory record %s", async (explicit) => {

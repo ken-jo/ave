@@ -22,10 +22,9 @@ import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
 import { agentPluginStorageName, isPortablePluginName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
 import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
-import { treeDigest } from "../resolve/tree-digest.js";
 import { checkContentFiles, CONTENT_KINDS, CONTENT_RULES, type ContentKind } from "./rules.js";
 import { parseContent } from "./kinds.js";
-import { readInstalledFiles } from "./installed-files.js";
+import { InstalledDigestMismatchError, readInstalledFiles } from "./installed-files.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
 
@@ -609,8 +608,10 @@ async function removeRetiredPayloads(root: string, payloads: readonly RetiredPay
     if (await retiredPathExists(root, relative)) {
       const path = join(root, relative);
       if (process.platform === "win32") {
-        const installed = await readInstalledFiles(path);
-        if (treeDigest(installed.map((file) => ({ ...file, executable: file.executable === true }))) !== digest) {
+        try {
+          await readInstalledFiles(path, digest);
+        } catch (error) {
+          if (!(error instanceof InstalledDigestMismatchError)) throw error;
           throw new RetiredPayloadDigestMismatchError(`Retired payload does not match its ledger digest: ${relative}`);
         }
       }

@@ -29,6 +29,7 @@ import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../data/settings-store.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import * as featureNamespace from "../../main/storage/feature-namespace.js";
@@ -175,6 +176,8 @@ function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarket
 }
 
 describe("loadInstalledContent", () => {
+  withSourceHostResources();
+
   let root: string;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "ave-installed-content-"));

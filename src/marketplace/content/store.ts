@@ -18,13 +18,12 @@ import type { ComponentConsent, ReviewedComponentConsent } from "../../shared/gi
 import { MarketplaceError } from "../errors.js";
 import { readDescriptorAtVersion, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
 import { classifyInstall, type InstallAction, type InstalledPackage } from "../resolve/identity.js";
-import { treeDigest } from "../resolve/plugin-ladder.js";
 import { discoverAgentPluginComponents } from "./agent-plugin-components.js";
 import type { AgentPluginFolderEvidence } from "./agent-plugin-folder-evidence.js";
 import type { MarketplacePolicy } from "../sources/policy.js";
 import { isDataContentKind, parseContent, type ContentFile, type DataContentKind, type ParsedContent } from "./kinds.js";
 import type { MarketplaceInstalledProviderPreset } from "../../shared/marketplace-package-assets.js";
-import { readInstalledFiles } from "./installed-files.js";
+import { digestOf, installedExecutable, installFileMode, readInstalledFiles } from "./installed-files.js";
 import type { ContentProjectionCommit, PreparedContentProjection } from "./projection-turn.js";
 import { ContentLedger, contentStorageName, hasContentPayloadSync, installPayloadDir, isSettingsOwnedContent, type LedgerEntry, type MarketplaceContentSelection } from "./ledger.js";
 import { agentPluginConsent, contentConsent, unknownConsent, type ConsentFingerprint } from "../updates/consent.js";
@@ -99,10 +98,6 @@ function asDataPlan(plan: PackagePlan): DataContentPlan {
     throw new Error(`${plan.kind} ${plan.name} is not a content package`);
   }
   return plan as DataContentPlan;
-}
-
-function digestOf(files: readonly ContentFile[]): string {
-  return treeDigest(files.map((file) => ({ ...file, executable: file.executable === true })));
 }
 
 /** Descriptor identity, file rules and entry parsing must all pass before staging succeeds. */
@@ -308,7 +303,7 @@ export class ContentStore {
     }
     assertAveHomeAcceptsInstalls();
     return this.mutate(async () => {
-      const { plan } = staged;
+      const { plan, files, contentSha256 } = staged;
       for (const item of staged.diagnostics ?? []) log.warn(item, "Agent plugin component refused");
       this.ledger.assertNoPendingInstall(plan.kind, plan.name);
       const validateSettingsSelection = await this.assertSettingsSelectionAvailable(plan.kind, plan.name);
@@ -317,6 +312,11 @@ export class ContentStore {
       const consent = stagedConsent(staged);
       options.assertConsent?.(consent);
       await this.assertClaimFree(staged);
+      if (digestOf(files) !== contentSha256) throw new Error("the staged files do not match the package digest");
+      // Project executable mode from the verified staged tree for install readback.
+      const readbackDigest = process.platform === "win32"
+        ? digestOf(files.map((file) => ({ ...file, executable: installedExecutable(installFileMode(file)) })))
+        : contentSha256;
       const installId = randomUUID();
       const entry: LedgerEntry = {
         kind: plan.kind,
@@ -329,7 +329,7 @@ export class ContentStore {
           packagePath: plan.packagePath,
           version: plan.version,
           ...(plan.authoredVersion !== undefined ? { authoredVersion: plan.authoredVersion } : {}),
-          contentSha256: staged.contentSha256,
+          contentSha256,
           installedAt: (this.options.now?.() ?? new Date()).toISOString(),
           installId,
           payloadDir: installPayloadDir(plan.kind, plan.name, installId),
@@ -349,11 +349,12 @@ export class ContentStore {
       const dir = this.packageDir(entry);
       validateSettingsSelection?.();
       try {
-        for (const file of staged.files) {
+        for (const file of files) {
           const target = join(dir, ...file.path.split("/"));
           await this.#files.mkdir(dirname(target), { recursive: true });
-          await this.#files.write(target, file.data, { mode: file.executable === true ? 0o700 : 0o600 });
+          await this.#files.write(target, file.data, { mode: installFileMode(file) });
         }
+        await readInstalledFiles(dir, readbackDigest);
         let activated: { retired: Promise<void> };
         if (process.platform === "win32") {
           if (validateSettingsSelection) await this.ledger.stageSettingsRevision(entry, validateSettingsSelection);
@@ -558,7 +559,7 @@ export class ContentStore {
     if (entry.origin.consent) return entry.origin.consent;
     const loaded = await this.serialize(() => this.loadOne(entry));
     if (!("content" in loaded)) return unknownConsent(kind);
-    const files = await readInstalledFiles(loaded.dir);
+    const files = await readInstalledFiles(loaded.dir, entry.origin.contentSha256);
     const fields = await descriptor(entry);
     if (loaded.content.kind === "agent-plugin") {
       const consent = agentPluginConsent({ minAppVersion: fields?.minAppVersion ?? null, hostProtocol: fields?.hostProtocol ?? null, components: loaded.content.components, files });
@@ -576,7 +577,7 @@ export class ContentStore {
       if (!entry || entry.origin.installId !== installId) throw stale();
       const loaded = await this.loadOne(entry);
       if (!("content" in loaded) || loaded.content.kind !== "agent-plugin") throw stale();
-      const digests = agentPluginComponentDigests(loaded.content.components, await readInstalledFiles(loaded.dir));
+      const digests = agentPluginComponentDigests(loaded.content.components, loaded.content.files);
       for (const consent of consents) {
         const actual = "kind" in consent ? digests.hooks[consent.index] : Object.hasOwn(digests.mcpServers, consent.name) ? digests.mcpServers[consent.name] : undefined;
         if (actual === undefined || actual !== consent.approvalDigest) throw stale();
@@ -608,9 +609,8 @@ export class ContentStore {
     if (!isDataContentKind(entry.kind)) return { entry, problem: `${entry.kind} packages are not applied by this build` };
     try {
       const dir = this.packageDir(entry);
-      const files = await readInstalledFiles(dir);
+      const files = await readInstalledFiles(dir, entry.origin.contentSha256);
       checkContentFiles(entry.kind, files, { localAgentPlugin: entry.origin.sourceId === null });
-      if (digestOf(files) !== entry.origin.contentSha256) throw new Error("the installed files changed after install");
       // The descriptor is not installed; the digest ties these bytes to the ones checked against it at install.
       const local = entry.origin.sourceId === null
         || (entry.origin.sourceOrigin === "direct" && entry.origin.commit !== null && isFolderRevision(entry.origin.commit));
