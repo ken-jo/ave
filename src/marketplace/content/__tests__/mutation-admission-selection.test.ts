@@ -57,7 +57,7 @@ function settingsMutators(service: SettingsService): Record<string, () => Promis
 
 describe("installed content mutation admission", () => {
   const mutationFixture = registerSupplementalMutationAdmissionFixture();
-  const { activation, staged, bootStore: bootFixture, restamp } = mutationFixture;
+  const { activation, bootStore: bootFixture, restamp } = mutationFixture;
   it.runIf(process.platform === "win32").each([
     "missing", "unreadable", "unmatched", "malformed", "malformed credential", "missing declaration",
   ] as const)(
@@ -448,13 +448,8 @@ describe("installed content mutation admission", () => {
 
   it.runIf(process.platform === "win32")("withholds ambiguous legacy settings activation and preserves both payloads", async () => {
     await bootFixture();
-    const original = (await mutationFixture.store.install(staged())).entry;
-    if (!original.origin.installId) throw new Error("Expected a new install identity");
-    const prior: ledgerModule.LedgerEntry = {
-      ...original, kind: "messaging-connection",
-      origin: { ...original.origin, sourceId: "fixture", sourceOrigin: "custom", commit: "a".repeat(40), consent: undefined,
-        payloadDir: ledgerModule.installPayloadDir("messaging-connection", original.name, original.origin.installId) },
-    };
+    // Seed the v1 journal with a messaging entry from the store writer.
+    const { entry: prior } = await mutationFixture.store.install(stagedMessaging());
     const installId = "20000000-1000-4000-8000-100000000000";
     const candidate = { ...prior, origin: { ...prior.origin, installId, payloadDir: ledgerModule.installPayloadDir(prior.kind, prior.name, installId) } };
     for (const entry of [prior, candidate]) await fs.mkdir(mutationFixture.store.packageDir(entry), { recursive: true });
