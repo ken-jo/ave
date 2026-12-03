@@ -157,22 +157,32 @@ async function installSameIdFixture(page: Page, app: ElectronApplication, folder
   await page.getByTestId("git-marketplace:add:confirm").click();
   await expect(page.getByTestId("git-marketplace:add")).toHaveCount(0);
 
-  const result = await page.evaluate(async ({ sourceId, name }) => {
-    const marketplace = window.aveApi.gitMarketplace;
-    const plan = await marketplace.planInstall({ sourceId, name, kind: "plugin" });
-    if (!plan.ok) throw new Error(`Fixture install planning failed: ${plan.code}: ${plan.message}`);
-    return marketplace.executeInstall(plan.value.planId);
-  }, { sourceId: INSTALLED_SOURCE_ID, name: LINKED_EXTENSION_ID });
-  if (!result.ok) throw new Error(`Fixture install failed: ${result.code}: ${result.message}`);
-  expect(result).toMatchObject({
-    ok: true,
-    value: {
-      key: { sourceId: INSTALLED_SOURCE_ID, name: LINKED_EXTENSION_ID, kind: "plugin" },
-      version: INSTALLED_EXTENSION_VERSION,
-      action: { action: "install" },
-      rungs: [{ rung: "folder", outcome: "used" }],
-    },
-  });
+  await page.getByRole("button", { name: t("gitMarketplace.backToBrowse") }).click();
+  const card = page.getByTestId(`git-marketplace:card:${INSTALLED_SOURCE_ID}:plugin:${LINKED_EXTENSION_ID}`);
+  const status = card.getByTestId("git-marketplace:card:state");
+  await expect(status).toHaveText(t("gitMarketplace.state.install"));
+  await status.click();
+
+  const sheet = page.getByTestId("git-marketplace:sheet");
+  await sheet.getByTestId("git-marketplace:plan").click();
+  const review = sheet.getByTestId("git-marketplace:review");
+  await expect(review).toBeVisible();
+  await expect(review).toContainText(t("gitMarketplace.action.install"));
+  await expect(review).toContainText(`${LINKED_EXTENSION_ID} ${INSTALLED_EXTENSION_VERSION}`);
+  await expect(review).toContainText(t("gitMarketplace.rung.folder"));
+  await expect(review).toContainText(t("gitMarketplace.review.runsCode"));
+  const confirm = sheet.getByTestId("git-marketplace:confirm");
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+
+  const result = sheet.getByTestId("git-marketplace:done");
+  await expect(result).toContainText(t("gitMarketplace.install.done", {
+    name: LINKED_EXTENSION_ID, version: INSTALLED_EXTENSION_VERSION,
+  }));
+  await expect(result).toContainText(`folder · ${t("gitMarketplace.rung.used")}`);
+  await sheet.getByTestId("git-marketplace:sheet:close").click();
+  await expect(status).toHaveText(t("gitMarketplace.state.installed"));
+  await page.getByRole("button", { name: t("pluginStudio.localDevelopment"), exact: true }).click();
 }
 
 test.use({
