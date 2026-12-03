@@ -1536,6 +1536,12 @@ export class McpManager {
           else local?.assertStart();
         } : process.platform === "win32" ? this.admitConfigEffect : undefined;
         runMcpAdmittedTurn(() => undefined, admitStart);
+        if (windowsStdio && replacingConnection && existing) {
+          if (this.clients.get(projection.serverId) !== existing) throw new Error("MCP connection retired");
+          this.retiredBundledClients.add(existing);
+          await this.disconnectBundledServer(projection.serverId, true);
+          runMcpAdmittedTurn(() => undefined, admitStart);
+        }
         const client = new McpClient(
           connectConfig,
           scopedGovernance,
@@ -1849,13 +1855,16 @@ export class McpManager {
     }
   }
 
-  private async disconnectBundledServer(serverId: string): Promise<void> {
+  private async disconnectBundledServer(
+    serverId: string,
+    waitForExit = this.bundledOwners.get(serverId)?.localExecution !== undefined,
+  ): Promise<void> {
     const wasActive = this.activeBundledServerIds.delete(serverId);
     const client = this.clients.get(serverId);
     let disconnectError: Error | undefined;
     if (client) {
       try {
-        await client.disconnect(this.bundledOwners.get(serverId)?.localExecution !== undefined);
+        await client.disconnect(waitForExit);
       } catch (error) {
         disconnectError = error instanceof Error ? error : new Error(String(error));
         log.warn(`bundled MCP disconnect failed (${serverId}): %s`, disconnectError.message);

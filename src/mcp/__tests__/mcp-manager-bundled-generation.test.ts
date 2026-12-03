@@ -11,6 +11,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 
 const disconnect = vi.fn(async () => undefined);
@@ -147,6 +148,51 @@ beforeEach(() => {
 });
 
 describe("McpManager bundled generation", () => {
+  it.runIf(process.platform === "win32").each(["verified", "unconfirmed"] as const)(
+    "waits for %s stdio retirement before reconnecting with a new credential", async (exit) => {
+      const ref = { kind: "plugin", name: "stdio-kit" } as const;
+      let credential = "fixture-old";
+      const manager = new McpManager(new McpGovernance(join(root, "policy-stdio-reconnect.json")), new ToolRegistry(),
+        unusedNetworkFetch, join(root, "stdio-reconnect.json"), undefined, undefined, {
+          getSecret: async () => credential, setSecret: async (_key, value) => { credential = value; }, deleteSecret: async () => {},
+        });
+      const owner = { pluginId: ref.name, generationId: "stdio-reconnect" };
+      const declaration = { transport: "stdio", command: "fixture-server", auth: "api-key", apiKeyEnv: "FIXTURE_TOKEN" } as const;
+      const projection = prepareBundledMcpProjection({ pluginId: owner.pluginId, pluginVersion: "1.0.0",
+        generationId: "a".repeat(64), activationId: owner.generationId, localId: "notes", fingerprint: "b".repeat(64) },
+      declaration, "d".repeat(64));
+      const trust = new PluginMcpTrustStore(join(root, "trust-stdio-reconnect.json"));
+      trust.approve(projection);
+      const reconnect = async () => { manager.publishBundledGeneration(await manager.prepareBundledGeneration(owner, [projection], trust)); };
+      manager.registerBundledCredentialSource(ref.kind, {
+        list: () => [{ ...declaration, packageName: ref.name, serverName: "notes" }],
+        installedPackages: async () => new Set([ref.name]), reconnect,
+      });
+      await reconnect();
+
+      const retiring = deferred<void>();
+      const exited = deferred<void>();
+      disconnect.mockImplementationOnce(async () => {
+        retiring.resolve();
+        await exited.promise;
+        if (exit === "unconfirmed") throw new Error("MCP holder teardown could not be verified");
+      });
+      const replacing = manager.setBundledApiKey(ref, "notes", "fixture-new");
+      try {
+        await Promise.race([retiring.promise, replacing]);
+        expect(disconnect).toHaveBeenCalledExactlyOnceWith(true);
+        expect(constructedConfigs).toHaveLength(1);
+      } finally {
+        exited.resolve();
+        await replacing;
+      }
+      expect(await replacing).toMatchObject({ connected: exit === "verified" });
+      expect(constructedConfigs.map(config => config.apiKey)).toEqual(
+        exit === "verified" ? ["fixture-old", "fixture-new"] : ["fixture-old"],
+      );
+    },
+  );
+
   it.runIf(process.platform === "win32")("keeps the bundled predecessor and its tools when credential reconnect encounters drift", async () => {
     const fixture = bootWindowsHomeDriftFixture(mkdtempSync(join(root, "bundled-reconnect-drift-")));
     const ref = { kind: "plugin", name: "sampleportal" } as const;
