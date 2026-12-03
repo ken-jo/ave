@@ -19,7 +19,7 @@ import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
-import { contentInstallRecord, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
+import { contentInstallRecords, type ContentInstallerPort, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../../marketplace/app/ports.js";
 import { MarketplaceService } from "../../marketplace/app/service.js";
 import { AppliedDefaults } from "../../marketplace/boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../marketplace/boot-installs/default-installs.js";
@@ -190,7 +190,7 @@ function contentInstaller(content: () => Promise<InstalledContentRuntime | null>
     return loaded;
   };
   return {
-    list: async (purpose) => (await runtime()).store.list(purpose ?? "management").map(contentInstallRecord),
+    list: async (purpose) => contentInstallRecords((await runtime()).store, purpose),
     selected: async () => (await runtime()).store.list(),
     baseline: async (kind, name, descriptor) => {
       if (kind === "plugin" || kind === "mcp") throw new Error(`${kind} ${name} is not a content package`);

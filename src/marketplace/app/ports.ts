@@ -3,7 +3,7 @@ import type { ComponentConsent, ExtensionComponentConsent, ReviewedComponentCons
 import type { PayloadFile } from "../../plugins/contribution-approval-digest.js";
 import type { ConsentFingerprint } from "../updates/consent-record.js";
 import type { AgentPluginComponents, PackageKind, PluginAuthority } from "../catalog/types.js";
-import type { StagedContent } from "../content/store.js";
+import type { ContentStore, StagedContent } from "../content/store.js";
 import { isSettingsOwnedContent, type LedgerEntry } from "../content/ledger.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import type { InstallAction, InstalledPackage } from "../resolve/identity.js";
@@ -12,6 +12,8 @@ import type { PluginInstallPlan, StagedPluginArtifact } from "../resolve/plugin-
 
 export interface InstalledRecord extends InstalledPackage {
   originCommit: string | null;
+  /** Management evidence from an unresolved replacement journal. */
+  held?: true;
   /** Installed byte digest; null for MCP or missing receipts.
      * A folder digest change at the same version is a refresh. */
   digest?: string | null;
@@ -24,6 +26,14 @@ export function contentInstallRecord(entry: LedgerEntry): InstalledRecord {
     version: origin.sourceId === null && isSettingsOwnedContent(kind) ? null : version,
     sourceId: origin.sourceId, originCommit: origin.commit, authoredVersion: origin.authoredVersion, digest: origin.contentSha256,
   };
+}
+
+export function contentInstallRecords(store: ContentStore, purpose?: "admission"): InstalledRecord[] {
+  const held = purpose === undefined ? store.heldInstall : undefined;
+  return store.list(purpose ?? "management").map((entry) => {
+    const record = contentInstallRecord(entry);
+    return held?.kind === entry.kind && held.name === entry.name ? { ...record, held: true } : record;
+  });
 }
 
 /** Component approval is bound to its digest; legacy approvals without a digest cannot carry. */

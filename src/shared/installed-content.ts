@@ -3,9 +3,6 @@ import { HOST_FONT_STACK } from "./host-font-stack.js";
 import type { AgentPluginRoutineTemplate } from "./agent-plugin-routine-template.js";
 import { isRecord } from "./is-record.js";
 import { isSettingsContentKey } from "./marketplace-content-key.js";
-import { isPortablePluginName } from "./portable-plugin-name.js";
-import { isPackageName } from "../marketplace/catalog/types.js";
-import { CONTENT_KINDS } from "../marketplace/content/rules.js";
 
 export const CONTENT_ASSET_SCHEME = "ave-content";
 
@@ -92,16 +89,6 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   const lists = ["fonts", "routineTemplates", "broken"] as const;
   if (!lists.every((key) => Array.isArray(content[key]))) return null;
   const recovery = content.marketplaceRecoveryPackages;
-  if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every((key: unknown) => {
-    if (isSettingsContentKey(key)) return true;
-    if (typeof key !== "string") return false;
-    const separator = key.indexOf(":");
-    if (separator < 0) return false;
-    const kind = key.slice(0, separator);
-    const name = key.slice(separator + 1);
-    return CONTENT_KINDS.some((contentKind) => contentKind === kind)
-      && kind !== "provider" && kind !== "messaging-connection"
-      && (kind === "agent-plugin" ? isPortablePluginName(name) : isPackageName(name));
-  }))) return null;
+  if (recovery !== undefined && (!Array.isArray(recovery) || !recovery.every(isSettingsContentKey))) return null;
   return { ok: true, content: content as unknown as InstalledContentView };
 }

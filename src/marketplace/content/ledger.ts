@@ -714,9 +714,8 @@ export class ContentLedger {
     return process.platform === "win32" ? this.list(kind).find((entry) => entry.name === name) : this.entries.get(ledgerKey(kind, name));
   }
 
-  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" | "repair" | "admission" = "active"): LedgerEntry[] {
+  list(kind?: ContentKind, settings = this.selections?.(), purpose: "active" | "retained" | "management" | "admission" = "active"): LedgerEntry[] {
     const journal = this.#pendingInstallView();
-    const repair = journal?.withheld;
     const repairs = new Map<string, LedgerEntry>();
     if (process.platform === "win32" && purpose === "retained") {
       const entries = [...this.entries.values(), ...this.settingsRevisions];
@@ -739,7 +738,7 @@ export class ContentLedger {
         if (withheld) selected.delete(withheld);
         for (const [key, installId] of settings.repair ?? []) {
           selected.delete(key);
-          if ((purpose !== "management" && purpose !== "repair" && purpose !== "admission") || key === withheld || !isSettingsContentKey(key)) continue;
+          if ((purpose !== "management" && purpose !== "admission") || key === withheld || !isSettingsContentKey(key)) continue;
           // Repair rows supply package controls only. Only the original selector can attribute a source.
           const evidence = settings.status === "verified" ? findSettingsRevision(this.settingsRevisions, key, installId) : undefined;
           const kind = key.startsWith("provider:") ? "provider" : "messaging-connection";
@@ -753,16 +752,19 @@ export class ContentLedger {
         selected.delete(journal.key);
         repairs.delete(journal.key);
         if (journal.predecessor) selected.set(journal.key, journal.predecessor);
-        else if (repair && purpose !== "admission") repairs.set(journal.key, repair);
+        else if (journal.withheld && purpose === "management") selected.set(journal.key, journal.withheld);
       }
     }
-    const all = purpose === "repair" ? [...repairs.values()]
-      : purpose === "management" || purpose === "admission" ? [...selected.values(), ...repairs.values()] : [...selected.values()];
+    const all = purpose === "management" || purpose === "admission" ? [...selected.values(), ...repairs.values()] : [...selected.values()];
     return kind ? all.filter((entry) => entry.kind === kind) : all;
   }
 
   get hasPendingInstall(): boolean {
     return this.pendingInstall !== undefined;
+  }
+
+  get heldInstall(): LedgerEntry | undefined {
+    return this.#pendingInstallView()?.withheld;
   }
 
   async put(entry: LedgerEntry, selection?: LedgerSelection): Promise<void> {

@@ -65,7 +65,7 @@ import type { CatalogSource, NetworkGate } from "../net/network-gate.js";
 import { classifyFolder, folderMoved, normalizeSourceInput, resolveFolderRoot, type FolderNetwork, type FolderRoot } from "../net/source-input.js";
 import { normalizeSourceHost, type NormalizedSourceUrl } from "../net/source-url.js";
 import { candidateVersion, descriptorDiffersFromIndex, planPackage, type PackagePlan, type RepositoryAccess } from "../resolve/descriptor.js";
-import { classifyInstall, comparePackageVersions, updateFor, type InstalledPackage } from "../resolve/identity.js";
+import { classifyInstall, comparePackageVersions, updateFor } from "../resolve/identity.js";
 import { assertMcpRuntimePinned, resolveMcpPackage, runtimeFromServerJson, type ResolvedMcpServer } from "../resolve/mcp.js";
 import { planPluginVersion, runFolderRung, runPluginLadder, type LadderDeps, type PluginInstallPlan, type StagedPluginArtifact } from "../resolve/plugin-ladder.js";
 import type { AppliedDefaults } from "../boot-installs/applied.js";
@@ -1255,7 +1255,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     return { rows, snapshots, shown, badges };
   }
 
-  private entry(row: CatalogRow, installed: InstalledPackage | null, rows: readonly CatalogRow[], sources: ReadonlySet<string>, label: string, badges: readonly SourceBadge[]): CatalogEntryView {
+  private entry(row: CatalogRow, installed: InstalledRecord | null, rows: readonly CatalogRow[], sources: ReadonlySet<string>, label: string, badges: readonly SourceBadge[]): CatalogEntryView {
     return {
       key: { sourceId: row.sourceId, kind: row.kind, name: row.name },
       sourceOrigin: row.sourceOrigin,
@@ -1263,7 +1263,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       displayName: row.package.displayName ?? row.name,
       description: row.package.description ?? "",
       keywords: [...(row.package.keywords ?? [])],
-      state: rowState(row, installed, rows, sources),
+      state: installed?.held ? { state: "unavailable" } : rowState(row, installed, rows, sources),
       required: lockedByPolicy(this.policy, row.kind, row.name, row.sourceId) !== undefined,
       runsCode: runsCode(row.kind, (row.choice.state === "candidate" ? row.choice.version : row.package.versions[0])?.components),
       sourceBadges: [...badges],
@@ -1327,7 +1327,7 @@ export class MarketplaceService implements RetirementEntryLookup {
             displayName: item.name,
             description: "",
             keywords: [],
-            state: { state: "unbound", version: item.version },
+            state: item.held ? { state: "unavailable" } : { state: "unbound", version: item.version },
             required: false,
             runsCode: runsCode(item.kind),
             sourceBadges: [],
@@ -1347,7 +1347,7 @@ export class MarketplaceService implements RetirementEntryLookup {
           displayName: item.name,
           description: "",
           keywords: [],
-          state: existing.has(item.sourceId) ? { state: "installed", version: item.version } : { state: "source-removed", version: item.version },
+          state: item.held ? { state: "unavailable" } : existing.has(item.sourceId) ? { state: "installed", version: item.version } : { state: "source-removed", version: item.version },
           required: lockedByPolicy(this.policy, item.kind, item.name, item.sourceId) !== undefined,
           runsCode: runsCode(item.kind),
           sourceBadges: badges.get(item.sourceId) ?? [],
@@ -1464,7 +1464,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       components: shownVersion?.components ?? null,
       // A legacy grant pin has no tree to inspect and no rung that would install it.
       rungs: row.kind === "plugin" && shownTree && shownVersion.artifact ? await this.pluginRungViews(source, shownVersion, row.package.path) : [],
-      versions: versionViews(row, effectiveRevocations(snapshot, context.appVersion), context, installedHere),
+      versions: installed?.held ? [] : versionViews(row, effectiveRevocations(snapshot, context.appVersion), context, installedHere),
     };
   }
 

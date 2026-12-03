@@ -443,10 +443,10 @@ export function registerMarketplaceContentHandlers(
     const content = runtime.service.installed();
     const selection = process.platform === "win32" ? deps.settingsService.getSavedMarketplaceContentSelection() : undefined;
     const repair = selection && selection.status !== "missing" ? selection.repair : undefined;
-    const settingsRecovery = repair ? [...repair.keys()].filter(isSettingsContentKey)
+    const held = repair?.size ? runtime.store.heldInstall : undefined;
+    const heldKey = held ? `${held.kind}:${held.name}` : undefined;
+    const recovery = repair ? [...repair.keys()].filter((key) => key !== heldKey && isSettingsContentKey(key))
       : selection?.status === "unavailable" && selection.retainedPayload ? [] : undefined;
-    const storeRecovery = process.platform === "win32" ? runtime.store.list("repair").map(({ kind, name }) => `${kind}:${name}`) : [];
-    const recovery = storeRecovery.length ? [...new Set([...settingsRecovery ?? [], ...storeRecovery])] : settingsRecovery;
     return { ok: true, content: {
       ...content,
       ...(recovery ? { marketplaceRecoveryPackages: recovery } : {}),

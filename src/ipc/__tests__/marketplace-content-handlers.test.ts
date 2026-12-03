@@ -122,17 +122,16 @@ describe("registerMarketplaceContentHandlers", () => {
     expect(content.routineTemplates).toEqual([]);
   });
 
-  it("carries withheld journal package keys through the installed-content preload", async () => {
+  it("carries keys-only repairs through preload while excluding a held journal key", async () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
-      const list = vi.fn(() => [{ kind: "agent-plugin", name: "1.local" }, { kind: "font", name: "fixture-font" }]);
-      registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
-        ...runtime(port), store: { list } as unknown as ContentStore,
+      const repair = new Map([["provider:fixture-router", null], ["messaging-connection:fixture-chat", null]]);
+      registerMarketplaceContentHandlers(installedDeps([], { status: "verified", selections: {}, repair }), TOKEN, async () => ({
+        ...runtime(port), store: { heldInstall: { kind: "messaging-connection", name: "fixture-chat" } } as unknown as ContentStore,
       }));
       await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-        ok: true, content: { ...content, marketplaceRecoveryPackages: ["agent-plugin:1.local", "font:fixture-font"] },
+        ok: true, content: { ...content, marketplaceRecoveryPackages: ["provider:fixture-router"] },
       });
-      expect(list).toHaveBeenCalledWith("repair");
     } finally {
       platform.mockRestore();
     }
@@ -572,12 +571,16 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
       TOKEN, async () => ({ ...runtime(port), store: listedStore }));
 
     const retained = retainedCommitsFrom([contentLedgerOrigins(ledgerPath, () => settings.getSavedMarketplaceContentSelection(), "retained")]);
-    const expectRepair = async (service = settings, store = pending) => {
+    const expectHeld = async (service = settings, store = pending) => {
       listedStore = store;
       expect(store.list()).toEqual([]);
-      expect(store.list("repair")).toMatchObject([{ kind, name }]);
+      expect(store.heldInstall).toMatchObject({ kind, name });
+      expect(store.list("admission")).toEqual([]);
       expect(store.list("management")).toMatchObject([{ kind, name }]);
-      expect(await preload.installed()).toMatchObject({ content: { marketplaceRecoveryPackages: [key] } });
+      const installed = await preload.installed();
+      expect(installed.ok).toBe(true);
+      if (!installed.ok) throw new Error("Expected the installed-content view");
+      expect(installed.content.marketplaceRecoveryPackages ?? []).not.toContain(key);
       for (const view of [service.get("marketplace"), service.getSaved("marketplace"), service.getAll().marketplace]) {
         expect(view.installedMessagingConnections).toEqual([]);
         expect(view.contentSelections?.[key]).toBeUndefined();
@@ -586,7 +589,7 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
       expect(await contentLedgerOrigins(ledgerPath, () => service.getSavedMarketplaceContentSelection())()).toEqual([]);
       expect(await retained("fixture")).toEqual(new Set(["a".repeat(40), "b".repeat(40)]));
     };
-    await expectRepair();
+    await expectHeld();
     const writer = vi.spyOn(featureNamespace, "writeAuthorityFileAtomicAtPath");
     const replace = vi.spyOn(aveHomeAuthority, "replaceAveHomeAuthorityFileIf");
     const unsubscribe = preload.onChanged(() => { refreshed.push(preload.installed()); });
@@ -602,7 +605,7 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
       expect(replace).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
       expect(refreshed).toEqual([]);
-      await expectRepair();
+      await expectHeld();
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       expect(await readFile(path, "utf8")).toBe(savedBeforeAttempt);
       await expect(access(join(packages, "recovery-identities.json"))).rejects.toHaveProperty("code", "ENOENT");
@@ -633,7 +636,7 @@ it.each(journalRefusalCases)("refuses v$version journal $action before any write
     expect(await readFile(join(store.packageDir(previous), "connection.json"))).toEqual(connectionFile.data);
     expect(await readFile(join(store.packageDir(candidate), "connection.json"))).toEqual(connectionFile.data);
     const restartedSettings = makeSettings();
-    await expectRepair(restartedSettings, await open(restartedSettings));
+    await expectHeld(restartedSettings, await open(restartedSettings));
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
   } finally {
     platform.mockRestore();

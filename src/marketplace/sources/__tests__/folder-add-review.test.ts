@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readLocalAgentPlugin, studioZip } from "../../../studio/package.js";
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
+import { contentInstallRecords } from "../../app/ports.js";
 
 import { ContentStore, stageContentPackage, stageLocalAgentPlugin, stagedConsent, type ContentActivation, type StagedContent } from "../../content/store.js";
 import { ContentLedger, installPayloadDir } from "../../content/ledger.js";
@@ -982,7 +983,8 @@ it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder
     const reopened = await open();
     expect(reopened.list()).toEqual([]);
     expect(reopened.list("management")).toEqual([previous]);
-    expect(reopened.list("repair")).toEqual([previous]);
+    expect(reopened.heldInstall).toEqual(previous);
+    expect(reopened.list("admission")).toEqual([]);
     expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
     const runtime = new InstalledContentService(reopened, "fixture", () => null);
     (await runtime.prepareReload()).publish();
@@ -992,10 +994,12 @@ it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder
     expect(await reopened.sweep()).toEqual([]);
     expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).not.toBe("Changed after install");
 
-    installers.content.list = async (purpose) => reopened.list(purpose ?? "management").map(({ kind, name, version, origin }) => ({
-      kind, name, version, sourceId: origin.sourceId, originCommit: origin.commit, digest: origin.contentSha256,
-    }));
+    installers.content.list = async (purpose) => contentInstallRecords(reopened, purpose);
     installers.content.install = (staged, options) => reopened.install(staged, options);
+    const catalogRow = { key, state: { state: "unavailable" } };
+    expect((await service.catalog({})).entries).toContainEqual(expect.objectContaining(catalogRow));
+    expect((await service.catalog({ installedOnly: true })).entries).toContainEqual(expect.objectContaining(catalogRow));
+    await expect(service.detail(key)).resolves.toMatchObject({ entry: catalogRow, versions: [] });
     const refused = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
     if (action === "reinstall") {
       const unattended = await service.planInstall(key);
@@ -1012,7 +1016,8 @@ it.each(["reinstall", "uninstall"] as const)("refuses %s of an unprovable folder
     expect(activation.deactivate).not.toHaveBeenCalled();
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
     const restarted = await open();
-    expect(restarted.list("repair")).toEqual([previous]);
+    expect(restarted.heldInstall).toEqual(previous);
+    expect(restarted.list("admission")).toEqual([]);
     expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
   } finally {
     platform.mockRestore();
@@ -1085,7 +1090,7 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
       const reopened = await open();
       if (action === "recover") {
         expect(reopened.list()).toEqual([previous]);
-        expect(reopened.list("repair")).toEqual([]);
+        expect(reopened.heldInstall).toBeUndefined();
         expect((await reopened.load()).loaded.map(({ entry }) => entry)).toEqual([previous]);
         expect(activation.activate).toHaveBeenCalledTimes(1);
         expect(JSON.parse(await readFile(ledgerPath, "utf8"))).toEqual({ version, packages: [previous] });
@@ -1094,7 +1099,14 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
       expect(await reopened.load()).toEqual({ loaded: [], broken: [] });
       expect(reopened.list()).toEqual([]);
       expect(reopened.list("management")).toMatchObject([{ kind: "agent-plugin", name: "bundle", origin: { sourceId } }]);
-      expect(reopened.list("repair")).toEqual(reopened.list("management"));
+      expect(reopened.heldInstall).toMatchObject({
+        kind: predecessor.kind, name: predecessor.name, origin: { sourceId, installId: predecessor.origin.installId },
+      });
+      expect(reopened.list("admission")).toEqual([]);
+      installers.content.list = async (purpose) => contentInstallRecords(reopened, purpose);
+      expect((await service.catalog({ installedOnly: true })).entries).toMatchObject([
+        { key: { kind: "agent-plugin", name: "bundle", sourceId }, state: { state: "unavailable" } },
+      ]);
       expect(await reopened.sweep()).toEqual([]);
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       expect(await readFile(join(store.packageDir(candidate), "plugin.json"), "utf8")).toBe(MANIFEST);
@@ -1109,7 +1121,8 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
       expect(activation.deactivate).not.toHaveBeenCalled();
       expect(await readFile(ledgerPath, "utf8")).toBe(journal);
       const restarted = await open();
-      expect(restarted.list("repair")).toEqual(reopened.list("repair"));
+      expect(restarted.heldInstall).toEqual(reopened.heldInstall);
+      expect(restarted.list("admission")).toEqual([]);
       expect(await restarted.load()).toEqual({ loaded: [], broken: [] });
     });
   });
@@ -1179,13 +1192,11 @@ it.each(([1, 2] as const).flatMap((version) =>
     const settings = makeSettings();
     const pending = await open(settings);
     expectWithheld(settings, pending);
-    expect(pending.list("repair")).toEqual([previous]);
+    expect(pending.heldInstall).toEqual(previous);
+    expect(pending.list("admission")).toEqual([]);
     // biome-ignore lint/correctness/useHookAtTopLevel: This helper opens a folder service fixture.
     const { service, installers, syncer } = await useVolume(new FakeVolume("linux"));
-    installers.content.list = async () => pending.list("management").map(entry => ({
-      kind: entry.kind, name: entry.name, version: entry.version, sourceId: entry.origin.sourceId,
-      originCommit: entry.origin.commit, digest: entry.origin.contentSha256,
-    }));
+    installers.content.list = async (purpose) => contentInstallRecords(pending, purpose);
     const selectedReads = action === "revocation feed" ? 0 : action === "revocation recheck" ? 1 : 2;
     let reads = 0;
     installers.content.selected = async () => ++reads <= selectedReads ? [previous] : pending.list();
@@ -1205,12 +1216,13 @@ it.each(([1, 2] as const).flatMap((version) =>
       expect.soft(uninstall).not.toHaveBeenCalled();
       expect.soft(service.takeRevocationNotice()).toBeNull();
     }
-    expect.soft(pending.list("repair")).toEqual([previous]);
+    expect.soft(pending.heldInstall).toEqual(previous);
     expect(await readFile(ledgerPath, "utf8")).toBe(journal);
     const restartedSettings = makeSettings();
     const restarted = await open(restartedSettings);
     expectWithheld(restartedSettings, restarted);
-    expect(restarted.list("repair")).toEqual([previous]);
+    expect(restarted.heldInstall).toEqual(previous);
+    expect(restarted.list("admission")).toEqual([]);
   } finally {
     platform.mockRestore();
     vi.unstubAllEnvs();

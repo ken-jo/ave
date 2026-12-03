@@ -119,6 +119,8 @@ function PackageCard({ entry, onOpen, onUninstallUnbound, onExport }: { entry: C
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
+        ) : entry.state.state === "unavailable" ? (
+          <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
         ) : (
           <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-dense" onClick={onUninstallUnbound}>
             {t("gitMarketplace.uninstall.button")}

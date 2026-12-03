@@ -309,8 +309,12 @@ export class ContentStore {
     throw unavailable();
   }
 
-  list(purpose: "active" | "management" | "repair" | "admission" = "active"): LedgerEntry[] {
+  list(purpose: "active" | "management" | "admission" = "active"): LedgerEntry[] {
     return this.ledger.list(undefined, undefined, purpose);
+  }
+
+  get heldInstall(): LedgerEntry | undefined {
+    return this.ledger.heldInstall;
   }
 
   hasVerifiedInventory(): boolean {

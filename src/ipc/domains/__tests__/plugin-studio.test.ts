@@ -452,13 +452,13 @@ it("refuses a reviewed Studio reinstall while a folder journal is withheld", asy
   content = await ContentStore.open({ root: packages, activation: {
     activate, deactivate: vi.fn(async () => undefined), approveComponents: vi.fn(async () => undefined),
   } });
-  expect(content.list("repair")).toEqual([previous]);
+  expect(content.heldInstall).toEqual(previous);
   expect((await content.load()).loaded).toEqual([]);
   const refusal = new AveHomeConfigurationRefusedWriteError(ledgerPath, "change content ledger", "permissions");
   expect(await invoke(channels.installFromFile, hostFrameEvent(), previewId, []))
     .toEqual({ ok: false, code: "unavailable", message: refusal.message });
   expect(await readFile(ledgerPath, "utf8")).toBe(journal);
-  expect(content.list("repair")).toEqual([previous]);
+  expect(content.heldInstall).toEqual(previous);
   expect(await content.load()).toEqual({ loaded: [], broken: [] });
   expect(activate).toHaveBeenCalledTimes(1);
   expect(reload).toHaveBeenCalledTimes(1);
