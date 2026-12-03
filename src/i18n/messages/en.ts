@@ -4854,6 +4854,7 @@ export const en = {
   "pluginStudio.reviewLocalExecution": "Review components",
   "pluginStudio.applyLocalExecution": "Apply",
   "pluginStudio.reloadLocalContent": "Reload local content",
+  "pluginStudio.windowsLocalFolderHelp": "On Windows, you can edit, rename, or delete items inside a watched folder. To rename or delete the folder itself, unlink it or close Ave.",
   "pluginStudio.unlinkFolder": "Unlink",
   "pluginStudio.profileScope": "This profile",
   "pluginStudio.localContentFailed": "Local content could not be updated.",

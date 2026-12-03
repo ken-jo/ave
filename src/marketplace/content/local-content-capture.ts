@@ -6,7 +6,7 @@ import { aveHome } from "../../shared/ave-home.js";
 import { MARKETPLACE_DESCRIPTOR_FILE, type PackageDescriptor } from "../catalog/types.js";
 import { validateDescriptorText } from "../catalog/validate.js";
 import { normalizeFolderPath, resolveFolderRoot } from "../net/source-input.js";
-import { createNodeFolderFs, type FolderFs, type FolderIdentity } from "../sources/folder-fs.js";
+import { createNodeFolderFs, type FolderIdentity } from "../sources/folder-fs.js";
 import { windowsFolderStatIdentities } from "../sources/folder-stat-identity.js";
 import { FolderTree } from "../sources/folder-tree.js";
 import { buildAgentPluginPackageRecord } from "../sources/agent-plugin-package-record.js";
@@ -30,7 +30,7 @@ function folderContains(parent: string, path: string): boolean {
   return rel === "" || (!isAbsolute(rel) && !/^\.\.(?:[/\\]|$)/u.test(rel));
 }
 
-export async function openLocalFolder(path: string, options?: { networkConsented?: boolean; studio?: boolean; directories?: Map<string, FolderIdentity> }): Promise<FolderTree> {
+export async function openLocalFolder(path: string, options?: { networkConsented?: boolean; studio?: boolean }): Promise<FolderTree> {
   const platform = process.platform;
   const folderFs = createNodeFolderFs({ platform, queryDosDevice, proveWindowsKind: options?.studio === true });
   const input = normalizeFolderPath(path, platform, aveHome());
@@ -48,17 +48,7 @@ export async function openLocalFolder(path: string, options?: { networkConsented
   } else if (folderContains(aveHome(), input) || folderContains(canonicalHome(), root.path)) {
     throw new Error("Use Home Trust for managed content");
   }
-  const directories = options?.directories;
-  directories?.set(root.path, root);
-  const fs: FolderFs = directories ? {
-    ...folderFs,
-    async readdir(path, expected) {
-      const entries = await folderFs.readdir(path, expected);
-      if (expected) directories.set(path, expected);
-      return entries;
-    },
-  } : folderFs;
-  const tree = new FolderTree({ fs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
+  const tree = new FolderTree({ fs: folderFs, platform, root: { ...root, selectedLink: undefined }, readAt: new Date().toISOString(),
     limits: CAPTURE_LIMITS, networkConsented, rejectLinks: options?.studio === true, rejectHardLinks: true });
   const chain = folderFs.proveWindowsVolume ? windowsFolderStatIdentities(root) : [...root.ancestors, root];
   folderObservations.set(tree, { links, chain });

@@ -3,7 +3,7 @@ mod recovery;
 #[cfg(feature = "fixture")]
 pub(crate) use recovery::NameIdentity;
 
-use crate::pin::{CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects, verify_capture, volume_path};
+use crate::pin::{CapturePath, CaptureRefusal, child_name, components, final_name, pin_capture, redirects, verify_capture};
 use crate::windows::*;
 use recovery::*;
 use std::ffi::c_void;
@@ -892,14 +892,7 @@ fn verify_capture_binding(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StatReply {
-    Metadata,
-    HeldName,
-    HeldWatchPath,
-}
-
-fn capture_stat(args: &[Arg], reply: StatReply) -> Outcome<u8> {
+fn capture_stat(args: &[Arg], hold: bool) -> Outcome<u8> {
     let capture = pin_capture(&args[0], &args[1..]).map_err(refuse_capture)?;
     let facts = &capture.pinned.facts;
     let last = facts.last().ok_or_else(stale_capture)?;
@@ -914,26 +907,18 @@ fn capture_stat(args: &[Arg], reply: StatReply) -> Outcome<u8> {
         else { "file" };
     // A regular selection can be read on this very handle. A folder walk
     // reopens its entries, so missing IDs must be rejected at metadata admission.
-    if last.id.bytes == [0; 16] && !(reply == StatReply::HeldName && kind == "file") {
+    if last.id.bytes == [0; 16] && !(hold && kind == "file") {
         return Err(refuse_capture(CaptureRefusal::VolumeEvidence));
     }
     let size = (u64::from(last.legacy.size_high) << 32) | u64::from(last.legacy.size_low);
     let index = u128::from_le_bytes(last.id.bytes);
-    if reply == StatReply::Metadata {
+    if !hold {
         publish_capture(&capture, format!("{kind} {} {index} {size}\n", last.id.volume).as_bytes())?;
         return Ok(0);
     }
-    // Report the requested spelling from the held handle.
+    // A held selection also reports its on-disk name, read from the held handle.
     let held = capture.pinned.handles.last().ok_or_else(stale_capture)?.raw();
-    let spelling = if reply == StatReply::HeldWatchPath {
-        if kind != "directory" {
-            return Err(stale_capture());
-        }
-        volume_path(held)
-    } else {
-        final_name(held)
-    };
-    let name: String = spelling.map_err(failed)?.iter()
+    let name: String = final_name(held).map_err(failed)?.iter()
         .flat_map(|unit| unit.to_le_bytes()).map(|byte| format!("{byte:02x}")).collect();
     publish_capture(&capture, format!("{kind} {} {index} {size} {name}\n", last.id.volume).as_bytes())?;
 
@@ -1032,9 +1017,8 @@ pub fn run(mode: &str, args: &[Arg]) -> u8 {
         "--dir-remove" if count >= 4 => remove_download(args),
         "--dir-stamp" if count == 4 => stamp_name(args),
         "--dir-sweep" if count >= 3 => sweep(args),
-        "--dir-capture-stat" if count >= 1 => capture_stat(args, StatReply::Metadata),
-        "--dir-capture-hold" if count >= 1 => capture_stat(args, StatReply::HeldName),
-        "--dir-capture-watch" if count >= 1 => capture_stat(args, StatReply::HeldWatchPath),
+        "--dir-capture-stat" if count >= 1 => capture_stat(args, false),
+        "--dir-capture-hold" if count >= 1 => capture_stat(args, true),
         "--dir-capture-list" if count >= 3 => capture(args, true),
         "--dir-capture-read" if count >= 4 => capture(args, false),
         "--dir-list-records" if count == 3 => list_records(args),

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -300,8 +300,9 @@ it.each(["secondary idle boundary", "capture count", "project root recreation", 
       await held;
       expect((await skills.load(selector, workspace))?.body).toBe("New body");
     } else {
-      const {rename} = await import("node:fs/promises");
-      await rename(localRoot, `${localRoot}-old`);
+      const moved = process.platform === "win32" ? root : localRoot;
+      await rename(moved, `${localRoot}-old`);
+      expect(await skills.load(selector, workspace)).toBeNull();
       await save("New body");
       await runtime.reload(workspace);
       expect((await skills.load(selector, workspace))?.body).toBe("New body");

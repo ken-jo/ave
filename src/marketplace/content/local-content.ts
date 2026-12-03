@@ -7,11 +7,10 @@ import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { isRecord } from "../../shared/is-record.js";
-import { watch } from "node:fs";
+import { watch, type FSWatcher } from "node:fs";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { createHash } from "node:crypto";
-import { basename, dirname, join, win32 } from "node:path";
-import { windowsPathKey } from "../../shared/windows-path-facts.js";
+import { basename, dirname, join } from "node:path";
 import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import type { SkillStore, LocalStandaloneSkill } from "../../main/skill-store.js";
 import type { AgentProfileStore } from "../../main/agent-profile-store.js";
@@ -23,8 +22,6 @@ import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
 import { MarketplaceError } from "../errors.js";
 import { folderPolicyBlock, type PolicySource } from "../sources/policy.js";
 import type { FolderTree } from "../sources/folder-tree.js";
-import type { FolderIdentity } from "../sources/folder-fs.js";
-import { WindowsLocalContentMonitor, type WindowsLocalContentTarget } from "./windows-local-content-monitor.js";
 import { captureLocalCandidate, localFolderIsCurrent, localFolderRegistrationIdentity, openLocalFolder, type LocalFolderKind } from "./local-content-capture.js";
 import type { LocalContentOrigin } from "./local-content-origin.js";
 import type { InstalledAgentPlugin } from "./service.js";
@@ -151,11 +148,9 @@ function message(error: unknown): string {
 
 export class LocalContent {
   private readonly sources = new Map<string, LocalSource>();
-  private readonly watchers = new Map<string, () => void>();
-  private readonly windowsTargets = new Map<string, WindowsLocalContentTarget[]>();
-  private readonly windowsMonitor?: WindowsLocalContentMonitor;
+  private readonly recursiveWatch = process.platform === "win32" || process.platform === "darwin";
+  private readonly watchers = new Map<string, { watcher: FSWatcher; sources: Set<string> }>();
   private readonly dirtySources = new Set<string>();
-  private reloadReady = false;
   private readonly revoking = new Set<string>();
   private tail = Promise.resolve();
   private closed = false;
@@ -166,9 +161,6 @@ export class LocalContent {
   private readonly unsubscribe: () => void;
 
   constructor(private readonly options: LocalContentOptions) {
-    if (process.platform === "win32") {
-      this.windowsMonitor = new WindowsLocalContentMonitor((id) => this.scheduleReload(id), (path) => this.policyAllows(path));
-    }
     this.unsubscribe = options.activity.onIdle(() => {
       this.reloadWhenIdle();
       this.publishWhenIdle();
@@ -242,12 +234,9 @@ export class LocalContent {
     await SOURCE_REGISTRY.writeJson(SOURCE_REGISTRY_FILE, entries);
   }
 
-  private async open(source: LocalSource, path: string, directories?: Map<string, FolderIdentity>): Promise<FolderTree> {
+  private async open(source: LocalSource, path: string): Promise<FolderTree> {
     if (!this.policyAllows(path)) throw new Error("Managed policy refused the local folder");
-    const folder = await openLocalFolder(path, {
-      networkConsented: source.networkConsented, studio: !!source.studioGuard,
-      directories,
-    });
+    const folder = await openLocalFolder(path, { networkConsented: source.networkConsented, studio: !!source.studioGuard });
     if (!this.policyAllows(folder.root.path)) throw new Error("Managed policy refused the linked folder target");
     return folder;
   }
@@ -294,8 +283,7 @@ export class LocalContent {
     const source = this.sources.get(id);
     if (source) {
       this.revoking.add(id);
-      this.windowsTargets.delete(id);
-      this.windowsMonitor?.remove(id);
+      this.pruneWatches(id);
       this.dirtySources.delete(id);
     }
     this.executableReload?.abort(new Error("Local source was unlinked"));
@@ -401,12 +389,10 @@ export class LocalContent {
     this.options.execution?.close();
     this.unsubscribe();
     clearTimeout(this.timer);
-    this.windowsMonitor?.close();
-    this.windowsTargets.clear();
-    this.dirtySources.clear();
     this.sources.clear();
     this.pending = undefined;
-    for (const stop of this.watchers.values()) stop();
+    this.dirtySources.clear();
+    for (const { watcher } of this.watchers.values()) watcher.close();
     this.watchers.clear();
   }
 
@@ -421,47 +407,58 @@ export class LocalContent {
     };
   }
 
-  private watchPath(path: string, paths: Set<string>): void {
-    if (this.closed || this.windowsMonitor) return;
-    paths.add(path);
-    if (this.watchers.has(path)) return;
+  private watchDirectory(source: LocalSource, path: string, paths: Set<string>, identity?: string): void {
+    if (this.closed || this.revoking.has(source.id)) return;
+    const key = identity ? `${path}\0${identity}` : path;
+    paths.add(key);
+    const existing = this.watchers.get(key);
+    if (existing) {
+      existing.sources.add(source.id);
+      return;
+    }
+    const sources = new Set([source.id]);
+    const onChange = () => {
+      if (this.closed || !sources.size) return;
+      for (const id of sources) this.dirtySources.add(id);
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        this.reloadWhenIdle();
+      }, WATCH_DELAY_MS);
+      this.timer.unref();
+    };
     try {
-      const onChange = () => this.scheduleReload();
-      const watcher = watch(path, { persistent: false }, onChange);
-      this.watchers.set(path, () => watcher.close());
+      // Windows may refuse to rename or delete the watched root itself. Unlink or
+      // close Ave to release the handle. Entries inside the root can still change.
+      const watcher = watch(path, { persistent: false, recursive: this.recursiveWatch }, onChange);
+      this.watchers.set(key, { watcher, sources });
       watcher.on("error", () => {
+        if (this.watchers.get(key)?.watcher !== watcher) return;
         watcher.close();
-        this.watchers.delete(path);
-        this.scheduleReload();
+        this.watchers.delete(key);
+        sources.clear();
       });
     } catch {
       // Manual reload remains available when watchers cannot be opened.
     }
   }
 
-  private scheduleReload(sourceId?: string): void {
-    if (this.closed || (sourceId && this.revoking.has(sourceId))) return;
-    if (sourceId) this.dirtySources.add(sourceId);
-    this.reloadReady = false;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.reloadReady = true;
-      this.reloadWhenIdle();
-    }, WATCH_DELAY_MS);
-    this.timer.unref();
+  private pruneWatches(id: string, retained?: ReadonlySet<string>): void {
+    for (const [key, { watcher, sources }] of this.watchers) {
+      if (retained?.has(key)) continue;
+      sources.delete(id);
+      if (sources.size) continue;
+      watcher.close();
+      this.watchers.delete(key);
+    }
   }
 
   private reloadWhenIdle(): void {
-    if (this.closed || !this.reloadReady || (this.windowsMonitor && this.options.activity.isBusy())) return;
-    this.reloadReady = false;
+    if (this.closed || this.timer || !this.dirtySources.size || this.options.activity.isBusy()) return;
     void this.serialize(async () => {
-      if (this.windowsMonitor && this.options.activity.isBusy()) {
-        this.reloadReady = true;
-        return;
-      }
-      const dirty = this.windowsMonitor ? new Set(this.dirtySources) : undefined;
+      if (this.timer || !this.dirtySources.size || this.options.activity.isBusy()) return;
+      const dirty = new Set(this.dirtySources);
       this.dirtySources.clear();
-      if (dirty?.size === 0) return;
       await this.refresh(false, dirty);
     }).catch((error: unknown) => {
       for (const source of this.sources.values()) source.warning = message(error);
@@ -469,34 +466,25 @@ export class LocalContent {
   }
 
   private async refresh(explicitReload = false, dirty?: ReadonlySet<string>): Promise<Array<{ source: LocalSource; key: string; item: LocalExecutionCandidate }>> {
-    if (!dirty && this.windowsMonitor) {
+    if (!dirty) {
       clearTimeout(this.timer);
-      this.reloadReady = false;
+      this.timer = undefined;
       this.dirtySources.clear();
     }
-    await this.checkPolicy();
-    if (dirty && this.options.activity.isBusy()) {
-      for (const id of dirty) this.dirtySources.add(id);
-      this.reloadReady = true;
-      return [];
-    }
     this.pending = undefined;
-    const watched = new Set<string>();
-    for (const source of [...this.sources.values()]) {
-      if (this.revoking.has(source.id) || (dirty && !dirty.has(source.id))) continue;
-      await this.refreshSource(source, watched, explicitReload);
-    }
-    for (const [path, stop] of this.watchers) {
-      if (watched.has(path)) continue;
-      stop();
-      this.watchers.delete(path);
-    }
-    if (this.windowsMonitor) {
-      const movable = [...this.sources.values()].flatMap((source) => [
-        source.path, ...(source.root ? [source.root.root.path] : []),
-        ...[...source.candidates.values()].map(({ folder }) => folder.root.path),
-      ]);
-      await this.windowsMonitor.update(this.windowsTargets, movable, explicitReload);
+    await this.checkPolicy();
+    for (const source of this.sources.values()) {
+      if (this.closed || this.revoking.has(source.id) || (dirty && !dirty.has(source.id))) continue;
+      if (dirty && this.options.activity.isBusy()) {
+        this.dirtySources.add(source.id);
+        continue;
+      }
+      const watched = new Set<string>();
+      try {
+        await this.refreshSource(source, watched, explicitReload);
+      } finally {
+        this.pruneWatches(source.id, watched);
+      }
     }
     this.options.execution?.retireUnavailable();
     const candidates = this.preparePublication();
@@ -517,9 +505,6 @@ export class LocalContent {
     const failedCandidates = new Set<string>();
     source.failedCandidates = failedCandidates;
     let root: FolderTree;
-    const directories = this.windowsMonitor ? new Map<string, FolderIdentity>() : undefined;
-    const targets: WindowsLocalContentTarget[] = [];
-    this.windowsTargets.delete(source.id);
     try {
       const binding = source.registration?.workspace;
       if (binding) {
@@ -530,7 +515,7 @@ export class LocalContent {
         source.workspaceRoot = workspace;
       }
       const previous = source.root;
-      root = await this.open(source, source.path, directories);
+      root = await this.open(source, source.path);
       const registration = source.registration;
       if ((previous && !sameRoot(previous, root)) || (registration?.physicalPath && (registration.physicalPath !== root.root.path || registration.identity !== localFolderRegistrationIdentity(root)))) {
         source.candidates.clear();
@@ -543,7 +528,7 @@ export class LocalContent {
         if (binding && (!this.options.workspaceAllowed?.(binding.path) || !source.workspaceRoot || !localFolderIsCurrent(source.workspaceRoot))) {
           throw new Error("Workspace admission changed during local reload");
         }
-        const readmitted = await this.open(source, source.path, directories);
+        const readmitted = await this.open(source, source.path);
         if (!sameRoot(root, readmitted)) throw new Error("Local folder changed during reload");
         root = readmitted;
       }
@@ -553,25 +538,24 @@ export class LocalContent {
       source.admitted = false;
       source.candidates.clear();
       if ((source.automatic || source.registration?.physicalPath === null) && missing(error) && !source.root) {
+        if (this.recursiveWatch) return;
         const parent = await this.open(source, dirname(source.path)).catch(() => null);
-        const anchor = parent ?? source.workspaceRoot ?? await this.open(source, dirname(dirname(source.path))).catch(() => null);
-        if (this.windowsMonitor) {
-          const path = win32.normalize(source.path);
-          const anchorPath = anchor?.root.path;
-          const relative = anchorPath && win32.relative(anchorPath, path);
-          if (!this.closed && !this.revoking.has(source.id)) this.windowsTargets.set(source.id, [{
-            path, missing: true,
-            ...(relative && !relative.startsWith("..") && !win32.isAbsolute(relative) ? { parent: anchorPath } : {}),
-          }]);
-        } else if (anchor) this.watchPath(anchor.root.path, watched);
+        if (parent) this.watchDirectory(source, parent.root.path, watched);
+        else if (source.workspaceRoot) this.watchDirectory(source, source.workspaceRoot.root.path, watched);
+        else {
+          const ancestor = await this.open(source, dirname(dirname(source.path))).catch(() => null);
+          if (ancestor) this.watchDirectory(source, ancestor.root.path, watched);
+        }
         return;
       }
       source.warning = message(error);
       return;
     }
-    this.watchPath(root.root.path, watched);
-    if (!source.studioGuard && source.path !== root.root.path) this.watchPath(dirname(source.path), watched);
-    if (source.studioGuard) this.watchPath(dirname(root.root.path), watched);
+    this.watchDirectory(source, root.root.path, watched, this.recursiveWatch ? localFolderRegistrationIdentity(root) : undefined);
+    if (!this.recursiveWatch) {
+      if (!source.studioGuard && source.path !== root.root.path) this.watchDirectory(source, dirname(source.path), watched);
+      if (source.studioGuard) this.watchDirectory(source, dirname(root.root.path), watched);
+    }
     const observed = new Map<string, PackageObservation>();
     try {
       const stillComplete = await source.studioGuard?.();
@@ -582,22 +566,19 @@ export class LocalContent {
         for (const key of source.candidates.keys()) if (key !== "") source.candidates.delete(key);
       } else {
         observed.set(this.executionName(source, "", root, root), { key: "", folder: root, content: undefined });
-        await this.captureChildren(source, root, watched, observed, failedCandidates, directories, targets);
+        await this.captureChildren(source, root, watched, observed, failedCandidates);
       }
     } catch (error) {
       source.warning = message(error);
       source.captureFailed = true;
     }
-    if (source.captureFailed || !observed.size) return;
     await this.checkPolicy();
-    if (this.closed || !this.sourceIsAdmitted(source)) return;
-    if (directories) {
-      targets.push({ path: root.root.path, root: root.root, directories, studio: !!source.studioGuard });
-      if (!source.studioGuard && windowsPathKey(source.path) !== windowsPathKey(root.root.path)) {
-        targets.push({ path: win32.normalize(source.path) });
-      }
-      this.windowsTargets.set(source.id, targets);
+    if (!this.sourceIsAdmitted(source)) {
+      watched.clear();
+      return;
     }
+    // Retain the admitted root even when parsing failed so the next save can recover.
+    if (source.captureFailed || !observed.size) return;
     await this.options.execution?.reconcileReceipts(({ sourceId, pluginId }) => {
       const observation = sourceId === source.id ? observed.get(pluginId) : undefined;
       return observation && this.sourceIsAdmitted(source) && this.candidateIsAdmitted(source, observation.key, observation.folder)
@@ -608,7 +589,6 @@ export class LocalContent {
   private async captureChildren(
     source: LocalSource, root: FolderTree, watched: Set<string>,
     observed: Map<string, PackageObservation>, failedCandidates: Set<string>,
-    directories: Map<string, FolderIdentity> | undefined, targets: WindowsLocalContentTarget[],
   ): Promise<void> {
     const children = (await root.localEntries()).filter(({ kind }) => kind === "directory" || kind === "link");
     if (children.length > SOURCE_LIMIT) throw new Error("Too many local package folders; link an individual package");
@@ -617,9 +597,8 @@ export class LocalContent {
     for (const key of source.candidates.keys()) if (!present.has(key)) source.candidates.delete(key);
     for (const { name } of children) {
       let folder: FolderTree;
-      const childDirectories = directories && new Map<string, FolderIdentity>();
       try {
-        folder = await this.open(source, join(source.path, name), childDirectories);
+        folder = await this.open(source, join(source.path, name));
       } catch (error) {
         source.warning = message(error);
         source.candidates.delete(name);
@@ -631,19 +610,10 @@ export class LocalContent {
       const pluginId = this.executionName(source, name, root, folder);
       const previous = source.candidates.get(name);
       if (previous && !sameRoot(previous.folder, folder)) source.candidates.delete(name);
-      this.watchPath(folder.root.path, watched);
+      if (!this.recursiveWatch) this.watchDirectory(source, folder.root.path, watched);
       try {
         const content = await this.acceptCandidate(source, name, folder, await captureLocalCandidate(folder, source.kind), watched);
         observed.set(pluginId, { key: name, folder, content });
-        if (directories && childDirectories && source.candidates.has(name)) {
-          const path = windowsPathKey(folder.root.path);
-          const parent = windowsPathKey(root.root.path);
-          if (path === parent || path.startsWith(`${parent}\\`)) {
-            for (const [entry, identity] of childDirectories) directories.set(entry, identity);
-          } else {
-            targets.push({ path: folder.root.path, root: folder.root, directories: childDirectories });
-          }
-        }
       } catch (error) {
         source.warning = message(error);
         failedCandidates.add(name);
@@ -657,8 +627,8 @@ export class LocalContent {
       return;
     }
     const files = capture.kind === "plugin" ? capture.record.installFiles() : capture.files;
-    if (process.platform !== "win32") {
-      for (const file of files) this.watchPath(dirname(join(folder.root.path, file.path)), watched);
+    if (!this.recursiveWatch) {
+      for (const file of files) this.watchDirectory(source, dirname(join(folder.root.path, file.path)), watched);
     }
     const bytes = files.reduce((size, { data }) => size + data.length, 0);
     const retained = [...this.sources.values()].reduce((size, item) =>
@@ -740,7 +710,7 @@ export class LocalContent {
   }
 
   private publishWhenIdle(): void {
-    if (this.closed || this.options.activity.isBusy() || this.dirtySources.size || !this.pending) return;
+    if (this.closed || this.options.activity.isBusy() || !this.pending) return;
     const publish = this.pending;
     this.pending = undefined;
     publish();

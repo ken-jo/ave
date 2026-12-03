@@ -71,6 +71,7 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
         <span id={profileScopeLabel}>{t("pluginStudio.profileScope")}</span>
       </div>
     </div>
+    <p className="text-sm text-muted-foreground">{t("pluginStudio.windowsLocalFolderHelp")}</p>
     {failed && <p role="alert">{t("pluginStudio.localContentFailed")}</p>}
     <ul className="space-y-2">
       {sources.map((source) => <li key={source.id} className="space-y-1 rounded border p-2 text-sm">

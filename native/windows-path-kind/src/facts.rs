@@ -1,4 +1,4 @@
-use crate::pin::{Facts, observe_local, pin, pin_local, verify};
+use crate::pin::{Facts, pin, pin_local, verify};
 use crate::security::{self, Descriptor};
 use crate::windows::*;
 use std::fmt::Write;
@@ -318,7 +318,7 @@ pub(crate) fn held_reply(facts: &[Facts], limit: usize) -> Option<String> {
 }
 
 fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
-    let (mut parent, mut content, mut framed, mut access, mut observe) = (false, false, false, false, false);
+    let (mut parent, mut content, mut framed, mut access) = (false, false, false, false);
     let mut operands = args;
     while let Some((flag, rest)) = operands.split_first() {
         if !flag.starts_with(&[45, 45]) {
@@ -330,8 +330,6 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
             content = true;
         } else if dacl && eq(flag, "--access") {
             access = true;
-        } else if !dacl && eq(flag, "--observe-local") {
-            observe = true;
         } else if dacl && !framed && eq(flag, "--stdin") {
             framed = true;
         } else {
@@ -360,7 +358,7 @@ fn batch(args: &[Vec<u16>], dacl: bool) -> Result<String, u8> {
     let mut output = String::from("[");
     for (index, path) in paths.iter().enumerate() {
         let first = index == 0;
-        let pin_path = if observe { observe_local } else if access { pin_local } else { pin };
+        let pin_path = if access { pin_local } else { pin };
         let pinned = pin_path(path, content).ok_or_else(|| {
             diagnose("could not read path facts");
             4_u8

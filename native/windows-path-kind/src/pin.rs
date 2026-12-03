@@ -259,17 +259,7 @@ fn verify_with(pinned: &PinnedPath, capture: bool) -> bool {
 /// The normalized on-disk name of the final component behind `handle`.
 pub fn final_name(handle: Raw) -> Result<Vec<u16>, u32> {
     // VOLUME_NAME_NT with FILE_NAME_NORMALIZED expands short names without DOS drive letters.
-    let mut path = final_path(handle, 2)?;
-    let start = path.iter().rposition(|unit| *unit == 92).map_or(0, |at| at + 1);
-    Ok(path.split_off(start))
-}
-
-pub fn volume_path(handle: Raw) -> Result<Vec<u16>, u32> {
-    // VOLUME_NAME_GUID with FILE_NAME_OPENED avoids mutable DOS drive mappings.
-    final_path(handle, 1 | 8)
-}
-
-fn final_path(handle: Raw, flags: u32) -> Result<Vec<u16>, u32> {
+    let flags = 2;
     let length = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, flags) };
     if length == 0 || length > 32768 {
         return Err(last_error());
@@ -280,7 +270,8 @@ fn final_path(handle: Raw, flags: u32) -> Result<Vec<u16>, u32> {
         return Err(last_error());
     }
     path.truncate(written);
-    Ok(path)
+    let start = path.iter().rposition(|unit| *unit == 92).map_or(0, |at| at + 1);
+    Ok(path.split_off(start))
 }
 
 pub fn redirects(tag: Tag) -> bool {
@@ -289,15 +280,11 @@ pub fn redirects(tag: Tag) -> bool {
 
 pub fn pin(input: &[u16], content: bool) -> Option<PinnedPath> {
     let components = components(input)?;
-    pin_components(&components, content, PinMode::Inspect, open_root)
+    pin_components(&components, content, false, false, open_root)
 }
 
 pub fn pin_local(input: &[u16], content: bool) -> Option<PinnedPath> {
-    pin_local_with(input, content, false, dos_device_mapping, open_volume_root)
-}
-
-pub fn observe_local(input: &[u16], _: bool) -> Option<PinnedPath> {
-    pin_local_with(input, false, true, dos_device_mapping, open_volume_root)
+    pin_local_with(input, content, dos_device_mapping, open_volume_root)
 }
 
 const MAX_SUBST_DEPTH: usize = 8;
@@ -406,7 +393,7 @@ pub(crate) fn pin_capture_with(
     // must name that device. No open traverses the mutable drive letters.
     let volume = volume_guid(&device).ok_or(VolumeEvidence)?;
     let refusal = Cell::new(StaleObject);
-    let pinned = pin_components(&resolved, true, PinMode::Capture, |_, access, share| {
+    let pinned = pin_components(&resolved, true, false, true, |_, access, share| {
         let handle = open_volume_root(&volume, access, share).inspect_err(|_| refusal.set(VolumeEvidence))?;
         if !volume_root_matches(handle.raw(), &device) {
             refusal.set(VolumeEvidence);
@@ -428,7 +415,6 @@ pub(crate) fn pin_capture_with(
 fn pin_local_with(
     input: &[u16],
     content: bool,
-    observe: bool,
     mapping: impl Fn(&[u16]) -> Result<Vec<u16>, u32>,
     open: impl Fn(&[u16], u32, u32) -> Result<Handle, u32>,
 ) -> Option<PinnedPath> {
@@ -449,7 +435,7 @@ fn pin_local_with(
         return None;
     }
     let volume = volume_guid(&device)?;
-    let pinned = pin_components(&components, content, if observe { PinMode::Observe } else { PinMode::Inspect }, |_, access, share| {
+    let pinned = pin_components(&components, content, false, false, |_, access, share| {
         let handle = open(&volume, access, share)?;
         // Check for a changed alias before the first relative child open.
         if !volume_root_matches(handle.raw(), &device) || mapping(drive)? != device {
@@ -462,7 +448,7 @@ fn pin_local_with(
 
 pub fn hold(input: &[u16]) -> Option<(PinnedPath, Vec<u16>)> {
     let mut components = components(input)?;
-    let pinned = pin_components(&components, false, PinMode::Hold, open_root)?;
+    let pinned = pin_components(&components, false, true, false, open_root)?;
     let leaf = pinned.facts.last()?;
     if pinned.handles.len() != components.len() || leaf.tag.attributes & DIRECTORY == 0 {
         return None;
@@ -483,29 +469,19 @@ pub fn leaf_still_pinned(pinned: &PinnedPath, leaf: &[u16]) -> bool {
             })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PinMode {
-    Inspect,
-    Hold,
-    Capture,
-    Observe,
-}
-
 fn pin_components(
     components: &[Vec<u16>],
     content: bool,
-    mode: PinMode,
+    hold: bool,
+    capture: bool,
     open: impl Fn(&[u16], u32, u32) -> Result<Handle, u32>,
 ) -> Option<PinnedPath> {
     // Hold permits writes and traversal while denying delete sharing on every component.
-    let (access, share) = if mode == PinMode::Hold {
+    let (access, share) = if hold {
         (TRAVERSE, SHARE_READ | SHARE_WRITE)
-    } else if mode == PinMode::Observe {
-        (0, SHARE_ALL)
     } else {
         (0, SHARE_READ)
     };
-    let opened_name = matches!(mode, PinMode::Capture | PinMode::Observe);
     let mut pinned = PinnedPath {
         handles: vec![],
         facts: vec![],
@@ -553,8 +529,8 @@ fn pin_components(
             }
             Err(_) => return None,
         };
-        let mut facts = read_facts_with(handle.raw(), opened_name).ok()?;
-        if opened_name {
+        let mut facts = read_facts_with(handle.raw(), capture).ok()?;
+        if capture {
             blocked = facts.tag.attributes & REPARSE != 0;
         } else {
             facts.target = reparse_target(handle.raw(), facts.tag.reparse)?;
@@ -566,7 +542,7 @@ fn pin_components(
         pinned.handles.push(handle);
         pinned.facts.push(facts);
     }
-    verify_with(&pinned, opened_name).then_some(pinned)
+    verify_with(&pinned, capture).then_some(pinned)
 }
 
 #[cfg(feature = "fixture")]
@@ -621,7 +597,7 @@ mod tests {
     fn local_pin_opens_the_proved_volume_guid() {
         let (path, device) = current_path_and_device();
         let volume = volume_guid(&device).unwrap();
-        let pinned = pin_local_with(&path, false, false, dos_device_mapping, |root, access, share| {
+        let pinned = pin_local_with(&path, false, dos_device_mapping, |root, access, share| {
             assert_eq!(root, volume);
             assert!(root.starts_with(&ascii(r"\\?\Volume{")));
             open_volume_root(root, access, share)
@@ -636,7 +612,7 @@ mod tests {
         let volume = volume_guid(&device).unwrap();
         let changed = std::cell::Cell::new(false);
         let mapping = |_: &[u16]| Ok(if changed.get() { ascii(r"\Device\Mup\example\share") } else { device.clone() });
-        let pinned = pin_local_with(&path, false, false, mapping, |root, access, share| {
+        let pinned = pin_local_with(&path, false, mapping, |root, access, share| {
             changed.set(true);
             assert_eq!(root, volume);
             open_volume_root(root, access, share)
@@ -648,12 +624,10 @@ mod tests {
     #[test]
     fn local_pin_refuses_an_initial_remote_mapping_without_a_root_open() {
         let (path, _) = current_path_and_device();
-        for observe in [false, true] {
-            let pinned = pin_local_with(&path, false, observe, |_| Ok(ascii(r"\Device\Mup\example\share")), |_, _, _| {
-                panic!("a remote mapping reached the root open")
-            });
-            assert!(pinned.is_none());
-        }
+        let pinned = pin_local_with(&path, false, |_| Ok(ascii(r"\Device\Mup\example\share")), |_, _, _| {
+            panic!("a remote mapping reached the root open")
+        });
+        assert!(pinned.is_none());
     }
 
     #[test]

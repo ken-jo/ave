@@ -1,8 +1,8 @@
-import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute, win32 } from "node:path";
 import type { Duplex } from "node:stream";
-import { promisify, toUSVString } from "node:util";
+import { toUSVString } from "node:util";
 import { resolveWindowsJobLauncher } from "../main/windows-job-launcher.js";
 import { isWindowsPathKindHelperTimeout, windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { WINDOWS_COMMAND_LINE_LIMIT, windowsCommandLineLength } from "./windows-command-line.js";
@@ -277,22 +277,6 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
 
 export function pinWindowsPaths(paths: readonly string[], options?: { batch?: boolean }): readonly WindowsPathFacts[] {
   return request(paths, "--pin", [], options?.batch);
-}
-
-const execWindowsPathFacts = promisify(execFile);
-
-/** Observe directory metadata on a proved local volume without following reparse points. */
-export async function observeLocalWindowsPath(path: string, signal: AbortSignal): Promise<WindowsPathFacts> {
-  if (!win32.isAbsolute(path)) throw new Error("Windows path facts require absolute paths");
-  signal.throwIfAborted();
-  const flags = ["--observe-local"];
-  const { stdout } = await withPathFactsHelper(flags, helper => execWindowsPathFacts(helper, ["--pin", ...flags, path], {
-    windowsHide: true, encoding: "buffer", timeout: TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
-    maxBuffer: MAX_PATH_FACTS_OUTPUT_BYTES, signal,
-  }));
-  const [facts] = decodeWindowsPathFacts(decodeWindowsNativeReply(stdout), 1, "--pin");
-  if (!facts) throw new Error("Windows directory observation is unavailable");
-  return facts;
 }
 
 /** The job launcher's own record of a held run. "ok": its job was proven empty and the helper confirmed the held directory
