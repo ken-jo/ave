@@ -113,11 +113,11 @@ class WindowsExtensionPlatformRefusedError extends MxcProcessContractError {
 
 export function windowsExtensionPlatformCandidate(options?: { readonly refuseIneligible?: true }): boolean {
   const support = process.platform === "win32" ? getWindowsSandboxSubstrate()?.mxc : undefined;
-  if (support?.state !== "unavailable" || support.containerBackendAbsent !== true
-    || support.platformIncompatibility === undefined) return false;
+  // Boot publishes this marker only after the probe confirms both backend and base API absence.
+  if (support?.state !== "unavailable" || support.containerBackendAbsent !== true) return false;
   if (windowsExtensionBackendAllowsHost(false)) return true;
   if (options?.refuseIneligible && !isWindowsExtensionAccountConfinementActive()) {
-    throw new WindowsExtensionPlatformRefusedError(support.platformIncompatibility);
+    throw new WindowsExtensionPlatformRefusedError("mxc-base-container-unavailable");
   }
   return false;
 }

@@ -111,8 +111,8 @@ vi.mock("../sandbox-capability.js", async (original) => ({
   getExtensionBackendPlan: () => runtime.ready ? runtime.mxcPlan
     : runtime.extensionPlan ?? { selectedBackend: "none", readiness: runtime.readiness },
   getWindowsSandboxSubstrate: () => ({ mxc: {
-    state: "unavailable", containerBackendAbsent: true,
-    platformIncompatibility: runtime.typedPlatformAbsence ? "mxc-base-container-unavailable" : undefined,
+    state: "unavailable", reason: "container-unavailable",
+    ...(runtime.typedPlatformAbsence ? { containerBackendAbsent: true } : {}),
   } }),
 }));
 vi.mock("../asrt-sandbox.js", async (original) => ({
