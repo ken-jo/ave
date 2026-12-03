@@ -103,7 +103,7 @@ export class LocalExtensionExecution {
   }
 
   async decide(id: string, decision: LocalExtensionConsent, workspace: string | undefined, signal: AbortSignal,
-    confirm: (candidate: LocalExtensionCandidate, digest: string) => Promise<boolean>): Promise<void> {
+    askReview: (candidate: LocalExtensionCandidate, digest: string) => Promise<boolean>): Promise<void> {
     const active = [...this.builds.values()].find((item) => item.id === id);
     if (!active?.candidate.source.isCurrent(workspace) || active.capture.receipt.artifactSha256 !== decision.digest
       || (active.failed && decision.action === "use")) {
@@ -123,7 +123,7 @@ export class LocalExtensionExecution {
     }
     if (this.isServing(active)) return;
     this.trust.bindLocalGeneration(owner, decision.digest);
-    if (!this.trust.localRecord(owner) && !await confirm(active.candidate, decision.digest)) return;
+    if (!this.trust.localRecord(owner) && !await askReview(active.candidate, decision.digest)) return;
     signal.throwIfAborted();
     await active.candidate.source.refreshPolicy();
     signal.throwIfAborted();
