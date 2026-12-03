@@ -314,7 +314,8 @@ export async function startTrustedWindowsExtension<T>(
   };
   const configuredDenies = () => {
     input.assertDenyRules?.();
-    assertPathsAllowed([input.command, input.cwd, ...scripts, ...(bootstrap === undefined ? [] : [bootstrap])]);
+    assertPathsAllowed([input.command, input.cwd, ...scripts, ...(bootstrap === undefined ? [] : [bootstrap]),
+      ...(input.limitation?.scope.flatMap(entry => entry.kind === "required-protected-name" ? [entry.denied] : []) ?? [])]);
   };
   configuredDenies();
   input.assertCurrent();

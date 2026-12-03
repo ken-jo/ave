@@ -20,7 +20,7 @@ type PolicyAccess = "rw" | "ro" | "denied";
  * - `protected-name`: the write floor (control names inside write roots, startup and persistence files, Ave's own control files).
  * - `required-write-deny`: a write floor row that is never widened to a parent: denied at its exact path, or watched while its
  *   parent is missing.
- * - `user-deny`: a read deny the user configured. Nothing may be granted at or beneath it, and no `floor-pierce` covers it: a
+ * - `user-deny`: a deny the user configured. Nothing may be granted at or beneath it, and no `floor-pierce` covers it: a
  *   launch whose pierce lies at or beneath one is refused, naming the rule.
  *
  * A reason is exact where the composer knows the origin: the shared and the per-command package composers name each read deny's
@@ -143,8 +143,8 @@ function checkFloor(row: PolicyFloorRow): PolicyFloorRow {
   checkPath(row);
   if (!FLOOR_REASONS.has(row.reason)) refuse(row, "not a floor reason");
   if (row.access !== "denied" && row.access !== "ro") refuse(row, "a floor row never gives access");
-  // The write floor is the only floor a launch may still read.
-  if ((row.access === "ro") !== (row.reason === "protected-name" || row.reason === "required-write-deny")) refuse(row, "floor access");
+  // A configured deny can deny reads or only writes.
+  if (row.reason !== "user-deny" && (row.access === "ro") !== (row.reason === "protected-name" || row.reason === "required-write-deny")) refuse(row, "floor access");
   if (row.reason === "required-write-deny" && !row.literal) refuse(row, "required write deny must be literal");
   return Object.freeze({ ...row });
 }

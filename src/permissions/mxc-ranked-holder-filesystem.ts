@@ -85,11 +85,13 @@ export function inspectMxcProtectedNameLimitation(
       if (!entry) throw first;
       return Object.freeze({ path, fingerprint: obligationIdentity(entry) });
     }));
+    const denyRows = Object.freeze(match.map(({ obligation: { origin } }) =>
+      Object.freeze({ row: stablePath(origin.row), source: origin.source })));
     if (match.every(row => row.requiredWriteDeny === true)) {
-      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "required-protected-name", identities });
+      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "required-protected-name", denyRows, identities });
     } else if (stagingName !== undefined && samePath(denied, stagingName)
       && match.every(row => row.obligation.origin.source === "per-command" && samePath(row.obligation.origin.row, stagingName))) {
-      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "staging", identities });
+      scope.push({ denied: stablePath(denied), grant: stablePath(grant), kind: "staging", denyRows, identities });
     } else {
       throw first;
     }

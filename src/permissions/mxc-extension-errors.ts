@@ -1,3 +1,4 @@
+import type { ObligationSource } from "./admitted-obligation.js";
 import { t } from "../i18n/index.js";
 import { boundedPathDisplay } from "./bounded-path-display.js";
 
@@ -28,6 +29,7 @@ export type ProtectedNameScope = readonly {
   readonly denied: string;
   readonly grant: string;
   readonly kind: "staging" | "required-protected-name";
+  readonly denyRows: readonly Readonly<{ row: string; source: ObligationSource }>[];
   readonly identities: readonly Readonly<{ path: string; fingerprint: string }>[];
 }[];
 

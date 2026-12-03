@@ -1007,12 +1007,14 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
   ]);
   const requiredWrites = new Set(mandatory.windowsRequiredWriteDenies);
   // Only the mandatory floor's own copy of a required row gives way to it; sensitive and configured denies keep their outcome.
-  const writeFloor = literalDenies([...sensitiveWriteDenies, ...admitted.denyWrite,
+  const configuredWriteDenies = literalDenies(admitted.denyWrite, true);
+  const writeFloor = literalDenies([...sensitiveWriteDenies,
     ...mandatory.denyWrite.filter(entry => !requiredWrites.has(typeof entry === "string" ? entry : entry.path))], true);
   const model = buildPolicyModel({
     floors: [
       ...readDenies.map((path) => policyFloorRow(path, "denied", "read-boundary", true)),
       ...writeFloor.map((path) => policyFloorRow(path, "ro", "protected-name", true)),
+      ...configuredWriteDenies.map((path) => policyFloorRow(path, "ro", "user-deny", true)),
       ...[...requiredWrites].map((path) => requiredWriteDenyRow(path)),
       ...protectedFloor.map((path) => policyFloorRow(path, "denied", "secrets", true)),
       // The user's denies stay spellings: a pattern is expanded when the launch is ranked.
@@ -1026,7 +1028,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: PerCommandFilesystem,
     ],
     launchGrants: [],
   });
-  assertSandboxWritePolicySize([...writeFloor, ...requiredWrites], undefined, admitted.denyWrite);
+  assertSandboxWritePolicySize([...new Set([...writeFloor, ...configuredWriteDenies]), ...requiredWrites], undefined, admitted.denyWrite);
   const assertStillValid = (): void => withLocalityDecision(() => {
     for (const entry of [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
       ...(ownershipPins?.allowRead ?? []), ...(ownershipPins?.allowWrite ?? []), ...(namespacePins.allowRead ?? [])]) {

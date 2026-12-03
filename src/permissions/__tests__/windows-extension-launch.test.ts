@@ -76,7 +76,7 @@ const runtime = vi.hoisted(() => {
     projectIdentity: undefined as { root: string; fileId: string } | undefined,
     imageAlias: undefined as { path: string; target: string } | undefined,
     resourcePath: undefined as string | undefined,
-    revisions: new Map<string, string>(), deniedPaths: [] as string[],
+    revisions: new Map<string, string>(), deniedPaths: [] as string[], deniedWritePaths: [] as string[],
   };
 });
 vi.mock("node:child_process", async original => {
@@ -120,6 +120,7 @@ vi.mock("../sandbox-capability.js", async (original) => ({
 vi.mock("../asrt-sandbox.js", async (original) => ({
   ...await original<typeof import("../asrt-sandbox.js")>(),
   getUserReadDenies: () => runtime.deniedPaths,
+  getUserWriteDenies: () => runtime.deniedWritePaths,
 }));
 vi.mock("../windows-extension-release-gate.js", async (original) => ({
   ...await original<typeof import("../windows-extension-release-gate.js")>(),
@@ -177,6 +178,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     () => startTrustedWindowsExtension(start, startMxc));
   beforeEach(() => {
     runtime.deniedPaths = [];
+    runtime.deniedWritePaths = [];
     cwd = mkdtempSync(join(tmpdir(), "ordinary-windows-start-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
@@ -710,6 +712,45 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask.mock.calls[0]?.[0][0]?.trustedWindows?.runOnceOnly).toBeUndefined();
   });
 
+  function setupProtectedNameLimitation() {
+    runtime.ready = true;
+    runtime.resourcePath = cwd;
+    const supervisor = join(cwd, "app.asar", "dist", "src", "main", "mxc-extension-supervisor.js");
+    mkdirSync(join(cwd, "app.asar.unpacked", "node_modules"), { recursive: true });
+    mkdirSync(join(supervisor, ".."), { recursive: true });
+    writeFileSync(supervisor, "fixture supervisor");
+    const deny = join(cwd, ".ave", "commands");
+    const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
+      { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
+    ]);
+    startMxc.mockRejectedValue(limitation);
+    return limitation;
+  }
+
+  it("refuses saved host trust after a configured write deny overlaps the protected name", async () => {
+    const limitation = setupProtectedNameLimitation();
+    const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>()
+      .mockImplementation(async ([request]) => new Map([[request!.key, "trust-definition"]]));
+    setExtensionStartAsker({ ask, notify: () => {} });
+    const create = vi.fn();
+    runtime.spawn.mockImplementation(async (admission: { assertCreate(): void }) => {
+      admission.assertCreate();
+      create();
+      throw new Error("Fixture reached create");
+    });
+
+    await expect(begin({ ...input(), limitation })).rejects.toThrow("Fixture reached create");
+    expect(runtime.revisions.size).toBe(1);
+    create.mockClear();
+    runtime.spawn.mockClear();
+
+    runtime.deniedWritePaths = [limitation.denied];
+    await expect(begin({ ...input(), limitation })).rejects.toThrow();
+    expect(create).not.toHaveBeenCalled();
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledOnce();
+  });
+
   it.each(["before the offer", "at helper readiness"] as const)("refuses a protected-name host launch with a supervisor missing %s", async when => {
     runtime.ready = true;
     runtime.resourcePath = cwd;
@@ -719,7 +760,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     if (when === "at helper readiness") writeFileSync(supervisor, "fixture supervisor");
     const deny = join(cwd, ".ave", "commands");
     const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(deny, cwd), [
-      { denied: deny, grant: cwd, kind: "required-protected-name", identities: [] },
+      { denied: deny, grant: cwd, kind: "required-protected-name", denyRows: [], identities: [] },
     ]);
     startMxc.mockRejectedValueOnce(limitation);
     const create = vi.fn();

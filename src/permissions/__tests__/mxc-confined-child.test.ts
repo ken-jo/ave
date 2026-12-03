@@ -13,6 +13,7 @@ import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-fi
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { drainMxcHolderLifetimes } from "../mxc-holder-lifetime.js";
 import { planWindowsExtensionHolder } from "../mxc-extension-readiness.js";
+import { buildPolicyModel, policyFloorRow, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
 import { mxcPolicyModel } from "../../__tests__/support/mxc-policy-rows.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import { t } from "../../i18n/index.js";
@@ -387,8 +388,27 @@ describe("native confined holder admission", () => {
     });
     await expect(start).rejects.toMatchObject(supervisorPresent
       ? { code: "writable-deny-ancestor", denied: deny, grant: "D:\\work",
-        scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name" }] }
+        scope: [{ denied: deny, grant: "D:\\work", kind: "required-protected-name", denyRows: [{ row: deny, source: "floor" }] }] }
       : { name: "MxcCapabilityUnavailableError", message: "Native extension supervisor is unavailable" });
+    expect(state.lease).not.toHaveBeenCalled();
+    expect(state.spawn).not.toHaveBeenCalled();
+  });
+
+  it("refuses a host limitation when a second write deny overlaps a required protected name", async () => {
+    const work = "D:\\work";
+    const deny = win32.join(work, ".ave", "commands");
+    state.missing.add(deny);
+    state.admit.mockReturnValueOnce({ model: buildPolicyModel({
+      floors: [policyFloorRow(deny, "ro", "user-deny", true), requiredWriteDenyRow(deny)],
+      userGrants: [], launchGrants: [],
+      extensionManifests: [policyGrantRow(work, "rw", "extension-manifest", true),
+        policyGrantRow("C:\\runtime", "ro", "extension-manifest", true),
+        policyGrantRow("C:\\Windows", "ro", "extension-manifest", true)],
+    }), assertStillValid: state.validate });
+    const start = spawnMxcConfinedChild({
+      ...spec(), egressOwner: { kind: "worker", role: "plugin-child", pluginId: "sample" },
+    });
+    await expect(start).rejects.toMatchObject({ name: "MxcWritableDenyAncestorError", denied: deny });
     expect(state.lease).not.toHaveBeenCalled();
     expect(state.spawn).not.toHaveBeenCalled();
   });
