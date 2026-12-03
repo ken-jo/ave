@@ -67,7 +67,7 @@ export async function setupMarketplace(ctx: BootContext): Promise<void> {
     clearWildcardConfigOverride: (keys) => pluginRuntime.clearWildcardConfigOverride(keys),
     listPluginIds: () => pluginRuntime.listPluginIds(),
     restartPlugin: async (pid) => {
-      await pluginRuntime.restartPlugin(pid);
+      await pluginRuntime.restartPlugin(pid, { wildcardConfigOnly: true });
     },
     cancelPendingRestarts: () => pluginRuntime.cancelAllPendingRestarts(),
   });

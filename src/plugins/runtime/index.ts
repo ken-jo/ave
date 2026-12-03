@@ -6128,10 +6128,16 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
 
   async restartPlugin(
     pluginId: string,
-    opts: { skipPreparation?: boolean; throwOnFailure?: boolean } = {},
+    opts: { skipPreparation?: boolean; throwOnFailure?: boolean; wildcardConfigOnly?: boolean } = {},
   ): Promise<RestartPluginResult> {
     const canonicalPluginId = this.resolveKnownPluginId(pluginId);
-    if (this.plugins.get(canonicalPluginId)?.localCapture) throw new Error("Reload local content to restart a local build");
+    const requiresRestart = () => {
+      if (!this.plugins.get(canonicalPluginId)?.localCapture) return true;
+      // Linked builds receive only source-qualified overrides.
+      if (opts.wildcardConfigOnly) return false;
+      throw new Error("Reload local content to restart a local build");
+    };
+    if (!requiresRestart()) return undefined;
     this.assertPluginLifecycleAvailable(canonicalPluginId);
     if (!this.plugins.has(canonicalPluginId)
       && this.loadFailureInfo.get(canonicalPluginId)?.installFailureKind === "sandbox-grant-outside-ceiling") {
@@ -6155,6 +6161,8 @@ class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     const cancellation = this.createPendingRestartCancellation();
     this.pendingRestartCancellations.set(canonicalPluginId, cancellation);
     const restart = withPluginInstallLock(canonicalPluginId, async () => {
+      // The selected source can change while the restart waits for the lock.
+      if (!requiresRestart()) return undefined;
       this.clearCapabilityBlockedRetry(
         canonicalPluginId,
         `plugin '${canonicalPluginId}' capability dependency wait was cancelled by restart`,

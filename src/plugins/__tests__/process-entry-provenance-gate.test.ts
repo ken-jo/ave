@@ -277,6 +277,17 @@ it("installs a folder marketplace extension after stopping a linked build with t
   }
 });
 
+it("keeps the active linked generation serving after a wildcard config refresh", async () => {
+  const { runtime } = await startLinkedExtension();
+  const active = runtime.getRuntimeGenerationProjection(LINKED_EXTENSION_ID);
+  expect(active?.localCapture).toBeDefined();
+  runtime.setWildcardConfigOverride({ hostApiVendor: "fixture-vendor" });
+  await expect(runtime.restartPlugin(LINKED_EXTENSION_ID, { wildcardConfigOnly: true })).resolves.toBeUndefined();
+  expect(runtime.getRuntimeGenerationProjection(LINKED_EXTENSION_ID)?.activationId).toBe(active?.activationId);
+  expect(await runtime.call(LINKED_EXTENSION_TOOL)).toEqual({ greeting: "v1" });
+  await expect(runtime.restartPlugin(LINKED_EXTENSION_ID)).rejects.toThrow("Reload local content");
+});
+
 it("switches an installed extension to a consented local entry and restores the installed payload", async () => {
   setIsPackaged(true);
   const tool = { name: "read_build", inputSchema: { type: "object" as const, properties: {} } };
