@@ -1363,6 +1363,41 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(retireIncumbent).toHaveBeenCalledTimes(when === "before approval" ? 0 : 1);
   });
 
+  it.each(["platform absence", "protected-name limitation"] as const)(
+    "creates no target when backend loss is reported while the desktop card awaits an answer for %s",
+    async cause => {
+      const limitation = cause === "protected-name limitation" ? setupProtectedNameLimitation() : undefined;
+      const observation = observeWindowsBackend("container", "extension");
+      const offered = deferred<string>();
+      const decision = deferred<ReadonlyMap<string, "yes">>();
+      const ask = vi.fn<NonNullable<Parameters<typeof setExtensionStartAsker>[0]>["ask"]>(([request]) => {
+        offered.resolve(request!.key);
+        return decision.promise;
+      });
+      setExtensionStartAsker({ ask, notify: () => {} });
+      const create = vi.fn();
+      runtime.spawn.mockImplementation(async (admission: { beforeCreate(): Promise<void>; assertCreate(): void }) => {
+        await admission.beforeCreate();
+        admission.assertCreate();
+        create();
+        throw new Error("Fixture reached create");
+      });
+      const launch = begin({ ...input(), ...(limitation ? { limitation } : {}) });
+      const earlySettlement = () => { throw new Error("Launch settled before offering the card"); };
+      const key = await Promise.race([offered.promise, launch.then(earlySettlement, earlySettlement)]);
+      try {
+        expect(reportWindowsBackendLoss(observation)).toBe(true);
+      } finally {
+        decision.resolve(new Map([[key, "yes"]]));
+        await expect(launch).rejects.toThrow();
+      }
+      expect(ask).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect(startMxc).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["before the offer", "at helper readiness"] as const)("refuses a protected-name host launch with a supervisor missing %s", async when => {
     runtime.ready = true;
     runtime.resourcePath = cwd;
