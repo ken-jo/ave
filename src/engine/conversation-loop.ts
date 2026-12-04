@@ -466,8 +466,9 @@ export class ConversationLoop {
   }
 
   buildProviderMessages(history: GenericMessage[], sessionId = this.sessionId): GenericMessage[] {
-    if (this.deps.disableSessionPersistence || sessionId !== this.sessionId) return history;
-    const records = this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
+    const records = this.deps.disableSessionPersistence || sessionId !== this.sessionId
+      ? []
+      : this.deps.memoryManager.sessions.listScheduleRunRecords?.(sessionId) ?? [];
     return projectScheduleRunHistory(history, records);
   }
 

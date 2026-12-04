@@ -13,6 +13,7 @@ import {
 } from "../shared/compact-status.js";
 import { t } from "../i18n/index.js";
 import { neutralizeFenceClose } from "../shared/fence-sanitizer.js";
+import { stripScheduleResultEnvelopes } from "./turn/schedule-run-context.js";
 
 const log = createLogger("compact");
 
@@ -348,6 +349,7 @@ async function archiveDroppedMessages(
 /** Archive oldest messages until their combined input fits; per-message limits cannot bound their sum. */
 async function dropOldestUntilUnderBudget(
   toCompact: GenericMessage[],
+  originalMessages: GenericMessage[],
   budget: number,
   sessionId: string,
   compactNum: number,
@@ -362,7 +364,7 @@ async function dropOldestUntilUnderBudget(
   if (currentTotal <= budget) {
     return { messages: toCompact, droppedCount: 0, clippedCount: 0, truncatedDir: "" };
   }
-  const dropped: GenericMessage[] = [];
+  let droppedCount = 0;
   const surviving = [...toCompact];
   // Token cursor order must stay aligned with oldest-first message removal.
   let cursor = 0;
@@ -370,21 +372,21 @@ async function dropOldestUntilUnderBudget(
   while (currentTotal > budget && surviving.length > 1) {
     const oldest = surviving.shift();
     if (oldest === undefined) break;
-    if (oldest.meta?.requestOnly !== true) dropped.push(oldest);
+    if (oldest.meta?.requestOnly !== true) droppedCount++;
     currentTotal -= perMessageTokens[cursor];
     cursor += 1;
   }
-  const droppedCount = dropped.length;
   let clippedCount = 0;
   if (clipSingleton && currentTotal > budget && surviving[0]) {
     const last = surviving[0];
-    dropped.push(last);
     // Three UTF-16 units per estimated token is conservative for both supported estimator weights; reserve the archive marker.
     const maxChars = Math.max(0, Math.floor((budget - 64) * 3));
     const tail = maxChars > 0 ? extractMessageText(last).slice(-maxChars) : "";
     surviving[0] = rebuildMessageWithText(last, `[earlier content archived]\n${tail}`);
     clippedCount = 1;
   }
+  // Archive the original rows while computing the recap budget from the provider projection.
+  const dropped = originalMessages.slice(0, droppedCount + clippedCount);
   const truncatedDir = await archiveDroppedMessages(dropped, sessionId, compactNum, "precompact-drop");
   return { messages: surviving, droppedCount, clippedCount, truncatedDir };
 }
@@ -456,6 +458,7 @@ export async function compactWithBoundary(
   const recapMessages = projected.slice(0, lastCompacted + 1);
   const reverseBudgetResult = await dropOldestUntilUnderBudget(
     recapMessages,
+    toCompact,
     llmInputBudget,
     sessionId,
     compactNum,
@@ -469,17 +472,17 @@ export async function compactWithBoundary(
   let summary: ParsedCompactSummary | null = null;
   let lastRawText = "";
   for (let attempt = 0; attempt <= MAX_PARSE_RETRY; attempt++) {
-    const text = await callSummaryLLM({
+    const text = stripScheduleResultEnvelopes(await callSummaryLLM({
       memoryReviewer,
       conversationText,
       compactNum,
       abortSignal,
       ...(focus !== undefined ? { focus } : {}),
       ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
-    });
+    }));
     lastRawText = text;
     const parsed = parseSummary(text);
-    if (!parsed.raw) {
+    if (parsed.raw === undefined) {
       summary = parsed;
       break;
     }
