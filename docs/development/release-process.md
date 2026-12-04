@@ -133,8 +133,8 @@ adding secrets to this unsigned workflow.
 | `n1` | `pluginHandshake`, `mcpInitializeCallStop`, `trustedHookEvent`, `physicalCwd`, `effectiveToken`, `treeTeardown` |
 | `n2` | `firstDecision`, `exactTrustReuse`, `revocation`, `definitionOrGenerationChange`, `denial`, `staleApproval`, `cancellation`, `replacement`, `noUnauthorizedOrDuplicateStarts`, `eligibleCasesChooseMxc` |
 
-Row 13 requires creator-bound image evidence and lifetime denial across
-host renames. Certification remains blocked while either proof is unavailable.
+Use the [Row 13 filesystem evidence rule](../design/windows-extension-policy-contract.md#row-13-filesystem-evidence)
+to assess the mapped-image match and verify cleanup.
 A hosted runner that cannot qualify supplies an unavailable receipt. Native
 acceptance would then need an owner-approved isolated desktop with authorized
 runner policy. The workflow uses hosted runners.

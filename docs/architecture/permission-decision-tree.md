@@ -255,7 +255,7 @@ Notes that are part of the contract:
   cannot tell about, since what it withholds is not exact.
   The macOS and Linux shell's saved-session read is the one exception: a user's deny over it, or inside it, withholds what it
   matches instead of refusing every command, and the command result names that rule once per session.
-- Every Windows deny row must be admitted at the path it names before any later lookup, and under the 2026-12-04 owner decision Row 13 claims only PID-based post-launch image observation, with no pre-launch image-identity proof and no name-based deny that follows an object renamed by a same-user host process while the holder lives. A row that cannot
+- Unenforceable Windows deny: every Windows deny row is admitted to the object it names before any later lookup. A row that cannot
   be admitted (a share, mapped drive or link to a remote target, a device, an unclassifiable reparse point, an incomplete walk, a
   missing helper, a glob whose static base cannot carry the deny) is never dropped or withheld around: boot refuses confinement and
   host shells take the same `sandbox-unavailable` floor (no-confinement floor above). The card names a network location only when every refused row is a
@@ -266,6 +266,11 @@ Notes that are part of the contract:
 - **Network destination classes:** Shell egress sends public and local destinations through ordinary network policy. A name that resolves to a local address (loopback or private) is treated as local. When policy requires a fresh ask, local approvals have in-memory scopes only. A grant must match both the destination and its class. Reserved destinations (link-local, metadata, unspecified, multicast) are denied whether named by literal or resolved address. Host fetch requires an explicit private-network grant for private addresses even when the host is allow-listed. Loopback requires its own allow-listed literal. In the unattended lane local and reserved destinations are both denied.
 - **Windows raw IP evidence:** Card E(ii), “proxy-mode evidence accepted” (owner decision 2026-11-28), allows a container T6 no-route result (`10051` or `10065`) to count as structural `rawIp` evidence even with `S-1-15-3-3` present only when a host lookup confirms no IPv6 route to the T6 target. The same proxy-configured probe must read the proxy's `403` and have the host record the refusal nonce, receive `10013` on the host LAN IPv4 target (TL), and measure no UDP arrival. A route-capable host requires direct T6 refusal for proxy-mode evidence. An unknown host route leaves the proxy-mode exception unavailable.
 - **Launch admission (outside this tree):** starting a confined process can be refused before any tool call reaches this tree. The refusals are a closed list: a backend that rejected the start or is not ready for it; a grant beyond the extension's own roots or its catalog, or one that pierces the sensitive floor or reaches host-only storage; a state directory that is a link or that the process names itself; a restart after an exit that could not be verified; a grant of a volume root, or an admitted root under a denied path; a deny that cannot be resolved or applied; a launcher that is missing or not the pinned build; a proxy that is not loopback, a working directory outside the grants, or an incomplete environment; an Ave home that is a link or cannot be listed; an identity that changed. Each refusal names its cause. A refusal never substitutes another route. Not yet implemented: one stable reason code for every refusal.
+
+Row 13 requires a PID-based post-launch match of the mapped image to the held
+image and verified cleanup, with no claim of pre-launch image-identity proof
+or of name-based denies following an object renamed by a same-user host
+process while the holder lives.
 
 ## Mode behaviour matrix (owner clarification 2026-10-30)
 

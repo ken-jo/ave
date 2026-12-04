@@ -232,7 +232,12 @@ and executable hash must be unchanged. Both executable observations record
 ordinary ancestors and image leaf with read-only sharing and checks the install
 chain and ACLs. It derives the native volume and path from the held leaf handle
 and checks that reopening the exact SDK token yields the same file identity.
-Under the 2026-12-04 owner decision, these checks cover Ave's own opens for both SDK calls, and Row 13 claims only PID-based post-launch image observation, with no pre-launch image-identity proof and no name-based deny that follows an object renamed by a same-user host process while the holder lives.
+These checks cover Ave's own opens for both SDK calls.
+
+Row 13 requires a PID-based post-launch match of the mapped image to the held
+image and verified cleanup, with no claim of pre-launch image-identity proof
+or of name-based denies following an object renamed by a same-user host
+process while the holder lives.
 
 If an SDK lookup resolves `GLOBALROOT` through the caller's effective logon
 device map, an ordinary medium-integrity peer in the same logon session that
