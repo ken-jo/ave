@@ -264,7 +264,8 @@ export function TerminalObservationCommands({ observation, commands = observatio
               <span className="min-w-0 flex-1 truncate font-mono" title={command.command}>{command.command}</span>
               {command.outputAvailability === "withheld-user-input"
                 ? <span className="shrink-0 text-muted-foreground" data-testid="terminal-observation-withheld-marker">{t("terminalObservation.outputWithheldShort")}</span> : null}
-              <span className="shrink-0 text-muted-foreground">{t(`terminalObservation.status.${command.status}`)}</span>
+              {command.status === "not-run" ? null
+                : <span className="shrink-0 text-muted-foreground">{t(`terminalObservation.status.${command.status}`)}</span>}
               <span className="shrink-0 font-mono text-muted-foreground">{elapsedSeconds(command, now)}s</span>
               <span className="flex w-full min-w-0 gap-2 pl-3 text-tiny text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate font-mono" title={command.cwd} data-testid="terminal-observation-cwd">{command.cwd}</span>

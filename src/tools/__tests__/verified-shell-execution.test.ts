@@ -529,10 +529,11 @@ it.each((["bash", "powershell"] as const).flatMap((dialect) => [false, true].fla
       return completedChild(JSON.stringify(parsedCommandResponse(command, ["git", "log", "HEAD"])));
     }
     started = true;
-    return completedChild("checked private log\n", () => {
+    const child = completedChild("checked private log\n", () => {
       if (changed) writeFileSync(join(cwd, ".git", "config"), "[core]\n bare = true\n");
       snapshotsAtClose.push(JSON.stringify(delivered));
     });
+    return Object.assign(child, { pid: 2_147_483_647 });
   });
   const owner = { sessionId: "checked-observation", turnId: "checked-turn", toolUseId: "checked-tool" };
   const tool = dialect === "bash" ? new BashTool() : new PowerShellTool();

@@ -3,11 +3,15 @@ import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
+import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
+import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 
 const HOST_PLATFORM = process.platform;
 const endConversationTerminalSession = vi.hoisted(() => vi.fn(async (_sessionId: string) => {}));
@@ -92,10 +96,9 @@ import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import { POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
 import { BashTool, PowerShellTool, backgroundShellManager as manager, createBashOutputTool, createBashKillTool, endShellSession } from "../shell-tools.js";
-import { configureHostResources } from "../../main/host-resources.js";
 
 // The Windows Ave home read boundary pins its entries through the native helper.
-beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
+withSourceHostResources();
 
 function childProcess() {
   return Object.assign(new ChildProcess(), {
@@ -107,6 +110,55 @@ function close(child: ChildProcess, code: number | null, signal: NodeJS.Signals 
   Object.assign(child, { exitCode: code, signalCode: signal });
   child.emit("exit", code, signal); child.emit("close", code, signal);
 }
+
+it.runIf(HOST_PLATFORM === "linux" || HOST_PLATFORM === "darwin").each([
+  ["bash", BashTool], ["powershell", PowerShellTool],
+] as const)("records a denied %s block when its host prelude receives no execution grant", async (toolName, Tool) => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-prelude-observation-")));
+  onTestFinished(() => cleanupTmpDir(cwd));
+  setShellSandboxRequestedAtBoot(false);
+  const plan = getHostShellExecutionPlan();
+  const { route: selectedRoute } = getHostShellExecutionPlanAuditProjection(plan);
+  expect(selectedRoute.kind).toBe("host");
+  const identity = { sessionId: "host-prelude-session", turnId: "host-prelude-turn", toolUseId: toolName };
+  const commands = captureTerminalCommands(identity.sessionId);
+  const input = { command: "echo ready", timeoutSeconds: 5 };
+  const binding = buildHostShellExecutionPermitBinding({
+    plan, toolName, toolUseId: identity.toolUseId, rawInput: input, executionCwd: cwd, extraAllowedDirectories: [],
+  });
+  if (binding === undefined) throw new Error("No shell permit binding.");
+  recordHostShellPolicyAuthorization(binding, undefined);
+  const permit = mintHostShellExecutionPermit({ plan, binding, answer: undefined });
+  expect(permit).toBeDefined();
+
+  const child = childProcess();
+  const channel = new PassThrough();
+  const denyGrant = vi.spyOn(channel, "end");
+  Object.assign(child, { pid: 4242, stdio: [child.stdin, child.stdout, child.stderr, channel] });
+  vi.mocked(spawn).mockImplementation((_command, args) => {
+    if (args?.some((arg) => arg.endsWith(POWER_SHELL_AST_PARSER))) {
+      const parser = childProcess();
+      queueMicrotask(() => {
+        parser.stdout.end(JSON.stringify({ errors: [], commands: [], redirections: [], unsupported: [] }));
+        close(parser, 0, null);
+      });
+      return parser;
+    }
+    queueMicrotask(() => {
+      channel.write("C");
+      close(child, 197, null);
+    });
+    return child;
+  });
+  const result = await runAdmittedAgentWork(identity, () => new Tool().execute(input, {
+    cwd, extraAllowedDirectories: [], metadata: { ...identity }, hostShellExecutionPlan: plan, hostShellExecutionPermit: permit,
+  }));
+  expect(denyGrant).toHaveBeenCalledWith("D");
+  expect(result).toMatchObject({ isError: true, output: expect.stringContaining(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR) });
+  await vi.waitFor(() => expect(commands()).toMatchObject([{
+    status: "not-run", exitCode: null, route: { kind: "not-run", reason: "denied", selectedRoute },
+  }]));
+});
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks(); __resetActiveSandboxCapabilityForTest();

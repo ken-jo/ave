@@ -19,7 +19,7 @@ const TURN = { sessionId: "terminal-session", turnId: "terminal-turn" };
 const INVOCATION = { sessionId: TURN.sessionId, toolUseId: "terminal-tool" };
 const admitted = agentObservationFixture({ ...TURN, ...INVOCATION });
 const COMMAND: AgentTerminalObservationInput = {
-  kind: "shell", command: "printf progress", cwd: "/workspace/project",
+  kind: "shell", command: "printf progress", cwd: "/workspace/project", route: undefined,
   sandbox: { mode: "isolated", detail: "filesystem and process confinement" },
 };
 let daemon: ObservationDaemon;
@@ -110,7 +110,7 @@ describe("agent terminal observation authority", () => {
       const lease = beginAgentTerminalObservation(COMMAND);
       expect(lease).toBeDefined();
       lease!.write("agent result\n");
-      lease!.finish(0);
+      lease!.finish({ kind: "ran", exitCode: 0 });
     });
     expect(sink.start).toHaveBeenCalledExactlyOnceWith({ ...TURN, toolUseId: INVOCATION.toolUseId }, COMMAND);
     expect(await commands()).toMatchObject([{ status: "completed", command: COMMAND.command,
@@ -129,7 +129,7 @@ describe("agent terminal observation authority", () => {
     expect(await later).toBeUndefined();
     expect(beginAgentTerminalObservation(COMMAND)).toBeUndefined();
     lease!.write("continued child result\n");
-    lease!.finish(0);
+    lease!.finish({ kind: "ran", exitCode: 0 });
     expect(sink.start).toHaveBeenCalledTimes(1);
     expect(await commands()).toMatchObject([{ command: COMMAND.command, status: "completed", outputTail: "continued child result\n" }]);
   });
@@ -140,7 +140,7 @@ describe("agent terminal observation authority", () => {
       const lease = beginAgentTerminalObservation(COMMAND)!;
       controller.abort();
       expect(beginAgentTerminalObservation({ ...COMMAND, command: "printf late" })).toBeUndefined();
-      lease.finish(null, "cancelled");
+      lease.finish({ kind: "ran", exitCode: null, status: "cancelled" });
     }, undefined, controller.signal));
     expect(sink.start).toHaveBeenCalledTimes(1);
     expect(await commands()).toMatchObject([{ status: "cancelled", exitCode: null }]);

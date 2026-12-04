@@ -1,4 +1,4 @@
-import type { ObservationIdentity, TerminalObservedCommand, TerminalObservationDecision, TerminalOutputAvailability } from "../shared/agent-observation.js";
+import type { CommandNotRunReason, ObservationIdentity, TerminalObservedCommand, TerminalObservationDecision, TerminalOutputAvailability } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, refusedCommandObservationIdentity } from "./agent-observation-context.js";
 
 export interface AgentTerminalObservationInput {
@@ -6,7 +6,8 @@ export interface AgentTerminalObservationInput {
   command: string;
   cwd: string;
   sandbox: TerminalObservedCommand["sandbox"];
-  route?: TerminalObservedCommand["route"];
+  /** The issued route, or undefined for an observation with no shell plan. */
+  readonly route: TerminalObservedCommand["route"];
   tabId?: string;
   terminalSessionId?: string;
   outputAvailability?: TerminalOutputAvailability;
@@ -14,11 +15,19 @@ export interface AgentTerminalObservationInput {
   outputHeld?: true;
 }
 
+export interface ObservedCommandExit extends Pick<TerminalObservedCommand, "exitCode" | "timedOut" | "signal"> {
+  status?: Exclude<TerminalObservedCommand["status"], "running" | "not-run">;
+}
+
+export type ObservedCommandOutcome =
+  | ({ kind: "ran" } & ObservedCommandExit)
+  | { kind: "not-run"; reason: CommandNotRunReason };
+
 export interface AgentTerminalObservationLease {
   readonly signal: AbortSignal;
   write(text: string, options?: { truncated?: boolean }): void;
-  finish(exitCode: number | null, status?: Exclude<TerminalObservedCommand["status"], "running">,
-    ending?: Pick<TerminalObservedCommand, "timedOut" | "signal" | "route">): void;
+  /** Settles against the issued route captured when this lease opened. */
+  finish(outcome: ObservedCommandOutcome): void;
   setNextCwd?(cwd: string): void;
   bindEgress(token: string, attribution?: TerminalObservationDecision["attribution"]): void;
   /** After the command finished: publish held output if the result was validated, otherwise discard it. Only for `outputHeld` leases. */
@@ -58,12 +67,11 @@ export function releaseAgentTerminalObservationSessions(ended: (sessionId: strin
 /** A policy refusal has a terminal block but never enters the effect observation scope. */
 export function observeRefusedShellCommand(
   sessionId: string | undefined, toolUseId: string,
-  input: Pick<AgentTerminalObservationInput, "command" | "cwd"> & {
-    route: Extract<NonNullable<TerminalObservedCommand["route"]>, { kind: "not-run" }>;
-  },
+  input: Pick<AgentTerminalObservationInput, "command" | "cwd" | "route">,
+  reason: CommandNotRunReason,
 ): void {
   const identity = refusedCommandObservationIdentity(sessionId, toolUseId);
   if (identity === undefined) return;
-  sink?.start(identity, { kind: "shell", ...input, sandbox: { mode: "unconfined", detail: input.route.reason } })
-    .finish(null, input.route.reason === "cancelled-before-start" ? "cancelled" : "failed");
+  sink?.start(identity, { kind: "shell", ...input, sandbox: { mode: "unconfined", detail: reason } })
+    .finish({ kind: "not-run", reason });
 }

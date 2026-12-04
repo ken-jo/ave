@@ -410,14 +410,15 @@ Terminal events use the same envelope with `source: "terminal"`. A `snapshot`
 replaces the session's bounded `commands` list; `status` carries
 `observation-error` or `resync-required`. Each command includes its host-issued
 identity, turn/tool identity, command line, directory, start time, duration,
-running/completed/failed/cancelled/interrupted state, known exit code or `null`,
+running/completed/failed/cancelled/interrupted/not-run state, known exit code or `null`,
 bounded output tail and truncation flag, chosen sandbox mode and egress
 decisions. Terminal commands also carry an internal terminal identity and session incarnation;
 for isolated PTYs this identity is not a workspace tab binding.
 One-shot host shell commands carry the route from the host's shell plan
 projection. The same route labels the approval card, the command block and
-the tool row. A block that ends before launch carries a typed refusal or
-cancellation reason. The observation lease reports the actual exit code,
+the tool row. The observation lease binds that route at creation and requires an
+outcome at settlement. A `not-run` outcome carries a typed refusal or cancellation
+reason alongside the issued selection. A `ran` outcome carries the exit code,
 timeout or known signal. Bash publishes the next working directory after a
 successful foreground command changes the session directory. The block
 continues to show the directory where the command started.

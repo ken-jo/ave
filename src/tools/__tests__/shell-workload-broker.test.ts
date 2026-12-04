@@ -1,6 +1,6 @@
-import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
-import { join, posix } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { posix } from "node:path";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
 
@@ -216,7 +216,7 @@ const itPosixGuest = it.skipIf(process.platform === "win32");
 const guestResolvedCwd = (guestPath: string) => posix.resolve(guestPath);
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
 
 describe("brokered workload shell execution", () => {
   it("observes foreground output on completion without introducing a second transport request", async () => {
@@ -235,7 +235,7 @@ describe("brokered workload shell execution", () => {
       kind: "shell", command, cwd: "/app", outputAvailability: "on-completion", sandbox: { mode: "disposable", detail: "disposable-container" },
     }));
     expect(write).toHaveBeenCalledExactlyOnceWith("observed broker output\n");
-    expect(finish).toHaveBeenCalledExactlyOnceWith(0, "completed");
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 0, status: "completed" });
     expect(broker.execute).toHaveBeenCalledOnce();
     expect(spawnSpy).not.toHaveBeenCalled();
   });
@@ -261,7 +261,7 @@ describe("brokered workload shell execution", () => {
       { kind: "tool", authority: {} } as never);
     expect(read).toMatchObject({ output: "finished\n", status: "exited" });
     expect(write).toHaveBeenCalledExactlyOnceWith("finished\n", { truncated });
-    expect(finish).toHaveBeenCalledExactlyOnceWith(0, "completed");
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 0, status: "completed" });
     expect(broker.execute).toHaveBeenCalledTimes(2);
   });
 
@@ -280,7 +280,7 @@ describe("brokered workload shell execution", () => {
     await backgroundShellManager.killBroker(SESSION_ID, result.metadata?.shellId as string,
       { kind: "tool", authority: {} } as never);
     expect(write).toHaveBeenCalledExactlyOnceWith("tail\n", { truncated: true });
-    expect(finish).toHaveBeenCalledExactlyOnceWith(0, "completed");
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 0, status: "completed" });
     expect(broker.execute).toHaveBeenCalledTimes(2);
   });
 

@@ -7,9 +7,10 @@ import {
   type TerminalObservationEvent,
 } from "../shared/agent-observation.js";
 import { isPiiRedactionEnabled, maskSensitiveData, scrubDiagnosticSecretsStrict } from "../shared/dlp.js";
-import type { AgentTerminalEgressDecision, AgentTerminalObservationInput, AgentTerminalObservationLease } from "../tools/agent-terminal-observation.js";
+import { preStartCommandRouteOf } from "../shared/shell-execution-environment.js";
+import type { AgentTerminalEgressDecision, AgentTerminalObservationInput, AgentTerminalObservationLease, ObservedCommandOutcome } from "../tools/agent-terminal-observation.js";
 import { createMaskedProgressRelay } from "../tools/tool-output-progress.js";
-import { ObservationDaemon, type ObservationAdapter } from "./daemon.js";
+import type { ObservationDaemon, ObservationAdapter } from "./daemon.js";
 
 function redact(text: string, limit: number): string {
   return maskSensitiveData(scrubDiagnosticSecretsStrict(text), { pii: isPiiRedactionEnabled() }).masked.slice(0, limit);
@@ -122,6 +123,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       if (!completed) throw new Error("Terminal observation command limit exceeded.");
       session.commands.delete(completed[0]);
     }
+    const { route } = input;
     const command: TerminalObservedCommand = {
       id: randomUUID(), toolUseId: redact(identity.toolUseId, 256), turnId: redact(identity.turnId, 256),
       kind: input.kind, command: redact(input.command, TERMINAL_OBSERVATION_LIMITS.maxCommandChars),
@@ -130,7 +132,7 @@ export class TerminalObservationAdapter implements ObservationAdapter {
       ...(input.terminalSessionId ? { terminalSessionId: redact(input.terminalSessionId, 256) } : {}),
       startedAt: Date.now(), finishedAt: null, durationMs: 0, status: "running", exitCode: null,
       outputTail: "", outputTruncated: false,
-      ...(input.route === undefined ? {} : { route: input.route }),
+      ...(route === undefined ? {} : { route }),
       sandbox: { mode: input.sandbox.mode, detail: redact(input.sandbox.detail, 256) },
       outputAvailability: input.outputAvailability ?? "streaming", decisions: [],
     };
@@ -161,19 +163,23 @@ export class TerminalObservationAdapter implements ObservationAdapter {
     const unbind = (): void => {
       for (const [token, binding] of this.egress) if (binding.owner === owner) this.egress.delete(token);
     };
-    const finish = (exitCode: number | null, status: Exclude<TerminalObservedCommand["status"], "running"> = exitCode === 0 ? "completed" : "failed",
-      ending?: Parameters<AgentTerminalObservationLease["finish"]>[2]): void => {
+    const finish = (outcome: ObservedCommandOutcome): void => {
       if (!active()) return;
+      const exitCode = outcome.kind === "ran" ? outcome.exitCode : null;
       if (exitCode !== null && !Number.isSafeInteger(exitCode)) throw new Error("Invalid observed terminal exit code.");
       framer.end();
       relay.end();
       closed = true;
       unbind();
       command.exitCode = exitCode;
-      if (ending?.route !== undefined) command.route = ending.route;
-      if (ending?.timedOut === true) command.timedOut = true;
-      if (ending?.signal !== undefined) command.signal = ending.signal;
-      command.status = status;
+      if (outcome.kind === "not-run") {
+        command.route = preStartCommandRouteOf({ route }, outcome.reason);
+        command.status = "not-run";
+      } else {
+        if (outcome.timedOut === true) command.timedOut = true;
+        if (outcome.signal !== undefined) command.signal = outcome.signal;
+        command.status = outcome.status ?? (exitCode === 0 ? "completed" : "failed");
+      }
       command.finishedAt = Date.now();
       command.durationMs = Math.max(0, command.finishedAt - command.startedAt);
       controller.abort();

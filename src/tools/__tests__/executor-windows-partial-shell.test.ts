@@ -396,7 +396,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     });
     await vi.waitFor(() => expect(commands).toHaveLength(1));
     expect(commands[0]).toMatchObject({
-      toolUseId: "denied-shell", status: outcome === "cancelled" ? "cancelled" : "failed", exitCode: null,
+      toolUseId: "denied-shell", status: "not-run", exitCode: null,
       route: { kind: "not-run", reason: outcome === "cancelled" ? "cancelled-before-start" : "denied", selectedRoute },
     });
   });

@@ -91,7 +91,7 @@ describe("shell command observation provenance and lifetime", () => {
     const timedOut = await agent(() => execute("cd sub; sleep 10", false, undefined, 1));
     expect(timedOut.metadata?.timedOut).toBe(true);
     expect(timedOut.output).toContain("terminal tab");
-    expect(runs[2].finish.mock.calls[0]?.[2]?.timedOut).toBe(true);
+    expect(runs[2].finish.mock.calls[0]?.[0]).toMatchObject({ kind: "ran", timedOut: true });
     expect(runs[2].setNextCwd).not.toHaveBeenCalled();
     expect(readShellSessionCwd(identity.sessionId, directory)).toBe(sub);
   });
@@ -115,7 +115,7 @@ describe("shell command observation provenance and lifetime", () => {
     expect(runs[0].input).toMatchObject({ kind: "shell", cwd: directory, sandbox: { mode: "unconfined" } });
     expect(runs[0].output.join("")).toBe("hello\nerror\n");
     expect(runs[0].output.join("")).not.toContain("AVE_CWD");
-    expect(runs[0].finish).toHaveBeenCalledExactlyOnceWith(7, undefined);
+    expect(runs[0].finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 7 });
   });
 
   it("decodes split UTF8 per pipe without cross-pipe corruption", async () => {
@@ -134,7 +134,7 @@ describe("shell command observation provenance and lifetime", () => {
     await vi.waitFor(() => expect(runs[0].finish).toHaveBeenCalledOnce(), { timeout: 5000 });
     expect(runs[0].output.join("")).toContain("observed-tail\n");
     expect(runs[0].output.join("").length).toBeGreaterThan(200_000);
-    expect(runs[0].finish).toHaveBeenCalledWith(3, "failed");
+    expect(runs[0].finish).toHaveBeenCalledWith({ kind: "ran", exitCode: 3, status: "failed" });
   });
 
   it("retains one observation across foreground handoff and completes only when the child ends", async () => {
@@ -152,7 +152,7 @@ describe("shell command observation provenance and lifetime", () => {
     expect(runs).toHaveLength(1);
     await vi.waitFor(() => expect(runs[0].finish).toHaveBeenCalledOnce(), { timeout: 5000 });
     expect(runs[0].output.join("")).toBe("beforeafter\n");
-    expect(runs[0].finish).toHaveBeenCalledWith(0, undefined);
+    expect(runs[0].finish).toHaveBeenCalledWith({ kind: "ran", exitCode: 0 });
   });
 
   it("finishes cancelled observation after command termination", async () => {
@@ -162,7 +162,7 @@ describe("shell command observation provenance and lifetime", () => {
     controller.abort();
     expect((await pending).metadata?.aborted).toBe(true);
     expect(runs[0].finish).toHaveBeenCalledOnce();
-    expect(runs[0].finish.mock.calls[0][1]).toBe("cancelled");
+    expect(runs[0].finish.mock.calls[0][0]).toMatchObject({ kind: "ran", status: "cancelled" });
   });
 
   it("fails observation admission before spawning a child", async () => {

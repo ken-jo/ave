@@ -11,7 +11,7 @@ import { TerminalObservationAdapter } from "../terminal-adapter.js";
 
 const IDENTITY: ObservationIdentity = { sessionId: "session-one", turnId: "turn-one", toolUseId: "tool-one" };
 const COMMAND: AgentTerminalObservationInput = {
-  kind: "shell", command: "printf ready", cwd: "/workspace/project",
+  kind: "shell", command: "printf ready", cwd: "/workspace/project", route: undefined,
   sandbox: { mode: "isolated", detail: "filesystem and process confinement" },
 };
 const TOKEN = "a".repeat(32);
@@ -54,7 +54,7 @@ describe("terminal observation adapter", () => {
     addView();
     const lease = adapter.start(IDENTITY, { ...COMMAND, outputAvailability: "on-completion" });
     lease.write("short suffix\n", { truncated: true });
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0]).toMatchObject({ outputTail: "short suffix\n", outputTruncated: true });
   });
@@ -65,7 +65,7 @@ describe("terminal observation adapter", () => {
     const lease = adapter.start(IDENTITY, COMMAND);
     lease.write("working 10%\rworking ");
     lease.write("20%\nwrong\b\b\b\b\bright\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].outputTail).toBe("working 20%\nright\n");
   });
@@ -78,7 +78,7 @@ describe("terminal observation adapter", () => {
       lease.write(`visible${start}hidden-control\x07still-hidden`);
       lease.write("\x1b");
       lease.write("\\after\n");
-      lease.finish(0);
+      lease.finish({ kind: "ran", exitCode: 0 });
       await flush();
       expect(commands()[0].outputTail).toBe("visibleafter\n");
     });
@@ -88,7 +88,7 @@ describe("terminal observation adapter", () => {
     addView();
     const lease = adapter.start(IDENTITY, COMMAND);
     lease.write("one\x90hidden\x9ctwo\x9dhidden\x07three\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].outputTail).toBe("onetwothree\n");
   });
@@ -100,7 +100,7 @@ describe("terminal observation adapter", () => {
     lease.write(`visible${prefix}`);
     lease.write("\x1bPhidden-control\x1b\\after");
     lease.write(`${prefix}\x90hidden-control\x9ctail\n`);
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].outputTail).toBe("visibleaftertail\n");
   });
@@ -118,7 +118,7 @@ describe("terminal observation adapter", () => {
       turnId: IDENTITY.turnId, startedAt: 1_000, status: "running", finishedAt: null, exitCode: null,
       outputTail: "first result\n", sandbox: COMMAND.sandbox, outputAvailability: "streaming" }]);
     vi.advanceTimersByTime(1_150);
-    lease.finish(7);
+    lease.finish({ kind: "ran", exitCode: 7 });
     expect(lease.signal.aborted).toBe(true);
     await flush();
     expect(commands()).toMatchObject([{ status: "failed", exitCode: 7, finishedAt: 2_250, durationMs: 1_250 }]);
@@ -129,8 +129,8 @@ describe("terminal observation adapter", () => {
 
   it("retains completed commands for a later same-session view without replaying another session", async () => {
     const { adapter, addView, commands } = fixture();
-    adapter.start(IDENTITY, COMMAND).finish(0);
-    adapter.start({ ...IDENTITY, sessionId: "session-two" }, { ...COMMAND, command: "printf second" }).finish(0);
+    adapter.start(IDENTITY, COMMAND).finish({ kind: "ran", exitCode: 0 });
+    adapter.start({ ...IDENTITY, sessionId: "session-two" }, { ...COMMAND, command: "printf second" }).finish({ kind: "ran", exitCode: 0 });
     addView();
     addView("second-view", "session-two");
     await flush();
@@ -146,7 +146,7 @@ describe("terminal observation adapter", () => {
     await flush();
     const delivered = commands()[0];
     lease.write("after\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(delivered).toMatchObject({ status: "running", outputTail: "before\n" });
     expect(commands()[0]).toMatchObject({ status: "completed", outputTail: "before\nafter\n" });
@@ -161,7 +161,7 @@ describe("terminal observation adapter", () => {
     await flush();
     expect(JSON.stringify(events)).not.toContain(SECRET.slice(0, 14));
     lease.write(`${SECRET.slice(14)}\nPASSWORD=fixture-sensitive-value\n`);
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(JSON.stringify(events)).not.toContain(SECRET);
     expect(JSON.stringify(events)).not.toContain("fixture-sensitive-value");
@@ -176,7 +176,7 @@ describe("terminal observation adapter", () => {
     lease.write(`visible\n\x1b]0;private terminal title`);
     lease.write(`\x1b\\sk-\x1b[3`);
     lease.write(`1m${SECRET.slice(3)}\x1b[0m\n`);
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].outputTail).toContain("visible");
     expect(commands()[0].outputTail).toContain("REDACTED");
@@ -191,7 +191,7 @@ describe("terminal observation adapter", () => {
     const secret = "fixture-sensitive-material".repeat(500);
     adapter.start(IDENTITY, { ...COMMAND,
       command: `printf --password '${secret}'`, cwd: `/workspace/token=${secret}`,
-    }).finish(0);
+    }).finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].command).toContain("REDACTED");
     expect(commands()[0].cwd).toContain("REDACTED");
@@ -209,7 +209,7 @@ describe("terminal observation adapter", () => {
     lease.write(`KEY-----\n${body}\n`);
     await flush();
     expect(JSON.stringify(events)).not.toContain(body);
-    lease.finish(null, "failed");
+    lease.finish({ kind: "ran", exitCode: null, status: "failed" });
     await flush();
     expect(commands()[0].outputTail).toContain("[REDACTED:PRIVATE_KEY]");
     expect(JSON.stringify(events)).not.toContain(body);
@@ -223,7 +223,7 @@ describe("terminal observation adapter", () => {
     lease.write(`-----BEGIN PRIVATE KEY-----\n${material}`);
     lease.write("-----END PRIVATE ");
     lease.write("KEY-----\nfinished safely\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].outputTail).toContain("[REDACTED:PRIVATE_KEY]");
     expect(commands()[0].outputTail).toContain("finished safely");
@@ -238,7 +238,7 @@ describe("terminal observation adapter", () => {
     lease.write("first line that must expire\n");
     for (let index = 0; index < 600; index += 1) lease.write(`progress line ${index}\n`);
     lease.write("newest result\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0].outputTail.length).toBe(TERMINAL_OBSERVATION_LIMITS.maxOutputChars);
     expect(commands()[0].outputTruncated).toBe(true);
@@ -255,7 +255,7 @@ describe("terminal observation adapter", () => {
     lease.revoke();
     expect(lease.signal.aborted).toBe(true);
     lease.write("user-typed-password\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     adapter.recordEgress(TOKEN, DECISION);
     await flush();
     expect(commands()[0]).toMatchObject({ status: "interrupted", exitCode: null, outputTail: "verified agent result\n", decisions: [] });
@@ -275,7 +275,7 @@ describe("terminal observation adapter", () => {
       adapter.recordEgress(TOKEN, { ...DECISION, host: `host-${index}.test`, reason: `password=${SECRET}` });
     }
     adapter.recordEgress("b".repeat(32), { ...DECISION, decision: "allow", scope: "tab" });
-    first.finish(0);
+    first.finish({ kind: "ran", exitCode: 0 });
     adapter.recordEgress(TOKEN, { ...DECISION, host: "late.test" });
     await flush();
     expect(commands()[0].decisions).toHaveLength(TERMINAL_OBSERVATION_LIMITS.maxDecisions);
@@ -310,7 +310,7 @@ describe("terminal observation adapter", () => {
     const { adapter, addView, commands } = fixture();
     addView();
     for (let index = 0; index < TERMINAL_OBSERVATION_LIMITS.maxCommands + 4; index += 1) {
-      adapter.start({ ...IDENTITY, toolUseId: `tool-${index}` }, { ...COMMAND, command: `printf ${index}` }).finish(0);
+      adapter.start({ ...IDENTITY, toolUseId: `tool-${index}` }, { ...COMMAND, command: `printf ${index}` }).finish({ kind: "ran", exitCode: 0 });
     }
     await flush();
     expect(commands()).toHaveLength(TERMINAL_OBSERVATION_LIMITS.maxCommands);
@@ -325,9 +325,9 @@ describe("terminal observation adapter", () => {
   it("evicts only idle unviewed sessions and explicitly refuses active session capacity", async () => {
     const { adapter, addView, commands } = fixture();
     for (let index = 0; index < TERMINAL_OBSERVATION_LIMITS.maxSessions; index += 1) {
-      adapter.start({ ...IDENTITY, sessionId: `session-${index}` }, COMMAND).finish(0);
+      adapter.start({ ...IDENTITY, sessionId: `session-${index}` }, COMMAND).finish({ kind: "ran", exitCode: 0 });
     }
-    adapter.start({ ...IDENTITY, sessionId: "new-session" }, COMMAND).finish(0);
+    adapter.start({ ...IDENTITY, sessionId: "new-session" }, COMMAND).finish({ kind: "ran", exitCode: 0 });
     addView("evicted-view", "session-0");
     await flush();
     expect(commands("session-0")).toEqual([]);
@@ -348,7 +348,7 @@ describe("terminal observation adapter", () => {
     adapter.releaseSessions((sessionId) => sessionId === IDENTITY.sessionId);
     expect(lease.signal.aborted).toBe(true);
     lease.write("after deletion\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     adapter.recordEgress(TOKEN, DECISION);
     await flush();
     expect(events).toEqual([]);
@@ -370,7 +370,7 @@ describe("terminal observation adapter", () => {
     daemon.dispose();
     expect(lease.signal.aborted).toBe(true);
     lease.write("after disposal\n");
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(events).toEqual([]);
     expect(() => adapter.start(IDENTITY, COMMAND)).toThrow("Terminal observation is disposed.");
@@ -384,7 +384,7 @@ describe("terminal observation adapter", () => {
     expect(() => first.bindEgress("not-a-host-token")).toThrow("Invalid terminal observation egress binding.");
     first.bindEgress(TOKEN);
     expect(() => second.bindEgress(TOKEN)).toThrow("Terminal observation egress binding already active.");
-    expect(() => first.finish(1.5)).toThrow("Invalid observed terminal exit code.");
+    expect(() => first.finish({ kind: "ran", exitCode: 1.5 })).toThrow("Invalid observed terminal exit code.");
     expect(() => adapter.recordEgress(TOKEN, { ...DECISION, port: -1 })).toThrow("Invalid observed terminal egress decision.");
     expect(() => adapter.start(IDENTITY, { ...COMMAND, outputAvailability: "partial" as never })).toThrow("Invalid terminal observation command.");
     // Only an agent terminal the user typed into withholds; a shell tool run has no user input to attribute.
@@ -398,7 +398,7 @@ describe("terminal observation adapter", () => {
     const validated = adapter.start(IDENTITY, held);
     validated.write("checked output\n");
     expect(() => validated.releaseHeldOutput(true)).toThrow("Held terminal observation output released before the command finished.");
-    validated.finish(0);
+    validated.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0]).toMatchObject({ status: "completed", outputTail: "" });
     validated.releaseHeldOutput(true);
@@ -407,7 +407,7 @@ describe("terminal observation adapter", () => {
     expect(() => validated.releaseHeldOutput(true)).toThrow("Terminal observation output is not held.");
     const refused = adapter.start({ ...IDENTITY, toolUseId: "refused-tool" }, held);
     refused.write("refused output\n");
-    refused.finish(0);
+    refused.finish({ kind: "ran", exitCode: 0 });
     refused.releaseHeldOutput(false);
     await flush();
     expect(JSON.stringify(events)).not.toContain("refused output");
@@ -423,7 +423,7 @@ describe("terminal observation adapter", () => {
     expect(() => lease.write("USER_PRIVATE\n")).toThrow("Terminal observation output is withheld for this command.");
     expect(() => lease.bindEgress(TOKEN, "terminal-session")).toThrow("Terminal observation egress is withheld for this command.");
     adapter.recordEgress(TOKEN, DECISION);
-    lease.finish(0);
+    lease.finish({ kind: "ran", exitCode: 0 });
     await flush();
     expect(commands()[0]).toMatchObject({ command: "printf ready", status: "completed", exitCode: 0,
       outputAvailability: "withheld-user-input", outputTail: "", decisions: [] });

@@ -29,7 +29,7 @@ const deps = { getAppWindows: () => state.registered ? [{ id: 1, isDestroyed: ()
   sideChatConversationLoop: { getSessionId: () => state.railSessionId },
   getSubAgentRunner: () => ({ liveOriginSessionId: (id: string) => id === "child-session" ? state.childParent : undefined }) } as never;
 const identity = { sessionId: "session-one", turnId: "turn-one", toolUseId: "tool-one" };
-const input = { kind: "shell" as const, command: "bun test", cwd: "/workspace", sandbox: { mode: "isolated" as const, detail: "filesystem/process confinement" } };
+const input = { kind: "shell" as const, command: "bun test", cwd: "/workspace", route: undefined, sandbox: { mode: "isolated" as const, detail: "filesystem/process confinement" } };
 let daemon: ObservationDaemon;
 let runtime: TerminalObservationRuntime;
 
@@ -118,7 +118,7 @@ describe("terminal observation desktop binding", () => {
     const latest = events().at(-1)!;
     expect(latest).toMatchObject({ source: "terminal", after: { commands: [{ command: "bun test", outputTail: "testing\n", status: "running" }] } });
     runtime.acknowledge(event, { action: "rendered", ...binding, seq: latest.seq });
-    lease.finish(3);
+    lease.finish({ kind: "ran", exitCode: 3 });
     await vi.advanceTimersByTimeAsync(100);
     expect(events().at(-1)).toMatchObject({ after: { commands: [{ exitCode: 3, status: "failed" }] } });
   });

@@ -1373,7 +1373,7 @@ describe("pty-manager typing an approved agent command", () => {
     expect(lease.write).toHaveBeenCalledTimes(1);
     pty.emitData(` line\n${mark("D;2")}unrelated prompt text`);
     expect(lease.write.mock.calls.map(([text]) => text).join("")).toBe("first\nsecond line\n");
-    expect(lease.finish).toHaveBeenCalledExactlyOnceWith(2, undefined);
+    expect(lease.finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 2 });
     pty.emitData(`${mark("C;cmdline_url=echo%20human")}human\n${mark("D;0")}`);
     expect(lease.write).toHaveBeenCalledTimes(2);
   });
@@ -1405,7 +1405,7 @@ describe("pty-manager typing an approved agent command", () => {
     pty.emitData(`continued\n${mark("D;0")}`);
     expect(lease.revoke).not.toHaveBeenCalled();
     expect(lease.write).toHaveBeenCalledWith("continued\n");
-    expect(lease.finish).toHaveBeenCalledWith(0, undefined);
+    expect(lease.finish).toHaveBeenCalledWith({ kind: "ran", exitCode: 0 });
   });
 
   it("fails clearly without recording contents for a mismatched authenticated block", async () => {
@@ -1495,7 +1495,7 @@ describe("pty-manager typing an approved agent command", () => {
     pty.emitData(`${mark("C;cmdline_url=echo%20approved")}last line`);
     pty.emitExit(9);
     expect(lease.write).toHaveBeenCalledWith("last line");
-    expect(lease.finish).toHaveBeenCalledExactlyOnceWith(null, "interrupted");
+    expect(lease.finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: null, status: "interrupted" });
     killTerminal(TAB);
     pty.emitData("late output\n");
     expect(lease.write).toHaveBeenCalledTimes(1);
@@ -1512,7 +1512,7 @@ describe("pty-manager typing an approved agent command", () => {
     pty.emitData(`${mark("C;cmdline_url=echo%20approved")}last partial line`);
     pty.emitExit(3);
     expect(lease.write).toHaveBeenCalledExactlyOnceWith("last partial line");
-    expect(lease.finish).toHaveBeenCalledExactlyOnceWith(null, "interrupted");
+    expect(lease.finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: null, status: "interrupted" });
     complete({ notice: "cleanup finished later" });
     await Promise.resolve();
     expect(lease.write).toHaveBeenCalledTimes(1);
@@ -1526,7 +1526,7 @@ describe("pty-manager typing an approved agent command", () => {
     await agentType();
     pty.emitData(`${mark("C;cmdline_url=echo%20approved")}visible\npending`);
     killTerminal(TAB);
-    expect(lease.finish).toHaveBeenCalledExactlyOnceWith(null, "interrupted");
+    expect(lease.finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: null, status: "interrupted" });
     pty.emitData("late output\n");
     pty.emitExit(0);
     expect(lease.write).toHaveBeenCalledExactlyOnceWith("visible\n");
@@ -1554,7 +1554,7 @@ describe("pty-manager typing an approved agent command", () => {
       expect(lease.write).not.toHaveBeenCalled();
       expect(lease.bindEgress).not.toHaveBeenCalled();
       // The agent's command, exit code and duration are still its own.
-      expect(lease.finish).toHaveBeenCalledExactlyOnceWith(0, undefined);
+      expect(lease.finish).toHaveBeenCalledExactlyOnceWith({ kind: "ran", exitCode: 0 });
     } finally { vi.useRealTimers(); }
   });
 

@@ -72,8 +72,10 @@ type SelectedCommandRoute =
   | { readonly kind: "contained"; readonly backend: ContainerBackend }
   | { readonly kind: "host"; readonly reason: "conversation-off" | "sandbox-off" | "explicit-host" | "no-confinement" | "platform-unsupported" };
 
+export type CommandNotRunReason = "denied" | "container-refused" | "cancelled-before-start";
+
 export type CommandRoute = SelectedCommandRoute
-  | { readonly kind: "not-run"; readonly reason: "denied" | "container-refused" | "cancelled-before-start"; readonly selectedRoute?: SelectedCommandRoute };
+  | { readonly kind: "not-run"; readonly reason: CommandNotRunReason; readonly selectedRoute?: SelectedCommandRoute };
 
 export interface TerminalObservedCommand {
   id: string;
@@ -87,7 +89,7 @@ export interface TerminalObservedCommand {
   startedAt: number;
   finishedAt: number | null;
   durationMs: number;
-  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted" | "not-run";
   exitCode: number | null;
   route?: CommandRoute;
   timedOut?: true;

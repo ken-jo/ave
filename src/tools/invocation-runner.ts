@@ -1,5 +1,4 @@
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
-import { preStartCommandRouteOf } from "../shared/shell-execution-environment.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -544,8 +543,8 @@ async function runToolInvocationAttempt(
       try {
         observeRefusedShellCommand(sessionId, toolUse.id, {
           command: shell.command, cwd: resolveHostShellWorkingDirectory(executionCwd, shell.cwd),
-          route: preStartCommandRouteOf(hostShellExecutionPlanAudit, kind === "cancelled" ? "cancelled-before-start" : "denied"),
-        });
+          route: hostShellExecutionPlanAudit.route,
+        }, kind === "cancelled" ? "cancelled-before-start" : "denied");
       } catch (error) {
         log.warn("refused shell observation failed: %s", errorMessage(error));
       }

@@ -33,10 +33,10 @@ type PreStartCommandRoute = Extract<CommandRoute, { kind: "not-run" }>;
 
 /** Keep the approval card's route when the command ends before launch. */
 export function preStartCommandRouteOf(
-  plan: Pick<HostShellExecutionPlanAuditProjection, "route">,
+  plan: { readonly route: CommandRoute | undefined },
   reason: PreStartCommandRoute["reason"],
 ): PreStartCommandRoute {
-  return plan.route.kind === "not-run"
+  return plan.route === undefined || plan.route.kind === "not-run"
     ? { kind: "not-run", reason }
     : { kind: "not-run", reason, selectedRoute: plan.route };
 }
