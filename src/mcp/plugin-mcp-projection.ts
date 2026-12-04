@@ -1,3 +1,4 @@
+import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
 import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { realpathSync } from "node:fs";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
@@ -127,12 +128,7 @@ function parseStaticConfig(raw: unknown, label: string): Omit<McpServerConfig, "
       throw new Error(`${label} mixes stdio and HTTP fields`);
     }
   } else {
-    assertString(raw.url, `${label}.url`);
-    let parsed: URL;
-    try { parsed = new URL(raw.url); } catch { throw new Error(`${label}.url must be an absolute URL`); }
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      throw new Error(`${label}.url must use http or https`);
-    }
+    parseBundledMcpUrl(raw.url, `${label}.url`);
     if (raw.headers !== undefined) assertStringRecord(raw.headers, `${label}.headers`);
     if (raw.apiKeyHeader !== undefined) assertString(raw.apiKeyHeader, `${label}.apiKeyHeader`);
     if (raw.command !== undefined || raw.args !== undefined || raw.env !== undefined || raw.cwd !== undefined || raw.apiKeyEnv !== undefined) {

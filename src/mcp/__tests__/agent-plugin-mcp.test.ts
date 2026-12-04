@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
-import { parsePortableMcp, projectPortableMcp } from "../portable-mcp.js";
+import { discoverPortableMcp, parsePortableMcp, projectPortableMcp } from "../portable-mcp.js";
 
 const SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 const roots: string[] = [];
@@ -182,4 +182,21 @@ it.runIf(process.platform !== "win32")("refuses a package executable without its
   const result = resolveRuntimeMcp(item.staticServers, item.activation);
   expect(result.projections).toEqual([]);
   expect(result.diagnostics).toMatchObject([{ reason: "package-executable" }]);
+});
+
+it("refuses HTTP URL controls at discovery and prepares the healthy sibling", () => {
+  const discovery = discoverPortableMcp(JSON.stringify({ $schema: SCHEMA, mcpServers: {
+    refused: { type: "streamable-http", url: "https://example.test/refused\n" },
+    healthy: { type: "streamable-http", url: "https://example.test/healthy" },
+  } }), {});
+  if (!discovery.ok) throw new Error("Expected a valid MCP envelope");
+  expect(discovery.failures).toEqual([{ subject: "mcp.json#refused", reason: "invalid-server" }]);
+  const item = fixture("./server/run");
+  const servers = Object.fromEntries(Object.entries(discovery.projected)
+    .map(([name, server]) => [name, { ...server, digest: "a".repeat(64) }]));
+  const { projections, diagnostics } = resolveRuntimeMcp(servers, {
+    ...item.activation, approvalDigests: { healthy: null },
+  });
+  expect(diagnostics).toEqual([]);
+  expect(projections.map(({ config }) => config)).toMatchObject([{ transport: "http", url: "https://example.test/healthy" }]);
 });

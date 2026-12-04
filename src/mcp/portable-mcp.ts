@@ -1,3 +1,4 @@
+import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
 import { mcpDiagnosticSubject } from "../shared/agent-plugin-mcp-diagnostic.js";
 import packageSchema from "../../schemas/marketplace/package.schema.json" with { type: "json" };
 import { isRecord } from "../shared/is-record.js";
@@ -135,8 +136,7 @@ function validateServer(name: string, server: PortableMcpServer): void {
     for (const arg of server.args ?? []) if (arg.includes("\0")) throw new Error(`${label}.args contains NUL`);
     if (server.cwd !== undefined) validateCwd(server.cwd, label);
   } else if (server.type === "streamable-http") {
-    let url: URL;
-    try { url = new URL(server.url); } catch { throw new Error(`${label}.url must be an HTTPS URL`); }
+    const url = parseBundledMcpUrl(server.url, `${label}.url`);
     if (url.protocol !== "https:" || !url.hostname || url.username || url.password) throw new Error(`${label}.url must be an HTTPS URL without credentials`);
     for (const [key, value] of Object.entries(server.headers ?? {})) {
       if (key.length > MAX_NAME_LEN || !HTTP_HEADER_NAME_RE.test(key) || RESERVED_HEADERS.has(key.toLowerCase()) || CONTROL.test(value)) {
