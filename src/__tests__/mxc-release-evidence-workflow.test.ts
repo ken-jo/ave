@@ -7,6 +7,15 @@ import { workflowRunnerViolations } from "./support/workflow-runner-policy.js";
 const expression = (name: string) => `${"$"}{{ ${name} }}`;
 
 describe("Windows release evidence workflows", () => {
+  it.each(["build-installers.yml", "mxc-native-verify.yml"])("keeps context interpolation out of run scripts in %s", (file) => {
+    const { jobs } = parse(readFileSync(`.github/workflows/${file}`, "utf8"));
+    for (const job of Object.values(jobs) as { steps: { name?: string; run?: string }[] }[]) {
+      for (const step of job.steps) {
+        expect(step.run ?? "", step.name).not.toMatch(/\$\{\{/u);
+      }
+    }
+  });
+
   it("retains the ordinary exact-SHA payload and only exposes a verified x64 record", () => {
     const source = readFileSync(".github/workflows/mxc-native-verify.yml", "utf8");
     const workflow = parse(source);

@@ -94,12 +94,16 @@ jobs:
           fi
       - name: Verify immutable unsigned release profile
         shell: bash
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           node scripts/release-profile.mjs \
-            --event-name "${{ github.event_name }}" \
-            --ref-name "${{ github.ref_name }}" \
-            --source-sha "${{ github.sha }}"
+            --event-name "$RELEASE_EVENT" \
+            --ref-name "$RELEASE_REF" \
+            --source-sha "$RELEASE_SHA"
 
   installers:
     name: ${{ matrix.name }}
@@ -141,6 +145,7 @@ jobs:
       run:
         shell: bash
     env:
+      INSTALLER_TARGET: ${{ matrix.target }}
       ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
       electron_config_cache: ${{ github.workspace }}/.cache/electron
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
@@ -347,22 +352,24 @@ jobs:
         if: matrix.target != 'win' || (github.event_name != 'push' && inputs.mxc_release_gate_run_id == '')
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          INSTALLER_SCOPE: ${{ inputs.installer_scope }}
+          SKIP_CODE_SIGN: ${{ inputs.skip_code_sign }}
         id: build
         shell: bash
         run: |
           set -euo pipefail
-          args=("--${{ matrix.target }}")
-          if [ "${{ inputs.installer_scope }}" = "windows-disposable" ]; then
+          args=("--$INSTALLER_TARGET")
+          if [ "$INSTALLER_SCOPE" = "windows-disposable" ]; then
             args+=("--skip-code-sign" "--publish" "never")
             echo "skip_sign=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "push" ]; then
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
             # Public tags are currently unsigned by deliberate policy. This is
             # event-fixed, not inferred from secrets or tagged source output.
             args+=("--skip-code-sign")
             echo "skip_sign=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ inputs.skip_code_sign }}" = "true" ] \
-            || { [ "${{ matrix.target }}" = "mac" ] && [ -z "${CSC_LINK:-}" ]; } \
-            || { [ "${{ matrix.target }}" = "win" ] && [ -z "${WIN_CSC_LINK:-}" ]; }; then
+          elif [ "$SKIP_CODE_SIGN" = "true" ] \
+            || { [ "$INSTALLER_TARGET" = "mac" ] && [ -z "${CSC_LINK:-}" ]; } \
+            || { [ "$INSTALLER_TARGET" = "win" ] && [ -z "${WIN_CSC_LINK:-}" ]; }; then
             # Manual candidates are secret-free; default to unsigned unless a
             # future protected workflow deliberately adds signing evidence.
             args+=("--skip-code-sign")
@@ -371,7 +378,7 @@ jobs:
             echo "skip_sign=false" >> "$GITHUB_OUTPUT"
           fi
           args+=("--skip-native-rebuild")
-          if [ "${{ matrix.target }}" = "linux" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ]; then
             # Linux installers ship x64 whatever the runner's arch.
             args+=("--arch" "x64")
           fi
@@ -413,7 +420,7 @@ jobs:
         id: launch
         shell: bash
         run: |
-          if [ "${{ matrix.target }}" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ] && [ "$(uname -m)" != "x86_64" ]; then
             echo "::warning::Linux x64 installer cross-built on $(uname -m): packaged smoke and escape gate cannot launch it here"
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -438,13 +445,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.target }}" = "linux" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ]; then
             dbus-run-session -- bash -euo pipefail -c "
               eval \"\$(printf %s packaged-smoke | gnome-keyring-daemon --unlock --components=secrets)\"
               xvfb-run -a node scripts/smoke-packaged-app.mjs --target linux
             "
           else
-            node scripts/smoke-packaged-app.mjs --target "${{ matrix.target }}"
+            node scripts/smoke-packaged-app.mjs --target "$INSTALLER_TARGET"
           fi
       # Admission's packaged gate for escape 3 (docs/history/plugin-hostapi-protocol-migration.md
       # A2, Gates (ii)): the plugin child's Electron view measured under the
@@ -457,13 +464,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.target }}" = "linux" ]; then
+          if [ "$INSTALLER_TARGET" = "linux" ]; then
             dbus-run-session -- bash -euo pipefail -c "
               eval \"\$(printf %s packaged-escape-gate | gnome-keyring-daemon --unlock --components=secrets)\"
               xvfb-run -a node scripts/packaged-escape-gate.mjs --target linux
             "
           else
-            node scripts/packaged-escape-gate.mjs --target "${{ matrix.target }}"
+            node scripts/packaged-escape-gate.mjs --target "$INSTALLER_TARGET"
           fi
       - name: Upload installers
         if: matrix.target != 'win' || github.event_name != 'push'
