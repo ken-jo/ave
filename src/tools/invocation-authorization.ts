@@ -1027,7 +1027,7 @@ export async function authorizeToolInvocation(
               runtimeInstance: context.pluginRuntimeInstance, sandboxCapability: readjudicationAssessment.ctx.sandboxCapability,
             }) : undefined;
         const approvalRequest = {
-          commandRoute,
+          ...(commandRoute === undefined ? {} : { commandRoute }),
           id: approvalRequestId,
           ...(context.cardRequestId === undefined ? {} : {
             onSettled: (answer: ApprovalDecision) => {

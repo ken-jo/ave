@@ -1931,7 +1931,7 @@ async function runToolInvocationAttempt(
         const denyCardGrant = (reason?: string) => denyDirectoryGrant(directorySignal, reason ?? (!cwdCurrent()
           ? "The shell working directory changed or could not be verified. Request authorization again." : undefined));
         const approvalRequest = {
-          commandRoute,
+          ...(commandRoute === undefined ? {} : { commandRoute }),
           id: directoryRequestId,
           invocationToolUseId: toolUse.id,
           ...(behavior === undefined ? {} : { onSettled: (answer: ApprovalDecision) => {
