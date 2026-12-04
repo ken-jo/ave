@@ -1,6 +1,7 @@
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync } from "node:fs";
@@ -551,8 +552,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   });
 
   it.each(["allow", "strict"] as const)("reselects the route after preparation pauses in %s mode", async mode => {
-    const entered = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
+    const entered = deferred<void>();
+    const resume = deferred<void>();
     const prepare = verifiedShell.prepareVerifiedShellCommand;
     const spy = vi.spyOn(verifiedShell, "prepareVerifiedShellCommand").mockImplementationOnce(async (...args) => {
       entered.resolve();
@@ -580,8 +581,8 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   });
 
   it("rechecks the selection before spawning even after entering the native handler", async () => {
-    const entered = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
+    const entered = deferred<void>();
+    const resume = deferred<void>();
     const pm = new PermissionManager(join(dir, "permissions.json"));
     pm.setMode("allow");
     const beforeExecute = vi.fn().mockImplementationOnce(async () => {
